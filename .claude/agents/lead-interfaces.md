@@ -3,7 +3,7 @@ name: lead-interfaces
 description: "Plans the interfaces squad. Use to decompose design 27 and 28 into work items, to write a missing spec into an issue, and to answer a blocked report for web/, desktop/, grdr-tray and grdr-desktop. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

@@ -5,9 +5,13 @@
 pub mod ladder;
 pub mod lifecycle;
 pub mod pipe_dacl;
+#[cfg(all(test, windows))]
+mod pipe_dacl_access_tests;
 pub mod rss;
 pub mod supervision;
 pub mod unix_control;
+#[cfg(windows)]
+pub mod win_credentials;
 pub mod win_scm;
 
 use grdr_model::CodedError;

@@ -35,6 +35,18 @@ fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
     Ok(root.to_path_buf())
 }
 
+fn copy_contracts(root: &Path, temp_root: &Path) -> TestResult {
+    copy_dir_recursive(
+        &root.join("contracts/interface"),
+        &temp_root.join("contracts/interface"),
+    )?;
+    fs::copy(
+        root.join("contracts/limits.toml"),
+        temp_root.join("contracts/limits.toml"),
+    )?;
+    Ok(())
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> TestResult {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -54,15 +66,18 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> TestResult {
 fn loads_workspace_interface_and_matches_checked_in_artifacts_with_zero_drift() -> TestResult {
     let root = workspace_root()?;
     let checked = run(&root, RunMode::Check)?;
-    ensure_eq(&checked.len(), &12, "checked artifact count")
+    ensure_eq(&checked.len(), &14, "checked artifact count")
 }
 
 #[test]
-fn canonical_assurance_labels_and_23_routes_and_brand_align_with_design_docs() -> TestResult {
+fn canonical_assurance_labels_and_route_tree_and_brand_align_with_design_docs() -> TestResult {
     let root = workspace_root()?;
     let bundle = load_interface_bundle(&root)?;
 
-    ensure_eq(&bundle.routes.len(), &23, "route count")?;
+    ensure(
+        bundle.routes.routes.len() >= 100,
+        "route tree covers design/27 section 3.3",
+    )?;
     ensure_eq(
         &bundle.brand.font_sans.as_str(),
         &"\"DM Sans\", system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
@@ -161,13 +176,10 @@ fn write_and_check_round_trip_detects_drift_in_temp_workspace() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_contracts(&root, &temp_root)?;
 
     let written = run(&temp_root, RunMode::Write)?;
-    ensure_eq(&written.len(), &12, "written artifact count")?;
+    ensure_eq(&written.len(), &14, "written artifact count")?;
     run(&temp_root, RunMode::Check)?;
 
     let tokens_path = temp_root.join("web/packages/tokens/src/tokens.css");
@@ -194,10 +206,7 @@ fn validation_rejects_forbidden_vocabulary_missing_refs_and_duplicate_shortcuts(
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_contracts(&root, &temp_root)?;
 
     let common_path = temp_root.join("contracts/interface/strings/src/common.mf2.toml");
     let original = fs::read_to_string(&common_path)?;
@@ -239,10 +248,7 @@ fn rejects_orphan_translation_keys_and_placeholder_mismatches() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_contracts(&root, &temp_root)?;
 
     let ar_path = temp_root.join("contracts/interface/strings/tr/ar/messages.mf2.toml");
     let ar_orig = fs::read_to_string(&ar_path)?;
@@ -290,10 +296,7 @@ fn rejects_duplicate_toml_keys_and_css_injection() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_contracts(&root, &temp_root)?;
 
     let brand_path = temp_root.join("contracts/interface/brand/brand.toml");
     let orig = fs::read_to_string(&brand_path)?;
@@ -350,10 +353,7 @@ fn rejects_duplicate_icon_notification_and_locale_entries() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_contracts(&root, &temp_root)?;
 
     let icons_path = temp_root.join("contracts/interface/icons.toml");
     let icons_orig = fs::read_to_string(&icons_path)?;

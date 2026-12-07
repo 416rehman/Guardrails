@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_comply::{PrivacyCeilingProfile, RetentionPreset};
+use grdr_comply::RetentionPreset;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_proto::api::operator::{ConfigDiffEntry, ConfigRevisionEntry, OperatorRuntimeConfig};
@@ -54,7 +54,36 @@ pub(crate) fn compute_config_diff(
             next: next.otlp_enabled.to_string(),
         });
     }
+    for (field, p, n) in [
+        ("hot_days", prev.hot_days, next.hot_days),
+        ("activity_days", prev.activity_days, next.activity_days),
+        ("decision_days", prev.decision_days, next.decision_days),
+        ("audit_days", prev.audit_days, next.audit_days),
+    ] {
+        if p != n {
+            diffs.push(OperatorDiffRecord {
+                field: field.to_owned(),
+                previous: p.to_string(),
+                next: n.to_string(),
+            });
+        }
+    }
     diffs
+}
+
+pub(crate) fn validate_operator_text_len(
+    text: &str,
+    max_chars: usize,
+    field: &str,
+) -> Result<String, CodedError> {
+    if text.chars().count() > max_chars {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("Operator `{field}` exceeds maximum length of {max_chars} characters."),
+            "Shorten the text and retry.",
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 pub(crate) fn config_to_proto(c: &OperatorConfigSnapshot) -> OperatorRuntimeConfig {
@@ -121,9 +150,27 @@ pub(crate) fn parse_op_preset(raw: &str) -> Result<RetentionPreset, CodedError> 
     }
 }
 
-pub(crate) fn profile_str(p: PrivacyCeilingProfile) -> &'static str {
-    match p {
-        PrivacyCeilingProfile::Standard => "standard",
-        PrivacyCeilingProfile::WorksCouncil => "works-council",
+fn capture_rank(level: &str) -> u8 {
+    match level.trim() {
+        "metadata-only" => 0,
+        "metadata-and-signals" => 1,
+        _ => 2,
     }
+}
+
+pub(crate) fn is_revision_widening(
+    current: &OperatorConfigSnapshot,
+    candidate: &OperatorConfigSnapshot,
+) -> bool {
+    let capture_widened =
+        capture_rank(&candidate.capture_level) > capture_rank(&current.capture_level);
+    let privacy_weakened =
+        current.privacy_profile == "works-council" && candidate.privacy_profile != "works-council";
+    let otlp_enabled = !current.otlp_enabled && candidate.otlp_enabled;
+    let retention_expanded = candidate.hot_days > current.hot_days
+        || candidate.activity_days > current.activity_days
+        || candidate.decision_days > current.decision_days;
+    let audit_reduced = candidate.audit_days < current.audit_days
+        || candidate.decision_days < current.decision_days;
+    capture_widened || privacy_weakened || otlp_enabled || retention_expanded || audit_reduced
 }

@@ -15,9 +15,9 @@ use grdr_wire::floor_bin::{
     MAX_FLOOR_RULES, encode_signed_floor_table, verify_and_decode_floor_table,
 };
 use grdr_wire::frame::{
-    CreditFlow, DEFAULT_INITIAL_CREDIT, IPC_WIRE_VERSION, IpcFrameError, MAX_CREDIT_WINDOW,
-    WireFrame, WirePayload, decode_proto_frame, embedded_max_frame_bytes, encode_proto_frame,
-    encode_proto_payload,
+    ChannelCreditPolicy, CreditFlow, DEFAULT_INITIAL_CREDIT, IPC_WIRE_VERSION, IpcFrameError,
+    MAX_CREDIT_WINDOW, WireFrame, WirePayload, decode_proto_frame, decode_proto_payload,
+    embedded_max_frame_bytes, encode_proto_frame, encode_proto_payload,
 };
 use grdr_wire::messages::{
     ChannelProfileKind, CreditGrantFrame, DecideRequestFrame, EndpointServiceKind,
@@ -241,6 +241,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         has_pidfd: true,
         peer_started_at_ticks: Some(50),
         local_peertoken_verified: true,
+        logon_session: None,
     });
     let client_claims = OsPeerClaims::Unix(UnixPeerClaims {
         uid: 1000,
@@ -249,6 +250,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         has_pidfd: true,
         peer_started_at_ticks: Some(80),
         local_peertoken_verified: false,
+        logon_session: None,
     });
 
     let hello = HelloFrame {
@@ -340,6 +342,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         has_pidfd: false,
         peer_started_at_ticks: Some(80),
         local_peertoken_verified: false,
+        logon_session: None,
     });
     if !matches!(
         accept(
@@ -362,6 +365,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-21-1001".into(),
         integrity_rid: 0x2000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: true,
         peer_started_at_100ns: Some(50),
         server_pid_from_pipe: None,
@@ -467,6 +471,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-21-attacker".into(),
         integrity_rid: 0x4000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: false,
         peer_started_at_100ns: Some(50),
         server_pid_from_pipe: Some(88),
@@ -492,6 +497,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-18".into(),
         integrity_rid: 0x4000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: false,
         peer_started_at_100ns: Some(50),
         server_pid_from_pipe: Some(88),
@@ -545,6 +551,302 @@ fn encoded_hello_user() -> Vec<u8> {
 fn endpoint_resolution_and_path_checks_enforce_strict_invariants() {
     let res = run_endpoint_and_path_checks();
     assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn sensor_ingest_resolves_to_a_distinct_local_endpoint() {
+    let res = run_sensor_ingest_endpoint_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn sensor_ingest_pre_ready_refusal_and_credit_gating() {
+    let res = run_sensor_ingest_handshake_and_credit_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_sensor_ingest_endpoint_checks() -> Result<(), Box<dyn Error>> {
+    let service = EndpointServiceKind::SensorIngest;
+    if i32::from(service) != 6 {
+        return Err(format!("unexpected SensorIngest wire id: {}", i32::from(service)).into());
+    }
+    for (platform, path) in [
+        (PlatformKind::Linux, "/run/guardrails/sensor-ingest.sock"),
+        (
+            PlatformKind::MacOs,
+            "/Library/Application Support/grdr/run/sensor-ingest.sock",
+        ),
+    ] {
+        let resolved = resolve_endpoint(
+            service,
+            Profile::Protected,
+            &EndpointOverrides::default(),
+            platform,
+        )?;
+        if resolved.unix_path != Some(PathBuf::from(path)) || resolved.pipe_name.is_some() {
+            return Err(format!("unexpected Protected unix sensor endpoint: {resolved:?}").into());
+        }
+        let override_res = resolve_endpoint(
+            service,
+            Profile::Protected,
+            &EndpointOverrides {
+                env_override_unix_path: Some(PathBuf::from("/tmp/override.sock")),
+                ..EndpointOverrides::default()
+            },
+            platform,
+        );
+        if !matches!(override_res, Err(Refusal::PolicyProfileMismatch(_))) {
+            return Err(format!(
+                "Protected unix sensor override must fail with PolicyProfileMismatch: {override_res:?}"
+            )
+            .into());
+        }
+    }
+    let protected = resolve_endpoint(
+        service,
+        Profile::Protected,
+        &EndpointOverrides::default(),
+        PlatformKind::Windows,
+    )?;
+    if protected.pipe_name.as_deref() != Some(r"\\.\pipe\grdr-protected-sensor-ingest") {
+        return Err(format!("unexpected Protected Windows pipe: {protected:?}").into());
+    }
+    let win_override = resolve_endpoint(
+        service,
+        Profile::Protected,
+        &EndpointOverrides {
+            env_override_pipe_name: Some(r"\\.\pipe\grdr-override-ingest".into()),
+            ..EndpointOverrides::default()
+        },
+        PlatformKind::Windows,
+    );
+    if !matches!(win_override, Err(Refusal::PolicyProfileMismatch(_))) {
+        return Err(format!(
+            "Protected Windows sensor override must fail with PolicyProfileMismatch: {win_override:?}"
+        )
+        .into());
+    }
+    let user = resolve_endpoint(
+        service,
+        Profile::User,
+        &EndpointOverrides {
+            windows_user_sid: Some("S-1-5-21-1".into()),
+            ..EndpointOverrides::default()
+        },
+        PlatformKind::Windows,
+    )?;
+    if user.pipe_name.as_deref() != Some(r"\\.\pipe\grdr-user-S-1-5-21-1-sensor-ingest") {
+        return Err(format!("unexpected User Windows sensor pipe: {user:?}").into());
+    }
+    Ok(())
+}
+
+fn run_sensor_ingest_handshake_and_credit_checks() -> Result<(), Box<dyn Error>> {
+    use grdr_wire::peer_auth::Evidence;
+
+    let unix_claims = OsPeerClaims::Unix(UnixPeerClaims {
+        uid: 1000,
+        gid: 1000,
+        pid: Some(4242),
+        peer_started_at_ticks: Some(10),
+        has_pidfd: true,
+        local_peertoken_verified: false,
+        logon_session: None,
+    });
+    let srv_policy = ServerIdentityPolicy {
+        profile: Profile::User,
+        allowed_client_uids: vec![1000],
+        allowed_windows_sids: vec![],
+        minimum_integrity_rid: 0x2000,
+        reject_app_container: true,
+        require_start_time_before_connect: true,
+        require_open_as_self_pipe_check: false,
+        require_kernel_peer_token: true,
+    };
+    let cli_policy = ClientIdentityPolicy {
+        profile: Profile::User,
+        allowed_server_uids: vec![1000],
+        expected_windows_sids: vec![],
+        minimum_integrity_rid: 0x2000,
+        require_start_time_before_connect: true,
+        require_kernel_peer_token: true,
+    };
+
+    let hello_ingest = HelloFrame {
+        protocol_version: IPC_WIRE_VERSION,
+        service: EndpointServiceKind::SensorIngest as i32,
+        profile: ChannelProfileKind::User as i32,
+        client_nonce: valid_nonce(),
+        pid: 4242,
+        capabilities: vec!["sensor-ingest".into()],
+    };
+    let hello_bytes = encode_proto_payload(
+        &WireFrame::with_payload(1, 1, WirePayload::Hello(hello_ingest.clone())),
+        1_048_576,
+    )?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    #[derive(Debug)]
+    struct ChanPipe {
+        inbound: VecDeque<Vec<u8>>,
+        tx: std::sync::mpsc::Sender<Vec<u8>>,
+    }
+    impl FrameStream for ChanPipe {
+        fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError> {
+            self.tx
+                .send(payload.to_vec())
+                .map_err(|err| IpcFrameError::Io {
+                    detail: err.to_string(),
+                })
+        }
+        fn recv_frame_bytes(&mut self, _max_bytes: usize) -> Result<Vec<u8>, IpcFrameError> {
+            self.inbound.pop_front().ok_or_else(|| IpcFrameError::Io {
+                detail: "eof".to_string(),
+            })
+        }
+    }
+    let pending = accept(
+        ChanPipe {
+            inbound: VecDeque::from(vec![hello_bytes]),
+            tx,
+        },
+        &unix_claims,
+        100,
+        &srv_policy,
+    )?;
+    let srv_res = pending.first_frame_with_claims(
+        EndpointServiceKind::SensorIngest,
+        "sha256:secret-floor-digest",
+        9,
+        HandoverStage::Normal,
+        1_048_576,
+        Some(|_: &mut ChanPipe| Err(Refusal::PrivilegeTooLow(Evidence::AgentLineageDisallowed))),
+    );
+    if !matches!(
+        srv_res,
+        Err(Refusal::PrivilegeTooLow(Evidence::AgentLineageDisallowed))
+    ) {
+        return Err(format!("expected AgentLineageDisallowed refusal, got {srv_res:?}").into());
+    }
+    let reply_bytes = rx.recv()?;
+    let decoded_reply = decode_proto_payload(&reply_bytes, 1_048_576)?;
+    if !matches!(decoded_reply.payload, Some(WirePayload::Error(_))) {
+        return Err(format!(
+            "pre-Ready refusal must send only ErrorFrame, got {:?}",
+            decoded_reply.payload
+        )
+        .into());
+    }
+    if rx.try_recv().is_ok() {
+        return Err("pre-Ready refusal must not emit a second frame".into());
+    }
+    let client_res = open(
+        MemPipe {
+            outbound: VecDeque::new(),
+            inbound: VecDeque::from(vec![reply_bytes]),
+        },
+        &unix_claims,
+        100,
+        &cli_policy,
+        hello_ingest,
+        1_048_576,
+    );
+    if !matches!(
+        client_res,
+        Err(Refusal::PrivilegeTooLow(Evidence::AgentLineageDisallowed))
+    ) {
+        return Err(format!(
+            "client open() must decode AgentLineageDisallowed, got {client_res:?}"
+        )
+        .into());
+    }
+
+    let (tx2, rx2) = std::sync::mpsc::channel::<Vec<u8>>();
+    let pending2 = accept(
+        ChanPipe {
+            inbound: VecDeque::from(vec![encoded_hello_user()]),
+            tx: tx2,
+        },
+        &unix_claims,
+        100,
+        &srv_policy,
+    )?;
+    let mismatch_srv = pending2.first_frame(
+        EndpointServiceKind::SensorIngest,
+        "sha256:floor",
+        9,
+        HandoverStage::Normal,
+        1_048_576,
+    );
+    if !matches!(
+        mismatch_srv,
+        Err(Refusal::ProtocolRejected(Evidence::ChannelMismatch { .. }))
+    ) {
+        return Err(format!("expected ChannelMismatch, got {mismatch_srv:?}").into());
+    }
+    let mismatch_reply = rx2.recv()?;
+    let mismatch_cli = open(
+        MemPipe {
+            outbound: VecDeque::new(),
+            inbound: VecDeque::from(vec![mismatch_reply]),
+        },
+        &unix_claims,
+        100,
+        &cli_policy,
+        HelloFrame {
+            protocol_version: IPC_WIRE_VERSION,
+            service: EndpointServiceKind::Decide as i32,
+            profile: ChannelProfileKind::User as i32,
+            client_nonce: valid_nonce(),
+            pid: 4242,
+            capabilities: vec![],
+        },
+        1_048_576,
+    );
+    if !matches!(
+        mismatch_cli,
+        Err(Refusal::ProtocolRejected(Evidence::ChannelMismatch { .. }))
+    ) {
+        return Err(
+            format!("client open() must decode ChannelMismatch, got {mismatch_cli:?}").into(),
+        );
+    }
+
+    let decide_req = WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::DecideRequest(DecideRequestFrame {
+            request_id: "obs-credit".into(),
+            action_class: WireActionClass::FileRead as i32,
+            control_point: WireControlPoint::Sensor as i32,
+            ..Default::default()
+        }),
+    );
+    let ingest_policy = ChannelCreditPolicy::for_service(EndpointServiceKind::SensorIngest);
+    let decide_policy = ChannelCreditPolicy::for_service(EndpointServiceKind::Decide);
+    if ingest_policy != ChannelCreditPolicy::CreditGatedObservations
+        || decide_policy != ChannelCreditPolicy::UnblockableDecide
+    {
+        return Err("unexpected ChannelCreditPolicy mapping".into());
+    }
+    let mut ingest_flow = CreditFlow::new(DEFAULT_INITIAL_CREDIT);
+    let mut decide_flow = CreditFlow::new(DEFAULT_INITIAL_CREDIT);
+    for _ in 0..DEFAULT_INITIAL_CREDIT {
+        ingest_flow.try_consume_send_with_policy(&decide_req, ingest_policy)?;
+        decide_flow.try_consume_send_with_policy(&decide_req, decide_policy)?;
+    }
+    if ingest_flow.outbound_available() != 0 {
+        return Err(
+            "SensorIngest credit should be exhausted after DEFAULT_INITIAL_CREDIT frames".into(),
+        );
+    }
+    if !matches!(
+        ingest_flow.try_consume_send_with_policy(&decide_req, ingest_policy),
+        Err(IpcFrameError::CreditExhausted { .. })
+    ) {
+        return Err("SensorIngest must reject DecideRequest once credit is exhausted".into());
+    }
+    decide_flow.try_consume_send_with_policy(&decide_req, decide_policy)?;
+    Ok(())
 }
 
 fn run_endpoint_and_path_checks() -> Result<(), Box<dyn Error>> {
@@ -878,6 +1180,7 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-80-1234".into(),
         integrity_rid: 0x4000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: false,
         pipe_owner_sid: Some("S-1-5-80-1234".into()),
         scm_expected_sid: None,
@@ -933,6 +1236,7 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
         pid: Some(100),
         has_pidfd: false,
         local_peertoken_verified: true,
+        logon_session: None,
         peer_started_at_ticks: None,
     };
     verify_server_peer(&OsPeerClaims::Unix(mac_root_claims), 500, &prot_mac_policy)?;
@@ -982,6 +1286,7 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
             pid: Some(55),
             has_pidfd: true,
             local_peertoken_verified: false,
+            logon_session: None,
             peer_started_at_ticks: Some(10),
         }),
         20,
@@ -1048,4 +1353,25 @@ mod rule_mode_reply {
         let err = RuleModeAppliedFrame::confirm(&empty, "r.one", "block");
         assert!(err.is_err());
     }
+}
+
+#[test]
+fn approval_metadata_round_trips_on_decide() -> Result<(), Box<dyn Error>> {
+    use grdr_wire::messages::{DecideVerdictFrame, WireVerdict};
+    let verdict = DecideVerdictFrame {
+        request_id: "decide-1".into(),
+        verdict: WireVerdict::Ask as i32,
+        retry_token: Some(format!("rty_{:032x}", 4u128)),
+        approval_request_id: Some("apr-0123456789abcdef0123456789abcdef".into()),
+        required_grade: Some("G1".into()),
+        binding_code: Some("013abc".into()),
+        ..DecideVerdictFrame::default()
+    };
+    let frame = WireFrame::with_payload(1, 2, WirePayload::DecideVerdict(verdict.clone()));
+    let max = embedded_max_frame_bytes()?;
+    let (decoded, _) = decode_proto_frame(&encode_proto_frame(&frame, max)?, max)?;
+    if decoded.payload != Some(WirePayload::DecideVerdict(verdict)) {
+        return Err("approval metadata changed during the wire round trip".into());
+    }
+    Ok(())
 }

@@ -26,7 +26,7 @@ dedup_window_secs = 300
 quiet_hours = true
 tone = "danger"
 icon = "nav.respond"
-title_token = "console.nav.respond"
+title_token = "route.respond"
 
 [[notification]]
 class = "health"
@@ -35,7 +35,7 @@ dedup_window_secs = 600
 quiet_hours = true
 tone = "warning"
 icon = "nav.operator_health"
-title_token = "operator.nav.health"
+title_token = "operator.route.health"
 
 [[notification]]
 class = "digest"
@@ -43,8 +43,8 @@ channels = ["email", "console"]
 dedup_window_secs = 86400
 quiet_hours = true
 tone = "info"
-icon = "nav.compliance"
-title_token = "console.nav.compliance"
+icon = "notification.digest"
+title_token = "console.notification.digest"
 
 [[notification]]
 class = "block"
@@ -62,4 +62,4 @@ dedup_window_secs = 300
 quiet_hours = true
 tone = "info"
 icon = "nav.protect"
-title_token = "console.nav.protect"
+title_token = "route.protect"

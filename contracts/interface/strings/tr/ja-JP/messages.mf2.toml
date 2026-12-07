@@ -48,75 +48,6 @@ msg = "AL3 分離"
 ["assurance.al4"]
 msg = "AL4 強制"
 
-["console.nav.home"]
-msg = "ホーム"
-
-["console.nav.first_run"]
-msg = "初回セットアップ"
-
-["console.nav.users"]
-msg = "ユーザー"
-
-["console.nav.inventory"]
-msg = "インベントリ"
-
-["console.nav.sessions"]
-msg = "セッション"
-
-["console.nav.protect"]
-msg = "保護"
-
-["console.nav.review"]
-msg = "レビューキュー"
-
-["console.nav.respond"]
-msg = "対応"
-
-["console.nav.why"]
-msg = "判断理由"
-
-["console.nav.compliance"]
-msg = "コンプライアンス"
-
-["console.nav.settings"]
-msg = "設定とプライバシー"
-
-["console.nav.provider"]
-msg = "プロバイダー"
-
-["console.nav.coverage"]
-msg = "カバレッジ"
-
-["console.nav.tester"]
-msg = "ライブテスター"
-
-["console.nav.integrations"]
-msg = "連携"
-
-["operator.nav.overview"]
-msg = "概要"
-
-["operator.nav.health"]
-msg = "ヘルス"
-
-["operator.nav.settings"]
-msg = "設定"
-
-["operator.nav.upgrades"]
-msg = "アップグレード"
-
-["operator.nav.orgs"]
-msg = "組織"
-
-["operator.nav.keys"]
-msg = "鍵管理"
-
-["operator.nav.backups"]
-msg = "バックアップ"
-
-["operator.nav.audit"]
-msg = "監査ログ"
-
 ["common.count.sandboxed_devices"]
 msg = '''
 .input {$count :number}
@@ -158,5 +89,50 @@ msg = "閉じる"
 ["kit.drawer.close_named"]
 msg = "{$title}を閉じる"
 
-["kit.quoted.bidi_badge"]
-msg = "制御文字除去済み"
+["route.home"]
+msg = "ホーム"
+
+["route.inventory.users"]
+msg = "ユーザー"
+
+["route.inventory"]
+msg = "インベントリ"
+
+["route.tab.sessions"]
+msg = "セッション"
+
+["route.protect"]
+msg = "保護"
+
+["route.respond.review_queue"]
+msg = "レビューキュー"
+
+["route.respond"]
+msg = "対応"
+
+["route.coverage"]
+msg = "カバレッジ"
+
+["route.integrations"]
+msg = "連携"
+
+["operator.route.overview"]
+msg = "概要"
+
+["operator.route.health"]
+msg = "ヘルス"
+
+["operator.route.settings"]
+msg = "設定"
+
+["operator.route.upgrades"]
+msg = "アップグレード"
+
+["operator.route.organisations"]
+msg = "組織"
+
+["operator.route.keys"]
+msg = "鍵管理"
+
+["operator.route.backups"]
+msg = "バックアップ"

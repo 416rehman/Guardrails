@@ -15,7 +15,6 @@ const BUCKETS = ["trust-core-security", "architecture-review", "ui-visual-sweep"
 
 export function resolveAuditStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
-  if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-state";
   return resolve(homedir(), ".cache", "guardrails-state");
 }
 
@@ -173,6 +172,7 @@ export function writeWaveManifest(plan, { repoRoot, stateDir }) {
       `Files (${bucket.files.length}): ${bucket.files.join(", ")}`,
       `Diff file: ${join(waveDir, `${bucketName}.diff`)}`,
       `Rules: single-pass review ONLY, report blocker or major issues ONLY with exact file:line evidence.`,
+      `Group similar bugs or pattern defects across the wave diff into one finding listing every matching file:line.`,
       `D-62: put any suspected security vulnerability ONLY in privateSecurity, never on GitHub.`,
       `Return valid JSON: {"verdict":"pass|fail","blockingIssues":[],"privateSecurity":[],"followUpIssues":[]}.`,
     ].join("\n");
@@ -280,7 +280,7 @@ export async function runCodexWave({ repoRoot, sinceSha, toRef = "HEAD", force =
       "-o", outFile,
       "-",
     ];
-    await spawnCodexStdin(codex, args, promptText, resolve(repoRoot), { ...env, GH_PROMPT_DISABLED: "1" });
+    await spawnCodexStdin(codex, args, promptText, resolve(repoRoot), { ...env, GH_PROMPT_DISABLED: "1", GRDR_CONTEXT_SUGGEST: "0" });
     const raw = existsSync(outFile) ? readFileSync(outFile, "utf8") : "{}";
     let parsed;
     try {

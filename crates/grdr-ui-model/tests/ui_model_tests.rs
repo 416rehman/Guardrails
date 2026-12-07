@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::ActionClass;
+use grdr_model::{ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, LocalApproval};
 use grdr_ui_model::{
     AgentScanState, AppVm, ContrastMode, DaemonConnectionState, Effect, InstallProfile, Intent,
     LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
@@ -9,6 +9,7 @@ use grdr_ui_model::{
     SetupStepState, ViewState, coalesce_notifications, reduce, resolve_agent_icon_key,
     rollback_failed_effect,
 };
+use jiff::Timestamp;
 
 #[test]
 fn offline_and_unreachable_vms_contain_no_demo_numbers() {
@@ -36,7 +37,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
     );
     assert_eq!(vm.view_state, ViewState::Loading);
 
-    let snapshot = LiveSyncInput {
+    let mut snapshot = LiveSyncInput {
         install_profile: InstallProfile::Protected,
         device_os: OsKind::MacOs,
         device_name: "mbp-dev".to_owned(),
@@ -60,6 +61,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
             active_sessions: 1,
         }],
         agent_scan: AgentScanState::Complete,
+        approvals: Vec::new(),
         receipts: vec![
             LiveReceiptInput {
                 receipt_id: "rcpt-1".to_owned(),
@@ -115,19 +117,54 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         last_sync_label: "just now".to_owned(),
     };
 
-    let effects = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(snapshot)));
+    let effects = reduce(
+        &mut vm,
+        Intent::ApplyLiveSnapshot(Box::new(snapshot.clone())),
+    );
     assert!(effects.is_empty());
     assert_eq!(vm.view_state, ViewState::Ready);
     assert_eq!(vm.home.calls_total, 2);
     assert_eq!(vm.home.boundary_pct, 100);
-    assert_eq!(vm.home.pending_approvals.len(), 1);
+    assert!(vm.home.pending_approvals.is_empty());
     assert_eq!(vm.settings.active_grants.len(), 1);
-    assert_eq!(vm.tray_vm().pending_count, 1);
+    assert_eq!(vm.tray_vm().pending_count, 0);
     assert_eq!(vm.first_run.view_state, ViewState::Ready);
     assert_eq!(vm.activity.view_state, ViewState::Ready);
     assert_eq!(vm.rules.view_state, ViewState::Ready);
     assert_eq!(vm.privacy.view_state, ViewState::Ready);
     assert_eq!(vm.settings.view_state, ViewState::Ready);
+
+    snapshot.approvals.push(LocalApproval {
+        request: ApprovalRequest {
+            id: "apr-live".to_owned(),
+            receipt_id: "rcpt-1".to_owned(),
+            session_id: "sess-live".to_owned(),
+            device_id: "dev-live".to_owned(),
+            device_name: "mbp-dev".to_owned(),
+            agent_name: "Terminal Runner".to_owned(),
+            action_class: ActionClass::FileRead,
+            target: "~/.ssh/known_hosts".to_owned(),
+            rule_id: "essentials.cred-store.read".to_owned(),
+            rule_title: "Guard credential stores".to_owned(),
+            required_grade: ApprovalGrade::G1,
+            reason: "This read requires approval.".to_owned(),
+            requested_at: Timestamp::UNIX_EPOCH,
+            state: ApprovalState::Pending {
+                expires_at: Timestamp::MAX,
+            },
+        },
+        action_digest: "local-action-digest".to_owned(),
+        retry_token: "local-retry-token".to_owned(),
+        binding_code: "64c0de".to_owned(),
+        click_approval: grdr_model::LocalClickApproval::RequiresHigherGrade,
+    });
+    let _ = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(snapshot)));
+    let approval = vm.home.pending_approvals.first().unwrap();
+    assert_eq!(approval.id, "apr-live");
+    assert_eq!(approval.receipt_id, "rcpt-1");
+    assert_eq!(approval.required_grade, "User presence");
+    assert_eq!(approval.expires_at, Some(Timestamp::MAX));
+    assert_eq!(vm.tray_vm().pending_count, 1);
 }
 
 #[test]
@@ -177,7 +214,7 @@ fn accessibility_and_catalogue_icon_resolution_work_without_hardcoded_vendors() 
 
     assert_eq!(
         resolve_agent_icon_key("cli", &["terminal".to_owned()]),
-        "nav.tester"
+        "nav.test"
     );
     assert_eq!(
         resolve_agent_icon_key("ide", &["editor".to_owned()]),

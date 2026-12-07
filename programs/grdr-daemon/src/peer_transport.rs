@@ -12,12 +12,13 @@ use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_os_clock::{Clock, SystemClock};
 #[cfg(windows)]
 use grdr_os_service::pipe_dacl::{
-    NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile, build_named_pipe_dacl,
+    AppContainerClients, NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile,
+    build_named_pipe_dacl,
 };
 
+#[cfg(windows)]
 use grdr_wire::endpoint::ResolvedEndpoint;
-#[cfg(unix)]
-use grdr_wire::endpoint::{PathExpectation, check_directory_path};
+#[cfg(windows)]
 use grdr_wire::frame::embedded_max_frame_bytes;
 use grdr_wire::messages::{EndpointServiceKind, HandoverStage};
 #[cfg(unix)]
@@ -27,7 +28,21 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, OsPeerClaims, Profile, ServerId
 use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 use thiserror::Error;
 
+use crate::sensor_ingest::admit_sensor_ingest_peer;
+#[cfg(windows)]
+use crate::sensor_ingest::protected_sensor_windows_principal_allowed;
+#[cfg(unix)]
+use crate::sensor_ingest::verify_unix_hold_alive;
+#[cfg(unix)]
+pub use crate::unix_endpoint::{BoundEndpoint, bind_platform_endpoint};
+
+use crate::local_dispatch::authorize_client;
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// Contained hooks (AppContainer, Low integrity) must still reach a Protected `Decide` pipe.
+const MIN_CONTAINED_HOOK_INTEGRITY_RID: u32 = 0x1000;
+pub(crate) const MIN_STANDARD_INTEGRITY_RID: u32 = 0x2000;
+const MIN_PROTECTED_SENSOR_INTEGRITY_RID: u32 = 0x3000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum IpcServerError {
@@ -54,15 +69,6 @@ pub struct BoundEndpoint {
     pub auth: AuthContext,
     pub endpoint_label: String,
     pub acceptor: grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor,
-}
-
-#[cfg(unix)]
-pub struct BoundEndpoint {
-    pub auth: AuthContext,
-    pub endpoint_label: String,
-    pub sock_path: std::path::PathBuf,
-    pub adopted_listener: bool,
-    pub acceptor: grdr_ipc_os::unix_domain::UnixDomainAcceptor,
 }
 
 #[cfg(windows)]
@@ -122,6 +128,18 @@ pub fn authenticate_accepted_stream(
         if is_anonymous_or_guest_sid(&expected_sid) {
             return Err("GRDR-DAEM-0004: anonymous or guest SID refused".to_string());
         }
+        if auth.service == EndpointServiceKind::SensorIngest
+            && !protected_sensor_windows_principal_allowed(
+                &expected_sid,
+                &auth.policy.allowed_windows_sids,
+                win_elevated_admin,
+            )
+        {
+            return Err(
+                "GRDR-DAEM-0004: protected sensor ingest requires privileged local principal"
+                    .to_string(),
+            );
+        }
         policy.allowed_windows_sids = vec![expected_sid.clone()];
     }
 
@@ -135,7 +153,7 @@ pub fn authenticate_accepted_stream(
             epoch,
             HandoverStage::Normal,
             auth.max_frame_bytes,
-            Some(move |s: &mut PlatformChannelStream| {
+            Some(|s: &mut PlatformChannelStream| {
                 let verified = grdr_peer_os::win_peer::verify_windows_pipe_client_post_read(
                     s.get_ref().borrowed_handle(),
                     &proc_hold,
@@ -147,11 +165,20 @@ pub fn authenticate_accepted_stream(
                         detail: err.to_string(),
                     })
                 })?;
+                if auth.service == EndpointServiceKind::SensorIngest {
+                    admit_sensor_ingest_peer(Some(verified.pid), verified.peer_started_at_100ns)?;
+                }
                 Ok(OsPeerClaims::Windows(verified))
             }),
         )
         .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?;
-    let info = build_client_info(chan.peer(), win_elevated_admin);
+    let info = authorize_client(
+        &chan,
+        auth.service,
+        pre_claims.peer_started_at_100ns,
+        win_elevated_admin,
+    );
+    drop(proc_hold);
     Ok((chan, info))
 }
 
@@ -177,10 +204,14 @@ fn build_windows_pipe_security(
     let (dacl_profile, allowed_sids) = match (profile, current_sid) {
         (Profile::Protected, cur_opt) => {
             let service_sid = cur_opt.clone().unwrap_or_else(|| "S-1-5-18".to_string());
-            let mandatory_label = if service == EndpointServiceKind::Decide {
-                PipeMandatoryLabel::Low
+            let mandatory_label = PipeMandatoryLabel::for_minimum_integrity(minimum_integrity_rid(
+                Profile::Protected,
+                service,
+            ));
+            let app_container_clients = if admits_contained_hooks(Profile::Protected, service) {
+                AppContainerClients::AllPackages
             } else {
-                PipeMandatoryLabel::Medium
+                AppContainerClients::Refused
             };
             let mut sids = vec!["S-1-5-18".to_string()];
             if let Some(cur) = cur_opt {
@@ -190,6 +221,7 @@ fn build_windows_pipe_security(
                 PipeSecurityProfile::ProtectedService {
                     service_sid,
                     mandatory_label,
+                    app_container_clients,
                 },
                 sids,
             )
@@ -213,70 +245,6 @@ fn build_windows_pipe_security(
 }
 
 #[cfg(unix)]
-pub fn bind_platform_endpoint(
-    service: EndpointServiceKind,
-    profile: Profile,
-    resolved: &ResolvedEndpoint,
-) -> Result<BoundEndpoint, IpcServerError> {
-    use grdr_ipc_os::LocalEndpointAddress;
-    use grdr_ipc_os::unix_domain::UnixDomainAcceptor;
-
-    let sock_path = resolved
-        .unix_path
-        .clone()
-        .ok_or_else(|| IpcServerError::Failed("missing Unix socket endpoint path".to_string()))?;
-
-    let adopted_opt = match try_adopt_systemd_listener(service)? {
-        Some(listener) => Some(listener),
-        None => try_adopt_launchd_listener(service),
-    };
-    let (acceptor, adopted_listener) = if let Some(listener) = adopted_opt {
-        let acc = UnixDomainAcceptor::from_listener(
-            listener,
-            LocalEndpointAddress::UnixSocket {
-                path: sock_path.clone(),
-            },
-        )
-        .map_err(|err| IpcServerError::Failed(err.to_string()))?;
-        (acc, true)
-    } else {
-        prepare_unix_socket_parent(&sock_path, profile)?;
-        let sock_mode = if profile == Profile::Protected {
-            if service == EndpointServiceKind::Decide {
-                0o666
-            } else {
-                0o660
-            }
-        } else {
-            0o600
-        };
-        let bound = UnixDomainAcceptor::bind_with_mode(
-            LocalEndpointAddress::UnixSocket {
-                path: sock_path.clone(),
-            },
-            sock_mode,
-        )
-        .map_err(|err| IpcServerError::Failed(format!("bind endpoint socket failed: {err}")))?;
-        (bound, false)
-    };
-
-    let policy = server_identity_policy(profile, service, Vec::new());
-    let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(1_048_576);
-    Ok(BoundEndpoint {
-        auth: AuthContext {
-            service,
-            profile,
-            policy,
-            max_frame_bytes,
-        },
-        endpoint_label: format!("{:?}", service),
-        sock_path,
-        adopted_listener,
-        acceptor,
-    })
-}
-
-#[cfg(unix)]
 pub fn authenticate_accepted_stream(
     link: grdr_ipc_os::unix_domain::UnixDomainLink,
     auth: &AuthContext,
@@ -289,8 +257,67 @@ pub fn authenticate_accepted_stream(
     ),
     String,
 > {
+    let stamp = connect_stamp();
+    let peer_hold = grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
+        .map_err(|e| format!("GRDR-DAEM-0004: unix peer check failed: {e}"))?;
+    let mut policy = auth.policy.clone();
+    if auth.profile == Profile::Protected {
+        if peer_hold.claims.uid == u32::MAX {
+            return Err("GRDR-DAEM-0004: unverified unix uid refused".to_string());
+        }
+        if auth.service != EndpointServiceKind::SensorIngest {
+            policy.allowed_client_uids = vec![peer_hold.claims.uid];
+        }
+    }
+
+    let claims = OsPeerClaims::Unix(peer_hold.claims.clone());
+    let stream = ProtoIpcStream::with_timeouts(link, HANDSHAKE_TIMEOUT, HANDSHAKE_TIMEOUT);
+    let pending = accept(stream, &claims, stamp.for_platform(), &policy)
+        .map_err(|r| format!("GRDR-DAEM-0004: unix peer refused ({}): {r}", r.code()))?;
+    let (chan, _hello) = if auth.service == EndpointServiceKind::SensorIngest {
+        pending
+            .first_frame_with_claims(
+                auth.service,
+                digest,
+                epoch,
+                HandoverStage::Normal,
+                auth.max_frame_bytes,
+                Some(|_s: &mut PlatformChannelStream| {
+                    verify_unix_hold_alive(&peer_hold)?;
+                    admit_sensor_ingest_peer(
+                        peer_hold.claims.pid,
+                        peer_hold.chain_started_at_ticks(),
+                    )?;
+                    verify_unix_hold_alive(&peer_hold)?;
+                    Ok(claims.clone())
+                }),
+            )
+            .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?
+    } else {
+        pending
+            .first_frame(
+                auth.service,
+                digest,
+                epoch,
+                HandoverStage::Normal,
+                auth.max_frame_bytes,
+            )
+            .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?
+    };
+    let info = authorize_client(
+        &chan,
+        auth.service,
+        peer_hold.chain_started_at_ticks(),
+        None,
+    );
+    confirm_peer_unchanged(&peer_hold)?;
+    Ok((chan, info))
+}
+
+#[cfg(unix)]
+fn connect_stamp() -> grdr_peer_os::unix_peer::UnixConnectStamp {
     let clock = SystemClock::new();
-    let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
+    grdr_peer_os::unix_peer::UnixConnectStamp {
         boot_uptime_ms: clock
             .boot_uptime()
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
@@ -299,195 +326,22 @@ pub fn authenticate_accepted_stream(
             .ok()
             .and_then(|t| u64::try_from(t.as_microsecond()).ok())
             .unwrap_or(0),
-    };
-    let peer_hold = grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
-        .map_err(|e| format!("GRDR-DAEM-0004: unix peer check failed: {e}"))?;
-    let mut policy = auth.policy.clone();
-    if auth.profile == Profile::Protected {
-        if peer_hold.claims.uid == u32::MAX {
-            return Err("GRDR-DAEM-0004: unverified unix uid refused".to_string());
-        }
-        policy.allowed_client_uids = vec![peer_hold.claims.uid];
     }
+}
 
-    let claims = OsPeerClaims::Unix(peer_hold.claims.clone());
-    let stream = ProtoIpcStream::with_timeouts(link, HANDSHAKE_TIMEOUT, HANDSHAKE_TIMEOUT);
-    let pending = accept(stream, &claims, stamp.for_platform(), &policy)
-        .map_err(|r| format!("GRDR-DAEM-0004: unix peer refused ({}): {r}", r.code()))?;
-    let (chan, _hello) = pending
-        .first_frame(
-            auth.service,
-            digest,
-            epoch,
-            HandoverStage::Normal,
-            auth.max_frame_bytes,
+/// The caller's access was judged by pid; the held pidfd or pid version proves that pid still
+/// names the process that connected.
+#[cfg(unix)]
+fn confirm_peer_unchanged(peer_hold: &grdr_peer_os::unix_peer::UnixPeerHold) -> Result<(), String> {
+    verify_unix_hold_alive(peer_hold).map_err(|r| {
+        format!(
+            "GRDR-DAEM-0004: peer changed during authorization ({}): {r}",
+            r.code()
         )
-        .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?;
-    let info = build_client_info(chan.peer(), None);
-    drop(peer_hold);
-    Ok((chan, info))
+    })
 }
 
-fn build_client_info(
-    peer: &grdr_wire::peer_auth::VerifiedPeer,
-    win_elevated_admin: Option<bool>,
-) -> crate::state::AuthenticatedClientInfo {
-    let principal = crate::state::CallerPrincipal::from_peer(peer);
-    let privileged_local = crate::dir_guard::is_privileged_local_caller(peer, win_elevated_admin);
-    crate::state::AuthenticatedClientInfo {
-        principal,
-        privileged_local,
-    }
-}
-
-#[cfg(unix)]
-fn try_adopt_launchd_listener(
-    service: EndpointServiceKind,
-) -> Option<std::os::unix::net::UnixListener> {
-    let sock_name = match service {
-        EndpointServiceKind::Decide => "decide",
-        EndpointServiceKind::Local => "local",
-        _ => return None,
-    };
-    let mut fds = grdr_os_service::unix_control::activate_macos_sockets(sock_name).ok()?;
-    let fd = fds.drain(..).next()?;
-    Some(std::os::unix::net::UnixListener::from(fd))
-}
-
-/// systemd socket activation exists only on Linux.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn try_adopt_systemd_listener(
-    _service: EndpointServiceKind,
-) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
-    Ok(None)
-}
-
-#[cfg(target_os = "linux")]
-fn try_adopt_systemd_listener(
-    service: EndpointServiceKind,
-) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
-    let raw_fds = std::env::var("LISTEN_FDS").ok();
-    if raw_fds.as_deref().is_none_or(|v| v.trim().is_empty()) {
-        return Ok(None);
-    }
-    let cfg = grdr_os_service::lifecycle::ServiceActivationConfig {
-        expected_pid: Some(std::process::id()),
-        listen_fds_raw: raw_fds,
-        listen_pid_raw: std::env::var("LISTEN_PID").ok(),
-        listen_fdnames_raw: std::env::var("LISTEN_FDNAMES").ok(),
-        launchd_socket_names: Vec::new(),
-        notify_socket: std::env::var("NOTIFY_SOCKET").ok(),
-    };
-    let adopted = grdr_os_service::lifecycle::parse_systemd_listen_fds(&cfg).map_err(|err| {
-        IpcServerError::Failed(format!("systemd socket activation invalid: {err}"))
-    })?;
-    let expected_name = match service {
-        EndpointServiceKind::Decide => "decide",
-        EndpointServiceKind::Local => "local",
-        _ => return Ok(None),
-    };
-    if let Some(found) = adopted
-        .iter()
-        .find(|l| l.endpoint_name.eq_ignore_ascii_case(expected_name) && l.descriptor_id.is_some())
-        && let Some(raw_fd) = found.descriptor_id
-    {
-        let listener = grdr_peer_os::adopt_unix_listener_fd(raw_fd).map_err(|err| {
-            IpcServerError::Failed(format!(
-                "systemd inherited socket `{expected_name}` invalid: {err}"
-            ))
-        })?;
-        return Ok(Some(listener));
-    }
-    if !adopted.is_empty() {
-        return Err(IpcServerError::Failed(format!(
-            "systemd LISTEN_FDNAMES missing expected socket `{expected_name}`"
-        )));
-    }
-    Ok(None)
-}
-
-#[cfg(unix)]
-fn prepare_unix_socket_parent(
-    sock_path: &std::path::Path,
-    profile: Profile,
-) -> Result<(), IpcServerError> {
-    use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
-
-    let Some(parent) = sock_path.parent() else {
-        return Err(IpcServerError::Failed(
-            "socket path has no parent directory".to_string(),
-        ));
-    };
-    grdr_peer_os::fs_open::check_no_ancestor_symlinks(parent)
-        .map_err(|e| IpcServerError::Failed(e.to_string()))?;
-    std::fs::create_dir_all(parent)
-        .map_err(|err| IpcServerError::Failed(format!("create socket dir: {err}")))?;
-    let dir_mode = if profile == Profile::Protected {
-        0o755
-    } else {
-        0o700
-    };
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(dir_mode))
-        .map_err(|err| IpcServerError::Failed(format!("chmod socket dir: {err}")))?;
-
-    let (uid, gid) = grdr_peer_os::unix_peer::current_effective_ids()
-        .ok_or_else(|| IpcServerError::Failed("effective uid unavailable".to_string()))?;
-    let mut facts = grdr_peer_os::unix_peer::inspect_unix_directory_live(parent)
-        .map_err(|err| IpcServerError::Failed(format!("root-down path check failed: {err}")))?;
-    grdr_peer_os::unix_peer::refresh_unix_directory_post_check(&mut facts, parent)
-        .map_err(|err| IpcServerError::Failed(format!("root-down post check failed: {err}")))?;
-    check_directory_path(
-        &facts,
-        &PathExpectation {
-            profile,
-            trusted_owner_uids: vec![0, uid],
-            trusted_group_gids: vec![0, gid],
-            allow_world_writable_socket_leaf: false,
-        },
-    )
-    .map_err(|err| IpcServerError::Failed(format!("unsafe socket parent directory: {err}")))?;
-
-    if let Ok(meta) = std::fs::symlink_metadata(sock_path) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
-            return Err(IpcServerError::Failed(
-                "refusing non-socket or symlink file at endpoint path".to_string(),
-            ));
-        }
-        use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
-        use grdr_ipc_os::unix_domain::UnixDomainConnector;
-        let clock = SystemClock::new();
-        let now_ts = clock
-            .now_wall()
-            .map_err(|e| IpcServerError::Failed(e.to_string()))?;
-        let probe = UnixDomainConnector.connect(
-            &grdr_ipc_os::LocalEndpointAddress::UnixSocket {
-                path: sock_path.to_path_buf(),
-            },
-            IpcDeadline::from_millis_capped(150, 250),
-            &FixedTimestampSource::new(now_ts),
-        );
-        match probe {
-            Ok(_) => {
-                return Err(IpcServerError::Failed(
-                    "refusing stale-socket unlink while listener is active".to_string(),
-                ));
-            }
-            Err(grdr_ipc_os::IpcError::Unavailable(_)) => {
-                std::fs::remove_file(sock_path).map_err(|err| {
-                    IpcServerError::Failed(format!("remove stale socket failed: {err}"))
-                })?;
-            }
-            Err(err) => {
-                return Err(IpcServerError::Failed(format!(
-                    "socket probe failed unexpectedly: {err}"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn server_identity_policy(
+pub(crate) fn server_identity_policy(
     profile: Profile,
     service: EndpointServiceKind,
     allowed_windows_sids: Vec<String>,
@@ -501,10 +355,193 @@ fn server_identity_policy(
         profile,
         allowed_client_uids,
         allowed_windows_sids,
-        minimum_integrity_rid: 0x2000,
-        reject_app_container: service != EndpointServiceKind::Decide,
+        minimum_integrity_rid: minimum_integrity_rid(profile, service),
+        reject_app_container: !admits_contained_hooks(profile, service),
         require_start_time_before_connect: true,
         require_open_as_self_pipe_check: cfg!(windows),
         require_kernel_peer_token: cfg!(unix),
+    }
+}
+
+/// Whether contained hooks (AppContainer and Low integrity) may connect: only to a Protected
+/// `Decide` pipe. The integrity floor, the pipe's mandatory label, its AppContainer ACE and the
+/// peer policy all follow this one answer.
+const fn admits_contained_hooks(profile: Profile, service: EndpointServiceKind) -> bool {
+    matches!(
+        (profile, service),
+        (Profile::Protected, EndpointServiceKind::Decide)
+    )
+}
+
+/// The lowest integrity level a client may run at; the Protected pipe's mandatory label is
+/// derived from the same value.
+const fn minimum_integrity_rid(profile: Profile, service: EndpointServiceKind) -> u32 {
+    if admits_contained_hooks(profile, service) {
+        return MIN_CONTAINED_HOOK_INTEGRITY_RID;
+    }
+    match (profile, service) {
+        (Profile::Protected, EndpointServiceKind::SensorIngest) => {
+            MIN_PROTECTED_SENSOR_INTEGRITY_RID
+        }
+        _ => MIN_STANDARD_INTEGRITY_RID,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensor_ingest_policy_enforces_protected_high_integrity_and_rejects_app_container() {
+        let protected = server_identity_policy(
+            Profile::Protected,
+            EndpointServiceKind::SensorIngest,
+            vec!["S-1-5-18".into()],
+        );
+        assert_eq!(
+            protected.minimum_integrity_rid,
+            MIN_PROTECTED_SENSOR_INTEGRITY_RID
+        );
+        assert!(protected.reject_app_container);
+
+        let user = server_identity_policy(
+            Profile::User,
+            EndpointServiceKind::SensorIngest,
+            vec!["S-1-5-21-1".into()],
+        );
+        assert_eq!(user.minimum_integrity_rid, MIN_STANDARD_INTEGRITY_RID);
+        assert!(user.reject_app_container);
+
+        let decide = server_identity_policy(
+            Profile::Protected,
+            EndpointServiceKind::Decide,
+            vec!["S-1-5-18".into()],
+        );
+        assert_eq!(decide.minimum_integrity_rid, 0x1000);
+        assert!(!decide.reject_app_container);
+
+        let local = server_identity_policy(
+            Profile::Protected,
+            EndpointServiceKind::Local,
+            vec!["S-1-5-18".into()],
+        );
+        assert!(local.minimum_integrity_rid >= 0x2000);
+        assert!(local.reject_app_container);
+        let user_decide = server_identity_policy(
+            Profile::User,
+            EndpointServiceKind::Decide,
+            vec!["S-1-5-21-1".into()],
+        );
+        assert_eq!(
+            user_decide.minimum_integrity_rid,
+            MIN_STANDARD_INTEGRITY_RID
+        );
+        assert!(user_decide.reject_app_container);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_protected_decide_pipe_admits_app_containers() {
+        let pipe = r"\\.\pipe\grdr-test-ac";
+        for service in [
+            EndpointServiceKind::Decide,
+            EndpointServiceKind::Local,
+            EndpointServiceKind::SensorIngest,
+        ] {
+            let (protected, _) =
+                build_windows_pipe_security(pipe, service, Profile::Protected).expect("sddl");
+            assert_eq!(
+                protected.contains(";;;AC)"),
+                service == EndpointServiceKind::Decide,
+                "{service:?}: {protected}"
+            );
+            let (user, _) =
+                build_windows_pipe_security(pipe, service, Profile::User).expect("sddl");
+            assert!(!user.contains(";;;AC)"), "{service:?}: {user}");
+        }
+    }
+
+    /// The child half of `a_peer_that_exits_during_authorization_is_refused`: connects to the
+    /// socket the parent names and waits to be killed.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by a_peer_that_exits_during_authorization_is_refused as its peer"]
+    fn peer_exit_helper_connects_and_waits() {
+        let Some(path) = std::env::var_os(PEER_SOCKET_ENV) else {
+            return;
+        };
+        let _stream = std::os::unix::net::UnixStream::connect(path).expect("connect");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(unix)]
+    const PEER_SOCKET_ENV: &str = "GRDR_TEST_PEER_SOCKET";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_peer_that_exits_during_authorization_is_refused() {
+        use std::os::fd::AsFd as _;
+
+        let dir = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!(".grdr-pt-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("p.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "peer_transport::tests::peer_exit_helper_connects_and_waits",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(PEER_SOCKET_ENV, &path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn peer");
+        let (stream, _) = listener.accept().expect("accept");
+        let hold = grdr_peer_os::unix_peer::read_unix_socket_peer(stream.as_fd(), connect_stamp())
+            .expect("peer hold");
+        assert_eq!(hold.claims.pid, Some(child.id()));
+        assert!(confirm_peer_unchanged(&hold).is_ok());
+
+        child.kill().expect("kill peer");
+        child.wait().expect("reap peer");
+        let refused = confirm_peer_unchanged(&hold).expect_err("an exited peer is refused");
+        assert!(
+            refused.contains("peer changed during authorization"),
+            "{refused}"
+        );
+        drop(stream);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn low_integrity_decide_peer_passes_the_protected_policy_and_fails_local() {
+        let low_peer = grdr_wire::peer_auth::WindowsPeerClaims {
+            pid: 4242,
+            peer_sid: "S-1-5-21-7-8-9-1001".into(),
+            integrity_rid: 0x1000,
+            is_app_container: true,
+            logon_session: None,
+            thread_token_open_as_self: true,
+            peer_started_at_100ns: Some(1),
+            server_pid_from_pipe: None,
+            pipe_owner_sid: None,
+            scm_pre_pids: Vec::new(),
+            scm_post_pids: Vec::new(),
+            scm_state: grdr_wire::peer_auth::ScmServiceState::Unknown,
+            scm_expected_sid: None,
+        };
+        let allowed = vec![low_peer.peer_sid.clone()];
+        let claims = OsPeerClaims::Windows(low_peer);
+        let decide = server_identity_policy(
+            Profile::Protected,
+            EndpointServiceKind::Decide,
+            allowed.clone(),
+        );
+        assert!(grdr_wire::peer_policy::verify_client_peer(&claims, 2, &decide).is_ok());
+        let local = server_identity_policy(Profile::Protected, EndpointServiceKind::Local, allowed);
+        assert!(grdr_wire::peer_policy::verify_client_peer(&claims, 2, &local).is_err());
     }
 }

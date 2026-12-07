@@ -3,7 +3,7 @@ name: eval-acceptance
 description: "Verifies one change against its issue's acceptance criteria by driving the built artefact. Use on every code change."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, mcp__playwright__*, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, mcp__plugin_grdr-dev_playwright__*, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate
@@ -58,7 +58,7 @@ and your round, at most 3.
 
 ## Rules
 - A criterion you could not exercise is `cannot-evaluate`, never `pass`.
-- On round 3 report every remaining finding at once.
+- From round 2 verify only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings. Flag similar acceptance gaps or weakened assertions together across the diff in scope (`file:line` list in one finding). After round 3 fails, stop incremental patching and require reconsidering the approach (`--reconsider`).
 - Each finding has `at`, a concrete `claim` and a `proof` that names the command and its output.
 - If the criteria and the spec conflict, the verdict is `cannot-evaluate` with both clauses
   quoted, and the issue goes back to its spec author.

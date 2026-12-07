@@ -19,6 +19,7 @@ public struct GrdrEsTelemetryEvent: Sendable, Equatable {
     public let synthesizedDeniedExec: Bool
     public let targetPath: String
     public let matchedRuleId: String
+    public let execDetail: GrdrEsExecDetail?
 
     public init(
         seqNum: UInt64,
@@ -33,7 +34,8 @@ public struct GrdrEsTelemetryEvent: Sendable, Equatable {
         tamperAlert: Bool,
         synthesizedDeniedExec: Bool = false,
         targetPath: String,
-        matchedRuleId: String = ""
+        matchedRuleId: String = "",
+        execDetail: GrdrEsExecDetail? = nil
     ) {
         self.seqNum = seqNum
         self.concernCode = concernCode
@@ -48,12 +50,15 @@ public struct GrdrEsTelemetryEvent: Sendable, Equatable {
         self.synthesizedDeniedExec = synthesizedDeniedExec
         self.targetPath = targetPath
         self.matchedRuleId = matchedRuleId
+        self.execDetail = execDetail
     }
 }
 
 public enum GrdrEsTelemetryCodec {
     private static let magic: [UInt8] = [0x47, 0x52, 0x44, 0x54] // "GRDT"
-    private static let wireVersion: UInt8 = 1
+    /// Version 2 appends an exec detail section after the rule id.
+    private static let wireVersion: UInt8 = 2
+    private static let treeDeltaWireVersion: UInt8 = 1
     private static let maxFieldBytes: Int = 4_096
 
     public static func encodeBinary(_ event: GrdrEsTelemetryEvent) -> Data {
@@ -71,7 +76,7 @@ public enum GrdrEsTelemetryCodec {
         out.append(event.verdictCode)
         out.append(event.tamperAlert ? 1 : 0)
         out.append(event.synthesizedDeniedExec ? 1 : 0)
-        out.append(0)
+        out.append(event.execDetail == nil ? 0 : 1)
         appendLE(event.seqNum, to: &out)
         appendLE(event.pid, to: &out)
         appendLE(event.pidversion, to: &out)
@@ -81,6 +86,7 @@ public enum GrdrEsTelemetryCodec {
         out.append(sessionBytes)
         out.append(pathBytes)
         out.append(ruleBytes)
+        event.execDetail?.encode(into: &out)
         return out
     }
 
@@ -102,7 +108,7 @@ public enum GrdrEsTelemetryCodec {
         var out = Data()
         out.reserveCapacity(32 + sidBytes.count + agentBytes.count + pathBytes.count)
         out.append(0x54) // 'T'
-        out.append(wireVersion)
+        out.append(treeDeltaWireVersion)
         out.append(kindCode)
         out.append(0)
         appendLE(actorPid, to: &out)

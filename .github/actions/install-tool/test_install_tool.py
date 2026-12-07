@@ -415,7 +415,9 @@ def real_archive_case(key):
 
 
 def release_listing(table):
-    listed = [{"name": table["checksums"], "size": table["checksums_size"], "digest": f"sha256:{table['checksums_sha256']}"}]
+    listed = []
+    if "checksums" in table:
+        listed.append({"name": table["checksums"], "size": table["checksums_size"], "digest": f"sha256:{table['checksums_sha256']}"})
     listed += [{"name": row["file"], "size": row["size"], "digest": f"sha256:{row['sha256']}"}
                for row in table["assets"].values()]
     if "signature" in table:
@@ -485,7 +487,7 @@ class SignatureTest(Folder):
     def check(self, data, signature, key=None, openssl=OPENSSL):
         pinned = self.pin.minisign if key is None else dataclasses.replace(self.pin.minisign, key=key)
         signed_value = install_tool.Signed(pinned, signature)
-        install_tool.check_signature(signed_value, self.pin.checksums.name, data, openssl, self.pin.timeout)
+        install_tool.check_signature(signed_value, self.pin.checksums.download.name, data, openssl, self.pin.timeout)
 
     def assert_signature_refused(self, data, signature, key=None, openssl=OPENSSL):
         with self.assertRaises(install_tool.Refusal) as refused:
@@ -780,6 +782,85 @@ class InstallerTest(Folder):
             raise OSError("not an executable")
         self.assert_refused(seeded_case(), "GRDR-SUPPLY-0010", run=cannot_run)
 
+    def test_a_tool_without_checksums_file_installs_and_checks_asset_digest(self):
+        case = seeded_case()
+        for key in install_tool.CHECKSUMS_KEYS:
+            del case.table[key]
+        del case.files[SEEDED_CHECKSUMS]
+        self.assert_installs(case)
+
+        tampered = seeded_case()
+        for key in install_tool.CHECKSUMS_KEYS:
+            del tampered.table[key]
+        del tampered.files[SEEDED_CHECKSUMS]
+        tampered.files[SEEDED_ASSET] = flip(tampered.files[SEEDED_ASSET], 0)
+        self.assert_refused(tampered, "GRDR-SUPPLY-0007")
+
+        signed_no_checksums = seeded_case()
+        for key in install_tool.CHECKSUMS_KEYS:
+            del signed_no_checksums.table[key]
+        signed_no_checksums.table |= {
+            "signature": SEEDED_SIGNATURE,
+            "signature_size": 4,
+            "minisign_key": BUF["minisign_key"],
+        }
+        self.assert_refused_before_any_request(signed_no_checksums, "GRDR-SUPPLY-0003")
+
+        bad_ext = seeded_case(archive=b"raw")
+        bad_ext.table["assets"][HOST]["file"] = "seeded-asset.tar.bz2"
+        bad_ext.files["seeded-asset.tar.bz2"] = b"raw"
+        bad_ext.table["assets"][HOST]["size"] = 3
+        bad_ext.table["assets"][HOST]["sha256"] = sha256(b"raw")
+        bad_ext.table["checksums"] = "c.txt"
+        checksums = f"{sha256(b'raw')}  seeded-asset.tar.bz2\n".encode("ascii")
+        bad_ext.files["c.txt"] = checksums
+        bad_ext.table |= {"checksums_size": len(checksums), "checksums_sha256": sha256(checksums)}
+        self.assert_refused(bad_ext, "GRDR-SUPPLY-0009")
+
+    def test_tar_zst_archives_extract_or_fail_closed(self):
+        body = b"seeded 1.2.3\n"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:") as tar_out:
+            info = tarfile.TarInfo(SEEDED_MEMBER)
+            info.type = tarfile.REGTYPE
+            info.size = len(body)
+            tar_out.addfile(info, io.BytesIO(body))
+        raw_tar = buf.getvalue()
+
+        fake_popen = unittest.mock.MagicMock()
+        proc = fake_popen.return_value
+        proc.stdin = io.BytesIO()
+        proc.stdout = io.BytesIO(raw_tar)
+        proc.poll.return_value = 0
+        proc.wait.return_value = 0
+        with unittest.mock.patch.object(install_tool.subprocess, "Popen", fake_popen):
+            extracted = install_tool._extract_zst_stream(b"zst", install_tool.Member(SEEDED_MEMBER, len(body)), "x.tar.zst", 10)
+        self.assertEqual(extracted, body)
+
+        zst_mod = install_tool._stdlib_zstd if "zst" in tarfile.TarFile.OPEN_METH else None
+        if zst_mod is not None or shutil.which("zstd") is not None:
+            compressed = (
+                zst_mod.compress(raw_tar)
+                if zst_mod is not None
+                else subprocess.run(["zstd", "-q", "-c"], input=raw_tar, capture_output=True, check=True).stdout
+            )
+            case = seeded_case(body=body, archive=compressed)
+            for key in install_tool.CHECKSUMS_KEYS:
+                del case.table[key]
+            del case.files[SEEDED_CHECKSUMS]
+            zst_name = "seeded-asset.tar.zst"
+            case.table["assets"][HOST]["file"] = zst_name
+            case.files[zst_name] = compressed
+            self.assert_installs(case)
+
+            corrupt = seeded_case(body=body, archive=b"not-valid-zstd-stream")
+            for key in install_tool.CHECKSUMS_KEYS:
+                del corrupt.table[key]
+            del corrupt.files[SEEDED_CHECKSUMS]
+            corrupt.table["assets"][HOST]["file"] = zst_name
+            corrupt.files[zst_name] = b"not-valid-zstd-stream"
+            self.assert_refused(corrupt, "GRDR-SUPPLY-0009")
+
 
 class InstallerRealArchiveTest(Folder):
     @classmethod
@@ -791,7 +872,7 @@ class InstallerRealArchiveTest(Folder):
         for row in cls.pin.rows.values():
             fetched = install_tool.fetch(cls.pin, row, fetch)
             install_tool.verify(fetched, OPENSSL)
-            (cls.store / cls.pin.checksums.name).write_bytes(fetched.checksums)
+            (cls.store / cls.pin.checksums.download.name).write_bytes(fetched.checksums)
             (cls.store / row.asset.name).write_bytes(fetched.asset)
 
     def check_row(self, key):
@@ -803,7 +884,7 @@ class InstallerRealArchiveTest(Folder):
                                  capture_output=True, check=True).stdout
         self.assertEqual(install_tool.archive_member(data, row.member, row.asset.name), printed)
         self.assertEqual(len(printed), row.member.size)
-        files = {self.pin.checksums.name: (self.store / self.pin.checksums.name).read_bytes(), row.asset.name: data}
+        files = {self.pin.checksums.download.name: (self.store / self.pin.checksums.download.name).read_bytes(), row.asset.name: data}
         run = install_tool.run_command if key == install_tool.host_platform() else reports_pinned_version
         installed, _ = self.assert_installs(Case(PLUGIN, files, tool=self.pin.tool), host=key, run=run)
         self.assertEqual(installed.read_bytes(), printed)
@@ -893,7 +974,7 @@ class CheckReleaseTest(Offline):
         return install_tool.check_release(install_tool.validate(tool, REAL["tool"][tool], INSTALL), run)
 
     def test_the_matching_listing_passes(self):
-        for tool in ("buf", "protoc-gen-connect-openapi"):
+        for tool in ("buf", "protoc-gen-connect-openapi", "bpf-linker"):
             with self.subTest(tool=tool):
                 line = self.check(tool, gh_printing(release_listing(REAL["tool"][tool])))
                 self.assertEqual(line, f"release matches {tool} {REAL['tool'][tool]['version']}")

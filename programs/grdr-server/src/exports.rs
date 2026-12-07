@@ -145,21 +145,29 @@ pub enum AuditJsonlRecord<'a> {
         incident: &'a Incident,
     },
     AuditEntry {
-        entry: &'a grdr_model::AuditEntry,
+        entry: &'a AuditEntry,
     },
 }
 
+fn receipt_attempt_key(receipt: &DecisionReceipt) -> (&str, &str, &str) {
+    (&receipt.device_id, &receipt.session_id, &receipt.attempt_id)
+}
+
+fn attempt_key(attempt: &ActionAttempt) -> (&str, &str, &str) {
+    (&attempt.device_id, &attempt.session_id, &attempt.id)
+}
+
 pub fn build_ocsf_events(data: &StoreData) -> Vec<OcsfEvent> {
-    let receipts_by_attempt: HashMap<&str, &DecisionReceipt> = data
+    let receipts_by_attempt: HashMap<_, _> = data
         .receipts
         .iter()
-        .map(|r| (r.attempt_id.as_str(), r))
+        .map(|receipt| (receipt_attempt_key(receipt), receipt))
         .collect();
 
     let mut events = Vec::with_capacity(data.attempts.len().saturating_add(data.findings.len()));
 
     for attempt in &data.attempts {
-        let receipt = receipts_by_attempt.get(attempt.id.as_str()).copied();
+        let receipt = receipts_by_attempt.get(&attempt_key(attempt)).copied();
         events.push(attempt_to_ocsf(attempt, receipt));
     }
     for finding in &data.findings {
@@ -174,24 +182,26 @@ pub fn build_ocsf_events(data: &StoreData) -> Vec<OcsfEvent> {
     events
 }
 
-pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident]) -> String {
-    let summary_by_attempt: HashMap<&str, &str> = data
+pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident], audit: &[AuditEntry]) -> String {
+    let summary_by_attempt: HashMap<_, _> = data
         .attempts
         .iter()
-        .map(|a| (a.id.as_str(), a.summary.as_str()))
+        .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
         .collect();
 
     let mut lines = Vec::with_capacity(
         data.receipts
             .len()
             .saturating_add(incidents.len())
-            .saturating_add(data.audit.len()),
+            .saturating_add(audit.len()),
     );
 
     for receipt in &data.receipts {
         let record = AuditJsonlRecord::DecisionReceipt {
             receipt,
-            attempt_summary: summary_by_attempt.get(receipt.attempt_id.as_str()).copied(),
+            attempt_summary: summary_by_attempt
+                .get(&receipt_attempt_key(receipt))
+                .copied(),
         };
         if let Ok(line) = serde_json::to_string(&record) {
             lines.push(line);
@@ -205,7 +215,7 @@ pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident]) -> String {
         }
     }
 
-    for entry in &data.audit {
+    for entry in audit {
         let record = AuditJsonlRecord::AuditEntry { entry };
         if let Ok(line) = serde_json::to_string(&record) {
             lines.push(line);

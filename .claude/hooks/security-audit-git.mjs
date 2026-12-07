@@ -10,12 +10,13 @@ export const SECURITY_AUDIT_RECORD_REL = ".git/grdr-security-audit.json";
 export const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_BASE_REFS = Object.freeze(["origin/main", "main"]);
 const VALID_REF_RE = /^(?!-)(?!.*\.\.)[^\x00-\x20\x7f~^:?*\[\\]+$/;
-const VALID_BATCH_SOURCES = new Set(["disk", "staged", "head"]);
+const VALID_BATCH_SOURCES = new Set(["disk", "staged", "head", "tree"]);
 const VALID_OBJECT_TYPES = new Set(["blob", "tree", "commit", "tag"]);
 const BATCH_CHUNK_SIZE = 64;
 const BATCH_OBJECT_HEADER_RE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]*)$/;
 const BATCH_SUBMODULE_HEADER_RE = /^([0-9a-f]{40}|[0-9a-f]{64}) submodule$/;
 const UNSAFE_PATH_CHAR_RE = /[\0\r\n]/;
+const OID_COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function isSafeBatchPath(relPath, rootDir) {
   return (
@@ -47,11 +48,12 @@ export function gitContextArgs(gitDir, workTree) {
   return args;
 }
 
-export function gitOptionalBuffer(args, cwd, { inputBuf, gitDir, workTree } = {}) {
+export function gitOptionalBuffer(args, cwd, { inputBuf, gitDir, workTree, env } = {}) {
   try {
     return execFileSync("git", [...gitContextArgs(gitDir, workTree), ...args], {
       cwd,
       input: inputBuf,
+      ...(env ? { env } : {}),
       maxBuffer: GIT_MAX_BUFFER_BYTES,
       stdio: [inputBuf === undefined ? "ignore" : "pipe", "pipe", "ignore"],
     });
@@ -60,10 +62,11 @@ export function gitOptionalBuffer(args, cwd, { inputBuf, gitDir, workTree } = {}
   }
 }
 
-export function gitRequiredBuffer(args, cwd, { gitDir, workTree } = {}) {
+export function gitRequiredBuffer(args, cwd, { gitDir, workTree, env } = {}) {
   try {
     const data = execFileSync("git", [...gitContextArgs(gitDir, workTree), ...args], {
       cwd,
+      ...(env ? { env } : {}),
       maxBuffer: GIT_MAX_BUFFER_BYTES,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -126,7 +129,58 @@ export function resolveGitRef(candidates, cwd, ctx) {
   return undefined;
 }
 
-function resolveDotGitRecordAt(dir) {
+export function resolveFreshestBaseRef(cwd, ctx, baseOpt) {
+  const normalizedBase = typeof baseOpt === "string" ? baseOpt.trim() : "";
+  if (
+    normalizedBase &&
+    normalizedBase !== "main" &&
+    normalizedBase !== "origin/main" &&
+    normalizedBase !== "refs/remotes/origin/main"
+  ) {
+    return resolveGitRef([`refs/remotes/origin/${normalizedBase}`, `refs/heads/${normalizedBase}`, normalizedBase], cwd, ctx);
+  }
+  const refsOut = gitOptionalLine(
+    [
+      "for-each-ref",
+      "--format=%(refname) %(objecttype) %(objectname)",
+      "refs/remotes/origin/main",
+      "refs/remotes/origin/latest-main",
+      "refs/heads/main",
+    ],
+    cwd,
+    ctx,
+  );
+  if (refsOut) {
+    const oids = new Map();
+    for (const line of refsOut.split(/\r?\n/)) {
+      const [name, objType, oid] = line.trim().split(/\s+/);
+      if (name && objType === "commit" && OID_COMMIT_RE.test(oid)) oids.set(name, oid);
+    }
+    const originOid = oids.get("refs/remotes/origin/main");
+    const latestOid = oids.get("refs/remotes/origin/latest-main");
+    if (originOid && latestOid && originOid !== latestOid) {
+      if (gitOptionalBuffer(["merge-base", "--is-ancestor", originOid, latestOid], cwd, ctx) !== undefined) {
+        return "refs/remotes/origin/latest-main";
+      }
+    }
+    if (originOid) return "refs/remotes/origin/main";
+    if (latestOid) return "refs/remotes/origin/latest-main";
+    if (oids.has("refs/heads/main")) return "refs/heads/main";
+  }
+  return undefined;
+}
+
+function rejectSymlinkTarget(targetPath, label) {
+  try {
+    if (lstatSync(targetPath).isSymbolicLink()) {
+      throw new Error(`GRDR-HOOK-0001 refusing symlinked ${label}`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+}
+
+function resolveDotGitRecordAt(dir, fileName) {
   const dotGit = resolve(dir, ".git");
   let stat;
   try {
@@ -139,56 +193,38 @@ function resolveDotGitRecordAt(dir) {
   }
   if (stat.isFile()) {
     const gitdirMatch = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m);
-    if (gitdirMatch) {
-      const target = resolve(dir, gitdirMatch[1].trim());
-      try {
-        if (lstatSync(target).isSymbolicLink()) {
-          throw new Error("GRDR-HOOK-0001 refusing symlinked gitdir target");
-        }
-      } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
-      }
-      return resolve(target, "grdr-security-audit.json");
-    }
-    throw new Error("GRDR-HOOK-0001 invalid .git pointer file without gitdir");
+    if (!gitdirMatch) throw new Error("GRDR-HOOK-0001 invalid .git pointer file without gitdir");
+    const target = resolve(dir, gitdirMatch[1].trim());
+    rejectSymlinkTarget(target, "gitdir target");
+    return resolve(target, fileName);
   }
-  return resolve(dir, SECURITY_AUDIT_RECORD_REL);
+  return resolve(dotGit, fileName);
 }
 
-export function resolveSecurityAuditRecordPath(cwd = process.cwd(), explicitGitDir) {
+export function resolveGitRecordPath(fileName, cwd = process.cwd(), explicitGitDir) {
   if (explicitGitDir) {
     const resolvedGitDir = resolve(cwd, explicitGitDir);
-    try {
-      if (lstatSync(resolvedGitDir).isSymbolicLink()) {
-        throw new Error("GRDR-HOOK-0001 refusing symlinked --git-dir entry");
-      }
-    } catch (err) {
-      if (err?.code !== "ENOENT") throw err;
-    }
-    return resolve(resolvedGitDir, "grdr-security-audit.json");
+    rejectSymlinkTarget(resolvedGitDir, "--git-dir entry");
+    return resolve(resolvedGitDir, fileName);
   }
-  const direct = resolveDotGitRecordAt(cwd);
+  const direct = resolveDotGitRecordAt(cwd, fileName);
   if (direct) return direct;
-
   const topLevel = gitOptionalLine(["rev-parse", "--show-toplevel"], cwd);
   if (topLevel && resolve(topLevel) !== resolve(cwd)) {
-    const rootRecord = resolveDotGitRecordAt(resolve(topLevel));
+    const rootRecord = resolveDotGitRecordAt(resolve(topLevel), fileName);
     if (rootRecord) return rootRecord;
   }
-
   const discoveredGitDir = gitOptionalLine(["rev-parse", "--git-dir"], cwd);
   if (discoveredGitDir) {
     const resolved = resolve(cwd, discoveredGitDir);
-    try {
-      if (lstatSync(resolved).isSymbolicLink()) {
-        throw new Error("GRDR-HOOK-0001 refusing symlinked .git entry");
-      }
-    } catch (err) {
-      if (err?.code !== "ENOENT") throw err;
-    }
-    return resolve(resolved, "grdr-security-audit.json");
+    rejectSymlinkTarget(resolved, ".git entry");
+    return resolve(resolved, fileName);
   }
-  return resolve(cwd, SECURITY_AUDIT_RECORD_REL);
+  return resolve(cwd, ".git", fileName);
+}
+
+export function resolveSecurityAuditRecordPath(cwd = process.cwd(), explicitGitDir) {
+  return resolveGitRecordPath("grdr-security-audit.json", cwd, explicitGitDir);
 }
 
 function statSafeDiskFile(rootDir, realRoot, relPath) {
@@ -333,6 +369,7 @@ function runCatFileBatchChunk(rootDir, queries, ctx) {
     stdoutBuf = execFileSync("git", [...gitContextArgs(ctx?.gitDir, ctx?.workTree), "cat-file", "--batch", "-Z"], {
       cwd: rootDir,
       input: inputBuf,
+      ...(ctx?.env ? { env: ctx.env } : {}),
       maxBuffer: GIT_MAX_BUFFER_BYTES,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -432,7 +469,7 @@ export function readBatchBytesForSource(
     return readDiskBatchBytes(rootDir, validPaths, canonicalClean, ctx);
   }
 
-  if (source === "head" && (typeof headRef !== "string" || !VALID_REF_RE.test(headRef))) {
+  if ((source === "head" || source === "tree") && (typeof headRef !== "string" || !VALID_REF_RE.test(headRef))) {
     return new Map();
   }
 

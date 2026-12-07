@@ -4,33 +4,18 @@
 use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::Subcommand;
-use grdr_model::Verdict;
+use grdr_ui_model::{RouteId, RouteRenderer, Screen};
 use serde::Serialize;
 
 use crate::cli_commands::{CliModeArg, RuleModeAppliedPayload};
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
-use crate::cli_inspect::{OutputFlags, default_data_dir, fetch_receipts_ipc_or_user};
+use crate::cli_inspect::OutputFlags;
 use crate::cli_term::ModeApplyError;
 use crate::cli_term::{ExitStatusCode, TermKit};
 
 #[derive(Debug, Subcommand)]
-pub enum ApprovalsCommand {
-    /// List pending approval receipts awaiting human verification.
-    List {
-        #[command(flatten)]
-        output: OutputFlags,
-    },
-    /// Hand off approval request to the OS-native confirmation surface.
-    Approve {
-        id: String,
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 pub enum PromptsCommand {
-    /// Show ethical arming and toast budget constants.
+    /// Show approval arming and toast limits.
     Budget {
         #[command(flatten)]
         output: OutputFlags,
@@ -54,7 +39,7 @@ struct PromptBudgetPayload {
     arm_default_ms: u64,
     arm_irreversible_ms: u64,
     max_snooze_minutes: u64,
-    block_toast_cooldown_seconds: i64,
+    block_toast_cooldown_seconds: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -64,120 +49,17 @@ struct ConsoleLaunchPayload {
     launched: bool,
 }
 
-pub fn handle_approvals(cmd: ApprovalsCommand) -> ExitCode {
-    match cmd {
-        ApprovalsCommand::List { output } => {
-            let Ok(receipts) = fetch_receipts_ipc_or_user(&default_data_dir()) else {
-                if output.json {
-                    return emit_json_error(
-                        "approvals.list",
-                        CliErrorDetail {
-                            code: "GRDR-CLI-0001",
-                            reason: "DAEMON_UNREACHABLE",
-                            class: "UNAVAILABLE",
-                            message: "Local daemon ledger unavailable.".to_owned(),
-                            message_id: "DAEMON_UNREACHABLE",
-                            fix: "Start grdr-daemon first.",
-                        },
-                        None,
-                        ExitStatusCode::Unreachable,
-                    );
-                }
-                eprintln!("Local daemon ledger unavailable.");
-                return ExitStatusCode::Unreachable.into_exit_code();
-            };
-            let waiting: Vec<_> = receipts
-                .into_iter()
-                .filter(|r| r.verdict == Verdict::StepUp)
-                .collect();
-            if output.json {
-                return emit_json_success("approvals.list", waiting, None, ExitStatusCode::Success);
-            }
-            let term = TermKit::new(output.plain);
-            if waiting.is_empty() {
-                println!("No pending approvals.");
-            } else {
-                for r in &waiting {
-                    println!(
-                        "{}",
-                        term.kv(&r.receipt_id, &format!("{} ({})", r.reason, r.agent_name))
-                    );
-                }
-            }
-            ExitStatusCode::Success.into_exit_code()
-        }
-        ApprovalsCommand::Approve { id, json } => {
-            if id.trim().is_empty()
-                || id.trim() != id
-                || id.starts_with('-')
-                || id.chars().any(char::is_control)
-            {
-                return emit_cli_err(
-                    "approvals.approve",
-                    CliErrorDetail {
-                        code: "GRDR-CLI-0002",
-                        reason: "INVALID_ARGUMENT",
-                        class: "USAGE",
-                        message: "Invalid receipt identifier for approval.".to_owned(),
-                        message_id: "INVALID_ARGUMENT",
-                        fix: "Provide a valid receipt identifier without leading '-' or control characters.",
-                    },
-                    ExitStatusCode::Usage,
-                    json,
-                );
-            }
-            if crate::lineage::caller_in_agent_lineage() {
-                let msg = "Agent callers cannot approve waiting actions.";
-                if json {
-                    return emit_json_error(
-                        "approvals.approve",
-                        CliErrorDetail {
-                            code: "GRDR-CLI-0001",
-                            reason: "AGENT_CALLER_REFUSED",
-                            class: "PERMISSION_DENIED",
-                            message: msg.to_owned(),
-                            message_id: "AGENT_CALLER_REFUSED",
-                            fix: "Ask a human operator to approve.",
-                        },
-                        None,
-                        ExitStatusCode::Refused,
-                    );
-                }
-                eprintln!("GRDR-CLI-0001: {msg}");
-                return ExitStatusCode::Refused.into_exit_code();
-            }
-            let bin = match crate::cli_term::resolve_sibling_binary("grdr-approve") {
-                Ok(p) => p,
-                Err(err) => {
-                    eprintln!("GRDR-CLI-0005: {err}");
-                    return ExitStatusCode::Unreachable.into_exit_code();
-                }
-            };
-            let status = ProcessCommand::new(bin).args(["--receipt", &id]).status();
-            match status {
-                Ok(s) if s.success() => ExitStatusCode::Success.into_exit_code(),
-                Ok(_) => ExitStatusCode::NegativeAnswer.into_exit_code(),
-                Err(err) => {
-                    eprintln!("GRDR-CLI-0003: failed launching approval UI: {err}");
-                    ExitStatusCode::Unreachable.into_exit_code()
-                }
-            }
-        }
-    }
-}
-
 pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
     match cmd {
         PromptsCommand::Budget { output } => {
-            let (arm_default_ms, arm_irreversible_ms, cooldown_raw) =
-                grdr_core::prompt_budget_limits();
-            let cooldown_s = i64::try_from(cooldown_raw).unwrap_or(i64::MAX);
+            let (arm_default_ms, arm_irreversible_ms, cooldown_s) =
+                match grdr_core::prompt_budget_limits() {
+                    Ok(limits) => limits,
+                    Err(err) => return emit_prompts_limits_err(err.to_string(), output.json),
+                };
             let max_snooze_minutes = match grdr_wire::limits::embedded_limits() {
                 Ok(limits) => limits.tray_snooze_long_min,
-                Err(err) => {
-                    eprintln!("GRDR-CLI-0001: failed loading limits.toml: {err}");
-                    return ExitStatusCode::Usage.into_exit_code();
-                }
+                Err(err) => return emit_prompts_limits_err(err.to_string(), output.json),
             };
             let payload = PromptBudgetPayload {
                 arm_default_ms,
@@ -206,13 +88,23 @@ pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
     }
 }
 
+/// Route ids the desktop app renders, for the usage error.
+fn desktop_route_ids() -> String {
+    RouteId::ALL
+        .iter()
+        .filter(|id| id.renders_on(RouteRenderer::Desktop))
+        .map(|id| id.as_id())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn handle_console(cmd: ConsoleCommand) -> ExitCode {
     match cmd {
         ConsoleCommand::Open { route, json } => {
-            if !matches!(
-                route.as_str(),
-                "home" | "first-run" | "activity" | "sessions" | "rules" | "privacy" | "settings"
-            ) {
+            let Some(route_id) =
+                RouteId::from_id(&route).filter(|id| Screen::for_route(*id).is_some())
+            else {
+                let known = desktop_route_ids();
                 if json {
                     return emit_json_error(
                         "console.open",
@@ -220,23 +112,25 @@ pub fn handle_console(cmd: ConsoleCommand) -> ExitCode {
                             code: "GRDR-CLI-0002",
                             reason: "INVALID_ROUTE",
                             class: "INVALID_ARGUMENT",
-                            message: format!("Unknown desktop route `{route}`."),
+                            message: format!(
+                                "Unknown desktop route `{route}`; expected one of: {known}."
+                            ),
                             message_id: "INVALID_ROUTE",
-                            fix: "Use one of: home, first-run, activity, sessions, rules, privacy, settings.",
+                            fix: "Pass a route id the desktop app shows, such as home or settings.privacy.",
                         },
                         None,
                         ExitStatusCode::Usage,
                     );
                 }
                 eprintln!(
-                    "GRDR-CLI-0002: unknown desktop route `{route}` (expected home, first-run, activity, sessions, rules, privacy, or settings)"
+                    "GRDR-CLI-0002: unknown desktop route `{route}` (expected one of: {known})"
                 );
                 return ExitStatusCode::Usage.into_exit_code();
-            }
+            };
             let launch_res =
                 crate::cli_term::resolve_sibling_binary("grdr-desktop").and_then(|bin| {
                     ProcessCommand::new(bin)
-                        .args(["--route", &route])
+                        .args(["--route", route_id.as_id()])
                         .spawn()
                         .map(|_| ())
                         .map_err(|e| format!("failed launching grdr-desktop: {e}"))
@@ -273,6 +167,22 @@ pub fn handle_console(cmd: ConsoleCommand) -> ExitCode {
             ExitStatusCode::Success.into_exit_code()
         }
     }
+}
+
+fn emit_prompts_limits_err(message: String, json: bool) -> ExitCode {
+    emit_cli_err(
+        "prompts.budget",
+        CliErrorDetail {
+            code: "GRDR-CLI-0001",
+            reason: "LIMITS_UNAVAILABLE",
+            class: "UNAVAILABLE",
+            message,
+            message_id: "LIMITS_UNAVAILABLE",
+            fix: "Install a build with valid policy limits.",
+        },
+        ExitStatusCode::Unreachable,
+        json,
+    )
 }
 
 pub(crate) fn emit_cli_err(
@@ -428,6 +338,16 @@ mod tests {
 
     #[test]
     fn prompts_budget_reads_embedded_limits() {
+        let schema_limits = grdr_schema::limits::load_embedded_limits().expect("embedded limits");
+        let core_prompts = grdr_core::prompt_budget_limits().expect("core prompt limits");
+        assert_eq!(
+            core_prompts,
+            (
+                schema_limits.endpoint.prompts.arm_default_ms,
+                schema_limits.endpoint.prompts.arm_irreversible_ms,
+                schema_limits.endpoint.prompts.block_toast_cooldown_s,
+            )
+        );
         let code = handle_prompts(PromptsCommand::Budget {
             output: OutputFlags {
                 json: true,
@@ -447,14 +367,5 @@ mod tests {
             true,
         );
         assert_ne!(code, ExitStatusCode::Success.into_exit_code());
-    }
-
-    #[test]
-    fn approvals_approve_rejects_leading_hyphen_identifier() {
-        let code = handle_approvals(ApprovalsCommand::Approve {
-            id: "--evil-flag".to_owned(),
-            json: true,
-        });
-        assert_eq!(code, ExitStatusCode::Usage.into_exit_code());
     }
 }

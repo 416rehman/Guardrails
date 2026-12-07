@@ -5,7 +5,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { classifyPrAction } from "./merge-queue.mjs";
+import {
+  buildDeleteBranchArgs,
+  buildMergePrArgs,
+  classifyPrAction,
+  DEFAULT_GH_TIMEOUT_MS,
+  runGh,
+} from "./merge-queue.mjs";
 
 test("classifyPrAction merges green PRs, updates behind PRs, queues failing/conflicting, and waits on pending", () => {
   assert.equal(
@@ -85,5 +91,309 @@ test("classifyPrAction merges green PRs, updates behind PRs, queues failing/conf
       statusCheckRollup: [{ context: "ci/legacy", state: "PENDING" }],
     }).action,
     "wait",
+  );
+});
+
+test("classifyPrAction uses the latest run regardless of rollup order", () => {
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      statusCheckRollup: [
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (ubuntu-26.04)",
+          status: "COMPLETED",
+          conclusion: "SUCCESS",
+          startedAt: "2026-12-03T06:05:00Z",
+          completedAt: "2026-12-03T06:15:00Z",
+        },
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (ubuntu-26.04)",
+          status: "COMPLETED",
+          conclusion: "CANCELLED",
+          startedAt: "2026-12-03T06:00:00Z",
+          completedAt: "2026-12-03T06:01:00Z",
+        },
+      ],
+    }).action,
+    "merge",
+  );
+
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BLOCKED",
+      statusCheckRollup: [
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (windows-2025)",
+          status: "COMPLETED",
+          conclusion: "CANCELLED",
+          startedAt: "2026-12-03T06:00:00Z",
+          completedAt: "2026-12-03T06:01:00Z",
+        },
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (windows-2025)",
+          status: "IN_PROGRESS",
+          conclusion: "",
+          startedAt: "2026-12-03T06:05:00Z",
+          completedAt: "0001-01-01T00:00:00Z",
+        },
+      ],
+    }).action,
+    "wait",
+  );
+});
+
+test("classifyPrAction retains failures from distinct workflow and check names", () => {
+  const result = classifyPrAction({
+    state: "OPEN",
+    mergeable: "MERGEABLE",
+    statusCheckRollup: [
+      {
+        workflowName: "build::windows",
+        name: "tests",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-12-03T06:01:00Z",
+      },
+      {
+        workflowName: "build",
+        name: "windows::tests",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-12-03T06:15:00Z",
+      },
+    ],
+  });
+  assert.deepEqual(result, { action: "queue-fix", reason: "checks-failed", failing: ["tests"] });
+});
+
+test("buildMergePrArgs and buildDeleteBranchArgs validate inputs and guard against fork/ref/repo abuse", async () => {
+  const args = buildMergePrArgs(722, "abc1234");
+  assert.deepEqual(args, ["pr", "merge", "722", "--squash", "--match-head-commit", "abc1234"]);
+  assert.equal(args.includes("--delete-branch"), false);
+  assert.equal(DEFAULT_GH_TIMEOUT_MS, 120_000);
+
+  assert.throws(() => buildMergePrArgs(0, "abc1234"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs(-1, "abc1234"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs("--admin", "abc1234"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs(722, "--force"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs(722, "xyz"), /GRDR-DEV-0007/);
+
+  assert.deepEqual(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      isCrossRepository: false,
+      baseRefName: "main",
+      headRefName: "fix/724-pool-clean",
+    }),
+    ["api", "-X", "DELETE", "repos/416rehman/Guardrails/git/refs/heads/fix/724-pool-clean"],
+  );
+  assert.equal(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      isCrossRepository: true,
+      baseRefName: "main",
+      headRefName: "feat/fork-branch",
+    }),
+    null,
+  );
+  assert.equal(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      baseRefName: "main",
+      headRefName: "feat/missing-flag",
+    }),
+    null,
+  );
+  for (const badRef of ["main", "master", "a/../b", "a/./b", "a//b", "/leading", "trailing/", "foo.lock", "bad~1", "bad@{0}", ".hidden"]) {
+    assert.equal(
+      buildDeleteBranchArgs("416rehman/Guardrails", {
+        isCrossRepository: false,
+        baseRefName: "release",
+        headRefName: badRef,
+      }),
+      null,
+      `expected ref ${badRef} to be rejected`,
+    );
+  }
+  assert.equal(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      isCrossRepository: false,
+      baseRefName: "release/v1",
+      headRefName: "release/v1",
+    }),
+    null,
+  );
+  assert.throws(
+    () => buildDeleteBranchArgs("416rehman/../other", { isCrossRepository: false, headRefName: "fix/a" }),
+    /GRDR-DEV-0006/,
+  );
+  await assert.rejects(() => runGh(["pr", "list"], "owner/repo?foo=bar"), /GRDR-DEV-0006/);
+  await assert.rejects(() => runGh(["pr", "list"], "owner/repo", { timeoutMs: 0 }), /GRDR-DEV-0008/);
+});
+
+test("classifyPrAction orders check deduplication by run ID and attempt before timestamps", () => {
+  const newerRunPassing = {
+    workflowName: "verify",
+    name: "fmt, clippy and tests (ubuntu-26.04)",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898200/job/144641720000?check_suite_focus=true#step:3:1",
+    startedAt: "2026-12-03T06:05:00Z",
+    completedAt: "2026-12-03T06:10:00Z",
+  };
+  const olderRunLateFailure = {
+    workflowName: "verify",
+    name: "fmt, clippy and tests (ubuntu-26.04)",
+    status: "COMPLETED",
+    conclusion: "FAILURE",
+    detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898100/job/144641710000",
+    startedAt: "2026-12-03T06:00:00Z",
+    completedAt: "2026-12-03T06:20:00Z",
+  };
+
+  for (const rollup of [
+    [newerRunPassing, olderRunLateFailure],
+    [olderRunLateFailure, newerRunPassing],
+  ]) {
+    assert.equal(
+      classifyPrAction({
+        state: "OPEN",
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+        statusCheckRollup: rollup,
+      }).action,
+      "merge",
+    );
+  }
+
+  const attemptTwoPassing = {
+    workflowName: "verify",
+    name: "fmt, clippy and tests (windows-2025)",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898300/attempts/2/job/144641730002",
+    startedAt: "2026-12-03T07:05:00Z",
+    completedAt: "2026-12-03T07:10:00Z",
+  };
+  const attemptOneLateFailure = {
+    workflowName: "verify",
+    name: "fmt, clippy and tests (windows-2025)",
+    status: "COMPLETED",
+    conclusion: "CANCELLED",
+    detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898300/job/144641730001",
+    startedAt: "2026-12-03T07:00:00Z",
+    completedAt: "2026-12-03T07:25:00Z",
+  };
+
+  for (const rollup of [
+    [attemptTwoPassing, attemptOneLateFailure],
+    [attemptOneLateFailure, attemptTwoPassing],
+  ]) {
+    assert.equal(
+      classifyPrAction({
+        state: "OPEN",
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+        statusCheckRollup: rollup,
+      }).action,
+      "merge",
+    );
+  }
+
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BLOCKED",
+      statusCheckRollup: [
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (macos-26)",
+          status: "COMPLETED",
+          conclusion: "FAILURE",
+          detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898400/attempts/1",
+          startedAt: "2026-12-03T08:00:00Z",
+          completedAt: "2026-12-03T08:30:00Z",
+        },
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (macos-26)",
+          status: "IN_PROGRESS",
+          conclusion: "",
+          detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898400/attempts/2",
+          startedAt: "2026-12-03T08:05:00Z",
+          completedAt: "0001-01-01T00:00:00Z",
+        },
+      ],
+    }).action,
+    "wait",
+  );
+});
+
+test("classifyPrAction falls back to timestamps when detailsUrl lacks workflow run metadata", () => {
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      statusCheckRollup: [
+        {
+          workflowName: "",
+          name: "CodeQL",
+          status: "COMPLETED",
+          conclusion: "FAILURE",
+          detailsUrl: "https://github.com/416rehman/Guardrails/runs/144297201757",
+          completedAt: "2026-12-03T06:01:00Z",
+        },
+        {
+          workflowName: "",
+          name: "CodeQL",
+          status: "COMPLETED",
+          conclusion: "NEUTRAL",
+          detailsUrl: "not-a-valid-url",
+          completedAt: "2026-12-03T06:05:00Z",
+        },
+      ],
+    }).action,
+    "merge",
+  );
+
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      statusCheckRollup: [
+        {
+          workflowName: "verify",
+          name: "mixed-meta",
+          status: "COMPLETED",
+          conclusion: "FAILURE",
+          detailsUrl: "https://github.com/416rehman/Guardrails/actions/runs/47214898500/job/1",
+          completedAt: "2026-12-03T06:01:00Z",
+        },
+        {
+          workflowName: "verify",
+          name: "mixed-meta",
+          status: "COMPLETED",
+          conclusion: "SUCCESS",
+          detailsUrl: "javascript:alert(1)",
+          completedAt: "2026-12-03T06:05:00Z",
+        },
+      ],
+    }).action,
+    "merge",
   );
 });

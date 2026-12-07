@@ -15,10 +15,21 @@ use serde::de::DeserializeOwned;
 use super::persistence::EmbeddedStorage;
 
 type ProcessMap = BTreeMap<(String, String), String>;
+/// The records that decode, and how many did not.
+pub type Decodable<T> = (Vec<(String, Versioned<T>)>, usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KvRealm {
+    Tenant,
+    Operator,
+}
 
 #[derive(Clone)]
 enum KvBackend {
-    Relational(Arc<EmbeddedStorage>),
+    Relational {
+        store: Arc<EmbeddedStorage>,
+        realm: KvRealm,
+    },
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
@@ -44,6 +55,11 @@ pub enum KvError {
     Mismatch { current: Option<u64> },
 }
 
+#[derive(serde::Deserialize)]
+struct VersionOnly {
+    version: u64,
+}
+
 /// Handle to durable state. Every read goes to the shared store, so a replica never serves a
 /// cached copy; `gate` serialises read-modify-write sequences inside one process.
 #[derive(Clone)]
@@ -55,8 +71,20 @@ pub struct DurableKv {
 impl DurableKv {
     /// The memory storage backend keeps records in this process only, by design.
     pub(crate) fn new(storage: Option<Arc<EmbeddedStorage>>) -> Result<Self, CodedError> {
+        Self::new_in_realm(storage, KvRealm::Tenant)
+    }
+
+    /// Operator-realm KV handle backed by non-tenant `operator_kv` storage.
+    pub(crate) fn new_operator(storage: Option<Arc<EmbeddedStorage>>) -> Result<Self, CodedError> {
+        Self::new_in_realm(storage, KvRealm::Operator)
+    }
+
+    fn new_in_realm(
+        storage: Option<Arc<EmbeddedStorage>>,
+        realm: KvRealm,
+    ) -> Result<Self, CodedError> {
         let backend = match storage {
-            Some(store) => KvBackend::Relational(store),
+            Some(store) => KvBackend::Relational { store, realm },
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
@@ -68,10 +96,10 @@ impl DurableKv {
         })
     }
 
-    pub(crate) fn jobs_journal(&self) -> &grdr_jobs::SqliteJobJournal {
+    pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
         match &self.backend {
-            KvBackend::Relational(store) => store.jobs(),
-            KvBackend::Process { jobs, .. } => jobs,
+            KvBackend::Relational { store, .. } => store.jobs(),
+            KvBackend::Process { jobs, .. } => jobs.as_ref(),
         }
     }
 
@@ -94,8 +122,44 @@ impl DurableKv {
         namespace: &str,
         key_prefix: &str,
     ) -> Result<Vec<(String, Versioned<T>)>, KvError> {
+        self.list_raw(namespace, key_prefix)?
+            .into_iter()
+            .map(|(key, raw)| decode(namespace, &key, &raw).map(|v| (key, v)))
+            .collect()
+    }
+
+    /// Like `list`, but skips records that no longer decode and returns how many it skipped.
+    pub fn list_decodable<T: DeserializeOwned>(
+        &self,
+        namespace: &str,
+        key_prefix: &str,
+    ) -> Result<Decodable<T>, KvError> {
+        let rows = self.list_raw(namespace, key_prefix)?;
+        let total = rows.len();
+        let decoded: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(key, raw)| decode(namespace, &key, &raw).ok().map(|v| (key, v)))
+            .collect();
+        let skipped = total.saturating_sub(decoded.len());
+        Ok((decoded, skipped))
+    }
+
+    fn list_raw(
+        &self,
+        namespace: &str,
+        key_prefix: &str,
+    ) -> Result<Vec<(String, String)>, KvError> {
         let rows = match &self.backend {
-            KvBackend::Relational(store) => store.kv_list(namespace).map_err(KvError::Storage)?,
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store.kv_list(namespace).map_err(KvError::Storage)?,
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_list(namespace)
+                .map_err(KvError::Storage)?,
             KvBackend::Process { map, .. } => {
                 let guard = lock_process(map)?;
                 guard
@@ -105,10 +169,10 @@ impl DurableKv {
                     .collect()
             }
         };
-        rows.into_iter()
+        Ok(rows
+            .into_iter()
             .filter(|(key, _)| key.starts_with(key_prefix))
-            .map(|(key, raw)| decode(namespace, &key, &raw).map(|v| (key, v)))
-            .collect()
+            .collect())
     }
 
     /// Writes `value` when `expect` still holds. The write itself is conditional in the store, so
@@ -173,11 +237,60 @@ impl DurableKv {
         }
     }
 
+    /// Writes an append-only record under a fresh key from any replica, leader or standby; the
+    /// key must not exist yet.
+    pub(crate) fn append<T: Serialize>(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &T,
+    ) -> Result<(), KvError> {
+        let raw = serde_json::to_string(&Versioned { version: 1, value })
+            .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
+        let inserted = match &self.backend {
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store
+                .kv_insert(namespace, key, &raw)
+                .map_err(KvError::Storage)?,
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_put_if_unchanged(namespace, key, None, &raw)
+                .map_err(KvError::Storage)?,
+            KvBackend::Process { map, .. } => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                match guard.entry(slot) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(raw);
+                        true
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => false,
+                }
+            }
+        };
+        if inserted {
+            Ok(())
+        } else {
+            Err(KvError::Mismatch { current: Some(1) })
+        }
+    }
+
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => {
-                store.kv_delete(namespace, key).map_err(KvError::Storage)
-            }
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store.kv_delete(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_delete(namespace, key)
+                .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => {
                 lock_process(map)?.remove(&(namespace.to_owned(), key.to_owned()));
                 Ok(())
@@ -185,9 +298,39 @@ impl DurableKv {
         }
     }
 
+    pub(crate) fn replace_if_unchanged<T: Serialize + DeserializeOwned + PartialEq>(
+        &self,
+        namespace: &str,
+        key: &str,
+        previous: &Versioned<T>,
+        value: T,
+    ) -> Result<bool, KvError> {
+        let Some(raw) = self.get_raw(namespace, key)? else {
+            return Ok(false);
+        };
+        if &decode(namespace, key, &raw)? != previous {
+            return Ok(false);
+        }
+        let next = serde_json::to_string(&Versioned {
+            version: previous.version.saturating_add(1),
+            value,
+        })
+        .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
+        self.put_raw_if(namespace, key, Some(&raw), &next)
+    }
+
     fn get_raw(&self, namespace: &str, key: &str) -> Result<Option<String>, KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => store.kv_get(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store.kv_get(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_get(namespace, key)
+                .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => Ok(lock_process(map)?
                 .get(&(namespace.to_owned(), key.to_owned()))
                 .cloned()),
@@ -202,8 +345,17 @@ impl DurableKv {
         raw: &str,
     ) -> Result<bool, KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => store
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store
                 .kv_put_if_unchanged(namespace, key, expected, raw)
+                .map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_put_if_unchanged(namespace, key, expected, raw)
                 .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => {
                 let mut guard = lock_process(map)?;
@@ -269,11 +421,6 @@ fn decode<T: DeserializeOwned>(
             "Inspect relational database state.",
         ))
     })
-}
-
-#[derive(serde::Deserialize)]
-struct VersionOnly {
-    version: u64,
 }
 
 fn decode_version(namespace: &str, key: &str, raw: &str) -> Result<u64, KvError> {

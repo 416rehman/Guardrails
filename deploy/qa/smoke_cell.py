@@ -107,6 +107,12 @@ def _cmd_build() -> int:
     return proc.returncode
 
 
+def _file_sha256(path: pathlib.Path) -> str | None:
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _cmd_install(paths: dict[str, pathlib.Path]) -> int:
     if _is_elevated():
         print("refused elevated user install", file=sys.stderr)
@@ -139,7 +145,7 @@ def _cmd_install(paths: dict[str, pathlib.Path]) -> int:
         paths["bin_link"].parent.mkdir(parents=True, exist_ok=True)
         paths["bin_link"].symlink_to(paths["grdr_bin"])
 
-    journal = {"created_dirs": created_dirs}
+    journal = {"created_dirs": created_dirs, "claude_settings_sha256": _file_sha256(paths["claude_settings"])}
     paths["journal"].parent.mkdir(parents=True, exist_ok=True)
     paths["journal"].write_text(json.dumps(journal), encoding="utf-8")
 
@@ -215,12 +221,13 @@ def _mkdir_private(path: pathlib.Path) -> None:
         os.chmod(path, 0o700)
 
 
-def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str]:
+def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str, str]:
     pid = os.getpid()
     if os.name == "nt":
         return (
             rf"\\.\pipe\grdr-smoke-{pid}-decide",
             rf"\\.\pipe\grdr-smoke-{pid}-local",
+            rf"\\.\pipe\grdr-smoke-{pid}-ingest",
             rf"\\.\pipe\grdr-smoke-{pid}-missing",
         )
     run_dir = ours_state / "run"
@@ -229,13 +236,14 @@ def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str]:
     _mkdir_private(run_dir)
     decide_ep = run_dir / f"decide-{pid}.sock"
     local_ep = run_dir / f"local-{pid}.sock"
+    ingest_ep = run_dir / f"ingest-{pid}.sock"
     missing_ep = run_dir / f"missing-{pid}.sock"
-    for sock in (decide_ep, local_ep, missing_ep):
+    for sock in (decide_ep, local_ep, ingest_ep, missing_ep):
         try:
             sock.unlink()
         except FileNotFoundError:
             pass
-    return (str(decide_ep), str(local_ep), str(missing_ep))
+    return (str(decide_ep), str(local_ep), str(ingest_ep), str(missing_ep))
 
 
 def _is_unix_socket(path: pathlib.Path) -> bool:
@@ -249,6 +257,7 @@ def _wait_smoke_daemon(
     proc: subprocess.Popen[bytes],
     decide_ep: str,
     local_ep: str,
+    ingest_ep: str,
     daemon_state: pathlib.Path,
     timeout_s: float = 20.0,
 ) -> bool:
@@ -262,13 +271,18 @@ def _wait_smoke_daemon(
             if os.name == "nt":
                 pipe_leaf = decide_ep.rsplit("\\", 1)[-1]
                 local_leaf = local_ep.rsplit("\\", 1)[-1]
+                ingest_leaf = ingest_ep.rsplit("\\", 1)[-1]
                 try:
                     pipes = os.listdir(r"\\.\pipe")
-                    if pipe_leaf in pipes and local_leaf in pipes:
+                    if pipe_leaf in pipes and local_leaf in pipes and ingest_leaf in pipes:
                         return True
                 except OSError:
                     pass
-            elif _is_unix_socket(pathlib.Path(decide_ep)) and _is_unix_socket(pathlib.Path(local_ep)):
+            elif (
+                _is_unix_socket(pathlib.Path(decide_ep))
+                and _is_unix_socket(pathlib.Path(local_ep))
+                and _is_unix_socket(pathlib.Path(ingest_ep))
+            ):
                 return True
         time.sleep(0.1)
     return False
@@ -294,7 +308,7 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
     for d in (daemon_data, daemon_state, empty_state):
         _mkdir_private(d)
 
-    decide_ep, local_ep, missing_ep = _smoke_endpoints(ours_state)
+    decide_ep, local_ep, ingest_ep, missing_ep = _smoke_endpoints(ours_state)
     log_path = ours_state / "daemon.log"
     daemon_cmd = [
         str(paths["daemon_bin"]),
@@ -308,6 +322,8 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
         decide_ep,
         "--local-endpoint",
         local_ep,
+        "--sensor-ingest-endpoint",
+        ingest_ep,
     ]
     daemon_proc: subprocess.Popen[bytes] | None = None
     try:
@@ -318,7 +334,7 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
             )
-            if not _wait_smoke_daemon(daemon_proc, decide_ep, local_ep, daemon_state):
+            if not _wait_smoke_daemon(daemon_proc, decide_ep, local_ep, ingest_ep, daemon_state):
                 _stop_daemon(daemon_proc)
                 detail = log_path.read_text(encoding="utf-8", errors="replace")
                 print(f"smoke daemon failed to become ready: {detail}", file=sys.stderr)
@@ -396,25 +412,31 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
     finally:
         _stop_daemon(daemon_proc)
         if os.name != "nt":
-            for sock in (decide_ep, local_ep):
+            for sock in (decide_ep, local_ep, ingest_ep):
                 sock_path = pathlib.Path(sock)
                 if os.path.lexists(sock_path):
                     sock_path.unlink()
 
 
 def _cmd_uninstall(paths: dict[str, pathlib.Path]) -> int:
+    journal = json.loads(paths["journal"].read_text(encoding="utf-8"))
     if paths["grdr_bin"].is_file():
         uninst_res = subprocess.run(
-            [str(paths["grdr_bin"]), "hook", "uninstall", "--agent", "claude-code"],
+            [str(paths["grdr_bin"]), "uninstall"],
             capture_output=True,
             text=True,
             check=False,
         )
         if uninst_res.returncode != 0:
-            print(f"grdr hook uninstall failed: {uninst_res.stderr}", file=sys.stderr)
+            print(f"grdr uninstall failed: {uninst_res.stderr}", file=sys.stderr)
             return uninst_res.returncode
+        if _file_sha256(paths["claude_settings"]) != journal.get("claude_settings_sha256"):
+            print("grdr uninstall did not restore the agent settings byte for byte", file=sys.stderr)
+            return 1
+        if paths["ours_state"].exists() or paths["hook_journal"].exists():
+            print(f"grdr uninstall left state behind at {paths['ours_state']}", file=sys.stderr)
+            return 1
 
-    journal = json.loads(paths["journal"].read_text(encoding="utf-8"))
     for target in (
         paths["bin_link"],
         paths["grdr_bin"],

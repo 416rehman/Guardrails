@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
-// unsafe register consistency, trust-core privileged boundary, and P11 plans-lint.
+// unsafe register consistency, trust-core privileged boundary, P11 plans-lint, and the D-72
+// Rust-only rule for native sources.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { stripTestItems } from "./rust-scan.mjs";
@@ -14,6 +15,9 @@ import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
+
+const EXTENSION_ROOT = "platform/browser-ext/";
+const EXTENSION_SOURCE = /^platform\/browser-ext\/(?:(?:src|scripts|mdm|tests)\/.+\.(?:ts|mjs)|wasm-core\/src\/.+\.rs)$/;
 
 const UI_DECISION_TAG_ALLOWLIST = new Map([
   ["GRDR-DEC-ALLOW", new Set(["programs/grdr-server/src/store/surfaces_why.rs"])],
@@ -38,6 +42,9 @@ const UI_DECISION_TAG_ALLOWLIST = new Map([
   ["GRDR-UPDATER-NNNN", new Set(["programs/grdr-updater/src/error.rs"])],
 ]);
 
+const NATIVE_SOURCE_EXTENSIONS = new Set([".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm"]);
+// Headers generated from Rust crates by `GRDR_WRITE_ABI=1`, each beside its `.abi.json`.
+const GENERATED_ABI_DIR = "contracts/abi";
 const ALLOWED_PLAN_BOOL_KEYS = new Set(["shown_by_default"]);
 const FORBIDDEN_PLAN_KEY_PREFIXES = ["enable_", "disable_", "feature_", "allow_", "has_", "use_", "unlock_"];
 const PRIVILEGED_FORBIDDEN_PARSERS = new Set([
@@ -208,6 +215,14 @@ export function validateErrorCodes(sourceEntries, registryCfg) {
       }
     }
   }
+
+  const contentByFile = new Map(sourceEntries.map((entry) => [entry.file, entry.content]));
+  for (const [code, meta] of Object.entries(registryCodes)) {
+    const content = contentByFile.get(meta.file);
+    if (typeof meta.file === "string" && meta.file.startsWith(EXTENSION_ROOT) && !content?.includes(code)) {
+      errors.push(`ARCH-017: registered code ${code} is no longer emitted by ${meta.file}; retire it from registry.toml`);
+    }
+  }
   return errors;
 }
 
@@ -221,6 +236,25 @@ export function validateSurfacesAndUnsafe(packages, surfacesCfg, unsafeCfg, sour
   }
 
   errors.push(...planUnsafeRegister(unsafeCfg.entry || [], sourceEntries).errors);
+  return errors;
+}
+
+export function validateNativeSources(trackedFiles) {
+  const tracked = new Set(trackedFiles);
+  const errors = [];
+  for (const file of trackedFiles) {
+    const ext = posix.extname(file).toLowerCase();
+    if (!NATIVE_SOURCE_EXTENSIONS.has(ext)) continue;
+    const generatedAbiHeader =
+      ext === ".h" &&
+      posix.dirname(file) === GENERATED_ABI_DIR &&
+      tracked.has(`${file.slice(0, -ext.length)}.abi.json`);
+    if (!generatedAbiHeader) {
+      errors.push(
+        `ARCH-018: ${file} is a C, C++ or Objective-C source; native code is Rust only (D-72). Only headers generated into ${GENERATED_ABI_DIR}/ beside their .abi.json are allowed`,
+      );
+    }
+  }
   return errors;
 }
 
@@ -291,15 +325,37 @@ function runNegativeSelfTests(archCfg, registryCfg) {
   assert.ok(brokenCodes.some((e) => e.includes("GRDR-DEC-STEPUP")), "self-test must reject non-numeric GRDR-DEC-STEPUP");
   assert.ok(brokenCodes.some((e) => e.includes("GRDR-FAKE-9999")), "self-test must reject unregistered error code");
 
+  const brokenExt = validateErrorCodes(
+    [{ file: "platform/browser-ext/src/rogue.ts", pkg: "browser-ext", content: 'throw new Error("GRDR-EXT-9998 rogue");' }],
+    {
+      codes: {
+        "GRDR-EXT-9997": { owner: "browser-ext", file: "platform/browser-ext/src/rogue.ts" },
+      },
+    },
+  );
+  assert.ok(brokenExt.some((e) => e.includes("unregistered code GRDR-EXT-9998")), "self-test must reject unregistered extension code");
+  assert.ok(brokenExt.some((e) => e.includes("GRDR-EXT-9997") && e.includes("no longer emitted")), "self-test must reject retired extension code");
+
   const brokenPlans = validatePlansConfig({
     plans: { pro: { enable_sso: true, audit_retention_days: 30 } },
   });
   assert.ok(brokenPlans.some((e) => e.includes("P11-PLANS-0003")), "self-test must reject plan feature toggle");
   assert.ok(brokenPlans.some((e) => e.includes("P11-PLANS-0005")), "self-test must reject audit truncation");
+
+  const brokenNative = validateNativeSources(["platform/windows/rogue.c", "contracts/abi/orphan.h"]);
+  assert.equal(brokenNative.length, 2, "self-test must reject C sources and headers without an ABI description");
+}
+
+function loadExtensionSources() {
+  const files = execFileSync("git", ["ls-files", "platform/browser-ext/"], { cwd: ROOT, encoding: "utf8" })
+    .trim()
+    .split(/[\r\n]+/)
+    .filter((f) => EXTENSION_SOURCE.test(f) && !f.endsWith(".d.ts"));
+  return files.map((file) => ({ file, pkg: "browser-ext", content: readFileSync(resolve(ROOT, file), "utf8") }));
 }
 
 function loadRepoSources() {
-  const files = execFileSync("git", ["ls-files", "crates/", "programs/", "desktop/"], {
+  const files = execFileSync("git", ["ls-files", "crates/", "programs/", "desktop/", "platform/windows/"], {
     cwd: ROOT,
     encoding: "utf8",
   })
@@ -308,7 +364,8 @@ function loadRepoSources() {
     .filter((f) => f && f.endsWith(".rs") && !f.includes("/tests/"));
   return files.map((file) => {
     const parts = file.split("/");
-    return { file, pkg: parts[1], content: readFileSync(resolve(ROOT, file), "utf8") };
+    const pkg = parts[0] === "platform" ? parts[2] : parts[1];
+    return { file, pkg, content: readFileSync(resolve(ROOT, file), "utf8") };
   });
 }
 
@@ -324,7 +381,7 @@ function main() {
 
   runNegativeSelfTests(archCfg, registryCfg);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (11 assertions)");
+    console.log("check-architecture self-tests: OK (14 assertions)");
     return;
   }
 
@@ -349,8 +406,13 @@ function main() {
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
     ...validatePlansConfig(plansCfg),
-    ...validateErrorCodes(sources, registryCfg),
+    ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
+    ...validateNativeSources(
+      execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+        .split(/\r?\n/)
+        .filter(Boolean),
+    ),
   ];
 
   const desktopToml = resolve(ROOT, "desktop/grdr-desktop/Cargo.toml");

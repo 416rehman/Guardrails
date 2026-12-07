@@ -4,39 +4,35 @@
 
 //! Standard `grdr-server` Connect JSON validation and IPC outbound credential decoding for `grdr-uplink`.
 
-use grdr_crypto::sha256_hex;
-use grdr_model::{SignatureStatus, verify_grant, verify_pack};
-use grdr_proto::api::verdict::IngestBatchResponse;
-use grdr_wire::checkin_reply::decode_checkin_reply;
-use grdr_wire::fleet_response::{
-    HEADER_RESPONSE_CERT, HEADER_SERVER_TIME, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
-};
-use grdr_wire::limits::embedded_limits;
-use reqwest::header::HeaderMap;
+use std::collections::VecDeque;
 
-use crate::auth::OutboundAuth;
+use grdr_crypto::sha256_hex;
+use grdr_proto::api::verdict::IngestBatchResponse;
+use grdr_wire::device_request::{CHECKIN_PATH, DEVICE_NOT_ENROLLED, ENROL_DEVICE_PATH};
+use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
+use serde_json::Value;
+
+use crate::auth::{
+    EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, RequestKind, ResponseVerifier,
+    SignedResponse,
+};
+use crate::auth_certs::credential_file_max_bytes;
 use crate::error::UplinkError;
 use crate::lanes::{Lane, WatermarkAdvance};
+use crate::rfc9421::Rfc9421RequestHeaders;
 use crate::watermark::WatermarkTracker;
-
-const DEFAULT_MAX_CONNECT_BODY_BYTES: usize = 1_048_576;
-const MAX_CONNECT_TIME_SKEW_S: u64 = 3_600;
-
-pub(crate) fn has_rfc9421_response_headers(headers: &HeaderMap) -> bool {
-    [
-        HEADER_SIGNATURE_INPUT,
-        HEADER_SIGNATURE,
-        HEADER_SERVER_TIME,
-        HEADER_RESPONSE_CERT,
-    ]
-    .into_iter()
-    .any(|name| headers.contains_key(name))
-}
+use crate::worker_http::{LiveEnv, checkin_unverified};
+use crate::worker_pool::WorkerHttpPool;
+use crate::worker_verify::{CheckInDirective, check_and_record_replay, degraded_event};
+use crate::worker_wire::{
+    append_rpc_path, build_bound_request_headers, extract_signed_response_headers,
+};
 
 pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, UplinkError> {
-    if raw.is_empty() || raw.len() > 16_384 {
+    let cap = credential_file_max_bytes();
+    if raw.is_empty() || raw.len() > cap {
         return Err(UplinkError::InvalidEndpoint {
-            detail: "configure_auth payload empty or exceeds 16 KiB cap".to_owned(),
+            detail: format!("configure_auth payload empty or exceeds {cap} byte cap"),
         });
     }
     serde_json::from_slice::<OutboundAuth>(raw).map_err(|e| UplinkError::InvalidEndpoint {
@@ -44,54 +40,55 @@ pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, 
     })
 }
 
-pub(crate) fn validate_connect_checkin_response(
-    body: &[u8],
-    expected_device_id: &str,
-    now_wall_s: i64,
-) -> Result<(), UplinkError> {
-    let max_bytes = embedded_limits().map_or(DEFAULT_MAX_CONNECT_BODY_BYTES, |l| l.max_frame_bytes);
-    if body.is_empty() || body.len() > max_bytes {
-        return Err(UplinkError::AckUnverified {
-            reason: "Connect check_in response empty or exceeds limit".to_owned(),
-        });
-    }
-    let resp = decode_checkin_reply(body).map_err(|e| UplinkError::AckUnverified {
-        reason: format!("Connect DeviceCheckinResponse invalid: {e}"),
-    })?;
-    if resp.device.id != expected_device_id {
-        return Err(UplinkError::AckUnverified {
-            reason: format!(
-                "Connect check_in device_id '{}' != '{expected_device_id}'",
-                resp.device.id
-            ),
-        });
-    }
-    if resp.server_time.as_second().abs_diff(now_wall_s) > MAX_CONNECT_TIME_SKEW_S {
-        return Err(UplinkError::AckUnverified {
-            reason: "Connect check_in server_time outside 3600s freshness window".to_owned(),
-        });
-    }
-    for pack in &resp.packs {
-        if verify_pack(pack, &[]) != SignatureStatus::Verified {
-            return Err(UplinkError::AckUnverified {
-                reason: format!(
-                    "Connect check_in policy pack `{}` failed signature check without pinned fleet keys",
-                    pack.id
-                ),
-            });
+pub(crate) fn configure_auth(
+    cmd: &UplinkCommandFrame,
+    outbound_auth: &mut OutboundAuth,
+    durable_through_seq: u64,
+    last_hash_hex: &str,
+) -> UplinkEventFrame {
+    match decode_configure_auth_payload(&cmd.payload) {
+        Ok(auth) => {
+            *outbound_auth = auth;
+            UplinkEventFrame {
+                command_id: cmd.command_id.clone(),
+                ack_lane: "auth-configured".to_string(),
+                durable_through_seq,
+                durable_through_hash: last_hash_hex.to_string(),
+                checkin_blob: Vec::new(),
+                staged_manifest_path: String::new(),
+                degraded_reason: String::new(),
+                ..UplinkEventFrame::default()
+            }
         }
+        Err(err) => degraded_event(&cmd.command_id, &cmd.lane, durable_through_seq, &err),
     }
-    for grant in &resp.grants {
-        if verify_grant(grant, &[]) != SignatureStatus::Verified {
-            return Err(UplinkError::AckUnverified {
-                reason: format!(
-                    "Connect check_in grant `{}` failed signature check without pinned fleet keys",
-                    grant.grant_id
-                ),
-            });
+}
+
+pub(crate) fn configure_transport(
+    cmd: &UplinkCommandFrame,
+    device_id: &str,
+    anchor: Option<&FleetTrustAnchor>,
+    transport_signer: &mut Option<EphemeralTransportSigner>,
+    durable_through_seq: u64,
+) -> UplinkEventFrame {
+    let result = anchor
+        .ok_or_else(|| UplinkError::CertificateInvalid {
+            reason: "transport provisioning requires a pinned fleet anchor".into(),
+        })
+        .and_then(|anchor| {
+            EphemeralTransportSigner::from_ipc(&cmd.payload, device_id, &anchor.deployment_id)
+        });
+    match result {
+        Ok(signer) => {
+            *transport_signer = Some(signer);
+            UplinkEventFrame {
+                command_id: cmd.command_id.clone(),
+                ack_lane: "transport-configured".into(),
+                ..UplinkEventFrame::default()
+            }
         }
+        Err(err) => degraded_event(&cmd.command_id, &cmd.lane, durable_through_seq, &err),
     }
-    Ok(())
 }
 
 pub(crate) fn apply_connect_ingest_ack(
@@ -118,6 +115,105 @@ pub(crate) fn apply_connect_ingest_ack(
     Ok((advance, sha256_hex(body)))
 }
 
+pub(crate) fn post_checkin(
+    pool: &WorkerHttpPool,
+    client: &reqwest::Client,
+    env: LiveEnv<'_>,
+    directive: &CheckInDirective,
+    verifier: &mut ResponseVerifier,
+    seen_digests: &mut VecDeque<String>,
+    default_server_url: Option<&str>,
+) -> Result<(reqwest::header::HeaderMap, Vec<u8>, Rfc9421RequestHeaders), UplinkError> {
+    let target = append_rpc_path(&directive.server_url, CHECKIN_PATH)?;
+    let request = build_bound_request_headers(
+        directive.request_headers.as_ref(),
+        env.signer,
+        RequestKind::CheckIn,
+        &target,
+        &directive.request_json,
+        env.now_wall_s,
+    )?;
+    let (status, headers, body) = pool.post_bounded_json_response(
+        client,
+        &target,
+        &directive.request_json,
+        &request,
+        &OutboundAuth::default(),
+    )?;
+    if status.is_success() {
+        return Ok((headers, body, request));
+    }
+    if status == reqwest::StatusCode::NOT_FOUND
+        && let (Some(signer), Some(token)) = (env.signer, &env.outbound_auth.enroll_token)
+        && enrolment_destination_matches(default_server_url, &target)
+    {
+        let proof = extract_signed_response_headers(&headers)?;
+        verifier.verify_response(
+            &request,
+            &SignedResponse {
+                content_digest: &proof.content_digest,
+                signature_input: &proof.signature_input,
+                signature: &proof.signature,
+                response_cert: proof.response_cert.as_ref(),
+                server_time_unix_s: proof.server_time_unix_s,
+                body: &body,
+            },
+            env.now_wall_s,
+            env.now_mono_ms,
+        )?;
+        check_and_record_replay(seen_digests, &request.request_sig_digest_b64)?;
+        if !enrolment_required(&body) {
+            return Err(UplinkError::AckUnverified {
+                reason: "fleet response did not authorize device enrollment".to_owned(),
+            });
+        }
+        let target = append_rpc_path(&directive.server_url, ENROL_DEVICE_PATH)?;
+        let nonce = grdr_wire::generate_nonce().map_err(checkin_unverified)?;
+        let request = signer.sign_enrolment(
+            &target,
+            &directive.request_json,
+            env.now_wall_s,
+            &nonce,
+            token,
+        )?;
+        let auth = OutboundAuth {
+            enroll_token: Some(token.clone()),
+            bearer_token: None,
+        };
+        let (headers, body) =
+            pool.post_bounded_json(client, &target, &directive.request_json, &request, &auth)?;
+        return Ok((headers, body, request));
+    }
+    Err(UplinkError::Transport {
+        detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
+    })
+}
+
+fn enrolment_destination_matches(configured_url: Option<&str>, checkin_url: &str) -> bool {
+    checkin_url.starts_with("https://")
+        && configured_url.is_some_and(|origin| {
+            append_rpc_path(origin, CHECKIN_PATH).is_ok_and(|url| url == checkin_url)
+        })
+}
+
+fn enrolment_required(body: &[u8]) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    error.get("code").and_then(Value::as_str) == Some("not_found")
+        && error
+            .get("details")
+            .and_then(Value::as_array)
+            .is_some_and(|details| {
+                details.iter().any(|detail| {
+                    detail.get("type").and_then(Value::as_str)
+                        == Some("grdr.common.v1alpha1.ErrorDetail")
+                        && detail.pointer("/debug/code").and_then(Value::as_str)
+                            == Some(DEVICE_NOT_ENROLLED)
+                })
+            })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +235,36 @@ mod tests {
         TransportKeyCertificate, sign_fleet_response,
     };
     use crate::worker::{UplinkWorkerConfig, UplinkWorkerState};
+
+    #[test]
+    fn enrolment_requires_the_configured_https_destination() {
+        let origin = "https://fleet.example";
+        let checkin = append_rpc_path(origin, CHECKIN_PATH).unwrap();
+        let other = append_rpc_path("https://other.example", CHECKIN_PATH).unwrap();
+        let http_origin = "http://fleet.example";
+        let http = append_rpc_path(http_origin, CHECKIN_PATH).unwrap();
+        assert!(enrolment_destination_matches(Some(origin), &checkin));
+        assert!(!enrolment_destination_matches(Some(origin), &other));
+        assert!(!enrolment_destination_matches(Some(http_origin), &http));
+        assert!(!enrolment_destination_matches(None, &checkin));
+    }
+
+    #[test]
+    fn enrolment_requires_the_fleet_error_code() {
+        let error = |code: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "code": "not_found",
+                "details": [{
+                    "type": "grdr.common.v1alpha1.ErrorDetail",
+                    "debug": {"code": code}
+                }]
+            }))
+            .unwrap()
+        };
+        assert!(enrolment_required(&error(DEVICE_NOT_ENROLLED)));
+        assert!(!enrolment_required(&error("GRDR-API-0404")));
+        assert!(!enrolment_required(b"{}"));
+    }
 
     #[derive(Debug)]
     struct RecordedReq {
@@ -235,11 +361,25 @@ mod tests {
     }
 
     #[test]
-    fn live_connect_roundtrip_sends_auth_headers_and_accepts_connect_and_signed_replies() {
+    fn live_connect_roundtrip_omits_enrollment_tokens_and_verifies_signed_replies() {
         let clock = SystemClock::new();
         let now_ts = grdr_os_clock::Clock::now_wall(&clock).expect("now");
         let now_s = now_ts.as_second();
-        let stage_dir = std::env::temp_dir().join(format!(
+        let base_dir = {
+            #[cfg(windows)]
+            {
+                ["LOCALAPPDATA", "USERPROFILE"]
+                    .into_iter()
+                    .find_map(|key| std::env::var_os(key).map(std::path::PathBuf::from))
+                    .filter(|p| p.is_absolute() && p.is_dir())
+                    .unwrap_or_else(std::env::temp_dir)
+            }
+            #[cfg(not(windows))]
+            {
+                std::env::temp_dir()
+            }
+        };
+        let stage_dir = base_dir.join(format!(
             "grdr-connect-live-{}",
             uuid::Uuid::now_v7().simple()
         ));
@@ -272,6 +412,7 @@ mod tests {
                 "srv-connect-key-1",
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             )],
+            tls_pins: Vec::new(),
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
@@ -280,17 +421,45 @@ mod tests {
             findings_created: 0,
         })
         .expect("ingest ok");
-        let ingest_partial = serde_json::to_vec(&IngestBatchResponse {
-            accepted: 0,
-            findings_created: 0,
-        })
-        .expect("ingest partial");
+        let fleet_kp = SigningKeypair::generate().expect("fleet kp");
+        let resp_kp = SigningKeypair::generate().expect("resp kp");
+        let r_cert = ResponseKeyCertificate::issue(
+            &fleet_kp,
+            "dep-live",
+            "cell-0",
+            &resp_kp,
+            now_s.saturating_sub(60),
+            now_s.saturating_add(3600),
+        )
+        .expect("rcert");
+        let mut keys = BTreeMap::new();
+        keys.insert(fleet_kp.key_id().to_owned(), fleet_kp.public_key_b64());
+        let anchor = FleetTrustAnchor {
+            deployment_id: "dep-live".to_owned(),
+            fleet_public_keys: keys,
+        };
+        let dev_kp = SigningKeypair::generate().expect("dev kp");
+        let tr_kp = SigningKeypair::generate().expect("tr kp");
+        let t_cert = TransportKeyCertificate::issue(
+            &dev_kp,
+            "dev-connect-1",
+            "dep-live",
+            &tr_kp,
+            now_s,
+            3600,
+        )
+        .expect("tcert");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            tr_kp,
+            t_cert,
+            &dev_kp.public_key_b64(),
+            now_s,
+        )
+        .expect("signer");
 
         let (port, recorded, srv) = spawn_connect_test_server(vec![
             ("200 OK", Vec::new(), checkin_bytes.clone()),
             ("200 OK", Vec::new(), ingest_ok),
-            ("200 OK", Vec::new(), ingest_partial),
-            ("200 OK", Vec::new(), checkin_bytes.clone()),
         ]);
         let live_url = format!("http://127.0.0.1:{port}");
 
@@ -299,6 +468,8 @@ mod tests {
             UplinkWorkerConfig {
                 device_id: "dev-connect-1".to_owned(),
                 server_url: Some(live_url.clone()),
+                pinned_anchor: Some(anchor),
+                transport_signer: Some(signer.clone()),
                 ..UplinkWorkerConfig::default()
             },
             &clock,
@@ -334,6 +505,7 @@ mod tests {
             user_display: None,
             device_public_key: None,
             last_refusal: None,
+            server_tls: None,
         })
         .expect("req json");
 
@@ -347,8 +519,11 @@ mod tests {
             },
             &clock,
         );
-        assert!(ci_ev.degraded_reason.is_empty(), "{ci_ev:?}");
-        assert_eq!(ci_ev.checkin_blob, checkin_bytes);
+        assert!(
+            ci_ev.degraded_reason.contains("GRDR-UPLINK-0006"),
+            "{ci_ev:?}"
+        );
+        assert!(ci_ev.checkin_blob.is_empty());
 
         let rcp_bytes = serde_json::to_vec(&DecisionReceipt {
             receipt_id: "rcp-1".to_owned(),
@@ -389,154 +564,35 @@ mod tests {
             },
             &clock,
         );
-        assert!(flush_ev.degraded_reason.is_empty(), "{flush_ev:?}");
-        assert_eq!(flush_ev.durable_through_seq, 1);
-
-        // Partial acceptance (`accepted: 0`) must fail closed and preserve record in queue.
-        let rcp_2 = serde_json::to_vec(&DecisionReceipt {
-            receipt_id: "rcp-2".to_owned(),
-            attempt_id: "att-2".to_owned(),
-            session_id: "sess-1".to_owned(),
-            device_id: "dev-connect-1".to_owned(),
-            agent_name: "claude".to_owned(),
-            action_class: ActionClass::Exec,
-            control_point: ControlPoint::Hook,
-            target: "echo two".to_owned(),
-            verdict: Verdict::Allow,
-            would_be: None,
-            rule_id: None,
-            pack_id: None,
-            mode_applied: None,
-            grant_id: None,
-            reason: "ok".to_owned(),
-            next_step: String::new(),
-            receipt_digest: sha256_hex(b"rcp-2"),
-            decided_at: Timestamp::UNIX_EPOCH,
-            key_id: None,
-            signature: None,
-            signature_verified: None,
-        })
-        .expect("rcp 2");
-        let flush_2 = serde_json::to_vec(&serde_json::json!({
-            "records": [{"seq": 2, "entry_hash_hex": sha256_hex(&rcp_2), "payload": rcp_2}],
-            "server_url": live_url,
-        }))
-        .expect("flush 2");
-        let flush_fail = st.handle_command(
-            &UplinkCommandFrame {
-                command_id: "fl-2".to_owned(),
-                action: "flush_spool".to_owned(),
-                lane: "decision".to_owned(),
-                seq_hint: 2,
-                payload: flush_2,
-            },
-            &clock,
+        assert!(
+            flush_ev.degraded_reason.contains("GRDR-UPLINK-0006"),
+            "{flush_ev:?}"
         );
-        assert!(!flush_fail.degraded_reason.is_empty());
-        assert_eq!(st.durable_through_for(Lane::Decision), 1);
-
-        // Second check_in tick with non-empty server trusted_keys must also succeed cleanly.
-        let ci2_ev = st.handle_command(
-            &UplinkCommandFrame {
-                command_id: "ci-2".to_owned(),
-                action: "check_in".to_owned(),
-                lane: "decision".to_owned(),
-                seq_hint: 0,
-                payload: checkin_req.clone(),
-            },
-            &clock,
-        );
-        assert!(ci2_ev.degraded_reason.is_empty(), "{ci2_ev:?}");
-        assert_eq!(ci2_ev.checkin_blob, checkin_bytes);
+        assert_eq!(flush_ev.durable_through_seq, 0);
+        assert_eq!(st.retained_unacked_count(), 1);
 
         let _ = srv.join();
         let seen = recorded.lock().expect("lock recorded");
-        assert_eq!(seen.len(), 4);
-        assert!(seen.get(3).is_some_and(
-            |r| r.path == "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin"
-        ));
+        assert_eq!(seen.len(), 2);
         let first = seen.first().expect("first request");
         assert_eq!(
             first.path,
             "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin"
         );
-        assert_eq!(
-            first.headers.get("authorization").map(String::as_str),
-            Some("Bearer bearer-abc")
-        );
+        assert_eq!(first.headers.get("authorization").map(String::as_str), None);
         assert_eq!(
             first
                 .headers
                 .get("x-guardrails-enroll-token")
                 .map(String::as_str),
-            Some("enroll-xyz")
+            None
         );
         assert!(!first.body.is_empty());
+        assert!(first.headers.contains_key("signature"));
         let second = seen.get(1).expect("second request");
         assert_eq!(
             second.path,
             "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch"
-        );
-
-        // With pinned FleetTrustAnchor active, unsigned Connect reply MUST still fail closed (no downgrade).
-        let fleet_kp = SigningKeypair::generate().expect("fleet kp");
-        let resp_kp = SigningKeypair::generate().expect("resp kp");
-        let r_cert = ResponseKeyCertificate::issue(
-            &fleet_kp,
-            "dep-live",
-            "cell-0",
-            &resp_kp,
-            now_s.saturating_sub(60),
-            now_s.saturating_add(3600),
-        )
-        .expect("rcert");
-        let mut keys = BTreeMap::new();
-        keys.insert(fleet_kp.key_id().to_owned(), fleet_kp.public_key_b64());
-        let anchor = FleetTrustAnchor {
-            deployment_id: "dep-live".to_owned(),
-            fleet_public_keys: keys,
-        };
-        let (p2, _, s2) =
-            spawn_connect_test_server(vec![("200 OK", Vec::new(), checkin_bytes.clone())]);
-        let dev_kp = SigningKeypair::generate().expect("dev kp");
-        let tr_kp = SigningKeypair::generate().expect("tr kp");
-        let t_cert = TransportKeyCertificate::issue(
-            &dev_kp,
-            "dev-connect-1",
-            "dep-live",
-            &tr_kp,
-            now_s,
-            3600,
-        )
-        .expect("tcert");
-        let signer = EphemeralTransportSigner::new(tr_kp, t_cert).expect("signer");
-        let mut pinned_st = UplinkWorkerState::with_config(
-            stage_dir.join("pinned"),
-            UplinkWorkerConfig {
-                device_id: "dev-connect-1".to_owned(),
-                server_url: Some(format!("http://127.0.0.1:{p2}")),
-                pinned_anchor: Some(anchor),
-                transport_signer: Some(signer.clone()),
-                ..UplinkWorkerConfig::default()
-            },
-            &clock,
-        )
-        .expect("pinned worker");
-        pinned_st.enable_test_http_loopback();
-        let checkin_req_sig = checkin_req.clone();
-        let downgrade_ev = pinned_st.handle_command(
-            &UplinkCommandFrame {
-                command_id: "pinned-unsigned".to_owned(),
-                action: "check_in".to_owned(),
-                lane: "decision".to_owned(),
-                seq_hint: 0,
-                payload: checkin_req,
-            },
-            &clock,
-        );
-        assert!(
-            downgrade_ev.degraded_reason.contains("GRDR-UPLINK-0006"),
-            "unsigned reply with pinned anchor must fail closed: {downgrade_ev:?}"
         );
 
         // Live signed RFC 9421 + x-grdr-checkin-signature response passes verification over HTTP.
@@ -548,7 +604,7 @@ mod tests {
             .sign_request(
                 "POST",
                 &target_url,
-                &checkin_req_sig,
+                &checkin_req,
                 RequestKind::CheckIn,
                 now_s,
                 Some(&req_nonce),
@@ -581,11 +637,11 @@ mod tests {
         )]);
         let signed_dir = serde_json::to_vec(&serde_json::json!({
             "server_url": format!("http://127.0.0.1:{p3}"),
-            "request_json": checkin_req_sig,
+            "request_json": checkin_req,
             "request_headers": pre_hdrs,
         }))
         .expect("signed directive");
-        let signed_ev = pinned_st.handle_command(
+        let signed_ev = st.handle_command(
             &UplinkCommandFrame {
                 command_id: "pinned-signed".to_owned(),
                 action: "check_in".to_owned(),
@@ -601,7 +657,6 @@ mod tests {
         assert_eq!(signed_ev.checkin_response_cert_b64, rcert_b64);
         assert!(signed_ev.durable_through_hash.is_empty());
         let _ = s3.join();
-        let _ = s2.join();
         let _ = std::fs::remove_dir_all(&stage_dir);
     }
 }

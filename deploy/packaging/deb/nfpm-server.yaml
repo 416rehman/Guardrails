@@ -16,6 +16,10 @@ contents:
     dst: "/usr/bin/grdr-server"
     file_info:
       mode: 0755
+  - src: "${GRDR_BIN_DIR}/grdr"
+    dst: "/usr/libexec/grdr-server/grdr"
+    file_info:
+      mode: 0755
   - src: "deploy/packaging/systemd/grdr-server.service"
     dst: "/usr/lib/systemd/system/grdr-server.service"
     file_info:
@@ -40,6 +44,12 @@ contents:
       owner: grdr-server
       group: grdr-server
       mode: 0750
+  - src: "deploy/packaging/systemd/server.toml"
+    dst: "/etc/grdr-server/server.toml"
+    type: config|noreplace
+    file_info:
+      # The restricted directory controls access. The service group is created after unpacking.
+      mode: 0644
   - dst: "/var/lib/grdr-server"
     type: dir
     file_info:

@@ -4,16 +4,13 @@
 
 //! Request building and response-header helpers shared by the live check-in and flush paths.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::sha256_digest;
 use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
 use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
 use grdr_proto::api::verdict::IngestBatchRequest;
 use grdr_proto::common as pb;
 use grdr_wire::fleet_response::{
     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
-    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, compute_rfc9530_sha256_digest,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
 use grdr_wire::generate_nonce;
 use reqwest::header::HeaderMap;
@@ -32,6 +29,16 @@ use crate::tls_pin::TlsPinPolicy;
 struct EnvelopeSigField {
     #[serde(default)]
     signature: Option<String>,
+}
+
+/// The RFC 9421 response proof headers of a fleet reply.
+#[derive(Debug)]
+pub(crate) struct SignedResponseHeaders {
+    pub(crate) content_digest: String,
+    pub(crate) signature_input: String,
+    pub(crate) signature: String,
+    pub(crate) response_cert: Option<ResponseKeyCertificate>,
+    pub(crate) server_time_unix_s: i64,
 }
 
 pub(crate) fn build_ingest_batch_request(
@@ -69,7 +76,6 @@ pub(crate) fn build_bound_request_headers(
     provided: Option<&Rfc9421RequestHeaders>,
     signer: Option<&EphemeralTransportSigner>,
     kind: RequestKind,
-    device_id: &str,
     target_url: &str,
     body: &[u8],
     created_unix_s: i64,
@@ -77,36 +83,13 @@ pub(crate) fn build_bound_request_headers(
     if let Some(h) = provided {
         return Ok(h.clone());
     }
+    let signer = signer.ok_or_else(|| UplinkError::SignatureCreationFailed {
+        detail: "live fleet requests require a device transport credential".to_owned(),
+    })?;
     let nonce = generate_nonce().map_err(|e| UplinkError::SignatureCreationFailed {
         detail: e.to_string(),
     })?;
-    if let Some(s) = signer {
-        return s.sign_request("POST", target_url, body, kind, created_unix_s, Some(&nonce));
-    }
-    let content_digest = compute_rfc9530_sha256_digest(body);
-    let binding_input = format!("{device_id}:{nonce}:{content_digest}");
-    let request_sig_digest_b64 = STANDARD.encode(sha256_digest(binding_input.as_bytes()));
-    Ok(Rfc9421RequestHeaders {
-        content_digest,
-        signature_input: format!(
-            "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"grdr-device\");created={created_unix_s};nonce=\"{nonce}\""
-        ),
-        signature: String::new(),
-        grdr_device: device_id.to_string(),
-        grdr_cert_b64: String::new(),
-        request_sig_digest_b64,
-        created_unix_s,
-    })
-}
-
-/// The RFC 9421 response proof headers of a fleet reply.
-#[derive(Debug)]
-pub(crate) struct SignedResponseHeaders {
-    pub(crate) content_digest: String,
-    pub(crate) signature_input: String,
-    pub(crate) signature: String,
-    pub(crate) response_cert: Option<ResponseKeyCertificate>,
-    pub(crate) server_time_unix_s: i64,
+    signer.sign_request("POST", target_url, body, kind, created_unix_s, Some(&nonce))
 }
 
 pub(crate) fn extract_signed_response_headers(
@@ -176,20 +159,45 @@ pub(crate) fn anchor_to_trusted_keys(anchor: &FleetTrustAnchor) -> Vec<TrustedKe
         .collect()
 }
 
-pub(crate) fn merge_directive_pins(base: &TlsPinPolicy, directive_pins: &[String]) -> TlsPinPolicy {
-    let mut merged = base.clone();
-    for pin in directive_pins {
-        let trimmed = pin.trim();
-        if !trimmed.is_empty()
-            && !merged
+pub(crate) fn merge_directive_pins(
+    base: &TlsPinPolicy,
+    directive_pins: &[String],
+    protected: bool,
+) -> Result<TlsPinPolicy, UplinkError> {
+    let non_empty: Vec<&str> = directive_pins
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if protected && !non_empty.is_empty() {
+        return Err(UplinkError::AckUnverified {
+            reason: "protected profile refuses runtime directive spki_pins".to_owned(),
+        });
+    }
+    if !base.pinned_spki_sha256.is_empty()
+        && non_empty.iter().any(|pin| {
+            !base
                 .pinned_spki_sha256
                 .iter()
-                .any(|p| p.eq_ignore_ascii_case(trimmed))
+                .any(|existing| existing.trim().eq_ignore_ascii_case(pin))
+        })
+    {
+        return Err(UplinkError::AckUnverified {
+            reason: "runtime directive cannot widen configured SPKI pins".to_owned(),
+        });
+    }
+    let mut merged = base.clone();
+    for trimmed in non_empty {
+        if !merged
+            .pinned_spki_sha256
+            .iter()
+            .any(|p| p.trim().eq_ignore_ascii_case(trimmed))
         {
             merged.pinned_spki_sha256.push(trimmed.to_string());
         }
     }
-    merged
+    Ok(merged)
 }
 
 pub(crate) fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -199,11 +207,24 @@ pub(crate) fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> String {
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with(suffix) {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}{suffix}")
+pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> Result<String, UplinkError> {
+    let invalid = || UplinkError::InvalidEndpoint {
+        detail: "fleet RPC URL must have a valid origin without credentials, query, or fragment"
+            .into(),
+    };
+    let mut url = reqwest::Url::parse(base).map_err(|_| invalid())?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
     }
+    let path = url.path().trim_end_matches('/');
+    if !path.ends_with(suffix) {
+        let path = format!("{path}{suffix}");
+        url.set_path(&path);
+    }
+    Ok(url.into())
 }

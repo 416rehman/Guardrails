@@ -1,5 +1,10 @@
 ---
 name: grdr-author-detection
+paths:
+  - "packs/detections/**"
+  - "packs/rules/**"
+  - "packs/*/rules/**"
+  - "packs/*/tests/**"
 description: Write a detection or session rule with tests. Use for any item that adds or tunes detection content.
 license: Apache-2.0
 metadata:

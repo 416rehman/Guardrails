@@ -9,16 +9,20 @@ use crate::config::CODE_PG_RLS;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PostgresStatementId {
     UpsertDevice,
+    DeleteDevice,
     GetDevice,
     ListDevices,
     UpsertSessionSummary,
+    DeleteSessionSummary,
     GetSessionSummary,
     ListSessionSummaries,
     UpsertFinding,
+    DeleteFinding,
     GetFinding,
     ListFindings,
     UpsertPolicyPack,
     DeletePolicyPack,
+    DeletePolicyPackById,
     GetPolicyPack,
     ListPolicyPacks,
     UpsertUser,
@@ -30,6 +34,12 @@ pub enum PostgresStatementId {
     GetKv,
     ListKv,
     DeleteKv,
+    PutOperatorKv,
+    PutOperatorKvIfAbsent,
+    PutOperatorKvIfUnchanged,
+    GetOperatorKv,
+    ListOperatorKv,
+    DeleteOperatorKv,
     DeleteSearchParent,
     InsertSearchRow,
     SearchEntities,
@@ -41,16 +51,20 @@ pub struct PostgresSqlRegistry;
 impl PostgresSqlRegistry {
     pub const ALL_STATEMENTS: &'static [PostgresStatementId] = &[
         PostgresStatementId::UpsertDevice,
+        PostgresStatementId::DeleteDevice,
         PostgresStatementId::GetDevice,
         PostgresStatementId::ListDevices,
         PostgresStatementId::UpsertSessionSummary,
+        PostgresStatementId::DeleteSessionSummary,
         PostgresStatementId::GetSessionSummary,
         PostgresStatementId::ListSessionSummaries,
         PostgresStatementId::UpsertFinding,
+        PostgresStatementId::DeleteFinding,
         PostgresStatementId::GetFinding,
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
         PostgresStatementId::DeletePolicyPack,
+        PostgresStatementId::DeletePolicyPackById,
         PostgresStatementId::GetPolicyPack,
         PostgresStatementId::ListPolicyPacks,
         PostgresStatementId::UpsertUser,
@@ -62,6 +76,12 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetKv,
         PostgresStatementId::ListKv,
         PostgresStatementId::DeleteKv,
+        PostgresStatementId::PutOperatorKv,
+        PostgresStatementId::PutOperatorKvIfAbsent,
+        PostgresStatementId::PutOperatorKvIfUnchanged,
+        PostgresStatementId::GetOperatorKv,
+        PostgresStatementId::ListOperatorKv,
+        PostgresStatementId::DeleteOperatorKv,
         PostgresStatementId::DeleteSearchParent,
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
@@ -81,6 +101,15 @@ impl PostgresSqlRegistry {
                    last_seen = EXCLUDED.last_seen,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeleteDevice => {
+                "WITH removed AS (
+                   DELETE FROM device WHERE organisation_id = $1 AND device_id = $2
+                     RETURNING device_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $3
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetDevice => {
                 "SELECT payload_json::text FROM device WHERE device_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
@@ -97,6 +126,15 @@ impl PostgresSqlRegistry {
                    started_at = EXCLUDED.started_at,
                    last_activity = EXCLUDED.last_activity,
                    payload_json = EXCLUDED.payload_json"
+            }
+            PostgresStatementId::DeleteSessionSummary => {
+                "WITH removed AS (
+                   DELETE FROM session_summary WHERE organisation_id = $1 AND session_id = $2
+                     RETURNING session_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $3
+                 )
+                 SELECT 1 FROM removed"
             }
             PostgresStatementId::GetSessionSummary => {
                 "SELECT payload_json::text FROM session_summary WHERE session_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
@@ -115,13 +153,22 @@ impl PostgresSqlRegistry {
                    detected_at = EXCLUDED.detected_at,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeleteFinding => {
+                "WITH removed AS (
+                   DELETE FROM finding WHERE organisation_id = $1 AND finding_id = $2
+                     RETURNING finding_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $3
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetFinding => {
                 "SELECT payload_json::text FROM finding WHERE finding_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
             PostgresStatementId::ListFindings => {
                 "SELECT payload_json::text FROM finding WHERE organisation_id = ANY($1::text[]) ORDER BY detected_at DESC, finding_id ASC"
             }
-            PostgresStatementId::DeletePolicyPack => {
+            PostgresStatementId::DeletePolicyPackById => {
                 "DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2"
             }
             PostgresStatementId::UpsertPolicyPack => {
@@ -133,11 +180,22 @@ impl PostgresSqlRegistry {
                    channel = EXCLUDED.channel,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeletePolicyPack => {
+                "WITH removed AS (
+                   DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2
+                     AND payload_json = $3::jsonb RETURNING pack_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $4
+                     AND EXISTS (SELECT 1 FROM removed)
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetPolicyPack => {
                 "SELECT payload_json::text FROM policy_pack WHERE pack_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
             PostgresStatementId::ListPolicyPacks => {
-                "SELECT payload_json::text FROM policy_pack WHERE organisation_id = ANY($1::text[]) ORDER BY pack_id ASC"
+                "SELECT jsonb_build_object('row_id', pack_id, 'payload_json', payload_json::text)::text
+                 FROM policy_pack WHERE organisation_id = ANY($1::text[]) ORDER BY pack_id ASC"
             }
             PostgresStatementId::UpsertUser => {
                 "INSERT INTO user_profile (organisation_id, user_id, display_name, email, department, pseudonym_id, payload_json)
@@ -183,6 +241,34 @@ impl PostgresSqlRegistry {
             PostgresStatementId::DeleteKv => {
                 "DELETE FROM tenant_kv WHERE organisation_id = $1 AND namespace = $2 AND entry_key = $3"
             }
+            PostgresStatementId::PutOperatorKv => {
+                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+                 VALUES ($1, $2, $3::jsonb, NOW())
+                 ON CONFLICT (namespace, entry_key) DO UPDATE SET
+                   value_json = EXCLUDED.value_json,
+                   updated_at = EXCLUDED.updated_at"
+            }
+            PostgresStatementId::PutOperatorKvIfAbsent => {
+                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+                 VALUES ($1, $2, $3::jsonb, NOW())
+                 ON CONFLICT (namespace, entry_key) DO NOTHING
+                 RETURNING 1"
+            }
+            PostgresStatementId::PutOperatorKvIfUnchanged => {
+                "UPDATE operator_kv SET value_json = $3::jsonb, updated_at = NOW()
+                 WHERE namespace = $1 AND entry_key = $2
+                   AND value_json = $4::jsonb
+                 RETURNING 1"
+            }
+            PostgresStatementId::GetOperatorKv => {
+                "SELECT value_json::text FROM operator_kv WHERE namespace = $1 AND entry_key = $2 LIMIT 1"
+            }
+            PostgresStatementId::ListOperatorKv => {
+                "SELECT entry_key, value_json::text FROM operator_kv WHERE namespace = $1 ORDER BY entry_key ASC"
+            }
+            PostgresStatementId::DeleteOperatorKv => {
+                "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
+            }
             PostgresStatementId::DeleteSearchParent => {
                 "DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $2"
             }
@@ -201,9 +287,7 @@ impl PostgresSqlRegistry {
                  ORDER BY entity_id ASC
                  LIMIT $3"
             }
-            PostgresStatementId::AppliedMigrations => {
-                "SELECT version::text, name, applied_at::text FROM schema_migrations ORDER BY version ASC"
-            }
+            PostgresStatementId::AppliedMigrations => crate::schema_pg::PG_LEDGER_SELECT_SQL,
         }
     }
 }
@@ -247,4 +331,16 @@ fn sanitize_rls_token(raw: &str) -> Result<String, CodedError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_kv_cas_sql_compares_canonical_jsonb() {
+        let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutOperatorKvIfUnchanged);
+        assert!(sql.contains("AND value_json = $4::jsonb"));
+        assert!(!sql.contains("value_json::text = $4"));
+    }
 }

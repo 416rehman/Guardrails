@@ -3,7 +3,7 @@ name: usage-reconciler
 description: "Runs the ledger-to-billing reconciliation job for the hosted service and opens a ticket on every difference. Never finalises or corrects an invoice."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

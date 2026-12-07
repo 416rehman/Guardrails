@@ -1,0 +1,14 @@
+{
+  "name": "grdr",
+  "owner": {
+    "name": "The Guardrails ADR Authors"
+  },
+  "description": "The Guardrails repository's own developer plugin, for machines whose managed settings block plugins loaded from .claude/skills.",
+  "plugins": [
+    {
+      "name": "grdr-dev",
+      "source": "./",
+      "description": "Language servers and the Playwright MCP server for working on the Guardrails repository."
+    }
+  ]
+}

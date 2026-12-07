@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use grdr_egress::OrgEgressSettings;
+use grdr_egress::{EgressPolicy, OrgEgressSettings};
 use grdr_model::{AuditEntry, CodedError};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
@@ -47,6 +47,21 @@ impl EgressSettingsChange {
 }
 
 impl OutboxWorker {
+    /// Outbound egress rules for `org_id`, narrowed to `host_constraints`.
+    pub(crate) fn egress_policy_for_org(
+        &self,
+        org_id: &OrgId,
+        host_constraints: Vec<String>,
+    ) -> Result<EgressPolicy, CodedError> {
+        let settings = self
+            .lock_engine()?
+            .orgs
+            .get(org_id)
+            .map(|org| org.egress.clone())
+            .unwrap_or_default();
+        Ok(egress_policy_for(&settings)?.with_host_constraints(host_constraints))
+    }
+
     /// The egress settings the destinations file declared when this worker was built.
     pub(crate) fn declared_egress(&self) -> &[(OrgId, OrgEgressSettings)] {
         &self.declared_egress
@@ -140,6 +155,10 @@ impl AppState {
         for change in &changes {
             self.audit_egress_change(change, actor).await?;
             worker.commit_org_egress(&change.org_id, &change.current)?;
+            if self.outbox_mode().supports_live_feed() {
+                let guard = self.inner.read().await;
+                self.observe_live_feed(&guard);
+            }
         }
         Ok(changes.len())
     }
@@ -177,7 +196,7 @@ impl AppState {
                 timestamp: Timestamp::now(),
             },
         );
-        self.persist_store(&guard)
+        self.persist_store_snapshot(&guard)
     }
 }
 

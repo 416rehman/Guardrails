@@ -138,7 +138,6 @@ pub fn resolve_endpoint(
         });
     }
 
-    let suffix = service_socket_suffix(service);
     if matches!(platform, PlatformKind::Windows) {
         let pipe = resolve_windows_pipe_name(service, profile, overrides)?;
         validate_windows_pipe_name(&pipe)?;
@@ -151,6 +150,7 @@ pub fn resolve_endpoint(
         });
     }
 
+    let suffix = format!("{}.sock", service_endpoint_slug(service));
     let unix_path = match (profile, platform) {
         (Profile::Protected, PlatformKind::Linux) => PathBuf::from("/run/guardrails").join(suffix),
         (Profile::Protected, PlatformKind::MacOs) => {
@@ -168,7 +168,7 @@ pub fn resolve_endpoint(
                 }));
             }
         }
-        (Profile::Protected, PlatformKind::Windows) => unreachable_windows_unix_branch(suffix)?,
+        (Profile::Protected, PlatformKind::Windows) => unreachable_windows_unix_branch(&suffix)?,
     };
     validate_unix_endpoint_path(&unix_path, platform)?;
     Ok(ResolvedEndpoint {
@@ -180,6 +180,23 @@ pub fn resolve_endpoint(
     })
 }
 
+/// The Protected-profile Unix socket path of `service` on `platform`: the one value the installer
+/// units, the daemon's adopted-listener check and every client agree on. `None` on Windows, which
+/// uses named pipes.
+pub fn protected_unix_socket_path(
+    service: EndpointServiceKind,
+    platform: PlatformKind,
+) -> Option<PathBuf> {
+    resolve_endpoint(
+        service,
+        Profile::Protected,
+        &EndpointOverrides::default(),
+        platform,
+    )
+    .ok()
+    .and_then(|resolved| resolved.unix_path)
+}
+
 fn unreachable_windows_unix_branch(suffix: &str) -> Result<PathBuf, Refusal> {
     let _ = suffix;
     Err(Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
@@ -188,26 +205,32 @@ fn unreachable_windows_unix_branch(suffix: &str) -> Result<PathBuf, Refusal> {
     }))
 }
 
-const fn service_socket_suffix(service: EndpointServiceKind) -> &'static str {
-    match service {
-        EndpointServiceKind::Decide => "decide.sock",
-        EndpointServiceKind::Local => "local.sock",
-        EndpointServiceKind::ProviderEngine => "provider-engine.sock",
-        EndpointServiceKind::ProviderUplink => "provider-uplink.sock",
-        EndpointServiceKind::ProviderUpdater => "provider-updater.sock",
-        EndpointServiceKind::Unspecified => "grdr.sock",
-    }
-}
-
-const fn service_pipe_slug(service: EndpointServiceKind) -> &'static str {
+const fn service_endpoint_slug(service: EndpointServiceKind) -> &'static str {
     match service {
         EndpointServiceKind::Decide => "decide",
         EndpointServiceKind::Local => "local",
         EndpointServiceKind::ProviderEngine => "provider-engine",
         EndpointServiceKind::ProviderUplink => "provider-uplink",
         EndpointServiceKind::ProviderUpdater => "provider-updater",
+        EndpointServiceKind::SensorIngest => "sensor-ingest",
         EndpointServiceKind::Unspecified => "grdr",
     }
+}
+
+const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
+    EndpointServiceKind::Decide,
+    EndpointServiceKind::Local,
+    EndpointServiceKind::ProviderEngine,
+    EndpointServiceKind::ProviderUplink,
+    EndpointServiceKind::ProviderUpdater,
+    EndpointServiceKind::SensorIngest,
+];
+
+/// The service whose socket file name is `<slug>.sock`; `None` for an unknown slug.
+pub fn endpoint_service_from_slug(slug: &str) -> Option<EndpointServiceKind> {
+    NAMED_ENDPOINT_SERVICES
+        .into_iter()
+        .find(|service| service_endpoint_slug(*service) == slug)
 }
 
 fn resolve_windows_pipe_name(
@@ -215,7 +238,7 @@ fn resolve_windows_pipe_name(
     profile: Profile,
     overrides: &EndpointOverrides,
 ) -> Result<String, Refusal> {
-    let slug = service_pipe_slug(service);
+    let slug = service_endpoint_slug(service);
     match profile {
         Profile::Protected => Ok(format!("{WINDOWS_PIPE_PREFIX}grdr-protected-{slug}")),
         Profile::User | Profile::Inherited => {

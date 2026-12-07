@@ -26,6 +26,8 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// The collection a read returns, or the one a mutation writes: its revision is the etag an
+    /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
 }
 
@@ -177,7 +179,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -189,7 +191,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -201,7 +203,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -213,7 +215,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -249,7 +251,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::BrowserPolicies)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -261,6 +263,54 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Standard,
         ConfirmClass::None,
         true,
+        Some(CollectionKind::Devices)
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "EnrolDevice",
+        "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice",
+        IdempotencyLevel::Unknown,
+        "device:enrol",
+        AuditClass::CriticalMutation,
+        RateClass::Ingest,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "RotateDeviceKey",
+        "/grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey",
+        IdempotencyLevel::Unknown,
+        "device:rotate",
+        AuditClass::CriticalMutation,
+        RateClass::Ingest,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "RevokeDevice",
+        "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+        IdempotencyLevel::Unknown,
+        "keys:write",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Typed,
+        false,
+        Some(CollectionKind::Devices)
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "AllowDeviceReenrolment",
+        "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+        IdempotencyLevel::Unknown,
+        "keys:write",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Typed,
+        false,
         Some(CollectionKind::Devices)
     ),
     rpc!(
@@ -333,7 +383,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Keys)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -345,7 +395,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::Keys)
     ),
     rpc!(
         INVENTORY_SVC,

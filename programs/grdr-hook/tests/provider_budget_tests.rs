@@ -19,7 +19,10 @@ mod tests {
     };
     use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
     use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
-    use grdr_peer_os::fs_open::create_private_dir_all;
+    use grdr_peer_os::fs_open::{
+        check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
+        verify_open_dir_trust,
+    };
     use grdr_wire::limits::embedded_limits;
     use grdr_wire::messages::WireVerdict;
 
@@ -72,21 +75,32 @@ mod tests {
         format!("/Q,/S,/C,type {}", verdict_file.display())
     }
 
-    fn scratch_dir(tag: &str) -> PathBuf {
+    fn private_test_base_dir() -> PathBuf {
         #[cfg(unix)]
-        let base = ["XDG_RUNTIME_DIR", "HOME"]
-            .into_iter()
-            .find_map(|key| {
-                std::env::var_os(key)
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-            })
-            .unwrap_or_else(std::env::temp_dir);
-        #[cfg(not(unix))]
-        let base = std::env::temp_dir();
+        let keys = ["XDG_RUNTIME_DIR", "HOME"];
+        #[cfg(windows)]
+        let keys = ["LOCALAPPDATA", "USERPROFILE"];
+        #[cfg(any(unix, windows))]
+        for key in keys {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && check_no_ancestor_symlinks(&candidate).is_ok()
+                    && open_nofollow_dir(&candidate)
+                        .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = base.join(format!(
+        let dir = private_test_base_dir().join(format!(
             ".grdr-hook-budget-{tag}-{}-{n}",
             std::process::id()
         ));
@@ -137,6 +151,9 @@ mod tests {
             floor_fallback: false,
             degraded_reason: String::new(),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
         }
@@ -390,6 +407,7 @@ mod tests {
                 floor_fallback: false,
                 audit_fsynced: true,
                 degraded_reason: String::new(),
+                ..DecideVerdictFrame::default()
             }),
         )
     }

@@ -3,13 +3,17 @@
 
 mod airgap;
 mod airgap_bundle;
+mod airgap_limits;
+mod airgap_pack;
 mod airgap_verify;
 mod audit;
 mod brand;
 mod caller;
 mod check;
+mod cli_approvals;
 mod cli_commands;
 mod cli_contract;
+mod cli_dispatch;
 mod cli_inspect;
 mod cli_ops;
 mod cli_term;
@@ -19,46 +23,54 @@ mod dispatch_hooks;
 mod doctor;
 mod egress;
 mod enrol;
+mod enrol_output;
 mod enrol_state;
+mod enrol_tls;
+#[cfg(test)]
+mod enrol_voucher_tests;
 mod fs_safe;
 mod hook;
+mod import;
 mod lineage;
 mod mcp_proxy;
 mod runner;
 mod server_cmd;
+mod server_init;
 mod server_migrate;
 mod server_preflight;
 mod status;
 mod support_bundle;
 mod support_redact;
 mod tar_archive;
+mod uninstall;
+mod uninstall_auth;
+mod uninstall_host;
+mod uninstall_plan;
+mod uninstall_restore;
+mod version;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use grdr_agents::discover_local_agents;
-use grdr_model::InstallProfile;
-use grdr_wire::peer_auth::Profile;
-
 use crate::caller::{Caller, Contract, Effect, Gate, detect_caller, gate};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum ProfileArg {
+pub(crate) enum ProfileArg {
     User,
     Protected,
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "grdr", about = "Guardrails ADR endpoint CLI")]
+#[command(name = "grdr", version, about = "Guardrails ADR endpoint CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
-enum HookCommand {
+pub(crate) enum HookCommand {
     /// Report hook installation status for an agent harness.
     Status {
         #[arg(long, default_value = "claude-code")]
@@ -86,7 +98,7 @@ enum HookCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum AuditCommand {
+pub(crate) enum AuditCommand {
     /// Verify the hash-chained JSONL local audit log.
     Verify {
         #[arg(long, default_value_t = false)]
@@ -98,7 +110,7 @@ enum AuditCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum PolicyCommand {
+pub(crate) enum PolicyCommand {
     /// List bundled baseline policy rules and modes.
     List {
         #[command(flatten)]
@@ -123,7 +135,7 @@ enum PolicyCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum ExceptionsCommand {
+pub(crate) enum ExceptionsCommand {
     /// Request an exception (`exit 3` proposal from agent lineage).
     Request {
         #[arg(long)]
@@ -138,7 +150,7 @@ enum ExceptionsCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum Command {
+pub(crate) enum Command {
     /// Discover installed AI coding agents and MCP servers locally (read-only).
     Scan {
         #[arg(long, default_value_t = false)]
@@ -155,11 +167,8 @@ enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_LOCAL_ENDPOINT")]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_LOCAL_ENDPOINT", hide = true)]
-        daemon: Option<String>,
     },
     /// Evaluate an action attempt via local daemon OS IPC or offline Essentials policy.
     #[command(visible_alias = "decide")]
@@ -179,11 +188,8 @@ enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
-        daemon: Option<String>,
     },
     /// Inspect, install, or uninstall agent hooks.
     Hook {
@@ -225,11 +231,8 @@ enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
-        daemon: Option<String>,
 
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
@@ -248,8 +251,8 @@ enum Command {
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,
 
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", default_value = "")]
-        daemon: String,
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
+        endpoint: Option<String>,
 
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
@@ -267,17 +270,10 @@ enum Command {
         #[command(subcommand)]
         action: ExceptionsCommand,
     },
-    /// Inspect local endpoint readiness, agent discovery, and Windows telemetry exposure (read-only).
-    Doctor {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-
-        #[arg(long, value_enum, default_value_t = ProfileArg::User)]
-        profile: ProfileArg,
-
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-    },
+    /// Inspect local endpoint readiness, service, daemon IPC, enrolment, hooks, updates, and network (read-only).
+    Doctor(doctor::DoctorCliArgs),
+    /// Print installed Guardrails ADR CLI and component versions.
+    Version(version::VersionCliArgs),
     /// Inspect effective outbound endpoint destinations (empty in isolated mode unless allow-listed).
     Egress(egress::EgressCliArgs),
     /// Build, preview, or inspect an on-device redacted support bundle.
@@ -287,15 +283,29 @@ enum Command {
         #[command(subcommand)]
         action: comply::ComplyCommand,
     },
+    /// Bring another product's settings in as a draft pack and an import report.
+    Import {
+        #[command(subcommand)]
+        action: import::ImportCommand,
+    },
     /// Build or verify offline air-gap pack bundles.
     Airgap {
         #[command(subcommand)]
         action: airgap::AirgapCommand,
     },
+    /// Verify one release artefact offline against a Sigstore bundle and pinned trusted root.
+    VerifyArtefact(Box<airgap::verify_artefact::VerifyArtefactCliArgs>),
+    /// Import verified update bundles, exports or mirrors from removable media.
+    Update {
+        #[command(subcommand)]
+        action: airgap::airgap_site_cmd::UpdateCommand,
+    },
     /// Enrol this standalone endpoint to a Guardrails server while preserving local history.
     Join(enrol::JoinCliArgs),
     /// Return an enrolled endpoint to standalone mode while preserving local history.
     Leave(enrol::LeaveCliArgs),
+    /// Restore agent settings, remove services, accounts and data, then remove the package.
+    Uninstall(uninstall::UninstallCliArgs),
     /// Upgrade User mode to Protected mode from a verified signed bundle or update source.
     Protect(enrol::ProtectCliArgs),
     /// Server storage preflight checks and profile migrations.
@@ -312,10 +322,10 @@ enum Command {
         #[command(subcommand)]
         action: cli_commands::ModeCommand,
     },
-    /// List pending approvals or open the native confirmation surface.
+    /// List, show, approve, or deny local approval requests.
     Approvals {
         #[command(subcommand)]
-        action: cli_ops::ApprovalsCommand,
+        action: cli_approvals::ApprovalsCommand,
     },
     /// Inspect approval prompt budget and toast coalescing limits.
     Prompts {
@@ -344,83 +354,22 @@ enum Command {
     },
 }
 
-/// The name and verb the contract table lists this command under.
-fn contract_key(command: &Command) -> (&'static str, Option<&'static str>) {
-    match command {
-        Command::Scan { .. } => ("scan", None),
-        Command::Status { .. } => ("status", None),
-        Command::Check { .. } => ("check", None),
-        Command::Hook { action } => (
-            "hook",
-            Some(match action {
-                HookCommand::Status { .. } => "status",
-                HookCommand::Install { .. } => "install",
-                HookCommand::Uninstall { .. } => "uninstall",
-            }),
-        ),
-        Command::Audit { .. } => ("audit", Some("verify")),
-        Command::InstallHook { .. } => ("install-hook", None),
-        Command::UninstallHook { .. } => ("uninstall-hook", None),
-        Command::McpProxy { .. } => ("mcp-proxy", None),
-        Command::Run { .. } => ("run", None),
-        Command::Doctor { .. } => ("doctor", None),
-        Command::Egress(_) => ("egress", None),
-        Command::SupportBundle(_) => ("support-bundle", None),
-        Command::Comply { .. } => ("comply", None),
-        Command::Airgap { .. } => ("airgap", None),
-        Command::Join(_) => ("join", None),
-        Command::Leave(_) => ("leave", None),
-        Command::Protect(_) => ("protect", None),
-        Command::Server { .. } => ("server", None),
-        Command::Policy { action } => (
-            "policy",
-            Some(match action {
-                PolicyCommand::List { .. } => "list",
-                PolicyCommand::Check { .. } => "check",
-                PolicyCommand::Apply { .. } => "apply",
-            }),
-        ),
-        Command::Init(_) => ("init", None),
-        Command::Why(_) => ("why", None),
-        Command::Mode { action } => (
-            "mode",
-            Some(match action {
-                cli_commands::ModeCommand::Get { .. } => "get",
-                cli_commands::ModeCommand::Set { .. } => "set",
-            }),
-        ),
-        Command::Approvals { action } => (
-            "approvals",
-            Some(match action {
-                cli_ops::ApprovalsCommand::List { .. } => "list",
-                cli_ops::ApprovalsCommand::Approve { .. } => "approve",
-            }),
-        ),
-        Command::Prompts { .. } => ("prompts", Some("budget")),
-        Command::Protection { action } => (
-            "protection",
-            Some(match action {
-                cli_commands::ProtectionCommand::Status { .. } => "status",
-                cli_commands::ProtectionCommand::Pause { .. } => "pause",
-                cli_commands::ProtectionCommand::LowerProfile { .. } => "lower-profile",
-            }),
-        ),
-        Command::Sessions { action } => (
-            "sessions",
-            Some(match action {
-                cli_inspect::SessionsCommand::List { .. } => "list",
-                cli_inspect::SessionsCommand::Show { .. } => "show",
-                cli_inspect::SessionsCommand::Timeline { .. } => "timeline",
-            }),
-        ),
-        Command::Privacy { .. } => ("privacy", Some("get")),
-        Command::Console { .. } => ("console", Some("open")),
-        Command::Exceptions { .. } => ("exceptions", Some("request")),
+fn effective_effect(command: &Command, contract: &Contract) -> Effect {
+    if matches!(command, Command::VerifyArtefact(args) if args.tuf_state_dir.is_some()) {
+        return Effect::Mutate;
     }
+    let (name, verb) = cli_dispatch::contract_key(command);
+    contract.effect_of(name, verb)
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if !matches!(cli.command, Command::Doctor(_))
+        && let Err(err) = grdr_crypto::startup_crypto_self_test_from_env()
+    {
+        eprintln!("{err}");
+        return ExitCode::FAILURE;
+    }
     let contract = match Contract::load() {
         Ok(contract) => contract,
         Err(err) => {
@@ -428,8 +377,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (name, verb) = contract_key(&cli.command);
-    let effect = contract.effect_of(name, verb);
+    let (name, _) = cli_dispatch::contract_key(&cli.command);
+    let effect = effective_effect(&cli.command, &contract);
     let caller = match effect {
         Effect::Read => Caller::Person,
         Effect::Propose | Effect::Mutate => detect_caller(),
@@ -440,183 +389,7 @@ fn main() -> ExitCode {
         );
         return contract.refused_exit();
     }
-    dispatch(cli.command)
-}
-
-fn dispatch(command: Command) -> ExitCode {
-    match command {
-        Command::Scan { json, profile } => run_scan(json, profile),
-        Command::Status {
-            json,
-            profile,
-            endpoint,
-            daemon,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            match check::resolve_requested_profile(
-                profile.map(to_wire_profile),
-                check::active_default_profile(),
-            ) {
-                Ok(resolved) => status::run_status(json, resolved, eff),
-                Err(err) => {
-                    eprintln!("{err}");
-                    ExitCode::from(4)
-                }
-            }
-        }
-        Command::Check {
-            action,
-            target,
-            agent,
-            json,
-            profile,
-            endpoint,
-            daemon,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            check::run_check(
-                &action,
-                &target,
-                &agent,
-                json,
-                profile.map(to_wire_profile),
-                eff,
-            )
-        }
-        Command::Hook { action } => dispatch_hooks::hook(action),
-        Command::Audit { action } => match action {
-            AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
-        },
-        Command::InstallHook {
-            agent,
-            command,
-            apply,
-        } => dispatch_hooks::install_hook(&agent, &command, apply),
-        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
-        Command::McpProxy {
-            server_name,
-            agent,
-            session_id,
-            profile,
-            endpoint,
-            daemon,
-            command,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            mcp_proxy::run_mcp_proxy(
-                &server_name,
-                &agent,
-                &session_id,
-                profile.map(to_wire_profile),
-                eff,
-                &command,
-            )
-        }
-        Command::Run {
-            contain,
-            workdir,
-            agent,
-            session_id,
-            daemon,
-            allow_env,
-            command,
-        } => runner::run_contained_command(
-            contain,
-            workdir,
-            &agent,
-            &session_id,
-            &daemon,
-            &allow_env,
-            &command,
-        ),
-        Command::Policy { action } => dispatch_hooks::policy(action),
-        Command::Exceptions { action } => dispatch_hooks::exceptions(action),
-        Command::Doctor {
-            json,
-            profile,
-            strict,
-        } => {
-            let install_profile = match profile {
-                ProfileArg::User => InstallProfile::User,
-                ProfileArg::Protected => InstallProfile::Protected,
-            };
-            doctor::run_doctor(json, install_profile, strict)
-        }
-        Command::Egress(args) => egress::handle_egress_args(args),
-        Command::SupportBundle(args) => support_bundle::handle_support_bundle_args(args),
-        Command::Comply { action } => comply::handle_comply_command(action),
-        Command::Airgap { action } => airgap::handle_airgap_command(action),
-        Command::Join(args) => enrol::handle_join_args(args),
-        Command::Leave(args) => enrol::handle_leave_args(args),
-        Command::Protect(args) => enrol::handle_protect_args(args),
-        Command::Server { action } => server_cmd::handle_server_command(action),
-        Command::Init(args) => cli_commands::handle_init(args),
-        Command::Why(args) => cli_inspect::handle_why(args),
-        Command::Mode { action } => cli_commands::handle_mode(action),
-        Command::Approvals { action } => cli_ops::handle_approvals(action),
-        Command::Prompts { action } => cli_ops::handle_prompts(action),
-        Command::Protection { action } => cli_commands::handle_protection(action),
-        Command::Sessions { action } => cli_inspect::handle_sessions(action),
-        Command::Privacy { action } => cli_commands::handle_privacy(action),
-        Command::Console { action } => cli_ops::handle_console(action),
-    }
-}
-
-fn run_scan(json: bool, profile: ProfileArg) -> ExitCode {
-    let install_profile = match profile {
-        ProfileArg::User => InstallProfile::User,
-        ProfileArg::Protected => InstallProfile::Protected,
-    };
-    let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
-
-    if json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(out) => {
-                println!("{out}");
-                return ExitCode::SUCCESS;
-            }
-            Err(err) => {
-                eprintln!("Failed serializing discovery report: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-
-    println!(
-        "Guardrails ADR discovery ({}, {} / {}, profile: {:?})",
-        report.device_name, report.os, report.arch, report.install_profile
-    );
-    if report.agents.is_empty() {
-        println!("No local AI agents detected in standard paths.");
-    } else {
-        for agent in &report.agents {
-            println!(
-                "  - {} [{}] hook={} mcp={} ({})",
-                agent.name,
-                agent.assurance_level.label(),
-                agent.hook_installed,
-                agent.mcp_count,
-                agent.config_path
-            );
-        }
-    }
-    if !report.mcp_servers.is_empty() {
-        println!("MCP servers ({}):", report.mcp_servers.len());
-        for server in &report.mcp_servers {
-            println!(
-                "  - {} ({}, cmd={}) from {}",
-                server.name, server.transport, server.command, server.source_agent
-            );
-        }
-    }
-    ExitCode::SUCCESS
-}
-
-const fn to_wire_profile(profile: ProfileArg) -> Profile {
-    match profile {
-        ProfileArg::User => Profile::User,
-        ProfileArg::Protected => Profile::Protected,
-    }
+    cli_dispatch::dispatch(cli.command)
 }
 
 #[cfg(test)]
@@ -633,6 +406,67 @@ mod tests {
                 contract.has_command(sub.get_name()),
                 "`{}` is missing from contracts/interface/cli.toml",
                 sub.get_name()
+            );
+        }
+    }
+
+    #[test]
+    fn verify_artefact_with_tuf_state_dir_is_mutating_for_agent_gate() {
+        let contract = Contract::load().unwrap();
+        let read_cmd = Cli::try_parse_from([
+            "grdr",
+            "verify-artefact",
+            "--artefact",
+            "a.bin",
+            "--bundle",
+            "a.sigstore.json",
+            "--trusted-root",
+            "tr.json",
+        ])
+        .unwrap();
+        assert_eq!(effective_effect(&read_cmd.command, &contract), Effect::Read);
+
+        let state_cmd = Cli::try_parse_from([
+            "grdr",
+            "verify-artefact",
+            "--artefact",
+            "a.bin",
+            "--bundle",
+            "a.sigstore.json",
+            "--trusted-root",
+            "tr.json",
+            "--tuf-state-dir",
+            "/tmp/tuf-state",
+        ])
+        .unwrap();
+        assert_eq!(
+            effective_effect(&state_cmd.command, &contract),
+            Effect::Mutate
+        );
+        assert_eq!(gate(Effect::Mutate, &Caller::Agent), Gate::Refuse);
+    }
+
+    #[test]
+    fn endpoint_flags_bind_expected_environment_variables() {
+        let cmd = Cli::command();
+        let expected = [
+            ("status", "GRDR_LOCAL_ENDPOINT"),
+            ("check", "GRDR_DECIDE_ENDPOINT"),
+            ("mcp-proxy", "GRDR_DECIDE_ENDPOINT"),
+            ("run", "GRDR_DECIDE_ENDPOINT"),
+        ];
+        for (subcommand, env_name) in expected {
+            let sub = cmd
+                .find_subcommand(subcommand)
+                .expect("subcommand must exist");
+            let arg = sub
+                .get_arguments()
+                .find(|a| a.get_id() == "endpoint")
+                .expect("endpoint argument must exist");
+            assert_eq!(
+                arg.get_env().and_then(|s| s.to_str()),
+                Some(env_name),
+                "unexpected env binding for `{subcommand} --endpoint`"
             );
         }
     }

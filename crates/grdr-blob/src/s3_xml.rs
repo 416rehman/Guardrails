@@ -24,6 +24,27 @@ pub(crate) struct S3ListPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum S3VersionKind {
+    Object,
+    DeleteMarker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct S3VersionEntry {
+    pub(crate) key: String,
+    pub(crate) version_id: String,
+    pub(crate) is_latest: bool,
+    pub(crate) kind: S3VersionKind,
+}
+
+/// One page of `ListObjectVersions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct S3VersionPage {
+    pub(crate) entries: Vec<S3VersionEntry>,
+    pub(crate) next_markers: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct S3XmlError {
     pub(crate) code: String,
     pub(crate) message: String,
@@ -104,6 +125,77 @@ pub(crate) fn parse_versioning_status(xml: &str) -> Result<Option<String>, Coded
 pub(crate) fn parse_lifecycle_present(xml: &str) -> Result<bool, CodedError> {
     reject_dtd_and_entities(xml)?;
     Ok(extract_tag_text(xml, "Rule").is_some())
+}
+
+pub(crate) fn parse_initiate_multipart_upload(xml: &str) -> Result<String, CodedError> {
+    reject_dtd_and_entities(xml)?;
+    let raw = extract_tag_text(xml, "UploadId")
+        .ok_or_else(|| xml_malformed_err("missing <UploadId> in InitiateMultipartUploadResult"))?;
+    let upload_id = unescape_xml(raw)?.trim().to_string();
+    if upload_id.is_empty() {
+        return Err(xml_malformed_err("empty <UploadId>"));
+    }
+    Ok(upload_id)
+}
+
+pub(crate) fn parse_list_object_versions(xml: &str) -> Result<S3VersionPage, CodedError> {
+    reject_dtd_and_entities(xml)?;
+    let truncated = extract_tag_text(xml, "IsTruncated")
+        .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("true"));
+    let next_markers = if truncated {
+        let key = extract_tag_text(xml, "NextKeyMarker")
+            .ok_or_else(|| xml_malformed_err("truncated listing without <NextKeyMarker>"))?;
+        let version = extract_tag_text(xml, "NextVersionIdMarker").unwrap_or_default();
+        Some((unescape_xml(key)?, unescape_xml(version)?))
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    for (tag, kind) in [
+        ("Version", S3VersionKind::Object),
+        ("DeleteMarker", S3VersionKind::DeleteMarker),
+    ] {
+        for block in extract_all_blocks(xml, tag) {
+            let key = unescape_xml(
+                extract_tag_text(block, "Key").ok_or_else(|| xml_malformed_err("missing <Key>"))?,
+            )?;
+            let version_id = unescape_xml(
+                extract_tag_text(block, "VersionId")
+                    .ok_or_else(|| xml_malformed_err("missing <VersionId>"))?,
+            )?;
+            let is_latest = extract_tag_text(block, "IsLatest")
+                .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("true"));
+            out.push(S3VersionEntry {
+                key,
+                version_id,
+                is_latest,
+                kind: kind.clone(),
+            });
+        }
+    }
+    Ok(S3VersionPage {
+        entries: out,
+        next_markers,
+    })
+}
+
+pub(crate) fn complete_multipart_upload_xml(parts: &[(u32, String)]) -> String {
+    let mut body = String::from("<CompleteMultipartUpload>");
+    for (number, etag) in parts {
+        body.push_str(&format!(
+            "<Part><PartNumber>{number}</PartNumber><ETag>\"{}\"</ETag></Part>",
+            escape_xml_text(etag)
+        ));
+    }
+    body.push_str("</CompleteMultipartUpload>");
+    body
+}
+
+fn escape_xml_text(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 pub(crate) fn parse_s3_error(xml: &str) -> Option<S3XmlError> {
@@ -323,5 +415,40 @@ mod tests {
 
         let dtd = "<!DOCTYPE foo><ListBucketResult></ListBucketResult>";
         assert!(parse_list_objects_v2(dtd).is_err());
+    }
+
+    #[test]
+    fn xml_parses_versions_markers_and_multipart_ids() {
+        let xml = "<ListVersionsResult><VersionIdMarker></VersionIdMarker><Version><Key>a</Key><VersionId>v2</VersionId><IsLatest>false</IsLatest></Version><Version><Key>a</Key><VersionId>v1</VersionId><IsLatest>false</IsLatest></Version><DeleteMarker><Key>a</Key><VersionId>d1</VersionId><IsLatest>true</IsLatest></DeleteMarker></ListVersionsResult>";
+        let page = parse_list_object_versions(xml).unwrap();
+        assert_eq!(page.next_markers, None);
+        let entries = page.entries;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.kind == S3VersionKind::DeleteMarker && e.is_latest)
+                .count(),
+            1
+        );
+        assert!(parse_list_object_versions("<Version><Key>a</Key></Version>").is_err());
+        let truncated = "<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>k</NextKeyMarker><NextVersionIdMarker>v9</NextVersionIdMarker></ListVersionsResult>";
+        assert_eq!(
+            parse_list_object_versions(truncated).unwrap().next_markers,
+            Some(("k".into(), "v9".into()))
+        );
+        assert!(
+            parse_list_object_versions(
+                "<ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>"
+            )
+            .is_err()
+        );
+
+        let init = "<InitiateMultipartUploadResult><UploadId>up-1</UploadId></InitiateMultipartUploadResult>";
+        assert_eq!(parse_initiate_multipart_upload(init).unwrap(), "up-1");
+        assert!(parse_initiate_multipart_upload("<UploadId> </UploadId>").is_err());
+
+        let body = complete_multipart_upload_xml(&[(1, "e<1".into())]);
+        assert!(body.contains("<PartNumber>1</PartNumber><ETag>\"e&lt;1\"</ETag>"));
     }
 }

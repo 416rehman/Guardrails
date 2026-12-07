@@ -2,6 +2,28 @@
 # For single-host evaluation and backup/restore drills; production ha belongs on Kubernetes or HA VMs.
 # Requires TLS-enabled PostgreSQL connection URI via GRDR_POSTGRES_DSN (sslmode=verify-full) and a mounted CA bundle.
 
+x-grdr-server-environment: &grdr-server-environment
+  GRDR_SERVER_PROFILE: ha
+  GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:?set GRDR_PUBLIC_URL to the HTTPS Console origin}"
+  GRDR_OPERATOR_HOST: "${GRDR_OPERATOR_HOST:?set GRDR_OPERATOR_HOST to the HTTPS Operator hostname}"
+  GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
+  GRDR_TLS_CERT_FILE: /etc/grdr/tls/console/tls.crt
+  GRDR_TLS_KEY_FILE: /etc/grdr/tls/console/tls.key
+  GRDR_OPERATOR_TLS_CERT_FILE: /etc/grdr/tls/operator/tls.crt
+  GRDR_OPERATOR_TLS_KEY_FILE: /etc/grdr/tls/operator/tls.key
+  GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
+  GRDR_OBJECT_STORE_ENDPOINT: "${GRDR_OBJECT_STORE_ENDPOINT:-}"
+  GRDR_OBJECT_STORE_BUCKET: "${GRDR_OBJECT_STORE_BUCKET:-grdr-lake}"
+  GRDR_BACKUP_BUCKET: "${GRDR_BACKUP_BUCKET:-grdr-backup}"
+  GRDR_OBJECT_STORE_PATH_STYLE: "${GRDR_OBJECT_STORE_PATH_STYLE:-true}"
+  GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+  GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key
+  GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
+  GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
+  GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
+  GRDR_TLS_CA_FILE: /run/secrets/grdr_ca_cert
+  SSL_CERT_FILE: /run/secrets/grdr_ca_cert
+
 services:
   postgres:
     image: docker.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
@@ -45,7 +67,7 @@ services:
         gid: "70"
         mode: 0440
     volumes:
-      - grdr_pg_data:/var/lib/postgresql/data
+      - grdr_pg_data:/var/lib/postgresql
     tmpfs:
       - /var/run/postgresql:rw,nosuid,nodev,size=16m
       - /tmp:rw,noexec,nosuid,nodev,size=32m
@@ -79,12 +101,12 @@ services:
     networks:
       - grdr_backend
 
-  grdr-server-1:
+  grdr-schema:
     build:
       context: ../..
       dockerfile: deploy/docker/Containerfile.server
     image: ${GRDR_SERVER_IMAGE:-grdr-server:ha-local}
-    restart: unless-stopped
+    restart: "no"
     user: "65532:65532"
     read_only: true
     cap_drop:
@@ -94,46 +116,22 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      seaweedfs:
-        condition: service_healthy
     secrets:
-      - grdr_ca_cert
+      - source: grdr_ca_cert
+        uid: "65532"
+        gid: "65532"
+        mode: 0440
+    entrypoint: ["/usr/local/bin/grdr", "server", "migrate", "--schema"]
     environment:
-      GRDR_SERVER_PROFILE: ha
-      GRDR_SERVER_BIND: "0.0.0.0:8787"
-      GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
-      GRDR_DATA_DIR: /var/lib/grdr
-      GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
-      GRDR_OBJECT_STORE_ENDPOINT: "${GRDR_OBJECT_STORE_ENDPOINT:-}"
-      GRDR_OBJECT_STORE_BUCKET: "${GRDR_OBJECT_STORE_BUCKET:-grdr-lake}"
-      GRDR_BACKUP_BUCKET: "${GRDR_BACKUP_BUCKET:-grdr-backup}"
-      GRDR_OBJECT_STORE_PATH_STYLE: "${GRDR_OBJECT_STORE_PATH_STYLE:-true}"
-      GRDR_WEB_DIR: /usr/share/grdr/web
-      GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
       GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
-      GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
-      GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
-      GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
-      SSL_CERT_FILE: /run/secrets/grdr_ca_cert
-    ports:
-      - "127.0.0.1:8787:8787"
-      - "127.0.0.1:44444:44444"
-    volumes:
-      - grdr_ha_cache_1:/var/lib/grdr
-      - grdr_ha_objects:/var/lib/grdr-objects
+      GRDR_SCHEMA_POSTGRES_DSN: ${GRDR_SCHEMA_POSTGRES_DSN:?set GRDR_SCHEMA_POSTGRES_DSN to the migration role DSN with sslmode=verify-full}
+      GRDR_TLS_CA_FILE: /run/secrets/grdr_ca_cert
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=64m
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/grdr", "server", "preflight", "--profile", "ha", "--data-dir", "/var/lib/grdr", "--object-store-dir", "/var/lib/grdr-objects", "--cert-file", "/run/secrets/grdr_ca_cert", "--strict"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
     networks:
       - grdr_backend
-      - grdr_edge
 
-  grdr-server-2:
+  grdr-server:
     build:
       context: ../..
       dockerfile: deploy/docker/Containerfile.server
@@ -150,35 +148,30 @@ services:
         condition: service_healthy
       seaweedfs:
         condition: service_healthy
+      grdr-schema:
+        condition: service_completed_successfully
     secrets:
-      - grdr_ca_cert
-    environment:
-      GRDR_SERVER_PROFILE: ha
-      GRDR_SERVER_BIND: "0.0.0.0:8787"
-      GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
-      GRDR_DATA_DIR: /var/lib/grdr
-      GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
-      GRDR_OBJECT_STORE_ENDPOINT: "${GRDR_OBJECT_STORE_ENDPOINT:-}"
-      GRDR_OBJECT_STORE_BUCKET: "${GRDR_OBJECT_STORE_BUCKET:-grdr-lake}"
-      GRDR_BACKUP_BUCKET: "${GRDR_BACKUP_BUCKET:-grdr-backup}"
-      GRDR_OBJECT_STORE_PATH_STYLE: "${GRDR_OBJECT_STORE_PATH_STYLE:-true}"
-      GRDR_WEB_DIR: /usr/share/grdr/web
-      GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
-      GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
-      GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
-      GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
-      GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
-      SSL_CERT_FILE: /run/secrets/grdr_ca_cert
+      - source: grdr_ca_cert
+        uid: "65532"
+        gid: "65532"
+        mode: 0440
+      - source: grdr_outbox_key
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+    environment: *grdr-server-environment
     ports:
-      - "127.0.0.1:8788:8787"
-      - "127.0.0.1:44445:44444"
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:44444:44444"
     volumes:
-      - grdr_ha_cache_2:/var/lib/grdr
+      - grdr_ha_state:/var/lib/grdr
       - grdr_ha_objects:/var/lib/grdr-objects
+      - "${GRDR_CONSOLE_TLS_DIR:?set GRDR_CONSOLE_TLS_DIR}:/etc/grdr/tls/console:ro"
+      - "${GRDR_OPERATOR_TLS_DIR:?set GRDR_OPERATOR_TLS_DIR}:/etc/grdr/tls/operator:ro"
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     healthcheck:
-      test: ["CMD", "/usr/local/bin/grdr", "server", "preflight", "--profile", "ha", "--data-dir", "/var/lib/grdr", "--object-store-dir", "/var/lib/grdr-objects", "--cert-file", "/run/secrets/grdr_ca_cert", "--strict"]
+      test: ["CMD", "/usr/local/bin/grdr", "server", "preflight", "--strict"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -188,6 +181,8 @@ services:
       - grdr_edge
 
 secrets:
+  grdr_outbox_key:
+    file: ${GRDR_OUTBOX_KEY_FILE:?set GRDR_OUTBOX_KEY_FILE to the private 32-byte key file}
   grdr_postgres_password:
     environment: GRDR_POSTGRES_PASSWORD
   grdr_ca_cert:
@@ -200,8 +195,7 @@ secrets:
 volumes:
   grdr_pg_data:
   grdr_seaweed_data:
-  grdr_ha_cache_1:
-  grdr_ha_cache_2:
+  grdr_ha_state:
   grdr_ha_objects:
 
 networks:

@@ -1,119 +1,59 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { useMemo, useState } from "react";
-import { formatTimestamp } from "@grdr/i18n";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  GrdrIcon,
-  GrdrSelect,
-  Heading,
-  Text,
-  TextInput,
-  VStack,
-} from "@grdr/ui";
+import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
+import { EmptyState, GrdrIcon, Heading, StatusInline } from "@grdr/ui";
 import type { OperatorSnapshot } from "./queries";
 
-export function formatAuditKind(kind: string): string {
-  switch (kind) {
-    case "policy.pack.loaded":
-      return "Policy pack loaded";
-    case "policy.update":
-      return "Policy updated";
-    case "kill_switch.updated":
-      return "Kill switch changed";
+function statusTone(state: string): "allow" | "ask" | "block" | "neutral" {
+  switch (state) {
+    case "applied":
+    case "passed":
+      return "allow";
+    case "draft":
+    case "validated":
+    case "applying":
+    case "running":
+      return "ask";
+    case "failed":
+    case "rolled_back":
+      return "block";
     default:
-      return kind.replace(/\./g, " ");
+      return "neutral";
   }
 }
 
 export function OperatorAuditView({ snapshot }: { snapshot: OperatorSnapshot }) {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState("all");
-
-  const kindOptions = useMemo(() => {
-    const uniqueKinds = Array.from(new Set(snapshot.audit.map((entry) => entry.kind)));
-    return [
-      { value: "all", label: "All event kinds" },
-      ...uniqueKinds.map((kind) => ({ value: kind, label: formatAuditKind(kind) })),
-    ];
-  }, [snapshot.audit]);
-
-  const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return snapshot.audit.filter((entry) => {
-      if (kindFilter !== "all" && entry.kind !== kindFilter) {
-        return false;
-      }
-      if (!q) {
-        return true;
-      }
-      return (
-        entry.actor.toLowerCase().includes(q) ||
-        entry.summary.toLowerCase().includes(q) ||
-        entry.target.toLowerCase().includes(q) ||
-        entry.kind.toLowerCase().includes(q)
-      );
-    });
-  }, [kindFilter, searchQuery, snapshot.audit]);
+  const entries = [
+    ...snapshot.operatorState.revisions.map((revision) => ({
+      id: revision.revision_id,
+      time: revision.applied_at ?? revision.created_at,
+      kind: "Configuration revision",
+      rawState: revision.state,
+      status: capitalizeLabel(revision.state.replace(/_/g, " ")),
+      actor: revision.author,
+      summary: revision.summary,
+    })),
+    ...snapshot.operatorState.drills.map((drill) => ({
+      id: drill.drill_id,
+      time: drill.executed_at,
+      kind: `${capitalizeLabel(drill.kind)} drill`,
+      rawState: drill.status,
+      status: capitalizeLabel(drill.status.replace(/_/g, " ")),
+      actor: drill.actor,
+      summary: drill.note,
+    })),
+  ].sort((left, right) => right.time.localeCompare(left.time));
 
   return (
     <section className="ledger-section">
-      <div className="ledger-header" style={{ flexWrap: "wrap", gap: 10 }}>
-        <VStack gap={0}>
-          <Heading level={2}>Control-plane audit ledger</Heading>
-          <Text size="sm" color="secondary">
-            Tamper-evident record of operator authentication, policy, upgrade, and backup events.
-          </Text>
-        </VStack>
-        <Badge variant="neutral" label={`${filteredEntries.length} of ${snapshot.audit.length}`} />
+      <div className="ledger-header">
+        <Heading level={2}>Deployment activity</Heading>
       </div>
-
-      {snapshot.audit.length > 0 && (
-        <div className="op-actions-row">
-          <div style={{ flex: "1 1 220px", minWidth: 0, maxWidth: 320 }}>
-            <TextInput
-              label="Filter audit events"
-              placeholder="Search actor, target, or summary"
-              value={searchQuery}
-              onChange={setSearchQuery}
-              width="100%"
-            />
-          </div>
-          <div style={{ flex: "0 1 220px", minWidth: 160 }}>
-            <GrdrSelect
-              label="Event kind"
-              value={kindFilter}
-              onChange={setKindFilter}
-              options={kindOptions}
-            />
-          </div>
-        </div>
-      )}
-
-      {snapshot.audit.length === 0 ? (
+      {entries.length === 0 ? (
         <EmptyState
-          title="No control audit events"
-          description="Operator administrative actions are appended here automatically."
+          title="No deployment activity"
+          description="Recorded deployment changes will appear here."
           icon={<GrdrIcon name="file-text" size={20} />}
-        />
-      ) : filteredEntries.length === 0 ? (
-        <EmptyState
-          title="No matching audit events"
-          description="Clear the search filter or select All event kinds."
-          icon={<GrdrIcon name="search" size={20} />}
-          actions={
-            <Button
-              size="sm"
-              variant="secondary"
-              label="Reset filters"
-              onClick={() => {
-                setSearchQuery("");
-                setKindFilter("all");
-              }}
-            />
-          }
         />
       ) : (
         <div className="table-wrap">
@@ -121,24 +61,22 @@ export function OperatorAuditView({ snapshot }: { snapshot: OperatorSnapshot }) 
             <thead>
               <tr>
                 <th>Time</th>
-                <th>Kind</th>
+                <th>Activity</th>
+                <th>Status</th>
                 <th>Actor</th>
                 <th>Summary</th>
-                <th>Target</th>
               </tr>
             </thead>
             <tbody>
-              {filteredEntries.map((entry) => (
+              {entries.map((entry) => (
                 <tr key={entry.id}>
-                  <td data-label="Time" className="mono">
-                    {formatTimestamp(entry.timestamp)}
+                  <td data-label="Time">{formatTimestamp(entry.time)}</td>
+                  <td data-label="Activity">{entry.kind}</td>
+                  <td data-label="Status">
+                    <StatusInline tone={statusTone(entry.rawState)} dot label={entry.status} />
                   </td>
-                  <td data-label="Kind">{formatAuditKind(entry.kind)}</td>
                   <td data-label="Actor">{entry.actor}</td>
                   <td data-label="Summary">{entry.summary}</td>
-                  <td data-label="Target" className="mono">
-                    {entry.target}
-                  </td>
                 </tr>
               ))}
             </tbody>

@@ -23,42 +23,29 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode,
 };
 use crate::store::AppState;
 
-use super::persist::{
-    load_defaults_config, load_snapshot_strict, persist_snapshot_atomic, resolve_state_dir,
-};
+use super::persist::{load_snapshot_strict, persist_snapshot_atomic, resolve_state_dir};
 use super::types::{
-    ActiveServerLease, FedError, FederationDefaultsConfig, FederationLimits, FederationRuntime,
-    FederationState, MAX_LOCAL_CEILING_TTL_SECS, SsfStreamState, TenantFederationState,
+    ActiveServerLease, FedError, FederationLimits, FederationRuntime, FederationState,
+    MAX_LOCAL_CEILING_TTL_SECS, SsfStreamState, TenantFederationState,
 };
 
 impl TenantFederationState {
-    pub fn new(tenant_id: &str, issuer_url: &str, defaults: &FederationDefaultsConfig) -> Self {
-        let mut trusted_spiffe_domains = BTreeSet::new();
-        trusted_spiffe_domains.insert(tenant_trust_domain(tenant_id));
-        for dom in &defaults.default_spiffe_domains {
-            trusted_spiffe_domains.insert(dom.clone());
-        }
-        let mut trusted_federated_issuers = vec![issuer_url.to_owned()];
-        for iss in &defaults.trusted_federated_issuers {
-            if !trusted_federated_issuers.contains(iss) {
-                trusted_federated_issuers.push(iss.clone());
-            }
-        }
+    pub fn new(tenant_id: &str, ssf_events: &[String]) -> Self {
+        let trusted_spiffe_domains = BTreeSet::from([tenant_trust_domain(tenant_id)]);
         let status_list = TokenStatusList::with_capacity_bits(4096);
         let status_list_bytes = status_list.as_bytes().to_vec();
         Self {
             tenant_id: tenant_id.to_owned(),
             trusted_spiffe_domains,
-            trusted_federated_issuers,
-            trusted_idp_keys: Vec::new(),
-            trusted_ssf_keys: Vec::new(),
-            trusted_federated_jwks: Vec::new(),
+            trusted_idp_keys_by_issuer: BTreeMap::new(),
+            trusted_ssf_keys_by_issuer: BTreeMap::new(),
+            workload_trust_anchors: BTreeMap::new(),
             trusted_hardware_ca_keys: BTreeMap::new(),
             user_bindings: BTreeMap::new(),
             scim_users: BTreeMap::new(),
@@ -72,9 +59,9 @@ impl TenantFederationState {
             status_list,
             ssf_stream: SsfStreamState {
                 stream_id: format!("ssf-stream-{tenant_id}"),
-                audience: issuer_url.to_owned(),
+                audience_override: None,
                 delivery_method: "urn:ietf:rfc:8936".to_string(),
-                events_requested: defaults.ssf_events_requested.clone(),
+                events_requested: ssf_events.to_vec(),
             },
             ssf_events: Vec::new(),
             outward_receipts: Vec::new(),
@@ -88,11 +75,9 @@ impl TenantFederationState {
 
 impl FederationRuntime {
     pub fn tenant_mut(&mut self, tenant_id: &str) -> &mut TenantFederationState {
-        let issuer = self.issuer_url.clone();
-        let defaults = self.defaults.clone();
-        self.tenants
-            .entry(tenant_id.to_owned())
-            .or_insert_with(|| TenantFederationState::new(tenant_id, &issuer, &defaults))
+        self.tenants.entry(tenant_id.to_owned()).or_insert_with(|| {
+            TenantFederationState::new(tenant_id, &self.limits.federation.ssf_events_requested)
+        })
     }
 
     pub fn tenant(&self, tenant_id: &str) -> Option<&TenantFederationState> {
@@ -101,34 +86,29 @@ impl FederationRuntime {
 }
 
 impl FederationState {
-    pub fn try_new(app: AppState) -> Result<Self, CodedError> {
-        let (st, load_error) = build_federation_state(app)?;
-        if let Some(err) = load_error {
-            return Err(err);
+    pub fn try_new(
+        app: AppState,
+        issuer_url: String,
+        limits: FederationLimits,
+    ) -> Result<Self, CodedError> {
+        let state = build_federation_state(app, issuer_url, limits);
+        match state.load_error {
+            Some(err) => Err(err),
+            None => Ok(state),
         }
-        Ok(st)
     }
 
-    #[must_use]
+    /// Sets the issuer to the Console origin of the address the listen bound.
+    pub async fn set_issuer(&self, issuer_url: String) {
+        self.runtime.write().await.issuer_url = issuer_url;
+    }
+
+    #[cfg(test)]
+    pub const TEST_PUBLIC_URL: &str = "https://grdr.example.internal";
+
+    #[cfg(test)]
     pub fn from_app(app: AppState) -> Self {
-        match build_federation_state(app.clone()) {
-            Ok((st, Some(err))) => Self {
-                load_error: Some(err),
-                ..st
-            },
-            Ok((st, None)) => st,
-            Err(err) => {
-                let state_dir = resolve_state_dir(&app.backend);
-                let (defaults, limits) = load_defaults_config();
-                let rt = empty_runtime(&app, defaults, limits);
-                Self {
-                    app,
-                    runtime: Arc::new(RwLock::new(rt)),
-                    state_dir,
-                    load_error: Some(err),
-                }
-            }
-        }
+        build_federation_state(app, Self::TEST_PUBLIC_URL.to_owned(), test_limits())
     }
 
     pub fn ensure_healthy(&self) -> Result<(), FedError> {
@@ -189,32 +169,29 @@ impl FederationState {
 
 fn build_federation_state(
     app: AppState,
-) -> Result<(FederationState, Option<CodedError>), CodedError> {
+    issuer_url: String,
+    limits: FederationLimits,
+) -> FederationState {
     let state_dir = resolve_state_dir(&app.backend);
-    let (defaults, limits) = load_defaults_config();
-    let max_bytes = limits.max_snapshot_bytes;
+    let max_bytes = limits.federation.max_snapshot_bytes;
     let snapshot_key = app.signing_key.derive_aead_key("grdr.fed.snapshot.v1");
-    let mut rt = empty_runtime(&app, defaults, limits);
-    let load_err = state_dir
+    let mut rt = empty_runtime(&app, issuer_url, limits);
+    let load_error = state_dir
         .as_ref()
         .and_then(|dir| load_snapshot_strict(dir, &snapshot_key, max_bytes, &mut rt).err());
-    Ok((
-        FederationState {
-            app,
-            runtime: Arc::new(RwLock::new(rt)),
-            state_dir,
-            load_error: None,
-        },
-        load_err,
-    ))
+    FederationState {
+        app,
+        runtime: Arc::new(RwLock::new(rt)),
+        state_dir,
+        load_error,
+    }
 }
 
 fn empty_runtime(
     app: &AppState,
-    defaults: FederationDefaultsConfig,
+    issuer_url: String,
     limits: FederationLimits,
 ) -> FederationRuntime {
-    let issuer_url = grdr_identity::jwt_keys::default_issuer_origin();
     let org_sig = app
         .signing_key
         .sign_bytes("grdr.fed.org.v1", b"org-hmac-key");
@@ -225,15 +202,9 @@ fn empty_runtime(
     let device_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(dev_sig.as_bytes()));
     let snapshot_key = app.signing_key.derive_aead_key("grdr.fed.snapshot.v1");
     let key_ring = TokenKeyRing::from_active(Arc::new(app.signing_key.clone()));
-    let mut tenants = BTreeMap::new();
-    tenants.insert(
-        "org-default".to_string(),
-        TenantFederationState::new("org-default", &issuer_url, &defaults),
-    );
     FederationRuntime {
         issuer_url,
         limits,
-        defaults,
         org_hmac_key,
         device_hmac_key,
         snapshot_key,
@@ -246,7 +217,7 @@ fn empty_runtime(
         hw_nonce_replay: JtiDenyList::new(),
         device_codes: BTreeMap::new(),
         user_code_index: BTreeMap::new(),
-        tenants,
+        tenants: BTreeMap::new(),
     }
 }
 
@@ -337,7 +308,7 @@ pub fn require_console_scope<'a>(
     scope: &str,
 ) -> Result<&'a AuthContext, FedError> {
     let ctx = auth.ok_or_else(|| api_unauthorized("authenticated console principal required"))?;
-    if !ctx.allows_scope(scope) {
+    if ctx.plane != AuthPlane::Console || !ctx.allows_scope(scope) {
         return Err(api_denied(&format!(
             "principal `{}` lacks required `{scope}` scope",
             ctx.principal_id
@@ -411,4 +382,10 @@ pub fn default_instance_ceiling(issuer_url: &str) -> Ceiling {
         max_ttl_secs: MAX_LOCAL_CEILING_TTL_SECS,
         max_depth: 4,
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(super) fn test_limits() -> FederationLimits {
+    super::load_limits(None).expect("embedded limits")
 }

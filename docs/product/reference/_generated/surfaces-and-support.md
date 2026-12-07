@@ -79,7 +79,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:operator.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.activity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.inventory.v1alpha1` | `experimental` | `contracts/proto/grdr` |
-| `proto:api.operator.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:api.operations.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.overview.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.policy.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.response.v1alpha1` | `experimental` | `contracts/proto/grdr` |

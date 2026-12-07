@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::Request;
 use axum::response::Response;
+use grdr_wire::device_request::INGEST_PATH;
+use jiff::Timestamp;
 
 use grdr_model::proto_conv::{
     browser_eval_to_proto, proto_to_action_class, proto_to_attempt, proto_to_browser_dlp,
@@ -18,6 +22,8 @@ use grdr_proto::api::verdict::{
 use grdr_proto::common::CollectionKind;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+use crate::device_auth::{EndpointRequest, audit_denial};
+use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::run_rpc;
 use crate::store::AppState;
 
@@ -94,13 +100,28 @@ pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Bo
     .await
 }
 
-pub async fn ingest_batch(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+pub async fn ingest_batch(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
+    let signing_state = state.clone();
+    let reply = run_rpc(
+        INGEST_PATH,
         state,
         request,
-        |state, req: IngestBatchRequest| async move {
-            let mut attempts = Vec::with_capacity(req.attempts.len());
+        move |state, req: IngestBatchRequest| async move {
+            let max_events = state.limits.server.rest.max_batch_events;
+            if req.attempts.len().saturating_add(req.receipts.len()) > max_events {
+                return Err(ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "BATCH_TOO_LARGE",
+                    format!("Ingest batch exceeds max_batch_events ({max_events})."),
+                    "Split the telemetry batch to fit within max_batch_events.",
+                ));
+            }
+            let mut attempts = Vec::with_capacity(req.attempts.len().min(max_events));
             for a in req.attempts {
                 attempts.push(proto_to_attempt(a).map_err(|msg| {
                     ApiError::invalid_argument(
@@ -122,13 +143,17 @@ pub async fn ingest_batch(State(state): State<AppState>, request: Request<Body>)
                     )
                 })?);
             }
-            let res = state
-                .ingest_batch(BatchEventsInput {
-                    device_id: req.device_id,
-                    attempts,
-                    receipts,
-                })
-                .await?;
+            let result = state
+                .ingest_batch(
+                    &endpoint,
+                    BatchEventsInput {
+                        device_id: req.device_id,
+                        attempts,
+                        receipts,
+                    },
+                )
+                .await;
+            let res = audit_denial(&state, "device.ingest_denied", &endpoint, result).await?;
             state.bump_revision(CollectionKind::Sessions);
             state.bump_revision(CollectionKind::Approvals);
             state.bump_revision(CollectionKind::Findings);
@@ -143,5 +168,6 @@ pub async fn ingest_batch(State(state): State<AppState>, request: Request<Body>)
             ))
         },
     )
-    .await
+    .await;
+    sign_checkin_response(&signing_state, &binding, reply, Timestamp::now()).await
 }

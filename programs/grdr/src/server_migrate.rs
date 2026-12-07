@@ -1,60 +1,100 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-#[path = "server_migrate_lake.rs"]
-mod lake;
+#[path = "server_migrate_bus.rs"]
+mod bus;
+#[path = "server_migrate_copy.rs"]
+mod copy;
+#[path = "server_migrate_jobs.rs"]
+mod jobs;
+#[path = "server_migrate_schema.rs"]
+pub(crate) mod schema;
+#[path = "server_migrate_source.rs"]
+mod source;
+#[path = "server_migrate_stage.rs"]
+mod stage;
+#[path = "server_migrate_state.rs"]
+mod state;
+#[path = "server_migrate_target.rs"]
+mod target;
+#[path = "server_migrate_trust.rs"]
+pub(crate) mod trust;
 
-use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
+use grdr_model::CodedError;
+use grdr_ports::{BusPort, ProfileKind, SingleCtx};
+use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_server_config::state_layout::{
+    BUS_FILE, ClusterDirs, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
+    resolve_cluster_dirs,
+};
 use serde::Serialize;
 
-use crate::fs_safe;
-
-use grdr_blob::FilesystemBlobStore;
-use grdr_bus_log::SqliteLogBus;
-use grdr_model::CodedError;
-use grdr_ports::{
-    BlobPort, BusPort, DeviceRepo, FindingRepo, KvSnapshotRepo, OrgId, PolicyRepo,
-    SessionSummaryRepo, SingleCtx, TenantCtx, TenantRelPath, UserRepo,
-};
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
-use grdr_rel_sqlite::SqliteRelationalStore;
-
-const BUS_REPLAY_BATCH_LIMIT: usize = 1_024;
+use source::SourceInventory;
+use stage::StagedPair;
+pub use state::ParityRecord;
+use target::{ImportLease, MarkerState, Targets};
 
 pub const CODE_MIGRATE_BUCKET_NOT_EMPTY: &str = "GRDR-MIGRATE-0001";
 pub const CODE_MIGRATE_INVALID_TARGET: &str = "GRDR-MIGRATE-0002";
 pub const CODE_MIGRATE_SOURCE_INVALID: &str = "GRDR-MIGRATE-0003";
+pub const CODE_MIGRATE_TARGET_UNREADY: &str = "GRDR-MIGRATE-0006";
+pub const CODE_MIGRATE_TARGET_NOT_EMPTY: &str = "GRDR-MIGRATE-0007";
+pub const CODE_MIGRATE_PARITY: &str = "GRDR-MIGRATE-0008";
+pub const CODE_MIGRATE_INCOMPLETE: &str = "GRDR-MIGRATE-0009";
+pub const CODE_MIGRATE_TARGET_IO: &str = "GRDR-MIGRATE-0010";
+pub const CODE_MIGRATE_SOURCE_RUNNING: &str = "GRDR-MIGRATE-0011";
+pub const CODE_MIGRATE_OUTBOX_NOT_EMPTY: &str = "GRDR-MIGRATE-0012";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MigrationReport {
     pub target_profile: String,
     pub dry_run: bool,
     pub organisations_migrated: usize,
-    pub devices_copied: usize,
-    pub sessions_copied: usize,
-    pub findings_copied: usize,
-    pub packs_copied: usize,
-    pub users_copied: usize,
-    pub kv_entries_copied: usize,
-    pub blobs_copied: usize,
-    pub bus_messages_replayed: usize,
-    pub lake_catalogue_rows_copied: usize,
+    pub state_dir: String,
+    pub object_store_dir: String,
+    pub verification: Vec<ParityRecord>,
 }
 
-pub struct MigrateHaOptions<'a> {
-    pub to_profile: &'a str,
+pub struct MigrateOptions<'a> {
+    pub to_profile: Option<&'a str>,
     pub from_data_dir: &'a Path,
-    pub target_bucket_dir: &'a Path,
+    /// The cluster's `server.data_dir`.
+    pub target_data_dir: Option<&'a Path>,
+    /// The cluster's `storage.object_store.dir`.
+    pub target_object_store_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
+    pub nats_url: Option<&'a str>,
+    pub nats_credentials: Option<&'a str>,
+    pub ca_pem: Option<&'a str>,
     pub dry_run: bool,
+    pub resume: bool,
 }
 
-pub fn run_migrate_command(opts: &MigrateHaOptions<'_>, json: bool) -> ExitCode {
-    match migrate_embedded_to_ha(opts) {
+struct Plan {
+    profile: ProfileKind,
+    inventory: SourceInventory,
+    dirs: ClusterDirs,
+    chunk_bytes: usize,
+    bus_batch: usize,
+}
+
+impl Plan {
+    fn source(&self, name: &str) -> Result<&Path, CodedError> {
+        self.inventory.path_of(name).ok_or_else(|| {
+            CodedError::new(
+                CODE_MIGRATE_SOURCE_INVALID,
+                format!("The source has no {name}."),
+                "Point --from-data-dir at the stopped embedded server's data directory.",
+            )
+        })
+    }
+}
+
+pub fn run_migrate_command(opts: &MigrateOptions<'_>, json: bool) -> ExitCode {
+    match migrate_embedded(opts) {
         Ok(report) => {
             if json {
                 match serde_json::to_string_pretty(&report) {
@@ -65,21 +105,7 @@ pub fn run_migrate_command(opts: &MigrateHaOptions<'_>, json: bool) -> ExitCode 
                     }
                 }
             } else {
-                println!(
-                    "Migrated embedded store to {} (dry_run={}): orgs={}, devices={}, sessions={}, findings={}, packs={}, users={}, kv={}, blobs={}, bus_tail={}, lake_rows={}",
-                    report.target_profile,
-                    report.dry_run,
-                    report.organisations_migrated,
-                    report.devices_copied,
-                    report.sessions_copied,
-                    report.findings_copied,
-                    report.packs_copied,
-                    report.users_copied,
-                    report.kv_entries_copied,
-                    report.blobs_copied,
-                    report.bus_messages_replayed,
-                    report.lake_catalogue_rows_copied
-                );
+                print_human(&report);
             }
             ExitCode::SUCCESS
         }
@@ -90,403 +116,337 @@ pub fn run_migrate_command(opts: &MigrateHaOptions<'_>, json: bool) -> ExitCode 
     }
 }
 
-pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationReport, CodedError> {
-    if !opts.to_profile.trim().eq_ignore_ascii_case("ha") {
+/// Moves a stopped embedded installation into an `ha` or `distributed` cluster. The target
+/// must pass preflight first; nothing reaches the target directories until every copy
+/// verifies.
+pub fn migrate_embedded(opts: &MigrateOptions<'_>) -> Result<MigrationReport, CodedError> {
+    let plan = plan(opts)?;
+    target::preflight_gate(plan.profile, opts, &plan.dirs.object_store_dir)?;
+    if opts.dry_run {
+        return execute(&plan, opts, None);
+    }
+    let targets = target::connect(plan.profile, opts)?;
+    execute(&plan, opts, Some(&targets))
+}
+
+fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
+    let to = opts.to_profile.ok_or_else(|| {
+        CodedError::new(
+            CODE_MIGRATE_INVALID_TARGET,
+            "The migration needs a target profile.",
+            "Pass --to ha or --to distributed, or --config with the target's boot configuration.",
+        )
+    })?;
+    let profile = target::parse_target_profile(to)?;
+    target::required_targets(profile, opts)?;
+    let inventory = source::inspect_source(opts.from_data_dir)?;
+    let dirs = resolve_cluster_dirs(
+        opts.target_data_dir.map(Path::to_path_buf),
+        opts.target_object_store_dir.map(Path::to_path_buf),
+        profile.as_str(),
+        CODE_MIGRATE_INVALID_TARGET,
+    )?;
+    for dir in [&dirs.object_store_dir, &dirs.state_dir] {
+        if dirs_overlap(opts.from_data_dir, dir) {
+            return Err(CodedError::new(
+                CODE_MIGRATE_INVALID_TARGET,
+                format!(
+                    "Target directory `{}` overlaps the embedded source `{}`.",
+                    dir.display(),
+                    opts.from_data_dir.display()
+                ),
+                "Migrate into directories outside the embedded data directory.",
+            ));
+        }
+    }
+    let fingerprint = &inventory.fingerprint;
+    stage::target_dir_state(
+        &dirs.object_store_dir,
+        "object-store directory",
+        opts.resume,
+        fingerprint,
+    )?;
+    stage::target_dir_state(&dirs.state_dir, "state directory", opts.resume, fingerprint)?;
+    let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+        CodedError::new(
+            CODE_MIGRATE_SOURCE_INVALID,
+            format!("Embedded operational limits failed to load: {e}"),
+            "Rebuild grdr from a tree with a valid contracts/limits.toml.",
+        )
+    })?;
+    let plan = Plan {
+        profile,
+        inventory,
+        dirs,
+        chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
+        bus_batch: limits.server.relational.migration_bus_batch,
+    };
+    copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
+    Ok(plan)
+}
+
+/// Runs a migration against connected targets; `None` counts and digests the source
+/// without writing anything.
+fn execute(
+    plan: &Plan,
+    opts: &MigrateOptions<'_>,
+    targets: Option<&Targets>,
+) -> Result<MigrationReport, CodedError> {
+    let rel_path = plan.source(RELATIONAL_FILE)?;
+    let orgs: Vec<SingleCtx> = copy::discover_organisations(rel_path)?
+        .into_iter()
+        .map(SingleCtx::new)
+        .collect();
+    let verification = match targets {
+        None => copy_everything(plan, &orgs, None, None)?,
+        Some(t) => write_targets(plan, opts, t, &orgs)?,
+    };
+    Ok(MigrationReport {
+        target_profile: plan.profile.as_str().to_string(),
+        dry_run: targets.is_none(),
+        organisations_migrated: orgs.len(),
+        state_dir: plan.dirs.state_dir.display().to_string(),
+        object_store_dir: plan.dirs.object_store_dir.display().to_string(),
+        verification,
+    })
+}
+
+fn write_targets(
+    plan: &Plan,
+    opts: &MigrateOptions<'_>,
+    t: &Targets,
+    orgs: &[SingleCtx],
+) -> Result<Vec<ParityRecord>, CodedError> {
+    let fingerprint = plan.inventory.fingerprint.as_str();
+    let source_dir = opts.from_data_dir.display().to_string();
+    let lease = target::take_import_lease(t.leases.as_ref(), fingerprint)?;
+    if let Err(err) = admit(plan, opts, t, orgs, &lease) {
+        if lease.fresh {
+            let _ = target::release_import_lease(t.leases.as_ref(), &lease);
+        }
+        return Err(err);
+    }
+    for org in orgs {
+        target::write_marker(
+            &t.relational,
+            org,
+            MarkerState::InProgress,
+            &source_dir,
+            fingerprint,
+        )
+        .map_err(incomplete)?;
+    }
+    let staged = StagedPair::create(
+        &plan.dirs.object_store_dir,
+        &plan.dirs.state_dir,
+        fingerprint,
+    )
+    .map_err(incomplete)?;
+    let copied = copy_everything(plan, orgs, Some(t), Some(&staged)).and_then(|v| {
+        t.leases
+            .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
+            .map(|()| v)
+    });
+    let verification = match copied {
+        Ok(v) => v,
+        Err(err) => {
+            staged.discard();
+            return Err(incomplete(err));
+        }
+    };
+    if let Some(bad) = verification.iter().find(|r| !r.matches()) {
+        staged.discard();
+        return Err(incomplete(CodedError::new(
+            CODE_MIGRATE_PARITY,
+            format!(
+                "`{}` did not verify: source {} items ({}), target {} items ({}).",
+                bad.item, bad.source_count, bad.source_digest, bad.target_count, bad.target_digest
+            ),
+            "Inspect the target.",
+        )));
+    }
+    staged.commit().map_err(incomplete)?;
+    for org in orgs {
+        target::write_marker(
+            &t.relational,
+            org,
+            MarkerState::Complete,
+            &source_dir,
+            fingerprint,
+        )
+        .map_err(incomplete)?;
+    }
+    target::release_import_lease(t.leases.as_ref(), &lease).map_err(incomplete)?;
+    stage::clear_stamp(&plan.dirs.object_store_dir);
+    stage::clear_stamp(&plan.dirs.state_dir);
+    Ok(verification)
+}
+
+/// Refuses an organisation, operator realm or bus partition the target already holds, unless
+/// it belongs to an earlier run of this very migration and `--resume` was passed.
+fn admit(
+    plan: &Plan,
+    opts: &MigrateOptions<'_>,
+    t: &Targets,
+    orgs: &[SingleCtx],
+    lease: &ImportLease,
+) -> Result<(), CodedError> {
+    target::refuse_running_cluster(t.leases.as_ref())?;
+    let rel_path = plan.source(RELATIONAL_FILE)?;
+    // A cluster server cannot start while an import lease is held, so operator rows under a
+    // lease this run inherited were written by its own earlier attempt.
+    if !(opts.resume && !lease.fresh) {
+        copy::ensure_target_operator_empty(&t.relational, rel_path)?;
+    }
+    for org in orgs {
+        let marker = target::read_marker(&t.relational, org)?;
+        target::admit_org(
+            marker.as_ref(),
+            opts.resume,
+            &plan.inventory.fingerprint,
+            org,
+            || copy::ensure_target_org_empty(&t.relational, rel_path, org),
+        )?;
+    }
+    if let (Some(nats), false) = (&t.bus, opts.resume) {
+        let partitions = bus::source_partitions(plan.source(BUS_FILE)?)?;
+        bus::ensure_target_empty(nats, &partitions)?;
+    }
+    Ok(())
+}
+
+fn copy_everything(
+    plan: &Plan,
+    orgs: &[SingleCtx],
+    targets: Option<&Targets>,
+    staged: Option<&StagedPair>,
+) -> Result<Vec<ParityRecord>, CodedError> {
+    let rel_path = plan.source(RELATIONAL_FILE)?;
+    let src_rel = SqliteRelationalStore::open(rel_path)?;
+    let mut ledger = copy::RowLedger::default();
+    let dst_rel = targets.map(|t| t.relational.as_ref());
+    for org in orgs {
+        copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
+    }
+    copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
+    let mut verification = ledger.records(dst_rel.is_some());
+    let objects = staged.map(|s| s.objects.staging.as_path());
+    let state = staged.map(|s| s.state.staging.as_path());
+    let home = |h: ClusterHome| match h {
+        ClusterHome::StateDir => state,
+        ClusterHome::ObjectStoreDir => objects,
+    };
+    for (entry, path) in &plan.inventory.entries {
+        let dst = match (entry.migration, plan.profile) {
+            (Migration::Copy(h), _) => home(h).map(|d| d.join(entry.name)),
+            (Migration::Objects, _) => objects.map(Path::to_path_buf),
+            (Migration::Bus, ProfileKind::Ha) => state.map(|d| d.join(entry.name)),
+            (Migration::Bus, _) => {
+                verification.push(replay_bus(plan, path, targets)?);
+                continue;
+            }
+            (Migration::Jobs, _) => {
+                let leases = targets.map(|t| t.leases.as_ref() as &dyn grdr_ports::JobPort);
+                verification.push(jobs::copy_jobs(path, leases)?);
+                continue;
+            }
+            // The outbox was checked to hold no operator state, host-bound secrets cannot be
+            // opened on another machine, and the lock file belongs to a running server.
+            (
+                Migration::Rows | Migration::Outbox | Migration::HostBound | Migration::Runtime,
+                _,
+            ) => continue,
+        };
+        verification.push(state::copy_entry(
+            entry,
+            path,
+            dst.as_deref(),
+            plan.chunk_bytes,
+        )?);
+    }
+    Ok(verification)
+}
+
+fn replay_bus(
+    plan: &Plan,
+    bus_path: &Path,
+    targets: Option<&Targets>,
+) -> Result<ParityRecord, CodedError> {
+    let nats = targets
+        .and_then(|t| t.bus.as_ref())
+        .map(|b| b as &dyn BusPort);
+    if targets.is_some() && nats.is_none() {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
-            format!(
-                "Unsupported migration target `{}`; only `ha` is supported.",
-                opts.to_profile
-            ),
-            "Run `grdr server migrate --to ha`.",
+            "The distributed target has no NATS connection.",
+            "Pass --nats-url.",
         ));
     }
-    let rel_path = opts.from_data_dir.join("relational.sqlite3");
-    let bus_path = opts.from_data_dir.join("bus.sqlite3");
-    let blobs_dir = opts.from_data_dir.join("blobs");
-    let rel_ok = lake::verify_regular_source_file(&rel_path, "relational.sqlite3")?;
-    let bus_ok = lake::verify_regular_source_file(&bus_path, "bus.sqlite3")?;
-    if !rel_ok || !bus_ok {
-        return Err(CodedError::new(
-            CODE_MIGRATE_SOURCE_INVALID,
-            format!(
-                "Source embedded directory `{}` is missing relational.sqlite3 or bus.sqlite3.",
-                opts.from_data_dir.display()
-            ),
-            "Point --from-data-dir at an initialized embedded server directory.",
-        ));
-    }
-    fs_safe::reject_symlinks_on_existing_prefixes(&blobs_dir).map_err(|e| {
-        CodedError::new(
-            CODE_MIGRATE_SOURCE_INVALID,
-            format!("Refused symlinked blobs dir `{}`: {e}", blobs_dir.display()),
-            "Ensure embedded blobs directory contains no symlinks.",
-        )
-    })?;
-    let has_blobs = match fs::symlink_metadata(&blobs_dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(CodedError::new(
-                    CODE_MIGRATE_SOURCE_INVALID,
-                    format!(
-                        "Source blobs path `{}` is not a regular directory.",
-                        blobs_dir.display()
-                    ),
-                    "Ensure embedded blobs directory is a real directory.",
-                ));
-            }
-            true
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => {
-            return Err(CodedError::new(
-                CODE_MIGRATE_SOURCE_INVALID,
-                format!(
-                    "Failed inspecting blobs dir `{}`: {err}",
-                    blobs_dir.display()
-                ),
-                "Verify permissions on source data directory.",
-            ));
-        }
-    };
+    let partitions = bus::source_partitions(bus_path)?;
+    bus::replay_unconsumed_tail(bus_path, &partitions, nats, plan.bus_batch)
+}
 
-    ensure_bucket_empty(opts.target_bucket_dir)?;
+fn incomplete(err: CodedError) -> CodedError {
+    CodedError::new(
+        CODE_MIGRATE_INCOMPLETE,
+        format!(
+            "Migration stopped before finishing; the database is marked incomplete and cluster servers refuse to start on it. Cause: {} {}",
+            err.code, err.message
+        ),
+        format!(
+            "{} Then rerun with --resume from the same embedded directory.",
+            err.next_step
+        ),
+    )
+}
 
-    let src_rel = SqliteRelationalStore::open(&rel_path)?;
-    let src_bus = SqliteLogBus::open(&bus_path)?;
-    let src_blobs = if has_blobs {
-        Some(FilesystemBlobStore::open(&blobs_dir)?)
+fn print_human(report: &MigrationReport) {
+    let verb = if report.dry_run {
+        "Would migrate"
     } else {
-        None
+        "Migrated"
     };
-
-    let dst_rel = if opts.dry_run {
-        if let Some(dsn) = opts.postgres_dsn {
-            PostgresConfig::parse_dsn(dsn)?.validate()?;
+    println!(
+        "{verb} the embedded server into `{}` ({} organisations). State: {}. Object store: {}.",
+        report.target_profile,
+        report.organisations_migrated,
+        report.state_dir,
+        report.object_store_dir
+    );
+    for record in &report.verification {
+        if report.dry_run {
+            println!("  - {}: {} items", record.item, record.source_count);
+        } else {
+            println!(
+                "  - {}: {} items verified (sha256 {})",
+                record.item, record.target_count, record.target_digest
+            );
         }
-        None
-    } else {
-        let store = match opts.postgres_dsn {
-            Some(dsn) => {
-                let s = PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)?;
-                s.run_migrations()?;
-                s
-            }
-            None => PostgresRelationalStore::open_offline()?,
-        };
-        Some(store)
-    };
-    let dst_blobs = if opts.dry_run {
-        None
-    } else {
-        Some(FilesystemBlobStore::open(opts.target_bucket_dir)?)
-    };
-
-    let org_ids = discover_organisations(&rel_path)?;
-    let mut report = MigrationReport {
-        target_profile: "ha".into(),
-        dry_run: opts.dry_run,
-        organisations_migrated: org_ids.len(),
-        devices_copied: 0,
-        sessions_copied: 0,
-        findings_copied: 0,
-        packs_copied: 0,
-        users_copied: 0,
-        kv_entries_copied: 0,
-        blobs_copied: 0,
-        bus_messages_replayed: 0,
-        lake_catalogue_rows_copied: 0,
-    };
-
-    for org in org_ids {
-        let single_ctx = SingleCtx::new(org);
-        let read_ctx = TenantCtx::Single(single_ctx.clone());
-        copy_org_relational(
-            &src_rel,
-            dst_rel.as_ref(),
-            &single_ctx,
-            &read_ctx,
-            opts.dry_run,
-            &mut report,
-        )?;
-        copy_org_kv(
-            &rel_path,
-            &src_rel,
-            dst_rel.as_ref(),
-            &single_ctx,
-            &read_ctx,
-            opts.dry_run,
-            &mut report,
-        )?;
-        if let Some(ref sb) = src_blobs {
-            copy_org_blobs(
-                sb,
-                dst_blobs.as_ref(),
-                &single_ctx,
-                &read_ctx,
-                opts.dry_run,
-                &mut report,
-            )?;
-        }
-        replay_org_bus_tail(
-            &bus_path,
-            &src_bus,
-            dst_rel.as_ref(),
-            &single_ctx,
-            &read_ctx,
-            opts.dry_run,
-            &mut report,
-        )?;
     }
-
-    let lake_cat_src = opts.from_data_dir.join("lake-catalogue.sqlite3");
-    if lake::verify_regular_source_file(&lake_cat_src, "lake-catalogue.sqlite3")? {
-        report.lake_catalogue_rows_copied = lake::copy_lake_catalogue(
-            &lake_cat_src,
-            opts.from_data_dir,
-            opts.target_bucket_dir,
-            opts.dry_run,
-        )?;
-    }
-
-    Ok(report)
 }
 
-fn ensure_bucket_empty(dir: &Path) -> Result<(), CodedError> {
-    fs_safe::reject_symlinks_on_existing_prefixes(dir).map_err(|e| {
-        CodedError::new(
-            CODE_MIGRATE_BUCKET_NOT_EMPTY,
-            format!("Refused symlinked target bucket `{}`: {e}", dir.display()),
-            "Point --target-bucket-dir at a real non-symlink empty directory.",
-        )
-    })?;
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(CodedError::new(
-                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
-                    format!(
-                        "Target HA bucket `{}` is a symlink or non-directory; refusing migration.",
-                        dir.display()
-                    ),
-                    "Point --target-bucket-dir at a real empty directory.",
-                ));
-            }
-            let mut entries = fs::read_dir(dir).map_err(|e| {
-                CodedError::new(
-                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
-                    format!("Failed inspecting target bucket `{}`: {e}", dir.display()),
-                    "Verify target bucket path permissions.",
-                )
-            })?;
-            let first = entries.next().transpose().map_err(|e| {
-                CodedError::new(
-                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
-                    format!("Failed reading target bucket `{}`: {e}", dir.display()),
-                    "Verify target bucket directory entries are readable.",
-                )
-            })?;
-            if first.is_some() {
-                return Err(CodedError::new(
-                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
-                    format!(
-                        "Target HA bucket `{}` is not empty; refusing migration.",
-                        dir.display()
-                    ),
-                    "Point --target-bucket-dir at an empty bucket before migrating.",
-                ));
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(CodedError::new(
-                CODE_MIGRATE_BUCKET_NOT_EMPTY,
-                format!("Failed inspecting target bucket `{}`: {err}", dir.display()),
-                "Verify target bucket path permissions.",
-            ));
-        }
-    }
-    lake::ensure_target_state_dir_clean(dir)
+#[cfg(test)]
+fn migrate_with_targets(
+    opts: &MigrateOptions<'_>,
+    targets: &Targets,
+) -> Result<MigrationReport, CodedError> {
+    let plan = plan(opts)?;
+    execute(&plan, opts, Some(targets))
 }
 
-fn discover_organisations(rel_path: &Path) -> Result<Vec<OrgId>, CodedError> {
-    let conn = lake::open_sqlite_readonly(rel_path)?;
-    let mut orgs = BTreeSet::new();
-    for table in [
-        "device",
-        "session_summary",
-        "finding",
-        "policy_pack",
-        "user_profile",
-        "tenant_kv",
-    ] {
-        let exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                rusqlite::params![table],
-                |r| r.get(0),
-            )
-            .map_err(lake::migrate_sql_err)?;
-        if exists == 0 {
-            continue;
-        }
-        let sql = format!("SELECT DISTINCT organisation_id FROM {table}");
-        let mut stmt = conn.prepare(&sql).map_err(lake::migrate_sql_err)?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(lake::migrate_sql_err)?;
-        for item in rows {
-            let raw = item.map_err(lake::migrate_sql_err)?;
-            orgs.insert(OrgId::new(raw)?);
-        }
+#[cfg(test)]
+fn offline_targets(
+    relational: grdr_rel_postgres::PostgresRelationalStore,
+    leases: std::sync::Arc<dyn grdr_ports::JobPort>,
+    bus: Option<grdr_bus_nats::NatsJetStreamBus>,
+) -> Targets {
+    Targets {
+        relational: std::sync::Arc::new(relational),
+        leases,
+        bus,
     }
-    Ok(orgs.into_iter().collect())
 }
 
-fn copy_org_relational(
-    src: &SqliteRelationalStore,
-    dst: Option<&PostgresRelationalStore>,
-    single_ctx: &SingleCtx,
-    read_ctx: &TenantCtx,
-    dry_run: bool,
-    report: &mut MigrationReport,
-) -> Result<(), CodedError> {
-    for dev in src.list_devices(read_ctx)? {
-        if !dry_run && let Some(target) = dst {
-            target.upsert_device(single_ctx, &dev)?;
-        }
-        report.devices_copied = report.devices_copied.saturating_add(1);
-    }
-    for sess in src.list_session_summaries(read_ctx)? {
-        if !dry_run && let Some(target) = dst {
-            target.upsert_session_summary(single_ctx, &sess)?;
-        }
-        report.sessions_copied = report.sessions_copied.saturating_add(1);
-    }
-    for fnd in src.list_findings(read_ctx)? {
-        if !dry_run && let Some(target) = dst {
-            target.upsert_finding(single_ctx, &fnd)?;
-        }
-        report.findings_copied = report.findings_copied.saturating_add(1);
-    }
-    for pack in src.list_packs(read_ctx)? {
-        if !dry_run && let Some(target) = dst {
-            target.upsert_pack(single_ctx, &pack)?;
-        }
-        report.packs_copied = report.packs_copied.saturating_add(1);
-    }
-    for user in src.list_users(read_ctx)? {
-        if !dry_run && let Some(target) = dst {
-            target.upsert_user(single_ctx, &user)?;
-        }
-        report.users_copied = report.users_copied.saturating_add(1);
-    }
-    Ok(())
-}
-
-fn copy_org_kv(
-    rel_path: &Path,
-    src: &SqliteRelationalStore,
-    dst: Option<&PostgresRelationalStore>,
-    single_ctx: &SingleCtx,
-    read_ctx: &TenantCtx,
-    dry_run: bool,
-    report: &mut MigrationReport,
-) -> Result<(), CodedError> {
-    let conn = lake::open_sqlite_readonly(rel_path)?;
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT namespace FROM tenant_kv WHERE organisation_id = ?1")
-        .map_err(lake::migrate_sql_err)?;
-    let namespaces = stmt
-        .query_map(
-            rusqlite::params![single_ctx.organisation_id().as_str()],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(lake::migrate_sql_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(lake::migrate_sql_err)?;
-
-    for ns in namespaces {
-        for (key, val) in src.list_kv(read_ctx, &ns)? {
-            if !dry_run && let Some(target) = dst {
-                target.put_kv(single_ctx, &ns, &key, &val)?;
-            }
-            report.kv_entries_copied = report.kv_entries_copied.saturating_add(1);
-        }
-    }
-    Ok(())
-}
-
-fn copy_org_blobs(
-    src_blobs: &FilesystemBlobStore,
-    dst_blobs: Option<&FilesystemBlobStore>,
-    single_ctx: &SingleCtx,
-    read_ctx: &TenantCtx,
-    dry_run: bool,
-    report: &mut MigrationReport,
-) -> Result<(), CodedError> {
-    let prefix = TenantRelPath::parse_prefix("")?;
-    for meta in src_blobs.list(read_ctx, &prefix)? {
-        if !dry_run
-            && let Some(dst) = dst_blobs
-            && let Some(obj) = src_blobs.get(read_ctx, &meta.path)?
-        {
-            dst.put(single_ctx, &meta.path, &obj.bytes)?;
-        }
-        report.blobs_copied = report.blobs_copied.saturating_add(1);
-    }
-    Ok(())
-}
-
-fn replay_org_bus_tail(
-    bus_path: &Path,
-    src_bus: &SqliteLogBus,
-    dst: Option<&PostgresRelationalStore>,
-    single_ctx: &SingleCtx,
-    read_ctx: &TenantCtx,
-    dry_run: bool,
-    report: &mut MigrationReport,
-) -> Result<(), CodedError> {
-    let org_id = single_ctx.organisation_id().as_str();
-    for stream in ["events", "decision"] {
-        for partition in lake::list_org_bus_partitions(bus_path, org_id, stream)? {
-            let mut after_offset = None;
-            loop {
-                let msgs = src_bus.fetch(
-                    read_ctx,
-                    stream,
-                    partition,
-                    after_offset,
-                    BUS_REPLAY_BATCH_LIMIT,
-                )?;
-                let batch_len = msgs.len();
-                if batch_len == 0 {
-                    break;
-                }
-                after_offset = msgs.last().map(|m| m.offset);
-                for msg in msgs {
-                    if !dry_run && let Some(target) = dst {
-                        let encoded = serde_json::to_string(&msg).map_err(|e| {
-                            CodedError::new(
-                                CODE_MIGRATE_SOURCE_INVALID,
-                                format!("Failed encoding bus message for replay: {e}"),
-                                "Inspect source bus records.",
-                            )
-                        })?;
-                        target.put_kv(
-                            single_ctx,
-                            "bus_replay",
-                            &format!("{stream}/p{}/{}", msg.partition, msg.offset),
-                            &encoded,
-                        )?;
-                    }
-                    report.bus_messages_replayed = report.bus_messages_replayed.saturating_add(1);
-                }
-                if batch_len < BUS_REPLAY_BATCH_LIMIT {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(())
-}
+#[cfg(test)]
+#[path = "server_migrate_tests.rs"]
+mod tests;

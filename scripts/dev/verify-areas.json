@@ -1,0 +1,94 @@
+{
+  "about": "Per-area gates for build-pool verify. A changed file belongs to the first area whose `match` regex matches it (unless `ignore` does). `{1}` is the first capture group and the commands run once per distinct capture; `{pkg}` is the `name` in the `package` manifest; the root web suite (`web/tsconfig.json`, `web/tests/**`) imports every package and app through aliases, so package and app areas also run the root `tsc` and `vitest`; an area whose `requires` file is missing is skipped. An argument with `*` in its file name expands to the matching files; `onlyWhen` keeps a file out of that expansion unless a changed path matches its regex. The root Rust workspace crates, cargo deny and the architecture check stay in build-pool.mjs because they read Cargo metadata.",
+  "areas": [
+    {
+      "name": "desktop",
+      "match": "^desktop/grdr-desktop/",
+      "ignore": "\\.md$",
+      "kind": "rust",
+      "commands": [
+        ["cargo", "fmt", "--manifest-path", "desktop/grdr-desktop/Cargo.toml", "--", "--check"],
+        ["cargo", "clippy", "--locked", "--manifest-path", "desktop/grdr-desktop/Cargo.toml", "--all-targets", "--", "-D", "warnings"],
+        ["cargo", "test", "--locked", "--manifest-path", "desktop/grdr-desktop/Cargo.toml"]
+      ]
+    },
+    {
+      "name": "kernel-object",
+      "match": "^bpf/grdr-sensor-linux-bpf/",
+      "ignore": "\\.md$",
+      "kind": "rust",
+      "commands": [
+        ["cargo", "fmt", "--manifest-path", "bpf/grdr-sensor-linux-bpf/Cargo.toml", "--", "--check"],
+        ["cargo", "clippy", "--locked", "--manifest-path", "bpf/grdr-sensor-linux-bpf/Cargo.toml", "--", "-D", "warnings"],
+        ["cargo", "test", "--locked", "--manifest-path", "bpf/grdr-sensor-linux-bpf/Cargo.toml"]
+      ]
+    },
+    {
+      "name": "web-package",
+      "match": "^web/packages/([^/]+)/",
+      "ignore": "\\.md$",
+      "package": "web/packages/{1}/package.json",
+      "kind": "pnpm",
+      "commands": [
+        ["pnpm", "--dir", "web", "--filter", "...{pkg}", "run", "--if-present", "typecheck"],
+        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "--if-present", "test"],
+        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
+      ]
+    },
+    {
+      "name": "web-app",
+      "match": "^web/apps/([^/]+)/",
+      "ignore": "\\.md$",
+      "package": "web/apps/{1}/package.json",
+      "kind": "pnpm",
+      "commands": [
+        ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "typecheck"],
+        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
+      ]
+    },
+    {
+      "name": "web",
+      "match": "^web/",
+      "ignore": "\\.md$|^web/e2e/",
+      "kind": "pnpm",
+      "commands": [
+        ["pnpm", "--dir", "web", "run", "typecheck"],
+        ["pnpm", "--dir", "web", "run", "test"]
+      ]
+    },
+    {
+      "name": "packs",
+      "match": "^packs/",
+      "ignore": "\\.md$",
+      "kind": "rust",
+      "commands": [
+        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity"]
+      ]
+    },
+    {
+      "name": "hooks",
+      "match": "^(?:\\.claude/hooks/|\\.agents/hooks/|\\.claude/settings\\.json$|\\.agents/hooks\\.json$|\\.gemini/settings\\.json$|\\.codex/hooks\\.json$)",
+      "ignore": "\\.md$",
+      "kind": "light",
+      "commands": [["node", "--test", ".claude/hooks/*.test.mjs", ".agents/hooks/*.test.mjs"]],
+      "onlyWhen": {
+        ".claude/hooks/security-audit-check.test.mjs": "^\\.claude/hooks/security-audit|^security/trust-core\\.paths$"
+      }
+    },
+    {
+      "name": "dev-scripts",
+      "match": "^(scripts/(?:dev/)?[^/]+?)(?:\\.test)?\\.mjs$",
+      "requires": "{1}.test.mjs",
+      "kind": "light",
+      "commands": [["node", "--test", "{1}.test.mjs"]]
+    },
+    {
+      "name": "agent-context",
+      "match": "(?:^|/)(?:AGENTS|CLAUDE)\\.md$|^\\.claude/skills/",
+      "kind": "light",
+      "commands": [["node", "scripts/dev/agent-context.mjs", "check"]]
+    }
+  ]
+}

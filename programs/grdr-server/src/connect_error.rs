@@ -15,6 +15,9 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_
 use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
+use crate::store::CODE_STORE_WRITER_STANDBY;
+use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
+use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
 pub const REQUEST_ID_HEADER: &str = "grdr-request-id";
 pub const CODE_API_BAD_REQUEST: &str = "GRDR-API-0001";
@@ -22,6 +25,9 @@ pub const CODE_API_INVALID_FILTER: &str = "GRDR-API-0010";
 pub const CODE_API_PAGE_TOKEN_INVALID: &str = "GRDR-API-0011";
 pub const CODE_API_INVALID_ORDER: &str = "GRDR-API-0012";
 pub const CODE_API_UNSUPPORTED_MEDIA: &str = "GRDR-API-0015";
+pub const CODE_API_RATE_LIMITED: &str = "GRDR-API-0020";
+pub const CODE_API_IDEMPOTENCY: &str = "GRDR-API-0021";
+pub const CODE_API_PRECONDITION_UNSUPPORTED: &str = "GRDR-API-0022";
 pub const CODE_API_INTERNAL: &str = "GRDR-API-0099";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +46,10 @@ pub enum ConnectCode {
     NotFound,
     FailedPrecondition,
     Aborted,
+    ResourceExhausted,
     Unimplemented,
     Internal,
+    Unavailable,
 }
 
 #[derive(Debug, Clone)]
@@ -102,8 +110,10 @@ impl ConnectCode {
             Self::NotFound => "not_found",
             Self::FailedPrecondition => "failed_precondition",
             Self::Aborted => "aborted",
+            Self::ResourceExhausted => "resource_exhausted",
             Self::Unimplemented => "unimplemented",
             Self::Internal => "internal",
+            Self::Unavailable => "unavailable",
         }
     }
 
@@ -115,8 +125,10 @@ impl ConnectCode {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
             Self::Aborted => StatusCode::CONFLICT,
+            Self::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
             Self::Unimplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }
@@ -128,6 +140,14 @@ impl ApiError {
 
     pub fn reason(&self) -> &str {
         &self.0.reason
+    }
+
+    /// A failure on the server's side, which a retry may not repeat.
+    pub fn is_server_fault(&self) -> bool {
+        matches!(
+            self.0.code,
+            ConnectCode::Internal | ConnectCode::Unavailable
+        )
     }
 
     pub fn invalid_argument(
@@ -160,39 +180,50 @@ impl ApiError {
     }
 
     pub fn from_coded(err: CodedError) -> Self {
-        let (code, reason, class) = if err.code == CODE_NOT_FOUND {
-            (
-                ConnectCode::NotFound,
-                "RESOURCE_NOT_FOUND",
-                ErrorClass::NotFound,
-            )
-        } else if err.code == CODE_UNAUTHORIZED
-            || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
-        {
-            (
-                ConnectCode::Unauthenticated,
-                "UNAUTHENTICATED",
-                ErrorClass::Auth,
-            )
-        } else if err.code == CODE_CONFLICT {
-            (
-                ConnectCode::FailedPrecondition,
-                "PRECONDITION_CONFLICT",
-                ErrorClass::Conflict,
-            )
-        } else if err.code == CODE_POLICY_DENIED {
-            (
-                ConnectCode::PermissionDenied,
-                "POLICY_DENIED",
-                ErrorClass::Permission,
-            )
-        } else {
-            (
-                ConnectCode::InvalidArgument,
-                "INVALID_ARGUMENT",
-                ErrorClass::Validation,
-            )
-        };
+        let (code, reason, class) =
+            if matches!(err.code.as_str(), CODE_NOT_FOUND | DEVICE_NOT_ENROLLED) {
+                (
+                    ConnectCode::NotFound,
+                    "RESOURCE_NOT_FOUND",
+                    ErrorClass::NotFound,
+                )
+            } else if err.code == CODE_UNAUTHORIZED
+                || err.code == CODE_DEVICE_PROOF
+                || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
+            {
+                (
+                    ConnectCode::Unauthenticated,
+                    "UNAUTHENTICATED",
+                    ErrorClass::Auth,
+                )
+            } else if err.code == CODE_STORE_WRITER_STANDBY {
+                (
+                    ConnectCode::Unavailable,
+                    "REPLICA_STANDBY",
+                    ErrorClass::Internal,
+                )
+            } else if err.code == CODE_CONFLICT {
+                (
+                    ConnectCode::FailedPrecondition,
+                    "PRECONDITION_CONFLICT",
+                    ErrorClass::Conflict,
+                )
+            } else if matches!(
+                err.code.as_str(),
+                CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
+            ) {
+                (
+                    ConnectCode::PermissionDenied,
+                    "POLICY_DENIED",
+                    ErrorClass::Permission,
+                )
+            } else {
+                (
+                    ConnectCode::InvalidArgument,
+                    "INVALID_ARGUMENT",
+                    ErrorClass::Validation,
+                )
+            };
         Self::new(ApiErrorInner {
             code,
             grdr_code: err.code,
@@ -260,6 +291,23 @@ pub fn apply_common_headers(headers: &mut HeaderMap, request_id: &str, etag: Opt
     }
 }
 
+/// An unavailable process is waiting for its next event-store lease renewal, so a client
+/// retries after one renewal interval.
+fn unavailable_retry_after_secs() -> u64 {
+    static SECS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SECS.get_or_init(|| {
+        grdr_schema::limits::load_embedded_limits()
+            .map(|l| {
+                l.server
+                    .relational
+                    .writer_lease_renew_ms
+                    .div_ceil(1_000)
+                    .max(1)
+            })
+            .unwrap_or(1)
+    })
+}
+
 pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiError) -> Response {
     let err = &err.0;
     let mut info_meta = err.metadata.clone();
@@ -316,6 +364,12 @@ pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiE
     let mut resp = (status, bytes).into_response();
     if let Ok(ct_val) = HeaderValue::from_str(ct) {
         resp.headers_mut().insert(header::CONTENT_TYPE, ct_val);
+    }
+    if err.code == ConnectCode::Unavailable {
+        resp.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(unavailable_retry_after_secs()),
+        );
     }
     apply_common_headers(resp.headers_mut(), request_id, None);
     resp

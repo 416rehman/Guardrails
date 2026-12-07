@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: The Guardrails ADR Authors -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package
@@ -22,6 +24,11 @@
 
     <Property Id="GRDR_INSTALL_FILE" Hidden="yes" />
     <Property Id="GRDR_UPDATE_AUTHORITY" Value="self" Hidden="yes" />
+    <!-- Removal: GRDR_KEEP_DATA=1 keeps this device's state and identity for a reinstall;
+         GRDR_UNINSTALL_AUTHORISATION=<file> is the console-signed authorisation an enrolled
+         Protected machine needs. Without it, msiexec /x is refused and the product stays. -->
+    <Property Id="GRDR_KEEP_DATA" Secure="yes" />
+    <Property Id="GRDR_UNINSTALL_AUTHORISATION" Secure="yes" Hidden="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLDIR" Name="Guardrails ADR">
@@ -30,10 +37,8 @@
     </StandardDirectory>
 
     <StandardDirectory Id="CommonAppDataFolder">
-      <Directory Id="DataDirRoot" Name="Guardrails">
-        <Directory Id="DataDir" Name="data">
-          <Directory Id="StateDir" Name="state" />
-        </Directory>
+      <Directory Id="DataDir" Name="$(var.WindowsDataDir)">
+        <Directory Id="StateDir" Name="state" />
       </Directory>
     </StandardDirectory>
 
@@ -46,14 +51,6 @@
         </CreateFolder>
       </Component>
 
-      <Component Id="DataRootSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475609" Directory="DataDirRoot">
-        <CreateFolder>
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
-        </CreateFolder>
-      </Component>
-
       <Component Id="DataDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475600" Directory="DataDir">
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
@@ -61,12 +58,11 @@
           <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
             Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-uplink"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
         </CreateFolder>
         <RegistryKey Root="HKLM" Key="SOFTWARE\GuardrailsADR">
           <RegistryValue Name="DataDir" Type="string" Value="[DataDir]" />
           <RegistryValue Name="UpdateAuthority" Type="string" Value="[GRDR_UPDATE_AUTHORITY]" />
+          <RegistryValue Name="ProductCode" Type="string" Value="[ProductCode]" />
         </RegistryKey>
       </Component>
 
@@ -76,8 +72,6 @@
           <Permission User="Administrators" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-uplink"
             Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
         </CreateFolder>
       </Component>
@@ -141,26 +135,6 @@
 
       <Component Id="CoreUplink" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475603">
         <File Id="GrdrUplinkExe" Source="$(var.BinDir)\grdr-uplink.exe" KeyPath="yes" />
-        <ServiceInstall
-          Id="GrdrUplinkSvc"
-          Name="grdr-uplink"
-          DisplayName="Guardrails ADR Fleet Uplink"
-          Description="Isolated fleet uplink and bundle sync worker."
-          Type="ownProcess"
-          Start="demand"
-          Account="NT SERVICE\grdr-uplink"
-          Arguments="daemon-worker"
-          ErrorControl="normal">
-          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
-        </ServiceInstall>
-        <ServiceControl
-          Id="GrdrUplinkCtrl"
-          Name="grdr-uplink"
-          Stop="both"
-          Remove="uninstall"
-          Wait="yes" />
       </Component>
 
       <Component Id="CoreCliAndHook" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475604">
@@ -225,6 +199,13 @@
         <File Id="GrdrDesktopExe" Source="$(var.BinDir)\grdr-desktop.exe" KeyPath="yes" />
       </Component>
     </ComponentGroup>
+
+    <SetProperty Id="GrdrKeepDataArg" Value="--keep-data" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_KEEP_DATA" />
+    <SetProperty Id="GrdrAuthorisationArg" Value="--authorisation &quot;[GRDR_UNINSTALL_AUTHORISATION]&quot;" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_UNINSTALL_AUTHORISATION" />
+    <CustomAction Id="GrdrUninstall" FileRef="GrdrCliExe" ExeCommand="uninstall --package-removal [GrdrKeepDataArg] [GrdrAuthorisationArg]" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="GrdrUninstall" Before="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
 
     <Feature Id="Core" Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="CoreComponents" />

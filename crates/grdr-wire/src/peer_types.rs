@@ -39,6 +39,9 @@ pub struct UnixPeerClaims {
     pub has_pidfd: bool,
     pub peer_started_at_ticks: Option<u64>,
     pub local_peertoken_verified: bool,
+    /// The OS login session the peer belongs to (macOS `audit_session_id`, Linux audit
+    /// `sessionid`), when the kernel reports one.
+    pub logon_session: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,8 @@ pub struct WindowsPeerClaims {
     pub peer_sid: String,
     pub integrity_rid: u32,
     pub is_app_container: bool,
+    /// The Terminal Services session of the client's token, read while impersonating it.
+    pub logon_session: Option<u32>,
     pub thread_token_open_as_self: bool,
     pub peer_started_at_100ns: Option<u64>,
     pub server_pid_from_pipe: Option<u32>,
@@ -72,6 +77,7 @@ pub struct VerifiedPeer {
     pid: Option<u32>,
     windows_sid: Option<String>,
     integrity_rid: Option<u32>,
+    logon_session: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +131,7 @@ pub enum Evidence {
         expected_scm_pids: Vec<u32>,
     },
     WindowsAppContainerDisallowed,
+    AgentLineageDisallowed,
     MissingPeerToken {
         detail: String,
     },
@@ -168,18 +175,20 @@ impl VerifiedPeer {
             pid: None,
             windows_sid: None,
             integrity_rid: None,
+            logon_session: None,
         }
     }
 
     #[must_use]
-    pub(crate) const fn unix(profile: Profile, uid: u32, gid: u32, pid: Option<u32>) -> Self {
+    pub(crate) const fn unix(profile: Profile, unix: &UnixPeerClaims) -> Self {
         Self {
             profile,
-            uid: Some(uid),
-            gid: Some(gid),
-            pid,
+            uid: Some(unix.uid),
+            gid: Some(unix.gid),
+            pid: unix.pid,
             windows_sid: None,
             integrity_rid: None,
+            logon_session: unix.logon_session,
         }
     }
 
@@ -192,6 +201,7 @@ impl VerifiedPeer {
             pid: Some(win.pid),
             windows_sid: Some(win.peer_sid.clone()),
             integrity_rid: Some(win.integrity_rid),
+            logon_session: win.logon_session,
         }
     }
 
@@ -223,6 +233,11 @@ impl VerifiedPeer {
     #[must_use]
     pub const fn integrity_rid(&self) -> Option<u32> {
         self.integrity_rid
+    }
+
+    #[must_use]
+    pub const fn logon_session(&self) -> Option<u32> {
+        self.logon_session
     }
 }
 
@@ -286,11 +301,63 @@ impl Refusal {
             Evidence::WindowsIntegrityTooLow { .. } => "windows integrity level below minimum",
             Evidence::WindowsServerPidMismatch { .. } => "windows pipe PID disagrees with SCM",
             Evidence::WindowsAppContainerDisallowed => "AppContainer client rejected by policy",
+            Evidence::AgentLineageDisallowed => "agent lineage rejected by policy",
             Evidence::MissingPeerToken { .. } => "kernel peer token proof unavailable",
             Evidence::ProtocolVersionMismatch { .. } => "wire protocol version mismatch",
             Evidence::ChannelMismatch { .. } => "endpoint service mismatch",
             Evidence::FrameError { .. } => "wire frame decode or framing failure",
             Evidence::ProfileRejected { .. } => "endpoint profile policy mismatch",
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_handshake_error(
+        profile: Profile,
+        minimum_integrity_rid: u32,
+        requested_service: i32,
+        code: &str,
+        message: &str,
+    ) -> Self {
+        use crate::codes;
+
+        match code {
+            codes::CODE_WIRE_PEER_PRIVILEGE_TOO_LOW => match message {
+                "agent lineage rejected by policy" => {
+                    Self::PrivilegeTooLow(Evidence::AgentLineageDisallowed)
+                }
+                "AppContainer client rejected by policy" => {
+                    Self::PrivilegeTooLow(Evidence::WindowsAppContainerDisallowed)
+                }
+                _ => Self::PrivilegeTooLow(Evidence::WindowsIntegrityTooLow {
+                    actual_rid: 0,
+                    minimum_rid: minimum_integrity_rid,
+                }),
+            },
+            codes::CODE_WIRE_PEER_PROTOCOL_REJECTED if message == "endpoint service mismatch" => {
+                Self::ProtocolRejected(Evidence::ChannelMismatch {
+                    expected: EndpointServiceKind::Unspecified,
+                    found: requested_service,
+                })
+            }
+            codes::CODE_WIRE_PEER_PROFILE_MISMATCH => {
+                Self::PolicyProfileMismatch(Evidence::ProfileRejected {
+                    profile,
+                    detail: message.to_string(),
+                })
+            }
+            codes::CODE_WIRE_PEER_FOREIGN_UID => Self::ForeignPeerUid(Evidence::UidMismatch {
+                expected_uids: Vec::new(),
+                actual_uid: u32::MAX,
+            }),
+            codes::CODE_WIRE_PEER_PID_REUSE => Self::PidReuseSuspected(Evidence::StartTimeMissing),
+            codes::CODE_WIRE_PEER_UNAUTHENTICATED => {
+                Self::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                    detail: message.to_string(),
+                })
+            }
+            _ => Self::ProtocolRejected(Evidence::FrameError {
+                detail: format!("{code}: {message}"),
+            }),
         }
     }
 }

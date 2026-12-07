@@ -18,6 +18,20 @@ pub struct EmbeddedLimits {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
+    pub child_queue_max: u32,
+    pub child_required_queue_max: u32,
+    pub child_hang_factor: u32,
+    pub child_credit_skip_max: u32,
+    pub bundle_resend_initial_backoff_ms: u64,
+    pub bundle_resend_max_backoff_ms: u64,
+    pub bundle_resend_max_attempts: u32,
+    pub enrolment_record_max_bytes: u64,
+    pub enrolment_credential_max_bytes: u64,
+    pub enrolment_audit_scan_max_bytes: u64,
+    pub enrolment_verify_timeout_ms: u64,
+    pub state_reset_request_ttl_s: u64,
+    pub state_reset_request_max_future_s: u64,
+    pub server_tls_max_pem_bytes: u64,
     pub shim_hang_max_ms: u64,
     pub watchdog_margin_ms: u64,
     pub spool_cap_bytes: u64,
@@ -57,6 +71,12 @@ pub struct EmbeddedLimits {
     pub user_widening_timelock_s: u64,
     pub block_toast_cooldown_s: u64,
     pub step_up_timeout_s: u64,
+    pub local_approval_queue_max: usize,
+    pub local_approval_sessions_max: usize,
+    pub local_approval_ttl_s: u64,
+    pub local_session_owners_max: usize,
+    pub local_session_owners_per_principal_max: usize,
+    pub admin_sids_retry_s: u64,
     pub tray_poll_min_s: u64,
     pub tray_poll_max_s: u64,
     pub desktop_poll_connected_ms: u64,
@@ -76,6 +96,12 @@ pub struct EmbeddedLimits {
     pub dialog_long_max_chars: u64,
     pub dialog_reference_chars: u64,
     pub once_grant_ttl_s: u64,
+    pub lineage_query_timeout_ms: u64,
+    pub hook_json_max_depth: usize,
+    pub hook_offline_spool_cap_bytes: u64,
+    pub hook_offline_ingest_cadence_s: u64,
+    pub hook_offline_ingest_records_per_lock: usize,
+    pub hook_offline_ingest_records_per_pass: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -118,6 +144,20 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         connect_timeout_ms: cfg.endpoint.ipc.connect_timeout_ms,
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
         command_hold_max_ms: cfg.endpoint.ipc.command_hold_max_ms,
+        child_queue_max: cfg.endpoint.ipc.child_queue_max,
+        child_required_queue_max: cfg.endpoint.ipc.child_required_queue_max,
+        child_hang_factor: cfg.endpoint.ipc.child_hang_factor,
+        child_credit_skip_max: cfg.endpoint.ipc.child_credit_skip_max,
+        bundle_resend_initial_backoff_ms: cfg.endpoint.ipc.bundle_resend_initial_backoff_ms,
+        bundle_resend_max_backoff_ms: cfg.endpoint.ipc.bundle_resend_max_backoff_ms,
+        bundle_resend_max_attempts: cfg.endpoint.ipc.bundle_resend_max_attempts,
+        enrolment_record_max_bytes: cfg.endpoint.enrolment.record_max_bytes,
+        enrolment_credential_max_bytes: cfg.endpoint.enrolment.credential_file_max_bytes,
+        enrolment_audit_scan_max_bytes: cfg.endpoint.enrolment.audit_scan_max_bytes,
+        enrolment_verify_timeout_ms: cfg.endpoint.enrolment.verify_timeout_ms,
+        state_reset_request_ttl_s: cfg.endpoint.enrolment.state_reset_request_ttl_s,
+        state_reset_request_max_future_s: cfg.endpoint.enrolment.state_reset_request_max_future_s,
+        server_tls_max_pem_bytes: cfg.server.tls.max_pem_bytes,
         shim_hang_max_ms: u64::from(cfg.endpoint.latency_ms.shim_hang_max),
         watchdog_margin_ms: u64::from(cfg.endpoint.latency_ms.watchdog_margin),
         spool_cap_bytes: u64::from(cfg.endpoint.disk_mb.spool_cap).saturating_mul(MIB_U64),
@@ -158,6 +198,15 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         user_widening_timelock_s: cfg.endpoint.prompts.user_widening_timelock_s,
         block_toast_cooldown_s: cfg.endpoint.prompts.block_toast_cooldown_s,
         step_up_timeout_s: cfg.endpoint.prompts.step_up_timeout_s,
+        local_approval_queue_max: cfg.endpoint.prompts.local_approval_queue_max,
+        local_approval_sessions_max: cfg.endpoint.prompts.local_approval_sessions_max,
+        local_approval_ttl_s: cfg.endpoint.prompts.local_approval_ttl_s,
+        local_session_owners_max: cfg.endpoint.local_identity.session_owners_max,
+        local_session_owners_per_principal_max: cfg
+            .endpoint
+            .local_identity
+            .session_owners_per_principal_max,
+        admin_sids_retry_s: cfg.endpoint.local_identity.admin_sids_retry_s,
         tray_poll_min_s: cfg.endpoint.ui.tray_poll_min_s,
         tray_poll_max_s: cfg.endpoint.ui.tray_poll_max_s,
         desktop_poll_connected_ms: cfg.endpoint.ui.desktop_poll_connected_ms,
@@ -177,6 +226,12 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         dialog_long_max_chars: cfg.endpoint.prompts.dialog_long_max_chars,
         dialog_reference_chars: cfg.endpoint.prompts.dialog_reference_chars,
         once_grant_ttl_s: cfg.endpoint.prompts.once_grant_ttl_s,
+        lineage_query_timeout_ms: cfg.cli.lineage_query_timeout_ms,
+        hook_json_max_depth: cfg.endpoint.hook.json_max_depth,
+        hook_offline_spool_cap_bytes: cfg.endpoint.hook.offline_spool_cap_bytes,
+        hook_offline_ingest_cadence_s: cfg.endpoint.hook.offline_ingest_cadence_s,
+        hook_offline_ingest_records_per_lock: cfg.endpoint.hook.offline_ingest_records_per_lock,
+        hook_offline_ingest_records_per_pass: cfg.endpoint.hook.offline_ingest_records_per_pass,
     })
 }
 
@@ -192,6 +247,10 @@ mod tests {
         assert_eq!(
             limits.watchdog_margin_ms,
             u64::from(contract.endpoint.latency_ms.watchdog_margin)
+        );
+        assert_eq!(
+            limits.lineage_query_timeout_ms,
+            contract.cli.lineage_query_timeout_ms
         );
     }
 }

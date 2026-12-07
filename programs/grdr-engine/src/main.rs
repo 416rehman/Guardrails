@@ -45,6 +45,9 @@ use crate::types::{
 };
 
 fn main() -> ExitCode {
+    if let Err(err) = grdr_peer_os::process_name::adopt_launch_name() {
+        eprintln!("grdr-engine: cannot set the process name: {err}");
+    }
     let args = Args::parse();
     let profile = match parse_install_profile(&args.profile) {
         Ok(p) => p,
@@ -130,6 +133,7 @@ fn run_self_test(
                 epoch: 1,
                 tool_name: "Bash".to_owned(),
                 device_id: device_id.to_owned(),
+                eligible_grant_ids: Vec::new(),
             },
             now_wall,
         )
@@ -338,7 +342,7 @@ fn sync_intel_packs(
     let env: IntelPacksSyncEnvelope = serde_json::from_slice(payload).map_err(|_| {
         EngineError::InvalidBundle("intel_packs_sync payload is malformed".to_owned())
     })?;
-    let report = engine.detector.sync_org_intel(&env.packs);
+    let report = engine.sync_org_intel(&env.packs);
     let encoded = serde_json::to_vec(&report).map_err(|_| {
         EngineError::InvalidBundle("intel_packs_sync report could not be encoded".to_owned())
     })?;

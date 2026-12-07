@@ -15,10 +15,19 @@ fullnameOverride: ""
 
 # Deployment profile: embedded | ha | distributed
 profile: "ha"
-replicaCount: 2
 
+# Public Console origin. A configured Console ingress supplies its HTTPS origin when empty.
+publicUrl: ""
+# Server pods. contracts/support.toml [platform.replica_safe] says which profiles may run
+# more than one; the chart refuses more than 1 for any other profile.
+replicaCount: 1
+
+# Left empty, the strategy follows the profile: a profile that runs one server replica is
+# recreated (the old pod stops before the new one starts) and a replica-safe profile rolls
+# with maxSurge and maxUnavailable. The embedded StatefulSet always replaces its one pod in
+# order.
 upgrade:
-  strategy: "RollingUpdate"
+  strategy: ""
   maxSurge: 1
   maxUnavailable: 0
 
@@ -38,22 +47,6 @@ preflight:
       cpu: "250m"
       memory: "256Mi"
 
-pkcs11Sidecar:
-  enabled: false
-  image:
-    repository: "grdr-keys-pkcs11"
-    digest: ""
-    pullPolicy: "IfNotPresent"
-  modulePath: "/usr/lib/grdr/pkcs11/libpkcs11.so"
-  moduleVolumeClaimName: ""
-  resources:
-    requests:
-      cpu: "50m"
-      memory: "64Mi"
-    limits:
-      cpu: "250m"
-      memory: "256Mi"
-
 security:
   runAsUser: 65532
   runAsGroup: 65532
@@ -62,11 +55,11 @@ security:
 service:
   type: "ClusterIP"
   port: 8443
-  targetPort: 8787
+  targetPort: 8443
   annotations: {}
 
 probes:
-  path: "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json"
+  port: 9091
   initialDelaySeconds: 10
   periodSeconds: 15
   timeoutSeconds: 3
@@ -76,6 +69,7 @@ ingress:
   enabled: false
   className: ""
   host: ""
+  proxyTlsExistingSecret: ""
   annotations: {}
   tls:
     enabled: true
@@ -98,12 +92,14 @@ operator:
       - "172.16.0.0/12"
       - "192.168.0.0/16"
     allowNamespaces: []
+    proxyTlsExistingSecret: ""
     annotations: {}
     tls:
       enabled: true
       secretName: ""
   clientCA:
     existingSecret: ""
+  tlsExistingSecret: ""
   existingSecret: ""
 
 metrics:
@@ -126,9 +122,8 @@ storage:
   database:
     existingSecret: ""
     urlKey: "database-url"
-    sslMode: "verify-full"
+    migrationUrlKey: "migration-url"
   objectStore:
-    provider: "s3"
     dir: "/var/lib/grdr-objects"
     endpoint: ""
     bucket: ""
@@ -144,7 +139,9 @@ secrets:
   bootstrapExistingSecret: ""
   tlsExistingSecret: ""
   privateCAConfigMap: ""
+  outboxExistingSecret: ""
 
+# Rendered only when more than one replica runs: a budget over one pod would block node drains.
 podDisruptionBudget:
   enabled: true
   minAvailable: 1

@@ -114,12 +114,13 @@ def _safe_lab_parent() -> str | None:
     return str(fallback)
 
 
-def _ipc_endpoints(tmp_path: pathlib.Path) -> tuple[str, str, str]:
+def _ipc_endpoints(tmp_path: pathlib.Path) -> tuple[str, str, str, str]:
     pid = os.getpid()
     if os.name == "nt":
         return (
             rf"\\.\pipe\grdr-lab-{pid}-decide",
             rf"\\.\pipe\grdr-lab-{pid}-local",
+            rf"\\.\pipe\grdr-lab-{pid}-ingest",
             rf"\\.\pipe\grdr-lab-{pid}-missing",
         )
     sock_dir = tmp_path / "run"
@@ -128,11 +129,18 @@ def _ipc_endpoints(tmp_path: pathlib.Path) -> tuple[str, str, str]:
     return (
         str(sock_dir / "decide.sock"),
         str(sock_dir / "local.sock"),
+        str(sock_dir / "sensor-ingest.sock"),
         str(sock_dir / "missing-decide.sock"),
     )
 
 
-def _wait_ipc_ready(decide_ep: str, local_ep: str, state_dir: pathlib.Path, timeout_s: float = 20.0) -> None:
+def _wait_ipc_ready(
+    decide_ep: str,
+    local_ep: str,
+    ingest_ep: str,
+    state_dir: pathlib.Path,
+    timeout_s: float = 20.0,
+) -> None:
     floor_bin = state_dir / "floor.bin"
     floor_pub = state_dir / "floor.pub"
     deadline = time.monotonic() + timeout_s
@@ -140,13 +148,20 @@ def _wait_ipc_ready(decide_ep: str, local_ep: str, state_dir: pathlib.Path, time
         if floor_bin.is_file() and floor_pub.is_file():
             if os.name == "nt":
                 pipe_leaf = decide_ep.rsplit("\\", 1)[-1]
+                local_leaf = local_ep.rsplit("\\", 1)[-1]
+                ingest_leaf = ingest_ep.rsplit("\\", 1)[-1]
                 try:
-                    if pipe_leaf in os.listdir(r"\\.\pipe"):
+                    pipes = os.listdir(r"\\.\pipe")
+                    if pipe_leaf in pipes and local_leaf in pipes and ingest_leaf in pipes:
                         return
                 except OSError:
                     pass
             else:
-                if pathlib.Path(decide_ep).exists() and pathlib.Path(local_ep).exists():
+                if (
+                    pathlib.Path(decide_ep).exists()
+                    and pathlib.Path(local_ep).exists()
+                    and pathlib.Path(ingest_ep).exists()
+                ):
                     return
         time.sleep(0.25)
     raise RuntimeError(f"daemon OS IPC endpoints or floor bundle not ready: {decide_ep}")
@@ -230,7 +245,7 @@ def main() -> int:
         server_data = tmp_path / "server-data"
         daemon_data = tmp_path / "daemon-data"
         daemon_state = tmp_path / "daemon-state"
-        decide_ep, local_ep, missing_ep = _ipc_endpoints(tmp_path)
+        decide_ep, local_ep, ingest_ep, missing_ep = _ipc_endpoints(tmp_path)
 
         server_cmd = [
             server_bin,
@@ -304,13 +319,15 @@ def main() -> int:
                 decide_ep,
                 "--local-endpoint",
                 local_ep,
+                "--sensor-ingest-endpoint",
+                ingest_ep,
                 "--engine-bin",
                 engine_bin,
                 "--uplink-bin",
                 uplink_bin,
             ]
             daemon_proc = subprocess.Popen(daemon_cmd, cwd=root, env=env)
-            _wait_ipc_ready(decide_ep, local_ep, daemon_state)
+            _wait_ipc_ready(decide_ep, local_ep, ingest_ep, daemon_state)
 
             allow_res = _run(
                 [hook_bin, "--socket", decide_ep, "--state-dir", str(daemon_state), "--agent", "claude-code"],

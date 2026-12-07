@@ -2,13 +2,24 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Unit tests for design-doc alignment and banned-stack checks in .claude/hooks/docs-check.mjs.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
+  checkEngineeringContent,
   checkPrBodyAlignment,
   checkWebStack,
   evaluateEngineeringPayload,
+  evaluateHookCommand,
+  findings,
+  fromHookCommand,
   isWebPackageJsonPath,
 } from "./docs-check.mjs";
+import { isDevMetaOnlyFiles, isDevMetaPath, loadRules } from "./branch-findings.mjs";
+import { resolveFreshestBaseRef } from "./security-audit-git.mjs";
+import "./commit-commands.test.mjs";
 
 test("isWebPackageJsonPath matches workspace manifests and excludes node_modules", () => {
   assert.equal(isWebPackageJsonPath("web/package.json"), true);
@@ -122,4 +133,197 @@ test("checkPrBodyAlignment requires both an issue link and a design doc or decis
   assert.deepEqual(checkPrBodyAlignment("Closes #50\n\nAligned with D-42 and P14."), []);
   assert.deepEqual(checkPrBodyAlignment("Fixes #50\n\nSee docs/design/27-web-console-ux.md."), []);
   assert.deepEqual(checkPrBodyAlignment("Resolves #50\n\nFollows P17."), []);
+});
+
+test("batched findings() inspects docs, product code, and web manifests via git cat-file --batch and prefers freshest base ref", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-docs-batch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(dir, "README.md"), "# Root\n", "utf8");
+  git("add", "README.md");
+  git("commit", "-m", "chore: init");
+  const baseSha = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", baseSha);
+
+  writeFileSync(join(dir, "base-next.txt"), "v2\n", "utf8");
+  git("add", "base-next.txt");
+  git("commit", "-m", "chore: advance latest-main");
+  const latestSha = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/latest-main", latestSha);
+
+  assert.equal(resolveFreshestBaseRef(dir), "refs/remotes/origin/latest-main");
+
+  git("switch", "-c", "feat/batch-check", latestSha);
+  mkdirSync(join(dir, "docs/product"), { recursive: true });
+  mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
+  mkdirSync(join(dir, "web/apps/console"), { recursive: true });
+  writeFileSync(join(dir, "docs/product/guide.md"), "---\nid: guide\n---\nBody\n", "utf8");
+  writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "// HACK: temporary workaround\npub fn x() {}\n", "utf8");
+  writeFileSync(
+    join(dir, "web/apps/console/package.json"),
+    JSON.stringify({ name: "@grdr/console", dependencies: { next: "^15.0.0" } }),
+    "utf8",
+  );
+  git("add", ".");
+  git("commit", "-m", "feat: add test files");
+
+  const cmd = 'gh pr create --base main --head feat/batch-check --title "t" --body "Closes #1 per D-42"';
+  const ctx = fromHookCommand(cmd, dir);
+  assert.deepEqual(
+    ctx.files.sort(),
+    ["crates/grdr-core/src/lib.rs", "docs/product/guide.md", "web/apps/console/package.json"],
+  );
+  const found = findings(ctx, dir);
+  assert.ok(found.some((f) => f.includes("front matter lacks")), found.join("\n"));
+  assert.ok(found.some((f) => f.includes("engineering rule 7")), found.join("\n"));
+  assert.ok(found.some((f) => f.includes('"next"')), found.join("\n"));
+
+  git("tag", "-f", "main", baseSha);
+  assert.equal(resolveFreshestBaseRef(dir), "refs/remotes/origin/latest-main");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal(resolveFreshestBaseRef(dir), "refs/remotes/origin/main");
+
+  const badBaseCmd = 'gh pr create --base nonexistent --head feat/batch-check --title "t" --body "Closes #1 per D-42"';
+  assert.ok(evaluateHookCommand(badBaseCmd, dir).some((f) => f.includes("cannot resolve PR base ref")));
+});
+
+test("allows fast-forward main push and issue-free PR only when diff is exclusively dev-meta", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-dev-meta-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(dir, "README.md"), "# Root\n", "utf8");
+  git("add", "README.md");
+  git("commit", "-m", "chore: init");
+  const baseSha = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", baseSha);
+
+  // Dev-meta-only commit on main may fast-forward push directly to origin/main.
+  mkdirSync(join(dir, ".claude/skills/pqe"), { recursive: true });
+  mkdirSync(join(dir, "scripts/dev"), { recursive: true });
+  writeFileSync(join(dir, ".claude/skills/pqe/SKILL.md"), "# Skill\n", "utf8");
+  writeFileSync(join(dir, "scripts/dev/helper.mjs"), "export const ok = true;\n", "utf8");
+  writeFileSync(join(dir, "AGENTS.md"), "# Rules\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "chore(dev-meta): update skills and dev script");
+
+  assert.deepEqual(evaluateHookCommand("git push origin main", dir), []);
+  assert.deepEqual(evaluateHookCommand("git push", dir), []);
+
+  // Force-push or deletion of main is still refused even for dev-meta changes.
+  assert.ok(evaluateHookCommand("git push --force origin main", dir).some((f) => f.includes("force-push or deletion")));
+  assert.ok(evaluateHookCommand("git push origin +HEAD:main", dir).some((f) => f.includes("force-push or deletion")));
+  assert.ok(evaluateHookCommand("git push origin :main", dir).some((f) => f.includes("force-push or deletion")));
+  assert.ok(evaluateHookCommand("git push -d origin main", dir).some((f) => f.includes("force-push or deletion")));
+
+  // Dev-meta PR branch skips missing issue/design-doc body requirements.
+  git("switch", "-c", "chore/dev-meta-pr");
+  assert.deepEqual(
+    evaluateHookCommand('gh pr create --base main --head chore/dev-meta-pr --title "chore: meta" --body "fast lane"', dir),
+    [],
+  );
+
+  // Mixed dev-meta + product change on main is refused on direct push and requires issue + design ref on PR.
+  git("switch", "main");
+  mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
+  writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "pub fn prod() {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "feat(core): touch product file");
+
+  assert.ok(evaluateHookCommand("git push origin main", dir).some((f) => f.includes("direct push to main is refused")));
+  assert.ok(evaluateHookCommand("git push", dir).some((f) => f.includes("direct push to main is refused")));
+
+  git("switch", "-c", "feat/mixed-change");
+  const mixedPrFindings = evaluateHookCommand(
+    'gh pr create --base main --head feat/mixed-change --title "feat: mixed" --body "no issue"',
+    dir,
+  );
+  assert.ok(mixedPrFindings.some((f) => f.includes("accompanying GitHub issue")));
+  assert.ok(mixedPrFindings.some((f) => f.includes("governing docs/design/")));
+});
+
+test("the fast lane refuses a trust-core folder AGENTS.md and a folder CLAUDE.md with rules in it", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-dev-meta-tc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  const write = (rel, text) => {
+    mkdirSync(join(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), text, "utf8");
+  };
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  write("security/trust-core.paths", "crates/grdr-crypto/**\n");
+  git("add", ".");
+  git("commit", "-m", "chore: init");
+  const commitAndPush = (rel, text) => {
+    git("reset", "-q", "--hard", "refs/remotes/origin/main");
+    write(rel, text);
+    git("add", ".");
+    git("commit", "-q", "-m", "docs(agents): context");
+    return evaluateHookCommand("git push origin main", dir);
+  };
+  git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD").trim());
+
+  assert.deepEqual(commitAndPush("web/AGENTS.md", "# web\n"), []);
+  assert.deepEqual(commitAndPush("crates/grdr-crypto/CLAUDE.md", "@AGENTS.md\n"), []);
+  const contract = commitAndPush("crates/grdr-crypto/AGENTS.md", "# crypto contract\n");
+  assert.ok(contract.some((f) => f.includes("direct push to main is refused")), "trust-core contract needs a PR");
+  const smuggled = commitAndPush("web/CLAUDE.md", "@AGENTS.md\n@../secrets.md\n");
+  assert.ok(smuggled.some((f) => f.includes("direct push to main is refused")), "CLAUDE.md beyond the import needs a PR");
+});
+
+test("dev_meta_paths admits folder AGENTS.md and CLAUDE.md files and agent config folders only", () => {
+  const text = readFileSync(new URL("./branch-rules.json", import.meta.url), "utf8");
+  const rules = loadRules(text, { isTrustCore: (path) => path.startsWith("crates/grdr-core/") });
+  for (const path of [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "web/CLAUDE.md",
+    "web/AGENTS.md",
+    "crates/grdr-core/CLAUDE.md",
+    ".claude/hooks/AGENTS.md",
+    ".gemini/settings.json",
+    ".codex/hooks.json",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), true, path);
+  }
+  assert.equal(isDevMetaPath("crates/grdr-core/AGENTS.md", rules), false, "a trust-core contract is not dev-meta");
+  const unknown = loadRules(text);
+  assert.equal(isDevMetaPath("web/AGENTS.md", unknown), false, "without trust-core paths a folder AGENTS.md is not dev-meta");
+  assert.equal(isDevMetaPath("AGENTS.md", unknown), true);
+  assert.equal(isDevMetaPath("web/CLAUDE.md", unknown), true);
+  for (const path of [
+    "web/CLAUDE.md.bak",
+    "web/MY-CLAUDE.md",
+    "crates/x/src/lib.rs",
+    "../CLAUDE.md",
+    "web/../../CLAUDE.md",
+    "/CLAUDE.md",
+    "C:/x/CLAUDE.md",
+    "web/GEMINI.md",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), false, path);
+  }
+  assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/CLAUDE.md", "AGENTS.md"], rules), true);
+  assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/apps/console/src/App.tsx"], rules), false);
+});
+
+test("dev_meta_paths refuses an any-folder entry that is not a single file name", () => {
+  const base = JSON.parse(readFileSync(new URL("./branch-rules.json", import.meta.url), "utf8"));
+  for (const bad of ["**/", "**/a/b.md", "**/*.md"]) {
+    assert.throws(() => loadRules(JSON.stringify({ ...base, dev_meta_paths: [bad] })), /dev_meta_paths/, bad);
+  }
+});
+
+test("checkEngineeringContent exempts only a leading @generated header", () => {
+  const path = "crates/grdr-schema/src/registry.rs";
+  const body = "// FIXME: workaround\nfn x() {}\n";
+  assert.deepEqual(checkEngineeringContent(path, "// header\n// @generated by tool\n" + body), []);
+  assert.notDeepEqual(checkEngineeringContent(path, body + "// @generated by tool\n"), []);
 });

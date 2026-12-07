@@ -23,16 +23,16 @@ use grdr_proto::api::policy::{
 use grdr_proto::common::CollectionKind;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::rpc::{revision_for, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
 use crate::store::{AppState, policy_ops::PolicyWriter};
 
 pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
         state,
         request,
-        |state, _req: ListPacksRequest| async move {
-            let rev = revision_for(&state, CollectionKind::Packs, "packs");
+        |state, auth, _req: ListPacksRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "packs");
             let guard = state.inner.read().await;
             let packs = guard.packs.iter().map(pack_to_proto).collect();
             Ok((
@@ -233,12 +233,17 @@ pub async fn list_browser_policies(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
         state,
         request,
-        |state, _req: ListBrowserPoliciesRequest| async move {
-            let rev = revision_for(&state, CollectionKind::BrowserPolicies, "browser_policies");
+        |state, auth, _req: ListBrowserPoliciesRequest| async move {
+            let rev = revision_for_ctx(
+                &state,
+                &auth,
+                CollectionKind::BrowserPolicies,
+                "browser_policies",
+            );
             let policies = state
                 .list_browser_policies()
                 .await
@@ -261,13 +266,15 @@ pub async fn update_browser_policy(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
         state,
         request,
-        |state, req: UpdateBrowserPolicyRequest| async move {
+        |state, auth, req: UpdateBrowserPolicyRequest| async move {
+            let writer = PolicyWriter::new(&auth, PolicyAuditSource::Console)?;
             let updated = state
                 .update_browser_policy(
+                    writer,
                     &req.id,
                     UpdateBrowserAppPolicyInput {
                         mode: req.mode.and_then(proto_to_mode),

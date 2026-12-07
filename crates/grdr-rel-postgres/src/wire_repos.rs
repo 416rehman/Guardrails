@@ -93,9 +93,35 @@ pub(crate) fn wire_list_kv(
     ctx: &TenantCtx,
     namespace: &str,
 ) -> Result<Vec<(String, String)>, CodedError> {
+    wire_list_kv_rows(
+        store,
+        rls,
+        PostgresStatementId::ListKv,
+        vec![Some(namespace.to_string()), Some(org_array_param(ctx))],
+    )
+}
+
+pub(crate) fn wire_list_operator_kv(
+    store: &PostgresRelationalStore,
+    namespace: &str,
+) -> Result<Vec<(String, String)>, CodedError> {
+    wire_list_kv_rows(
+        store,
+        &[],
+        PostgresStatementId::ListOperatorKv,
+        vec![Some(namespace.to_string())],
+    )
+}
+
+fn wire_list_kv_rows(
+    store: &PostgresRelationalStore,
+    rls: &[String],
+    stmt_id: PostgresStatementId,
+    params: Vec<Option<String>>,
+) -> Result<Vec<(String, String)>, CodedError> {
     let stmts = [WireStatement {
-        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::ListKv),
-        params: vec![Some(namespace.to_string()), Some(org_array_param(ctx))],
+        sql: PostgresSqlRegistry::sql_for(stmt_id),
+        params,
     }];
     let res = store.execute_wire_statements(rls, &stmts)?;
     let mut out = Vec::new();
@@ -166,18 +192,7 @@ pub(crate) fn wire_applied_migrations(
     let mut out = Vec::new();
     if let Some(rows) = res.first() {
         for cols in rows {
-            let ver = cols
-                .first()
-                .and_then(|v| v.as_deref())
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
-            let name = cols.get(1).and_then(|v| v.clone()).unwrap_or_default();
-            let applied_at = cols.get(2).and_then(|v| v.clone()).unwrap_or_default();
-            out.push(MigrationRecord {
-                version: ver,
-                name,
-                applied_at,
-            });
+            out.push(crate::schema_pg::record_from_text(cols)?);
         }
     }
     Ok(out)

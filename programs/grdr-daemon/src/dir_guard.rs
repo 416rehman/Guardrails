@@ -2,26 +2,38 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Directory security guards, P8 capture-level redaction, and local caller privilege checks.
+//! Directory security guards and local caller privilege checks.
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, sha256_hex};
+use grdr_crypto::{KeyFileScope, SigningKeypair, sha256_hex};
+use grdr_model::InstallProfile;
 #[cfg(unix)]
 use grdr_peer_os::fs_open::restrict_dir_mode_value;
 use grdr_peer_os::fs_open::{
-    check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir, verify_open_dir_trust,
+    OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
+    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
 };
-use grdr_peer_os::lineage::{
-    AgentMarkers, CmdlineRead, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
-};
-use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerError, PeerReader};
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::peer_auth::{Profile, VerifiedPeer};
 
+use crate::peer_lineage::{
+    PeerLineageVerdict, caller_has_agent_ancestry, verify_live_peer_lineage,
+};
+use crate::types::LocalAccess;
+
 const MIN_PROTECTED_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x3000;
 const MIN_USER_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x2000;
+
+/// Who must own the daemon's directories, fixed once by the install profile: the daemon's own
+/// user in a User install, a privileged principal in a Protected one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirTrust {
+    UserOwned,
+    PrivilegedOwned,
+}
 
 pub(crate) struct LocalCallerClaims<'a> {
     pub profile: Profile,
@@ -29,6 +41,26 @@ pub(crate) struct LocalCallerClaims<'a> {
     pub windows_sid: Option<&'a str>,
     pub uid: Option<u32>,
     pub win_elevated_admin: Option<bool>,
+    /// RID 500 of the local account domain and of the joined domain, from LSA.
+    pub trusted_administrator_sids: &'a [String],
+}
+
+#[must_use]
+pub(crate) const fn key_scope_for_profile(profile: InstallProfile) -> KeyFileScope {
+    match profile {
+        InstallProfile::User => KeyFileScope::User,
+        InstallProfile::Protected => KeyFileScope::Protected,
+    }
+}
+
+impl DirTrust {
+    #[must_use]
+    pub(crate) const fn for_profile(profile: InstallProfile) -> Self {
+        match profile {
+            InstallProfile::User => Self::UserOwned,
+            InstallProfile::Protected => Self::PrivilegedOwned,
+        }
+    }
 }
 
 pub(crate) fn private_ephemeral_base_dir() -> PathBuf {
@@ -61,7 +93,12 @@ pub(crate) fn private_ephemeral_base_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-pub(crate) fn ensure_dir_secure(dir: &Path, public_readable: bool) -> Result<(), String> {
+pub(crate) fn ensure_dir_secure(
+    dir: &Path,
+    public_readable: bool,
+    trust: DirTrust,
+) -> Result<(), String> {
+    let protected = trust == DirTrust::PrivilegedOwned;
     check_no_ancestor_symlinks(dir).map_err(|e| format!("{}: {e}", redact_path_label(dir)))?;
     if !public_readable {
         create_private_dir_all(dir)
@@ -73,7 +110,7 @@ pub(crate) fn ensure_dir_secure(dir: &Path, public_readable: bool) -> Result<(),
             restrict_dir_mode_value(&handle, 0o700)
                 .map_err(|e| format!("chmod 0700 {}: {e}", redact_path_label(dir)))?;
         }
-        verify_open_dir_trust(&handle, dir, false)
+        verify_open_dir_trust(&handle, dir, protected)
             .map_err(|e| format!("verify private dir {}: {e}", redact_path_label(dir)))?;
         return Ok(());
     }
@@ -87,7 +124,7 @@ pub(crate) fn ensure_dir_secure(dir: &Path, public_readable: bool) -> Result<(),
             .map_err(|e| format!("chmod 0755 {}: {e}", redact_path_label(dir)))?;
         verify_shared_unix_dir(&handle, dir)?;
     }
-    verify_open_dir_trust(&handle, dir, false)
+    verify_open_dir_trust(&handle, dir, protected)
         .map_err(|e| format!("verify state dir {}: {e}", redact_path_label(dir)))?;
     Ok(())
 }
@@ -160,153 +197,13 @@ fn verify_shared_unix_dir(handle: &fs::File, dir: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn derive_device_id(key: &SigningKeypair) -> String {
-    let hex = sha256_hex(key.public_key_b64().as_bytes());
-    let short = hex.get(..24).unwrap_or(&hex);
-    format!("dev-{short}")
+    grdr_wire::device_request::device_id_for_key(&key.public_key_b64())
 }
 
 pub(crate) fn session_recorder_key(device_id: &str, session_id: &str) -> String {
     let digest = sha256_hex(format!("grdr.session.v1\0{device_id}\0{session_id}").as_bytes());
     let short = digest.get(..32).unwrap_or(&digest);
     format!("sess-{short}")
-}
-
-#[must_use]
-pub(crate) fn p8_redact_target(target: &str) -> String {
-    let hex = sha256_hex(format!("grdr.target.v1\0{target}").as_bytes());
-    let short = hex.get(..16).unwrap_or(&hex);
-    format!("sha256:{short}")
-}
-
-#[must_use]
-pub(crate) fn scrub_p8_text(raw: &str) -> String {
-    scrub_p8_text_capped(raw, 256)
-}
-
-#[must_use]
-pub(crate) fn scrub_p8_json_bytes(raw: &[u8]) -> Vec<u8> {
-    match serde_json::from_slice::<serde_json::Value>(raw) {
-        Ok(mut value) => {
-            scrub_json_value(&mut value);
-            serde_json::to_vec(&value).unwrap_or_else(|_| {
-                scrub_p8_text_capped(&String::from_utf8_lossy(raw), 1024).into_bytes()
-            })
-        }
-        Err(_) => scrub_p8_text_capped(&String::from_utf8_lossy(raw), 1024).into_bytes(),
-    }
-}
-
-fn scrub_json_value(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::String(text) => {
-            let scrubbed = scrub_p8_text_capped(text, 1024);
-            if scrubbed != *text {
-                *text = scrubbed;
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                scrub_json_value(item);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for (_, v) in map.iter_mut() {
-                scrub_json_value(v);
-            }
-        }
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
-    }
-}
-
-fn scrub_p8_text_capped(raw: &str, max_len: usize) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_len));
-    for word in raw.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&scrub_p8_word(word));
-        if out.len() >= max_len {
-            break;
-        }
-    }
-    out
-}
-
-fn scrub_p8_word(word: &str) -> String {
-    let lower = word.to_ascii_lowercase();
-    if lower.contains("/users/")
-        || lower.contains("\\users\\")
-        || lower.contains("/home/")
-        || lower.contains(":/users/")
-    {
-        return "<redacted-path>".to_owned();
-    }
-    if let Some((scheme, rest)) = word.split_once("://").filter(|(s, _)| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
-    }) {
-        let without_frag = rest.split('#').next().unwrap_or(rest);
-        let (before_query, had_query) = match without_frag.split_once('?') {
-            Some((prefix, _)) => (prefix, true),
-            None => (without_frag, false),
-        };
-        let (authority, path) = match before_query.split_once('/') {
-            Some((auth, tail)) => (auth, Some(tail)),
-            None => (before_query, None),
-        };
-        let safe_auth = match authority.rsplit_once('@') {
-            Some((_, host)) => format!("<redacted-userinfo>@{host}"),
-            None => authority.to_owned(),
-        };
-        let mut rebuilt = format!("{scheme}://{safe_auth}");
-        if let Some(tail) = path {
-            rebuilt.push('/');
-            rebuilt.push_str(&scrub_p8_path_segments(tail));
-        }
-        if had_query {
-            rebuilt.push_str("?<redacted-query>");
-        }
-        return rebuilt;
-    }
-    for marker in [
-        "sk-",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "glpat-",
-        "akia",
-        "xoxb-",
-        "xoxp-",
-        "token=",
-        "password=",
-        "secret=",
-        "api_key=",
-    ] {
-        if lower.contains(marker) {
-            return "<redacted-secret>".to_owned();
-        }
-    }
-    word.to_owned()
-}
-
-fn scrub_p8_path_segments(tail: &str) -> String {
-    let lower = tail.to_ascii_lowercase();
-    for marker in [
-        "sk-", "ghp_", "gho_", "ghs_", "glpat-", "akia", "xoxb-", "xoxp-",
-    ] {
-        if lower.contains(marker) {
-            return "<redacted-secret>".to_owned();
-        }
-    }
-    tail.to_owned()
-}
-
-pub(crate) fn caller_principal_from_peer(peer: &VerifiedPeer) -> crate::state::CallerPrincipal {
-    crate::state::CallerPrincipal {
-        uid: peer.uid(),
-        windows_sid: peer.windows_sid().map(ToOwned::to_owned),
-    }
 }
 
 pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
@@ -318,33 +215,51 @@ pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
     let windows_sid = grdr_peer_os::win_peer::current_process_sid().ok();
     #[cfg(not(windows))]
     let windows_sid = None;
-    crate::state::CallerPrincipal { uid, windows_sid }
+    crate::state::CallerPrincipal {
+        uid,
+        windows_sid,
+        containment: crate::types::Containment::Standard,
+    }
 }
 
-pub(crate) fn is_privileged_local_caller(
+pub(crate) fn local_caller_access(
     peer: &VerifiedPeer,
+    expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
-) -> bool {
+) -> LocalAccess {
     let my_uid = grdr_peer_os::unix_peer::current_effective_ids().map_or(u32::MAX, |ids| ids.0);
     #[cfg(windows)]
     let expected_win_sid = grdr_peer_os::win_peer::current_process_sid().ok();
     #[cfg(not(windows))]
     let expected_win_sid: Option<String> = None;
 
-    let agent_lineage = caller_has_agent_ancestry(peer.pid());
+    let agent_lineage = match expected_started_at_ticks {
+        Some(started_at) => {
+            verify_live_peer_lineage(peer.pid(), Some(started_at)) != PeerLineageVerdict::Trusted
+        }
+        None => caller_has_agent_ancestry(peer.pid()),
+    };
+    let administrator_sids = crate::admin_accounts::trusted_administrator_sids();
     let claims = LocalCallerClaims {
         profile: peer.profile(),
         integrity_rid: peer.integrity_rid(),
         windows_sid: peer.windows_sid(),
         uid: peer.uid(),
         win_elevated_admin,
+        trusted_administrator_sids: &administrator_sids,
     };
-    is_privileged_local_caller_with_context(
+    if is_privileged_local_caller_with_context(
         &claims,
         expected_win_sid.as_deref(),
         my_uid,
         agent_lineage,
-    )
+    ) {
+        LocalAccess::Privileged
+    } else if peer.profile() == Profile::Protected && !agent_lineage {
+        LocalAccess::StepUp
+    } else {
+        LocalAccess::ReadOnly
+    }
 }
 
 pub(crate) fn is_privileged_local_caller_with_context(
@@ -365,7 +280,12 @@ pub(crate) fn is_privileged_local_caller_with_context(
                 return false;
             }
             if let Some(sid) = claims.windows_sid
-                && !is_protected_local_admin_sid(sid, expected_win_sid, claims.win_elevated_admin)
+                && !is_protected_local_admin_sid(
+                    sid,
+                    expected_win_sid,
+                    claims.win_elevated_admin,
+                    claims.trusted_administrator_sids,
+                )
             {
                 return false;
             }
@@ -396,47 +316,71 @@ pub(crate) fn is_privileged_local_caller_with_context(
     true
 }
 
-fn is_protected_local_admin_sid(
+pub(crate) fn is_protected_local_admin_sid(
     sid: &str,
     daemon_sid: Option<&str>,
     win_elevated_admin: Option<bool>,
+    trusted_administrator_sids: &[String],
 ) -> bool {
     matches!(sid, "S-1-5-18")
-        || sid.ends_with("-500")
+        || trusted_administrator_sids
+            .iter()
+            .any(|trusted| trusted == sid)
         || daemon_sid.is_some_and(|d| d == sid)
         || win_elevated_admin == Some(true)
 }
 
-struct CatalogueMarkers;
-
-impl AgentMarkers for CatalogueMarkers {
-    fn is_agent_exe_stem(&self, stem_lower: &str) -> bool {
-        crate::catalogue_guard::is_agent_exe_stem(stem_lower)
+pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
+    check_no_ancestor_symlinks(dir)
+        .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(dir)))?;
+    match std::fs::symlink_metadata(dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("stat dir {}: {err}", redact_path_label(dir))),
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(format!(
+                    "refusing symlink or non-dir at {}",
+                    redact_path_label(dir)
+                ));
+            }
+        }
     }
-
-    fn matches_agent_cmdline(&self, cmdline_lower: &str) -> bool {
-        crate::catalogue_guard::matches_agent_cmdline_lower(cmdline_lower)
-    }
+    let handle =
+        open_nofollow_dir(dir).map_err(|e| format!("open dir {}: {e}", redact_path_label(dir)))?;
+    verify_open_dir_trust(&handle, dir, false)
+        .map_err(|e| format!("untrusted dir {}: {e}", redact_path_label(dir)))
 }
 
-pub(crate) fn caller_has_agent_ancestry(pid: Option<u32>) -> bool {
-    let Some(pid) = pid else {
-        return true;
-    };
-    chain_read_indicates_agent(
-        &OsPeerReader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH),
-        read_proc_cmdline_lower,
-    )
-}
-
-fn chain_read_indicates_agent<F>(read: &Result<ParentChain, PeerError>, read_cmdline: F) -> bool
-where
-    F: FnMut(u32) -> CmdlineRead,
-{
-    match read {
-        Ok(chain) => chain_indicates_agent_or_untrusted(chain, &CatalogueMarkers, read_cmdline),
-        Err(_) => true,
+pub(crate) fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, String> {
+    check_no_ancestor_symlinks(path)
+        .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(path)))?;
+    let mut file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
+        .map_err(|e| format!("open {}: {e}", redact_path_label(path)))?;
+    verify_open_file_trust(&file, false)
+        .map_err(|e| format!("trust check {}: {e}", redact_path_label(path)))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("metadata {}: {e}", redact_path_label(path)))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file {} exceeds {} byte cap",
+            redact_path_label(path),
+            max_bytes
+        ));
     }
+    let mut buf = String::new();
+    (&mut file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("read {}: {e}", redact_path_label(path)))?;
+    if u64::try_from(buf.len()).map_or(true, |len| len > max_bytes) {
+        return Err(format!(
+            "file {} grew past the {} byte cap while reading",
+            redact_path_label(path),
+            max_bytes
+        ));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]
@@ -444,42 +388,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caller_has_agent_ancestry_fails_closed_on_missing_or_unverifiable_pid() {
-        assert!(caller_has_agent_ancestry(None));
-        assert!(caller_has_agent_ancestry(Some(u32::MAX - 1)));
+    fn rid_500_is_trusted_only_under_a_trusted_domain_authority() {
+        let trusted = vec!["S-1-5-21-11-22-33-500".to_owned()];
+        assert!(is_protected_local_admin_sid(
+            "S-1-5-21-11-22-33-500",
+            None,
+            None,
+            &trusted
+        ));
+        for foreign in ["S-1-5-21-99-98-97-500", "S-1-5-80-500", "S-1-1-0-500"] {
+            assert!(!is_protected_local_admin_sid(foreign, None, None, &trusted));
+            assert!(!is_protected_local_admin_sid(
+                foreign,
+                None,
+                Some(false),
+                &[]
+            ));
+        }
+        let foreign_admin = LocalCallerClaims {
+            profile: Profile::Protected,
+            integrity_rid: Some(0x3000),
+            windows_sid: Some("S-1-5-21-99-98-97-500"),
+            uid: None,
+            win_elevated_admin: Some(false),
+            trusted_administrator_sids: &trusted,
+        };
+        assert!(!is_privileged_local_caller_with_context(
+            &foreign_admin,
+            Some("S-1-5-18"),
+            0,
+            false
+        ));
+        let local_admin = LocalCallerClaims {
+            windows_sid: Some("S-1-5-21-11-22-33-500"),
+            ..foreign_admin
+        };
+        assert!(is_privileged_local_caller_with_context(
+            &local_admin,
+            Some("S-1-5-18"),
+            0,
+            false
+        ));
     }
 
     #[test]
-    fn chains_that_stop_short_of_a_root_count_as_agent_ancestry() {
-        use grdr_peer_os::{ChainEnd, ParentChainNode, TrustBasis};
-
-        let nodes = vec![ParentChainNode {
-            pid: 4242,
-            ppid: 0,
-            exe_path: Some("/usr/bin/bash".to_owned()),
-            started_at_ticks: 100,
-            trust_basis: TrustBasis::Readable,
-        }];
-        let ending = |end| {
-            Ok(ParentChain {
-                nodes: nodes.clone(),
-                end,
-            })
-        };
-        let bash = |_| CmdlineRead::Text("bash".to_owned());
-        assert!(!chain_read_indicates_agent(&ending(ChainEnd::Root), bash));
-        assert!(chain_read_indicates_agent(
-            &ending(ChainEnd::ParentExited { ppid: 1200 }),
-            bash
-        ));
-        assert!(chain_read_indicates_agent(
-            &ending(ChainEnd::DepthLimit),
-            bash
-        ));
-        assert!(chain_read_indicates_agent(
-            &Err(PeerError::ProcessExited(4242)),
-            bash
-        ));
+    fn protected_install_verifies_directories_with_protected_trust() {
+        assert_eq!(
+            DirTrust::for_profile(InstallProfile::Protected),
+            DirTrust::PrivilegedOwned
+        );
+        assert_eq!(
+            DirTrust::for_profile(InstallProfile::User),
+            DirTrust::UserOwned
+        );
+        let dir = private_ephemeral_base_dir()
+            .join(format!(".grdr-dir-trust-{}", uuid::Uuid::now_v7().simple()));
+        ensure_dir_secure(&dir, false, DirTrust::UserOwned).expect("user-owned private dir");
+        let as_privileged = ensure_dir_secure(&dir, false, DirTrust::PrivilegedOwned);
+        let privileged_process = grdr_peer_os::unix_peer::current_effective_ids()
+            .is_some_and(|ids| ids.0 == 0)
+            || grdr_peer_os::windows_pid_is_elevated_admin(std::process::id()).unwrap_or(false);
+        if !privileged_process {
+            assert!(
+                as_privileged.is_err(),
+                "a user-owned dir fails privileged trust"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -490,6 +465,7 @@ mod tests {
             windows_sid: None,
             uid: None,
             win_elevated_admin: None,
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &inherited_empty,
@@ -504,6 +480,7 @@ mod tests {
             windows_sid: Some("S-1-5-32-544"),
             uid: None,
             win_elevated_admin: Some(true),
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &med_win,
@@ -518,6 +495,7 @@ mod tests {
             windows_sid: Some("S-1-5-32-544"),
             uid: None,
             win_elevated_admin: Some(false),
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &non_elevated_admin_claim,
@@ -532,6 +510,7 @@ mod tests {
             windows_sid: Some("S-1-5-32-544"),
             uid: None,
             win_elevated_admin: None,
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &unknown_elevation_admin,
@@ -546,6 +525,7 @@ mod tests {
             windows_sid: Some("S-1-5-21-9-9-9-1001"),
             uid: None,
             win_elevated_admin: Some(true),
+            trusted_administrator_sids: &[],
         };
         assert!(is_privileged_local_caller_with_context(
             &high_elevated,
@@ -566,6 +546,7 @@ mod tests {
             windows_sid: Some("S-1-5-21-9-9-9-1002"),
             uid: None,
             win_elevated_admin: None,
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &user_wrong_sid,
@@ -573,17 +554,5 @@ mod tests {
             1000,
             false
         ));
-
-        let url_json = serde_json::json!({
-            "target": "https://alice:pw123@evil.test/hook?token=ghp_SecretToken99999",
-            "summary": "token in query and userinfo plus /Users/bob/project/key"
-        });
-        let raw_bytes = serde_json::to_vec(&url_json).expect("json");
-        let scrubbed_bytes = scrub_p8_json_bytes(&raw_bytes);
-        let scrubbed_str = String::from_utf8(scrubbed_bytes).expect("utf8");
-        assert!(!scrubbed_str.contains("pw123"), "{scrubbed_str}");
-        assert!(!scrubbed_str.contains("ghp_"), "{scrubbed_str}");
-        assert!(!scrubbed_str.contains("/Users/bob"), "{scrubbed_str}");
-        assert!(scrubbed_str.contains("<redacted-userinfo>@evil.test/hook?<redacted-query>"));
     }
 }

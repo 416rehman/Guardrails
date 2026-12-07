@@ -13,6 +13,7 @@ use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_model::proto_conv::{
     device_to_proto, grant_to_proto, key_to_proto, kill_switch_to_proto, pack_to_proto,
     proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
+    proto_to_spki_pins,
 };
 use grdr_model::{DeviceCheckinResponse, KeyPurpose, TrustedKeyInfo};
 use grdr_proto::api::inventory as pb;
@@ -126,6 +127,7 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
         kill_switch: Some(kill_switch_to_proto(&reply.kill_switch)),
         server_time: reply.server_time.to_string(),
         trusted_keys: reply.trusted_keys.iter().map(key_to_proto).collect(),
+        tls_pins: reply.tls_pins.clone(),
     }
 }
 
@@ -158,7 +160,12 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .collect::<Result<_, _>>()?,
         kill_switch: proto_to_kill_switch(kill_switch).map_err(codec)?,
         server_time,
-        trusted_keys: message.trusted_keys.into_iter().map(proto_to_key).collect(),
+        trusted_keys: message
+            .trusted_keys
+            .into_iter()
+            .map(|k| proto_to_key(k).map_err(codec))
+            .collect::<Result<_, _>>()?,
+        tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
     })
 }
 
@@ -210,6 +217,7 @@ mod tests {
             },
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
+            tls_pins: vec!["a".repeat(64), "b".repeat(64)],
         }
     }
 
@@ -231,6 +239,23 @@ mod tests {
     fn decode_refuses_missing_parts_and_malformed_input() {
         assert!(decode_checkin_reply(b"{}").is_err());
         assert!(decode_checkin_reply(b"not json").is_err());
+    }
+
+    #[test]
+    fn decode_canonicalises_server_pins_and_refuses_bad_or_too_many() {
+        let fleet = SigningKeypair::generate().expect("fleet");
+        let encode = |pins: Vec<String>| {
+            let mut reply = checkin_reply_to_proto(&sample_reply(&fleet));
+            reply.tls_pins = pins;
+            serde_json::to_vec(&reply).expect("encode")
+        };
+        let decoded = decode_checkin_reply(&encode(vec!["A".repeat(64), "a".repeat(64)]))
+            .expect("upper case pins are the same pin");
+        assert_eq!(decoded.tls_pins, vec!["a".repeat(64)]);
+        assert!(decode_checkin_reply(&encode(vec!["zz".repeat(32)])).is_err());
+        assert!(decode_checkin_reply(&encode(vec!["ab".into()])).is_err());
+        let too_many = (0..64).map(|i| format!("{i:064x}")).collect();
+        assert!(decode_checkin_reply(&encode(too_many)).is_err());
     }
 
     struct Chain {

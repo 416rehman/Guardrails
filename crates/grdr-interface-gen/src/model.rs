@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::route_model::RouteTree;
 use crate::toml_doc::TomlParseError;
 
 /// Typed errors emitted by `grdr-interface-gen` (`GRDR-GEN-*`).
@@ -36,6 +37,12 @@ pub enum GenError {
     UnresolvedTokenRef { reference: String },
     #[error("GRDR-GEN-0006: generated artifacts out of sync ({count} file(s)): {files}")]
     Drift { count: usize, files: String },
+}
+
+/// Operator-tunable numbers from `contracts/limits.toml` that the web interface reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterfaceLimits {
+    pub quoted_max_chars: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,18 +102,6 @@ pub struct PresentationSpec {
     pub description: Option<String>,
     pub icon: String,
     pub tone: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RouteSpec {
-    pub id: String,
-    pub title: String,
-    pub icon: String,
-    pub area: String,
-    pub scopes: Vec<String>,
-    pub requires: String,
-    pub path: String,
-    pub shell_nav: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +199,7 @@ pub struct CliCommandSpec {
     pub agent_callable: bool,
     pub effect: CliEffect,
     pub read_verbs: Vec<String>,
+    pub json_responses: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +306,7 @@ pub struct TokenBundle {
 #[derive(Clone, Debug)]
 pub struct InterfaceBundle {
     pub brand: BrandSpec,
+    pub limits: InterfaceLimits,
     pub tokens: TokenBundle,
     pub locales: Vec<LocaleSpec>,
     pub messages: Vec<MessageSpec>,
@@ -319,7 +316,7 @@ pub struct InterfaceBundle {
     pub harness_icons: Vec<HarnessIconSpec>,
     pub os_icons: Vec<OsIconSpec>,
     pub presentations: Vec<PresentationSpec>,
-    pub routes: Vec<RouteSpec>,
+    pub routes: RouteTree,
     pub cli: Option<CliSpec>,
     pub shortcuts: Vec<ShortcutSpec>,
     pub notifications: Vec<NotificationSpec>,

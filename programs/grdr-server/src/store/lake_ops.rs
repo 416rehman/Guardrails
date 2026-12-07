@@ -3,31 +3,113 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
 use serde_json::Value;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_lake::LakeStore;
-use grdr_model::CodedError;
+use grdr_model::error::CODE_STORE_IO;
+use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
 use grdr_ports::{
-    EventsPort, FencingToken, LakeBatch, LakeObservable, LakeRecord, RetentionClass, SingleCtx,
+    BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, LakeBatch, LakeObservable,
+    LakeRecord, RetentionClass, SingleCtx,
 };
 
-pub(crate) fn append_event_to_lake(
+use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+
+impl EmbeddedStorage {
+    pub(crate) fn append_and_commit_event(
+        &self,
+        device_id: &str,
+        payload_bytes: &[u8],
+    ) -> Result<(), CodedError> {
+        self.append_events(device_id, Vec::new(), payload_bytes)
+    }
+
+    pub(crate) fn append_and_commit_batch(
+        &self,
+        batch: &BatchEventsInput,
+    ) -> Result<(), CodedError> {
+        let encode_error = |_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "Could not encode endpoint telemetry.",
+                "Retry sending the telemetry batch.",
+            )
+        };
+        let archive = serde_json::to_vec(batch).map_err(encode_error)?;
+        let attempts = batch
+            .attempts
+            .iter()
+            .map(|attempt| serde_json::to_vec(attempt).map_err(encode_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.append_events(&batch.device_id, attempts, &archive)
+    }
+
+    fn append_events(
+        &self,
+        device_id: &str,
+        attempts: Vec<Vec<u8>>,
+        archive: &[u8],
+    ) -> Result<(), CodedError> {
+        let now_ms = Timestamp::now().as_millisecond();
+        let mut headers = BTreeMap::new();
+        headers.insert("device_id".into(), device_id.into());
+        let messages: Vec<_> = attempts
+            .into_iter()
+            .chain(std::iter::once(archive.to_vec()))
+            .map(|payload| BusAppendMessage {
+                key: device_id.into(),
+                headers: headers.clone(),
+                payload,
+            })
+            .collect();
+        let writer = self.lease.lock()?;
+        let fence = super::WriterLease::fence(&writer)?;
+        let range = self
+            .bus
+            .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;
+        append_events_to_lake(
+            &self.lake,
+            &self.org_ctx,
+            fence,
+            range,
+            &messages,
+            archive,
+            now_ms,
+        )?;
+        self.bus.commit(
+            STORE_CONSUMER_GROUP,
+            EVENTS_STREAM,
+            0,
+            range.last_offset,
+            None,
+            fence,
+        )?;
+        Ok(())
+    }
+}
+
+fn append_events_to_lake(
     lake: &LakeStore<FilesystemBlobStore>,
     org_ctx: &SingleCtx,
     fence: FencingToken,
-    bus_offset: u64,
-    device_id: &str,
-    payload_bytes: &[u8],
+    offsets: BusOffsetRange,
+    messages: &[BusAppendMessage],
+    archive: &[u8],
     now_ms: i64,
 ) -> Result<u64, CodedError> {
-    let record = build_record_from_payload(bus_offset, device_id, payload_bytes, now_ms);
     let batch = LakeBatch {
         partition: 0,
-        bus_offset,
-        lane: record.lane.clone(),
-        records: vec![record],
-        archive_bytes: payload_bytes.to_vec(),
+        bus_offset: offsets.last_offset,
+        lane: "decision".into(),
+        records: (offsets.first_offset..=offsets.last_offset)
+            .zip(messages)
+            .map(|(offset, message)| {
+                build_record_from_payload(offset, &message.key, &message.payload, now_ms)
+            })
+            .collect(),
+        archive_bytes: archive.to_vec(),
     };
     lake.append(org_ctx, fence, &batch)
 }
@@ -38,6 +120,27 @@ fn build_record_from_payload(
     payload_bytes: &[u8],
     now_ms: i64,
 ) -> LakeRecord {
+    if let Ok(attempt) = serde_json::from_slice::<ActionAttempt>(payload_bytes) {
+        return LakeRecord {
+            event_id: attempt.id,
+            device_id: device_id.into(),
+            epoch: 1,
+            lane: "decision".into(),
+            seq: bus_offset.saturating_add(1),
+            retention_class: RetentionClass::Decision,
+            category: "trace".into(),
+            root_session_id: attempt.session_id.clone(),
+            session_id: attempt.session_id,
+            tool_call_id: attempt.span_id,
+            observed_time_ms: attempt.timestamp.as_millisecond(),
+            monotonic_ns: bus_offset.saturating_mul(1_000),
+            received_at_ms: now_ms,
+            schema_rev: 1,
+            fields: BTreeMap::from([("provenance".into(), attempt.provenance.as_str().into())]),
+            content_fields: BTreeMap::new(),
+            observables: Vec::new(),
+        };
+    }
     let parsed: Option<Value> = serde_json::from_slice(payload_bytes).ok();
     let event_id = parsed
         .as_ref()
@@ -56,6 +159,10 @@ fn build_record_from_payload(
 
     let mut fields = BTreeMap::new();
     fields.insert("device_id".into(), device_id.to_string());
+    fields.insert(
+        "provenance".into(),
+        ProvenanceSource::default().as_str().into(),
+    );
     if let Some(ref tgt) = target {
         fields.insert("target".into(), tgt.clone());
     }
@@ -92,5 +199,28 @@ fn build_record_from_payload(
         fields,
         content_fields: BTreeMap::new(),
         observables,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_record_uses_unverified_when_origin_is_missing() {
+        let mut body = serde_json::to_value(ActionAttempt {
+            id: "step-1".into(),
+            session_id: "session-1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        body.as_object_mut().unwrap().remove("provenance");
+        let record =
+            build_record_from_payload(1, "device-1", &serde_json::to_vec(&body).unwrap(), 0);
+        assert_eq!(record.event_id, "step-1");
+        assert_eq!(
+            record.fields.get("provenance").map(String::as_str),
+            Some("unverified")
+        );
     }
 }

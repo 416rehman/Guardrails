@@ -61,12 +61,13 @@ export const OPERATIONS = {
   getKillSwitch: { id: "get_kill_switch", method: "GET", path: "/kill-switch", summary: "Get kill switch state", idempotent: false, paginated: false, itemsField: null },
   getOpenapi: { id: "get_openapi", method: "GET", path: "/openapi.json", summary: "OpenAPI 3.1 specification document", idempotent: false, paginated: false, itemsField: null },
   getOperation: { id: "get_operation", method: "GET", path: "/operations/{id}", summary: "Get async operation job status", idempotent: false, paginated: false, itemsField: null },
+  getOperatorGitopsBinding: { id: "get_operator_gitops_binding", method: "GET", path: "/operator/gitops-binding", summary: "Get full operator GitOps repository binding, signers, and drift state", idempotent: false, paginated: false, itemsField: null },
   getOverview: { id: "get_overview", method: "GET", path: "/overview", summary: "Control plane overview metrics", idempotent: false, paginated: false, itemsField: null },
   getPolicyChange: { id: "get_policy_change", method: "GET", path: "/policy-changes/{id}", summary: "Get PolicyChange details and diff", idempotent: false, paginated: false, itemsField: null },
   getSession: { id: "get_session", method: "GET", path: "/sessions/{id}", summary: "Get single session timeline and receipts", idempotent: false, paginated: false, itemsField: null },
   getWebhookEndpoint: { id: "get_webhook_endpoint", method: "GET", path: "/webhook-endpoints/{id}", summary: "Get webhook endpoint details", idempotent: false, paginated: false, itemsField: null },
   guard: { id: "guard", method: "POST", path: "/guard", summary: "Gateway Guardrail decision evaluation", idempotent: false, paginated: false, itemsField: null },
-  ingest: { id: "ingest", method: "POST", path: "/ingest", summary: "Ingest SDK or device attempt telemetry", idempotent: false, paginated: false, itemsField: null },
+  ingest: { id: "ingest", method: "POST", path: "/ingest", summary: "Ingest authenticated device telemetry", idempotent: false, paginated: false, itemsField: null },
   issueStepUpChallenge: { id: "issue_step_up_challenge", method: "POST", path: "/step-up:challenge", summary: "Issue the calling principal a single-use step-up challenge to sign with its approval key", idempotent: false, paginated: false, itemsField: null },
   listAgents: { id: "list_agents", method: "GET", path: "/agents", summary: "List discovered agents", idempotent: false, paginated: true, itemsField: "items" },
   listApprovals: { id: "list_approvals", method: "GET", path: "/approvals", summary: "List pending and decided approval requests", idempotent: false, paginated: true, itemsField: "approvals" },
@@ -220,6 +221,11 @@ export abstract class GeneratedOperations {
     return this.invoke(OPERATIONS.getOperation, { pathParams: [operationId] });
   }
 
+  /** Get full operator GitOps repository binding, signers, and drift state */
+  getOperatorGitopsBinding(): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.getOperatorGitopsBinding, { pathParams: [] });
+  }
+
   /** Control plane overview metrics */
   getOverview(): Promise<JsonObject> {
     return this.invoke(OPERATIONS.getOverview, { pathParams: [] });
@@ -245,7 +251,7 @@ export abstract class GeneratedOperations {
     return this.invoke(OPERATIONS.guard, { pathParams: [], body });
   }
 
-  /** Ingest SDK or device attempt telemetry */
+  /** Ingest authenticated device telemetry */
   ingest(body?: JsonObject): Promise<JsonObject> {
     return this.invoke(OPERATIONS.ingest, { pathParams: [], body });
   }

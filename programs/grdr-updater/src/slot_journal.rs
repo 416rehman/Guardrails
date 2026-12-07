@@ -7,14 +7,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::SigningKeypair;
 use grdr_update::{SlotState, UpdateSlot};
 use serde::{Deserialize, Serialize};
 
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_bytes};
+use crate::limits::limits;
+use crate::signed_state::{SLOT_JOURNAL_FILE, verify_seal};
 
-const MAX_JOURNAL_BYTES: u64 = 4_194_304;
+const SLOT_JOURNAL_DOMAIN: &str = "grdr-slot-journal-v1";
 
 /// Governing update authority on this host (`docs/design/11` & `24`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -108,45 +110,52 @@ pub(crate) fn sync_slot_state_floor(journal: &mut SlotJournal) {
     }
 }
 
+/// Read `slots.journal.json` and check its seal against the journal key.
+fn open_sealed_journal(
+    journal_path: &Path,
+    journal_signer: &SigningKeypair,
+) -> Result<SlotJournal, UpdaterError> {
+    let raw = read_bounded_bytes(journal_path, limits()?.max_slot_journal_bytes)?;
+    let envelope: SignedSlotJournal =
+        serde_json::from_slice(&raw).map_err(|e| UpdaterError::SlotTransitionInvalid {
+            detail: format!("corrupt signed slot journal: {e}"),
+        })?;
+    verify_seal(
+        SLOT_JOURNAL_FILE,
+        SLOT_JOURNAL_DOMAIN,
+        &envelope.journal,
+        &envelope.key_id,
+        &envelope.signature_b64,
+        journal_signer,
+    )?;
+    Ok(envelope.journal)
+}
+
+pub(crate) fn verify_slot_journal_file(
+    journal_path: &Path,
+    journal_signer: &SigningKeypair,
+) -> Result<(), UpdaterError> {
+    open_sealed_journal(journal_path, journal_signer).map(drop)
+}
+
 pub(crate) fn load_verified_journal(
     journal_path: &Path,
     authority: UpdateAuthority,
     journal_signer: &SigningKeypair,
 ) -> Result<SlotJournal, UpdaterError> {
-    let raw = read_bounded_bytes(journal_path, MAX_JOURNAL_BYTES)?;
-    let envelope: SignedSlotJournal =
-        serde_json::from_slice(&raw).map_err(|e| UpdaterError::SlotTransitionInvalid {
-            detail: format!("corrupt signed slot journal: {e}"),
-        })?;
-    if envelope.key_id != journal_signer.key_id() {
-        return Err(UpdaterError::SlotTransitionInvalid {
-            detail: "slot journal key_id does not match pinned journal signer".to_string(),
-        });
-    }
-    let canonical = serde_json::to_vec(&envelope.journal).map_err(|e| UpdaterError::Io {
-        detail: format!("canonical slot journal encode failed: {e}"),
-    })?;
-    verify_bytes(
-        &journal_signer.public_key_b64(),
-        "grdr-slot-journal-v1",
-        &canonical,
-        &envelope.signature_b64,
-    )
-    .map_err(|_| UpdaterError::SlotTransitionInvalid {
-        detail: "slot journal signature verification failed (tamper detected)".to_string(),
-    })?;
-    if envelope.journal.authority != authority {
+    let journal = open_sealed_journal(journal_path, journal_signer)?;
+    if journal.authority != authority {
         return Err(UpdaterError::AuthorityDisallowed {
-            authority: format!("{:?}", envelope.journal.authority),
+            authority: format!("{:?}", journal.authority),
             action: format!("reopen with mismatched authority {authority:?}"),
         });
     }
-    let state_floor = slot_state_floor(&envelope.journal.slot_state);
-    if envelope.journal.security_floor != state_floor {
+    let state_floor = slot_state_floor(&journal.slot_state);
+    if journal.security_floor != state_floor {
         return Err(UpdaterError::SlotTransitionInvalid {
             detail: format!(
                 "slot journal security_floor {} != slot_state.security_floor {state_floor}",
-                envelope.journal.security_floor
+                journal.security_floor
             ),
         });
     }
@@ -154,14 +163,14 @@ pub(crate) fn load_verified_journal(
         issued_wall_s,
         until_wall_s,
         ..
-    } = envelope.journal.pending_commit
+    } = journal.pending_commit
         && until_wall_s < issued_wall_s
     {
         return Err(UpdaterError::SlotTransitionInvalid {
             detail: "corrupt slot journal pending_commit stabilization window".to_string(),
         });
     }
-    Ok(envelope.journal)
+    Ok(journal)
 }
 
 pub(crate) fn persist_signed_journal(
@@ -172,7 +181,7 @@ pub(crate) fn persist_signed_journal(
     let canonical = serde_json::to_vec(journal).map_err(|e| UpdaterError::Io {
         detail: format!("failed to canonicalize slot journal: {e}"),
     })?;
-    let signature_b64 = journal_signer.sign_bytes("grdr-slot-journal-v1", &canonical);
+    let signature_b64 = journal_signer.sign_bytes(SLOT_JOURNAL_DOMAIN, &canonical);
     let envelope = SignedSlotJournal {
         journal: journal.clone(),
         key_id: journal_signer.key_id().to_string(),

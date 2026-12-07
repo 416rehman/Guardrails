@@ -1,6 +1,6 @@
 # Guardrails ADR Complete Offline Corpus
 
-<!-- source: docs/product/concepts/architecture-and-trust.md sha256:33e0c5206a54883e4eb51cda69299d266683d8cb599f639dd1dc52ae489b8b51 -->
+<!-- source: docs/product/concepts/architecture-and-trust.md sha256:ae763825a2d50f7da56dec289dfcd882b348f4c97e789f6c90258be32140d873 -->
 ---
 id: architecture-and-trust
 type: explanation
@@ -31,7 +31,7 @@ Guardrails ADR separates untrusted endpoint telemetry, customer tenant administr
 `grdr-server` refuses to start if `--bind` and `--operator-bind` resolve to the same socket address:
 
 - **Tenant Console Plane (`--bind`):** Hosts customer Web UI (`--web-dir`) and Connect/Protobuf RPC services (`grdr.api.overview.v1alpha1.OverviewService`, `InventoryService`, `VerdictService`, `PolicyService`, `SessionService`, `UserService`, `ResponseService`, and `SurfaceService`).
-- **Operator Plane (`--operator-bind`):** Hosts isolated Operator UI (`--operator-web-dir`), `grdr.api.operator.v1alpha1.OperatorService` with explicit impersonation and break-glass receipts, plus scoped read-only `OverviewService` and `ResponseService` audit endpoints under separate bearer credentials (`--operator-token`).
+- **Operator Plane (`--operator-bind`):** Hosts the Operator UI (`--operator-web-dir`) and `grdr.operator.v1alpha1.OperatorService` for deployment configuration and health. The Operator Plane has its own origin, browser sessions, and automation credentials.
 
 ## OS Peer-Authenticated Endpoint IPC
 
@@ -364,7 +364,7 @@ Organisations can migrate between hosted cells or export cleanly to self-hosted 
 - Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
 - Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:f05584e679ca74292befbf2379bdcc07013cde1c4f51259fb07f81a455743d3c -->
+<!-- source: docs/product/operate/server-profiles.md sha256:fc7aa119b259d0cef18852ef29668d80259b2bc99e2c02fc3ad18dc5a9869170 -->
 ---
 id: server-profiles
 type: how-to
@@ -387,11 +387,27 @@ title: Server Storage Profiles and Migrations
 
 `grdr-server` supports three storage topologies (`--profile`):
 
-| Profile | Relational Store | Event Bus Adapter | Object Store | Primary Use Case |
-| --- | --- | --- | --- | --- |
-| `embedded` | SQLite (`grdr-rel-sqlite`) | Relational WAL log (`grdr-bus-log` / `sqlite-log` in `contracts/support.toml`) | Local filesystem | Single-node self-hosted and developer setups |
-| `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log (`grdr-bus-log` / `postgresql-log` in `contracts/support.toml`) | Local or S3-compatible object store | High-availability multi-replica team clusters |
-| `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | Large enterprise fleets and regional SaaS cells |
+| Profile | Relational Store | Event Bus Adapter | Object Store | Server replicas | Primary Use Case |
+| --- | --- | --- | --- | --- | --- |
+| `embedded` | SQLite (`grdr-rel-sqlite`) | Relational WAL log (`grdr-bus-log` / `sqlite-log` in `contracts/support.toml`) | Local filesystem | 1 | Single-node self-hosted and developer setups |
+| `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log in the server's state directory (`grdr-bus-log`) | Local or S3-compatible object store | 1 | Team deployments on a managed PostgreSQL |
+| `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | 1 | Large enterprise fleets and regional SaaS cells |
+
+## Server replicas
+
+Every profile runs one server replica today. A replica still keeps approvals, Grants, audit entries and Receipts in its own memory, and its event log and lake catalogue on its own disk, so a second replica would overwrite the first one's records. `[platform.replica_safe]` in `contracts/support.toml` records which profiles may run more than one replica, and the server Helm chart refuses to render, for any other profile, `replicaCount` above 1, `autoscaling.enabled`, or `upgrade.strategy: RollingUpdate`, which can start the new pod while the old one is still stopping. Left empty, `upgrade.strategy` upgrades such a profile with `Recreate`: Kubernetes stops the old pod before it starts the new one. The chart renders a PodDisruptionBudget only when more than one replica runs, so a single replica never blocks a node drain.
+
+A server locks `server.lock` in its data directory (`embedded`) or state directory (`ha`, `distributed`), so a second server on the same directory refuses to start with `GRDR-STORE-0006`. If a second server process starts against the same database anyway, it does no store work. The process that writes the event store holds a lease, kept in `jobs.sqlite3` for `embedded` and in the database for `ha` and `distributed`, under its holder ID: `grdr-server/<pod or host name>` for `embedded`, and `grdr-server/<pod or host name>/<random ID>` for `ha` and `distributed`. It renews the lease in the background every `writer_lease_renew_ms` (5 seconds) and stops writing if it has not renewed it within `writer_lease_ttl_ms` minus one renewal; both are in `[server.relational]` of `contracts/limits.toml`, and the lease expiry is taken from the database clock, so clock skew between hosts never decides the writer. Any other process refuses every write with `503 Service Unavailable`, `Retry-After` and `GRDR-STORE-0005` until it takes the lease over. On a stop signal (SIGTERM or SIGINT; on Windows a console close, Ctrl+C or system shutdown) the server stops accepting connections, gives open requests `shutdown_drain_ms` (10 seconds) in `[server.rest]` to finish, and releases the lease, so the next process writes at once. A lease a crashed process left lapses `writer_lease_ttl_ms` (15 seconds) after its last renewal.
+
+## Connect production back ends
+
+In the `ha` and `distributed` profiles the server refuses to start, and `grdr server preflight` fails, unless every network back end uses TLS that verifies the server certificate. Loopback addresses get no exception. The refusal carries `GRDR-STORE-0008` and names the setting to change. The `embedded` profile keeps its local storage and is not affected. The rule for each profile is `require_verified_tls` in `contracts/support.toml`. `grdr server migrate --schema` connects with owner credentials and follows `platform.databases.schema_migration_require_verified_tls` there instead, whatever the boot profile.
+
+- **PostgreSQL**: use `sslmode=verify-full` (the default), which checks the certificate chain and the hostname. `sslmode=verify-ca` skips the hostname check, so it is accepted only when the connection URI also sets `sslrootcert` to a file holding one private root CA for that database, a self-signed certificate marked as a CA: not an intermediate or server certificate, not a public root from the bundled or operating-system trust store, not a bundle of several CAs, and not a CA (or re-issued same-key copy) that is also in `tls.ca_file`. `disable`, `prefer` and `require` are refused.
+- **NATS** (`distributed`): set `storage.bus.url` to `tls://host:port`. `nats://` is refused.
+- **S3-compatible object store**: if `storage.object_store.endpoint` is set, it must be an `https://` URL. `http://` is refused. Leave it empty to keep lake data in `storage.object_store.dir`.
+
+When `tls.ca_file` is set, PostgreSQL and NATS trust only that bundle; public and operating-system roots are not added. A PostgreSQL `sslrootcert` replaces `tls.ca_file` for that connection. Without either, the bundled public roots and the operating-system store verify the server.
 
 ## Preflight Verification
 
@@ -401,15 +417,22 @@ Run preflight checks before starting or upgrading a deployment profile:
 cargo run -p grdr -- server preflight --profile ha --strict --json
 ```
 
-Preflight validates disk headroom, PostgreSQL/NATS connectivity where configured, object-store readiness, and sensor skew constraints (`-2` / `+1` minor versions per `contracts/support.toml`).
+Preflight checks disk headroom; logs in to PostgreSQL and confirms the supported server version; completes a verified TLS handshake with NATS and confirms JetStream is enabled for the account; refuses a NATS release or PostgreSQL major the support matrix in `contracts/support.toml` has not tested, and a NATS host that answers on the leafnode or MQTT port; refuses a database an embedded import has not finished; checks S3 signing, clock skew and bucket versioning; and checks sensor skew constraints (`-2` / `+1` minor versions per `contracts/support.toml`).
 
-## Schema Migrations
+Add `--check-object-store-data` to also write, read back, list, range-read, overwrite, upload in parts and delete scratch objects in the lake bucket under `grdr-preflight/`. It needs object-store credentials, removes only the versions it wrote, and reports the store's support tier: Tier 1 when the store is one the support matrix names, Tier 2 (a warning) when it passes every probe but is untested.
 
-Preview and execute deterministic, lock-fenced schema and object migrations prior to rolling traffic:
+## Move an embedded install to `ha` or `distributed`
+
+Stop the embedded server first and run the migration as the account the cluster server runs as, so the files it writes belong to that account. Pass the cluster's boot configuration with `--config`: the migration then writes exactly where the cluster reads (`server.data_dir` and `storage.object_store.dir`) and uses its database, bus and trust anchors. Without `--config`, pass `--to`, `--target-object-store-dir` (and `--target-data-dir` when the state directory is not the `<object-store-dir>-state` sibling), `--postgres-dsn` and, for `distributed`, `--nats-url`. A flag may repeat the configuration but never contradict it.
+
+`--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies every organisation's records, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest. Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
+
+Export destinations are not moved: if the embedded server has any, note their settings, delete them and resolve their dead letters, migrate, then add them on the cluster.
 
 ```powershell
-cargo run -p grdr -- server migrate --from-data-dir ./grdr-data --target-bucket-dir ./grdr-object-store --dry-run
-cargo run -p grdr -- server migrate --from-data-dir ./grdr-data --target-bucket-dir ./grdr-object-store
+cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data --dry-run
+cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data
+cargo run -p grdr -- server migrate --to ha --from-data-dir ./grdr-data --target-object-store-dir ./grdr-object-store --postgres-dsn "$env:GRDR_POSTGRES_DSN"
 ```
 
 Consult [RB-02 Upgrade and Rollback](../../runbooks/RB-02-release-upgrade-rollback.md) before hopping minor versions.
@@ -494,7 +517,7 @@ Documentation for people who use and run Guardrails. It is published on the docu
 
 Every page here needs front matter. The reference pages are generated by `node scripts/check-docs-gen.mjs --write`; do not edit them by hand.
 
-<!-- source: docs/product/tutorials/quickstart.md sha256:88bc4c6a819e5e12e79db2a0b362dcfe48b10fa169b93d3f71cf4a15fa71e6b3 -->
+<!-- source: docs/product/tutorials/quickstart.md sha256:28270ad46e01d1a39cc286d84d3a8471e4f776b1bba71af006bcc19da478aac8 -->
 ---
 id: quickstart
 type: tutorial
@@ -533,11 +556,11 @@ This builds the customer Console in `web/dist/` and the isolated Operator interf
 Launch the split control-plane host with distinct Console (`--bind`) and Operator (`--operator-bind`) socket bindings:
 
 ```powershell
-cargo run -p grdr-server -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 --web-dir web/dist --operator-web-dir web/dist-operator --demo-seed --data-dir ./grdr-data
+cargo run -p grdr-server --features demo-seed -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 --web-dir web/dist --operator-web-dir web/dist-operator --demo-seed --data-dir ./grdr-data
 ```
 
 - Customer Console and Connect RPC API (`grdr.api.*`): `http://127.0.0.1:8787/`
-- Isolated Operator UI and Operator Connect RPC (`grdr.api.operator.v1alpha1.OperatorService`): `http://127.0.0.1:8788/`
+- Isolated Operator UI and Operator Connect RPC (`grdr.operator.v1alpha1.OperatorService`): `http://127.0.0.1:8788/`
 
 ## 3. Run Endpoint Discovery and Daemon Self-Test
 
@@ -636,7 +659,7 @@ If restored WAL or lake segments fail digest checks, place the replacement cell 
 
 Page Security On-Call (`RB-07`) immediately if checksum mismatches suggest tampering rather than crash recovery.
 
-<!-- source: docs/runbooks/RB-02-release-upgrade-rollback.md sha256:40ef6bc1dd4fa4eb4979a6702f337c8bb14d8873bcd2deae790cef671942de34 -->
+<!-- source: docs/runbooks/RB-02-release-upgrade-rollback.md sha256:26a26b77200b3955be6a5e4d362311d1ac0c880719a2197ede63f45bdef8318e -->
 ---
 id: RB-02
 actor: release-manager
@@ -650,21 +673,33 @@ rpo: 0m
 
 1. Inspect `lifecycle.toml` and `upgrade-path.json` for approved hop paths (`max_upgrade_minor_hop = 2`, `rollback_window_minors = 1`).
 2. Check active endpoint versions against sensor skew policy (`2` minors behind to `1` minor ahead per `contracts/support.toml`).
+3. Run the new release's `grdr server preflight --profile ha --strict --json` against the cluster. Check `PF-13 relational_schema`: it lists the migrations already applied, the ones the new release will add, and any the database has that this release does not know.
+4. Preview the schema change with the new release: `grdr server migrate --schema --dry-run --json` (uses `GRDR_POSTGRES_DSN`; pass `--data-dir <dir>` for `embedded`). `will_apply` lists the expand and backfill steps the upgrade applies.
 
 ## Actions
 
-1. Execute `grdr server preflight --profile ha --strict --json` on the target cluster.
-2. When schema revision changes, execute `grdr server migrate --from-data-dir <PATH> --target-bucket-dir <PATH> --dry-run` followed by live cutover prior to shifting control-plane traffic.
+1. Take a pre-upgrade backup before applying migrations.
+2. Upgrade the server. The release applies expand and backfill migrations before taking traffic. A PostgreSQL advisory lock or SQLite exclusive transaction lets one replica migrate at a time. Every profile runs one server replica today, so the chart upgrades it with the `Recreate` strategy: the old server stops and releases the event-store lease before the new one starts ([server replicas](../product/operate/server-profiles.md#server-replicas)). Once a profile is marked replica-safe, old and new replicas can serve together after an additive change.
+   - In Helm, put the migration and runtime DSNs in separate keys in the database Secret. Select the migration key with `storage.database.migrationUrlKey` (default `migration-url`). The `schema` init container runs `grdr server migrate --schema`.
+   - In Compose, set `GRDR_SCHEMA_POSTGRES_DSN` for the `grdr-schema` service and `GRDR_POSTGRES_DSN` for the replicas.
+   - On a VM, run the schema command with the migration credential before starting the server, or pipe the credential into `grdr-server --postgres-migration-dsn-stdin` through your secret provider. Set `GRDR_POSTGRES_DSN` to the runtime DSN in the server environment.
+   - For PostgreSQL, use `sslmode=verify-full` in both DSNs and point both roles at the same database and default schema. If the previous installation used one role to own the tables and run the application, keep it as the migration owner and provision a separate runtime role. Grant the runtime role schema usage, read access to `schema_migrations`, `USAGE` and `SELECT` on sequences (for example `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime`), `SELECT` and `INSERT` on `grdr_delivery_key`, and application privileges on the remaining tables. The migration owner can set default table and sequence privileges for future objects. Ledger and delivery-key creation remove excess grants automatically. For an existing database, revoke grants beyond `SELECT` on `schema_migrations`, beyond `SELECT, INSERT` on `grdr_delivery_key`, and `UPDATE` on `grdr_job_fence` from the runtime role and roles it can assume. The runtime role must lack table or sequence ownership, `TRUNCATE`/`TRIGGER`, and `BYPASSRLS`.
+   - Embedded servers migrate the SQLite database at startup.
 3. Roll server deployments canary-first under `docs/ops/bounds.toml` concurrency caps (`1` region at a time), monitoring Connect RPC error rates.
+4. Contract steps drop a form older releases still read. Run `grdr server migrate --schema --contract` after every replica has reached the release required by the contract step and all older processes have stopped.
 
 ## Verification
 
+- `GetHealth` on every replica reports the expected `storageMode.kind` (`STORAGE_KIND_POSTGRES` for `ha` and `distributed`) and `storageMode.schemaVersion`. Allow a schema health polling interval for running replicas to show a newly applied version.
+- `grdr server migrate --schema --dry-run --json` on the new release shows no `will_apply` entries.
 - Verify `grdr doctor` and `grdr server preflight --profile ha --strict` pass on upgraded nodes.
 - Verify endpoint hooks continue enforcing the signed local floor cache without fallback disruptions.
 
 ## Rollback
 
-If error rates or p99 decision latency exceed SLO thresholds, roll server binaries back within `1` minor version (`rollback_window_minors = 1`) after pausing irreversible migrations.
+If error rates or p99 decision latency exceed SLO thresholds, check the schema with `grdr server migrate --schema --dry-run --json` from the previous release. If it reports `runnable: true`, roll the server back one minor with `helm rollback` or the previous image in Compose. Additive migrations are compatible with the previous release.
+
+`GRDR-MIGRATION-0001` names the database's version and the version it needs. Start the release that applied the incompatible change, or restore the pre-upgrade backup and start the older release on it.
 
 ## Escalation
 
@@ -805,7 +840,7 @@ Retain fenced old primary read-only for forensic diffing; never reattach diverge
 
 Escalate to Security On-Call (`RB-07`) if audit table rows or tenant fencing records show unexpected divergence.
 
-<!-- source: docs/runbooks/RB-07-key-rotation-and-custody.md sha256:87c9d26c99a20312d2f56e73dfd93d0457d9986d221083b8af298d3e6cdde169 -->
+<!-- source: docs/runbooks/RB-07-key-rotation-and-custody.md sha256:3ec1c9ee5e7843445c2ed04d807ebf035eef08ae0536bf11cf17a96be9672e48 -->
 ---
 id: RB-07
 actor: security-oncall
@@ -826,8 +861,17 @@ rpo: 0m
 2. On active key compromise, revoke affected releases immediately (`TUF` expiry bump), bump `kill_switch_epoch` where required, and invoke the yank advisory template (`docs/ops/security-advisories/vex-csaf-template.json`).
 3. Re-sign active floor packs and route tickets exclusively using clean custody keys (`grdr-crypto`).
 
+### Server certificate key (pinned devices)
+
+4. Write the certificate with the new key to the files `tls.next_cert_file` and `tls.next_key_file` name, on every replica. Leave `tls.cert_file` and `tls.key_file` as they are. Every replica keeps serving the current certificate and publishes both key hashes in check-in replies, also after a restart.
+5. Watch `GetServerCertificateRotation` on the Operator listener until `confirmedDevices` reaches `requiredDevices`. `unconfirmedDevices` lists the devices still waited for and when each last reported; a device that never reported (`unreportedDevices`) is waited for too. Every replica then serves the staged certificate within one `rotation_check_interval_ms` and one TLS reload interval.
+6. When devices stay offline, call `ApproveServerCertificateSwitch` with the staged `nextPin` and a step-up verified Operator credential to switch now. The approval is audited before it takes effect.
+7. Once the staged certificate is served, copy it over `tls.cert_file` and `tls.key_file` and remove the staged files. Removing the staged files before the switch cancels it, and staging the same key again waits for the devices again.
+8. On compromise of the old key, switch with step 6. Each device that receives a signed check-in reply after the switch stops accepting the old key for good. A device that has not reached the server since still accepts it, so also revoke the old certificate at its CA and distribute the CRL through `uplink.crl_files`. Devices that missed the switch recover by enrolling again with a record that pins the new key, or in the user profile with `grdr-daemon --spki-pin <new hash>`.
+
 ## Verification
 
+- After a server certificate switch, `GetServerCertificateRotation` reports the new `servingPin` and no `nextPin` on every replica, and the audit log holds `operator.server_certificate.switch_approved` for an approved switch.
 - Confirm `grdr audit verify --json` and bundle signature verification succeed under the rotated public key and fail closed against revoked signatures (`GRDR-SAAS-0005`).
 
 ## Rollback
@@ -838,7 +882,7 @@ Never un-revoke a compromised key; rotate forward cleanly with fresh generated k
 
 Notify Incident Commander and Steward Owner per repository root `SECURITY.md` within 15 minutes of confirmed key compromise.
 
-<!-- source: docs/runbooks/RB-08-kill-switch-and-emergency-contain.md sha256:e01660567a2cea5226b40994d8fb74626bdadff7e45fccadc5248b4ca271ede9 -->
+<!-- source: docs/runbooks/RB-08-kill-switch-and-emergency-contain.md sha256:d5a11002a1315ce1b74a4d7d1a9f98a0ff686e75141a77b52fe35d6f72371862 -->
 ---
 id: RB-08
 actor: incident-commander
@@ -850,7 +894,7 @@ rpo: 0m
 
 ## Diagnosis
 
-1. Confirm active misuse or high-severity containment signal in Console Respond (`grdr.api.response.v1alpha1.ResponseService`) or the Operator plane (`grdr.api.operator.v1alpha1.OperatorService`).
+1. Confirm active misuse or a high-severity containment signal in Console Respond (`grdr.api.response.v1alpha1.ResponseService`).
 2. Identify exact scope (single agent session, single device, or tenant org) before escalating containment scope.
 
 ## Actions
@@ -1092,14 +1136,20 @@ cargo test -p grdr-agents --locked
 node scripts/check-architecture.mjs
 ```
 
-<!-- source: docs/extending/adding-an-integration-destination.md sha256:d1df7bb1edf4510bf88c3c56190c0aa7c9c0cb6fa52f68f24e8a7fcbd5cd95d9 -->
+<!-- source: docs/extending/adding-an-integration-destination.md sha256:2ae94c5d73fd1a1f81a91add57d11321f770da6af96f428de5ac4b2a6ce61ca1 -->
 # Adding a delivery destination
 
 A destination is where the server delivers evidence, alerts and exports. Declare it; do not edit code.
 
 ## What is fed today
 
-Only the GRC evidence push (targets `ciso-assistant` and `probo`) enqueues deliveries today. SIEM streaming, notification and email producers are tracked in #292. You can declare destinations of those kinds now, but nothing is delivered to them until that issue lands.
+Two things enqueue deliveries: the GRC evidence push (targets `ciso-assistant` and `probo`), and the event feed. The feed sends every finding, Ask escalation, non-default decision and audit entry the server records to each destination that subscribes to that stream. A destination subscribes with a `feed` block next to its sink:
+
+```json
+"feed": { "streams": ["finding", "decision", "audit"], "min_severity": "high" }
+```
+
+A destination with no `feed` receives only explicit pushes. Each sink carries only the streams it can: webhook, Splunk HEC, OTLP, syslog and object storage take every stream the server produces (`finding`, `approval`, `decision`, `audit`); Elastic bulk and Chronicle take `decision`; chat and paging sinks take `finding` and `approval` and need a `notify` block (console paths, buttons, quiet hours); mail takes `finding` and `approval` and needs an `email` block (sender, recipients, locale and console paths). The server's own console address, which alert links start with, is set once with `--console-url` or `GRDR_CONSOLE_URL`. Destinations are checked when they are registered, so a stream a sink cannot carry is refused at once. Email and object-storage destinations are fed like the rest. Only records written after a destination was first seen are sent; sending older records is an explicit replay (#291). Design 25 section 7 has the delivery rules.
 
 ## Declare it
 
@@ -1132,6 +1182,27 @@ Every destination, whether a SIEM sink, a chat or paging channel, a webhook or t
 
 The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
 
+## Sign notifications
+
+For a Signed webhook notification channel, set the destination's `sink_kind` to:
+
+```json
+{
+  "kind": "notification",
+  "channel": "signed_webhook",
+  "signing": {
+    "primary": {
+      "scheme": "v1a_ed25519",
+      "secret_ref": {"store": "keystore", "key": "paging_current"}
+    }
+  }
+}
+```
+
+Provision a base64-encoded 32-byte Ed25519 seed for `v1a_ed25519` and give the receiver the corresponding public key. For `v1_hmac_sha256`, provision a Standard Webhooks `whsec_` secret and configure the receiver with the same value. Keep signing material in the secret store.
+
+To rotate a key, provision the new secret first, make it `signing.primary`, and put the old reference under `signing.previous.key` with an RFC 3339 `signing.previous.expires_at`. During that overlap, `webhook-signature` includes both signatures. Receivers verify the exact request body with `webhook-id`, `webhook-timestamp` and `webhook-signature`. Remove the previous reference after the overlap.
+
 ## Provide a secret (only for kinds that need one)
 
 Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keystore:
@@ -1140,7 +1211,7 @@ Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keysto
 printf '%s' "$HEC_TOKEN" | grdr-server --provision-outbox-secret org_acme:hec-token
 ```
 
-`store: "env"` reads an environment variable of that name and is for bootstrap only. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
+`store: "env"` reads `GRDR_OUTBOX_SECRET_<ORG_DIGEST>_<KEY>` for bootstrap. `ORG_DIGEST` is the first 32 uppercase hexadecimal characters of the SHA-256 of the UTF-8 organisation ID. `KEY` is the reference key and uses ASCII letters, digits and underscores. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
 
 ## Test it
 
@@ -1191,7 +1262,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:37bca91ee83d9db1ec0ed426b1506dab3d742f96629b9e2b73c8be73bcf50ce0 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:4b7c22bd7ee5f36aadda0b26e3a52d40282e86c7b36e3afc0e300609177946f3 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1213,7 +1284,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (505 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (660 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1240,6 +1311,18 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-AIRGAP-0002` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0004` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
+| `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
+| `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
+| `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
+| `GRDR-AIRGAP-0008` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0009` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0010` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0011` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0012` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0013` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0014` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0015` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0016` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -1251,6 +1334,9 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-API-0011` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0012` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0015` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0020` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
@@ -1269,12 +1355,20 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-AUDIT-0008` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0009` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0010` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
+| `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
+| `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
+| `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
+| `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0003` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0004` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
+| `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
 | `GRDR-BRK-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0003` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -1290,6 +1384,8 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-CFG-0007` | `grdr-ports` | `crates/grdr-ports/src/dist.rs` |
 | `GRDR-CFG-0020` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-CFG-0021` | `grdr` | `programs/grdr/src/egress.rs` |
+| `GRDR-CFG-0030` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+| `GRDR-CFG-0031` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
 | `GRDR-CLI-0001` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0002` | `grdr` | `programs/grdr/src/mcp_proxy.rs` |
 | `GRDR-CLI-0003` | `grdr` | `programs/grdr/src/runner.rs` |
@@ -1332,6 +1428,9 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-CRYPTO-0006` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0007` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0008` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0009` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0010` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0011` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-DAEM-0001` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0002` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0003` | `grdr-daemon` | `programs/grdr-daemon/src/ipc_server.rs` |
@@ -1343,7 +1442,14 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-DAEM-0009` | `grdr-daemon` | `programs/grdr-daemon/src/uplink.rs` |
 | `GRDR-DAEM-0010` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
 | `GRDR-DAEM-0011` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
+| `GRDR-DAEM-0012` | `grdr-daemon` | `programs/grdr-daemon/src/snapshot_custody.rs` |
+| `GRDR-DAEM-0013` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0014` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
+| `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+| `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DEC-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DESK-0001` | `grdr-desktop` | `desktop/grdr-desktop/src/ipc_client.rs` |
@@ -1366,7 +1472,41 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-DLP-0004` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0005` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DOC-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_telemetry.rs` |
-| `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor.rs` |
+| `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0003` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0010` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0011` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0012` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0013` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0020` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0021` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0022` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0023` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0030` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0031` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0040` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0041` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0042` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0043` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0044` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0045` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0050` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0051` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0052` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0053` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0054` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0060` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0061` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0070` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0071` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0072` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0080` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0081` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0090` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0091` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0100` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0101` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0102` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
@@ -1378,13 +1518,51 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-ENGINE-0004` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0005` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
+| `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_state.rs` |
+| `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
+| `GRDR-ENROL-0004` | `grdr-server` | `programs/grdr-server/src/store/device_credentials.rs` |
+| `GRDR-ENROL-0005` | `grdr-server` | `programs/grdr-server/src/store/device_credentials.rs` |
 | `GRDR-EXP-0001` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0002` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0004` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0005` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0006` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0008` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0101` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0102` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0103` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0104` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0105` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0106` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0107` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0108` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0201` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
+| `GRDR-EXT-0202` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
+| `GRDR-EXT-0203` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
+| `GRDR-EXT-0301` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0302` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0303` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0304` | `browser-ext` | `platform/browser-ext/src/ui-i18n.ts` |
+| `GRDR-EXT-0305` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0902` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0903` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0904` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0905` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0906` | `browser-ext` | `platform/browser-ext/tests/browser-ext.test.mjs` |
+| `GRDR-EXT-0907` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
+| `GRDR-EXT-0908` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
+| `GRDR-EXT-0909` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
+| `GRDR-EXT-0910` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0911` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
@@ -1401,6 +1579,8 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -1421,6 +1601,8 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
@@ -1437,6 +1619,7 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-INT-0008` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0009` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0010` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0003` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
@@ -1454,6 +1637,10 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-JOBS-0002` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0003` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0004` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
+| `GRDR-KEYS-0001` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -1495,6 +1682,9 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-LSTORE-0014` | `grdr-store-local` | `crates/grdr-store-local/src/recorder.rs` |
 | `GRDR-LSTORE-0015` | `grdr-store-local` | `crates/grdr-store-local/src/recorder.rs` |
 | `GRDR-LSTORE-0016` | `grdr-store-local` | `crates/grdr-store-local/src/recorder.rs` |
+| `GRDR-LSTORE-0017` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
@@ -1511,11 +1701,27 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0005` | `grdr` | `programs/grdr/src/server_migrate_schema.rs` |
+| `GRDR-MIGRATE-0006` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0007` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0008` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0009` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0010` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0011` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0012` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0004` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0005` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0006` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MODEL-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-NATS-0001` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -1539,7 +1745,8 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-POL-0008` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0009` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
-| `GRDR-POL-0011` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
+| `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |
@@ -1584,6 +1791,8 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-RUN-0003` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
@@ -1618,6 +1827,11 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
+| `GRDR-STORE-0004` | `grdr-server-config` | `crates/grdr-server-config/src/state_layout.rs` |
+| `GRDR-STORE-0005` | `grdr-server` | `programs/grdr-server/src/store/persistence_lease.rs` |
+| `GRDR-STORE-0006` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
+| `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
+| `GRDR-STORE-0008` | `grdr-ports` | `crates/grdr-ports/src/transport.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
@@ -1632,8 +1846,14 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-TENANT-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
+| `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0004` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0005` | `grdr` | `programs/grdr/src/uninstall_plan.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0002` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0003` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
@@ -1659,6 +1879,9 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-UPDATER-0011` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0012` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0013` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0014` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0015` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0016` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPLINK-0001` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0002` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0003` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
@@ -1722,8 +1945,11 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-WIRE-0037` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0038` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0039` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
+| `GRDR-WIRE-0040` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
+| `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
+| `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:e3d47c2b2453540501f16284f22a15a77083d04203d143ade4d8b537ba6804e4 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1743,7 +1969,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (67 registered crates).
+Generated automatically from `contracts/architecture.toml` (69 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -1778,6 +2004,7 @@ Generated automatically from `contracts/architecture.toml` (67 registered crates
 | `3` | `grdr-integrations` |
 | `3` | `grdr-ipc-os` |
 | `3` | `grdr-jobs` |
+| `3` | `grdr-keys` |
 | `3` | `grdr-lake` |
 | `3` | `grdr-os-clock` |
 | `3` | `grdr-os-service` |
@@ -1789,6 +2016,7 @@ Generated automatically from `contracts/architecture.toml` (67 registered crates
 | `3` | `grdr-sensor-linux` |
 | `3` | `grdr-sensor-macos` |
 | `3` | `grdr-sensor-windows` |
+| `3` | `grdr-server-config` |
 | `3` | `grdr-store-local` |
 | `3` | `grdr-ui-model` |
 | `3` | `grdr-update` |
@@ -1815,7 +2043,7 @@ Generated automatically from `contracts/architecture.toml` (67 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:134773dc7a14c684671eaf620673314f15cb786cd45bdc8318b8ee0c4c869b70 -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -1897,7 +2125,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:operator.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.activity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.inventory.v1alpha1` | `experimental` | `contracts/proto/grdr` |
-| `proto:api.operator.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:api.operations.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.overview.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.policy.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.response.v1alpha1` | `experimental` | `contracts/proto/grdr` |

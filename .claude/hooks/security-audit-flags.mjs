@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Wrapper, git, and gh argument parsers for security-audit-scan.mjs.
 import { resolve } from "node:path";
+import { classifyCommitCreatingGitCommand, parseGitCommitArgs } from "./commit-commands.mjs";
+import { printableText } from "./security-audit-git.mjs";
+
+export { classifyCommitCreatingGitCommand, parseGitCommitArgs };
 
 export const NESTED_SHELL_NAMES = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "pwsh", "powershell", "cmd"]);
 export const SHELL_CONTROL_WORDS = new Set([
@@ -27,13 +31,14 @@ export const PS_COMMON_VAL_FLAG_RE =
 export const SENSITIVE_GIT_CFG_RE =
   /^(?:alias\.|include\.|includeif\.|core\.(?:worktree|bare|fsmonitor|hookspath|autocrlf|eol|editor|sparsecheckout|excludesfile|attributesfile|askpass|pager|sshcommand|gitproxy)|credential\.helper|filter\.|gpg\.(?:[a-z0-9_-]+\.)?program|extensions\.|diff\.external|sequence\.editor)/i;
 
-const WRAPPER_SPECS = {
+export const WRAPPER_SPECS = {
   env: {
     valueFlags: [/^--un(?:s(?:et?)?)?$/, /^--ar(?:g(?:v0?)?)?$/],
     dirFlags: [/^--ch(?:d(?:ir?)?)?$/],
     splitFlags: [/^--sp(?:l(?:i(?:t(?:-s(?:t(?:r(?:i(?:ng?)?)?)?)?)?)?)?)?$/],
     shortValueChars: new Set(["C", "S", "u", "a"]),
     shortDirChars: new Set(["C"]),
+    shortSplitChars: new Set(["S"]),
   },
   sudo: {
     valueFlags: [
@@ -87,7 +92,7 @@ const WRAPPER_SPECS = {
 };
 
 const GIT_GLOBAL_VALUE_FLAGS = new Set(["-c", "--namespace", "--config-env", "--attr-source", "--super-prefix", "--exec-path"]);
-const GIT_COMMIT_SHORT_VALUE_CHARS = new Set(["C", "c", "F", "m", "t"]);
+const GIT_ADD_VALUE_FLAGS = new Set(["--pathspec-from-file", "--chmod"]);
 const GH_VALUE_FLAGS = new Set([
   "-B", "-F", "-H", "-R", "-T", "-a", "-b", "-l", "-m", "-p", "-r", "-t", "--assignee", "--base", "--body",
   "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template", "--title",
@@ -321,58 +326,71 @@ export function parseCommandEnvelope(tokens, baseCwd, dialect = "bash") {
   return { cmdIndex: idx, envStartIdx, envVars, envCleared, unsetEnvVars, wrapperCwd, dynamicWrapperDir, viaXargs, psReplacedIndices, envSplitCmds, inlineSubCmd };
 }
 
-function classifyGitCommitLongFlag(flag) {
-  if (/^--al(?:l)?$/.test(flag)) return "all";
-  if (/^--am(?:e(?:n(?:d)?)?)?$/.test(flag)) return "amend";
-  if (/^--in(?:c(?:l(?:u(?:d(?:e)?)?)?)?|t(?:e(?:r(?:a(?:c(?:t(?:i(?:ve?)?)?)?)?)?)?)?)?$/.test(flag)) return "partial";
-  if (/^--on(?:l(?:y)?)?$/.test(flag)) return "partial";
-  if (/^--pa(?:t(?:c(?:h)?)?)?$/.test(flag) && flag !== "--pa") return "partial";
-  if (/^--pathspec-fi(?:l(?:e(?:-n(?:u(?:l)?)?)?)?)?$/.test(flag)) return "partial";
-  if (/^--pathspec-fr(?:o(?:m(?:-f(?:i(?:l(?:e)?)?)?)?)?)?$/.test(flag)) return "partial_value";
-  if (/^--(?:au(?:t(?:h(?:or?)?)?)?|cl(?:e(?:a(?:n(?:up?)?)?)?)?|da(?:te?)?|fi(?:le?)?|fix(?:up?)?|me(?:s(?:s(?:a(?:ge?)?)?)?)?|ree(?:d(?:i(?:t(?:-m(?:e(?:s(?:s(?:a(?:ge?)?)?)?)?)?)?)?)?)?|reu(?:s(?:e(?:-m(?:e(?:s(?:s(?:a(?:ge?)?)?)?)?)?)?)?)?|sq(?:u(?:a(?:sh?)?)?)?|te(?:m(?:p(?:l(?:a(?:te?)?)?)?)?)?|tr(?:a(?:i(?:l(?:er?)?)?)?)?)$/.test(flag)) {
-    return "value";
+export function resolveCommitScanOutcome({
+  sub,
+  restTokens,
+  parsedGit,
+  hasCwdDanger,
+  sawMutation,
+  ignoreMutationOnCwdOnly,
+  sawGitAdd,
+  addedPaths,
+  pipedIn,
+  hasInputRedir,
+}) {
+  const commitCmd = classifyCommitCreatingGitCommand(sub, restTokens);
+  if (!commitCmd.matched) return undefined;
+  if (!commitCmd.createsCommit) return { sawMutation: true };
+  if (commitCmd.unknownOption) {
+    return { error: `security-audit: cannot verify git ${sub} with unrecognized option "${printableText(commitCmd.unknownOption, 64)}".` };
   }
-  if (/^--(?:no-(?:ed(?:it?)?|veri(?:fy?)?|post-r(?:e(?:w(?:r(?:i(?:te?)?)?)?)?)?|st(?:a(?:t(?:us?)?)?)?|sig(?:n(?:o(?:ff?)?)?)?|gpg-s(?:i(?:gn?)?)?|res(?:e(?:t(?:-a(?:u(?:t(?:h(?:or?)?)?)?)?)?)?)?|ahead-b(?:e(?:h(?:i(?:nd?)?)?)?)?)|allow-e(?:m(?:p(?:t(?:y(?:-m(?:e(?:s(?:s(?:a(?:ge?)?)?)?)?)?)?)?)?)?)?|ahead-b(?:e(?:h(?:i(?:nd?)?)?)?)?|br(?:a(?:n(?:ch?)?)?)?|dry(?:-r(?:u(?:n)?)?)?|ed(?:it?)?|gp(?:g(?:-s(?:i(?:gn?)?)?)?)?|lo(?:ng?)?|nu(?:ll?)?|por(?:c(?:e(?:l(?:a(?:in?)?)?)?)?)?|qu(?:i(?:et?)?)?|res(?:e(?:t(?:-a(?:u(?:t(?:h(?:or?)?)?)?)?)?)?)?|sh(?:o(?:rt?)?)?|sig(?:n(?:o(?:ff?)?)?)?|st(?:a(?:t(?:us?)?)?)?|untr(?:a(?:c(?:k(?:e(?:d(?:-f(?:i(?:l(?:es?)?)?)?)?)?)?)?)?)?|verb(?:o(?:se?)?)?|veri(?:fy?)?|ze(?:ro?)?)$/.test(flag)) {
-    return "safe";
+  if (hasCwdDanger) {
+    return { error: `security-audit: cannot verify git ${sub} with dynamic directory, alias, or custom GIT_* override.` };
   }
-  return "unknown";
+  const hasStdinRedir = hasInputRedir || restTokens.some((t) => t === "<" || (t.startsWith("<") && !t.startsWith("<<")));
+  if (sub === "am" && !commitCmd.hasContinue && (pipedIn || hasStdinRedir) && (commitCmd.positionalArgs.length === 0 || hasStdinRedir)) {
+    return { error: "security-audit: cannot verify stdin patch for git am before commit; pass a patch file path." };
+  }
+  if (sawMutation && !ignoreMutationOnCwdOnly) {
+    return { error: `security-audit: cannot chain file-mutating commands or redirections with git ${sub} in one invocation.` };
+  }
+  return {
+    sawMutation: true,
+    action: {
+      type: "commit",
+      targetCwd: parsedGit.targetCwd,
+      gitDiscoveryCwd: parsedGit.gitDiscoveryCwd,
+      gitDir: parsedGit.gitDir,
+      hasExplicitWorkTree: parsedGit.hasExplicitWorkTree,
+      chainedAdd: sawGitAdd,
+      chainedAddPaths: [...addedPaths],
+      ...commitCmd,
+    },
+  };
 }
 
-export function parseGitCommitArgs(restTokens) {
-  let hasAll = false;
-  let hasAmend = false;
-  let hasPathspecOrPartial = false;
-  let unknownOption;
+export function extractGitAddArgPaths(restTokens) {
+  const paths = [];
+  let sawDoubleDash = false;
   for (let i = 0; i < restTokens.length; i += 1) {
     const tok = restTokens[i];
-    if (tok === "--") { if (i + 1 < restTokens.length) hasPathspecOrPartial = true; break; }
-    if (tok.startsWith("--")) {
-      const eq = tok.indexOf("=");
-      const flag = eq >= 0 ? tok.slice(0, eq) : tok;
-      const kind = classifyGitCommitLongFlag(flag);
-      if (kind === "all") hasAll = true;
-      else if (kind === "amend") hasAmend = true;
-      else if (kind === "partial") hasPathspecOrPartial = true;
-      else if (kind === "partial_value") { hasPathspecOrPartial = true; if (eq < 0) i += 1; }
-      else if (kind === "value") { if (eq < 0) i += 1; }
-      else if (kind === "unknown") unknownOption = flag;
-      continue;
-    }
-    if (tok.startsWith("-") && tok.length > 1) {
-      for (let k = 1; k < tok.length; k += 1) {
-        const ch = tok[k];
-        if (ch === "a") hasAll = true;
-        else if (ch === "p") hasPathspecOrPartial = true;
-        else if (GIT_COMMIT_SHORT_VALUE_CHARS.has(ch)) { if (k === tok.length - 1) i += 1; break; }
+    if (!sawDoubleDash) {
+      if (tok === "--") {
+        sawDoubleDash = true;
+        continue;
       }
-      continue;
+      if (GIT_ADD_VALUE_FLAGS.has(tok) && i + 1 < restTokens.length) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("-")) continue;
     }
-    hasPathspecOrPartial = true;
+    paths.push(tok);
   }
-  return { hasAll, hasAmend, hasPathspecOrPartial, unknownOption };
+  return paths;
 }
 
-export function parseGhPrCreateArgs(tokens, startIdx) {
+export function parseGhPrCommandArgs(tokens, startIdx, allowedSubs = new Set(["create"])) {
   let baseOpt;
   let headOpt;
   const positional = [];
@@ -387,7 +405,15 @@ export function parseGhPrCreateArgs(tokens, startIdx) {
     else if (GH_VALUE_FLAGS.has(tok)) i += 1;
     else if (!tok.startsWith("-")) positional.push(tok);
   }
-  return positional[0] === "pr" && positional[1] === "create" ? { baseOpt, headOpt } : undefined;
+  if (positional[0] === "pr" && allowedSubs.has(positional[1])) {
+    return { subcommand: positional[1], baseOpt, headOpt, prRef: positional[1] === "merge" ? positional[2] : undefined };
+  }
+  return undefined;
+}
+
+export function parseGhPrCreateArgs(tokens, startIdx) {
+  const parsed = parseGhPrCommandArgs(tokens, startIdx, new Set(["create"]));
+  return parsed ? { baseOpt: parsed.baseOpt, headOpt: parsed.headOpt } : undefined;
 }
 
 export function parseGitGlobalFlags(tokens, cmdIndex, initialCwd, envVars) {

@@ -69,6 +69,18 @@ impl PolicyApplyAudit<'_> {
         Ok(entries)
     }
 
+    pub fn fallback_entry(&self, target: &str) -> AuditEntry {
+        AuditEntry {
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: Timestamp::now(),
+            kind: "policy.gitops.applied".into(),
+            actor: self.actor.into(),
+            summary: self.summary.into(),
+            target: target.into(),
+            policy_change: None,
+        }
+    }
+
     fn entry(
         &self,
         timestamp: Timestamp,

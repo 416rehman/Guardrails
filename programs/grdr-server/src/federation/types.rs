@@ -22,30 +22,15 @@ use zeroize::Zeroizing;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::store::AppState;
 
-pub const FEDERATION_STATE_FILENAME: &str = "federation.json";
+use super::trust_anchors::WorkloadTrustAnchor;
+
+pub const FEDERATION_STATE_FILENAME: &str = grdr_server_config::state_layout::FEDERATION_FILE;
 pub const MAX_LOCAL_CEILING_TTL_SECS: i64 = 900;
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct FederationDefaultsConfig {
-    pub default_spiffe_domains: Vec<String>,
-    pub allowed_oidc_scopes: Vec<String>,
-    pub trusted_federated_issuers: Vec<String>,
-    pub ssf_events_requested: Vec<String>,
-    pub max_snapshot_bytes: usize,
-    pub device_expires_secs: i64,
-    pub device_poll_interval_secs: u64,
-}
-
-#[derive(Debug, Clone)]
 pub struct FederationLimits {
-    pub max_device_codes: usize,
-    pub max_ssf_events: usize,
-    pub max_leases: usize,
+    pub federation: grdr_schema::limits::ServerFederationLimits,
     pub max_devices: usize,
     pub max_skew_secs: i64,
-    pub max_snapshot_bytes: usize,
-    pub device_expires_secs: i64,
-    pub device_poll_interval_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -131,7 +116,8 @@ pub struct ActiveServerLease {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SsfStreamState {
     pub stream_id: String,
-    pub audience: String,
+    #[serde(default)]
+    pub audience_override: Option<String>,
     pub delivery_method: String,
     pub events_requested: Vec<String>,
 }
@@ -175,10 +161,12 @@ pub struct AdoptedCredentialMetadata {
 pub struct TenantFederationState {
     pub tenant_id: String,
     pub trusted_spiffe_domains: BTreeSet<String>,
-    pub trusted_federated_issuers: Vec<String>,
-    pub trusted_idp_keys: Vec<OkpEd25519Jwk>,
-    pub trusted_ssf_keys: Vec<OkpEd25519Jwk>,
-    pub trusted_federated_jwks: Vec<OkpEd25519Jwk>,
+    #[serde(default)]
+    pub trusted_idp_keys_by_issuer: BTreeMap<String, Vec<OkpEd25519Jwk>>,
+    #[serde(default)]
+    pub trusted_ssf_keys_by_issuer: BTreeMap<String, Vec<OkpEd25519Jwk>>,
+    #[serde(default)]
+    pub workload_trust_anchors: BTreeMap<String, WorkloadTrustAnchor>,
     pub trusted_hardware_ca_keys: BTreeMap<String, Vec<OkpEd25519Jwk>>,
     pub user_bindings: BTreeMap<String, DeviceUserBinding>,
     pub scim_users: BTreeMap<String, ScimUserRecord>,
@@ -213,7 +201,6 @@ pub struct PersistedFederationSnapshot {
 pub struct FederationRuntime {
     pub issuer_url: String,
     pub limits: FederationLimits,
-    pub defaults: FederationDefaultsConfig,
     pub org_hmac_key: Zeroizing<[u8; 32]>,
     pub device_hmac_key: Zeroizing<[u8; 32]>,
     pub snapshot_key: AeadKey,
@@ -235,6 +222,12 @@ pub struct FederationState {
     pub runtime: Arc<RwLock<FederationRuntime>>,
     pub state_dir: Option<PathBuf>,
     pub load_error: Option<CodedError>,
+}
+
+impl SsfStreamState {
+    pub fn audience<'a>(&'a self, issuer_url: &'a str) -> &'a str {
+        self.audience_override.as_deref().unwrap_or(issuer_url)
+    }
 }
 
 impl IntoResponse for FedError {

@@ -7,10 +7,12 @@ use rusqlite::types::Value;
 
 use grdr_model::{CodedError, Finding, PolicyPack};
 use grdr_ports::{
-    EntityKind, EntitySearchHit, KvSnapshotRepo, MigrationRecord, PolicyRepo, ProfileKind,
-    RelationalStorePort, SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
+    EntityKind, EntitySearchHit, KvSnapshotRepo, MigrationRecord, OperatorKvRepo, PolicyRepo,
+    ProfileKind, RelationalStorePort, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord,
+    UserRepo,
 };
 
+use crate::schema::read_ledger;
 use crate::store::{
     SqliteRelationalStore, append_org_params, decode_json, delete_fts_parent, encode_json,
     in_placeholders, insert_fts_row, query_json_rows, sql_io_err,
@@ -83,6 +85,26 @@ fn write_pack(
 }
 
 impl PolicyRepo for SqliteRelationalStore {
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(sql_io_err)?;
+        let removed = tx.execute(
+            "DELETE FROM policy_pack WHERE organisation_id = ?1 AND pack_id = ?2 AND payload_json = ?3",
+            rusqlite::params![org, stored.row_id, stored.payload_json],
+        ).map_err(sql_io_err)?;
+        if removed == 0 {
+            return Ok(false);
+        }
+        delete_fts_parent(&tx, org, &format!("pack:{}", stored.row_id))?;
+        tx.commit().map_err(sql_io_err)?;
+        Ok(true)
+    }
+
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let payload = encode_json(pack)?;
         let org = ctx.organisation_id().as_str();
@@ -109,11 +131,12 @@ impl PolicyRepo for SqliteRelationalStore {
         raw.map(|s| decode_json(&s)).transpose()
     }
 
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError> {
         let conn = self.lock_conn()?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
-            "SELECT payload_json FROM policy_pack WHERE organisation_id IN ({placeholders}) ORDER BY pack_id ASC"
+            "SELECT json_object('row_id', pack_id, 'payload_json', payload_json)
+             FROM policy_pack WHERE organisation_id IN ({placeholders}) ORDER BY pack_id ASC"
         );
         let mut params = Vec::new();
         append_org_params(ctx, &mut params);
@@ -318,6 +341,94 @@ impl KvSnapshotRepo for SqliteRelationalStore {
     }
 }
 
+impl OperatorKvRepo for SqliteRelationalStore {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError> {
+        let conn = self.lock_conn()?;
+        let now_str = Timestamp::now().to_string();
+        conn.execute(
+            "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(namespace, entry_key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![namespace, key, value_json, now_str],
+        )
+        .map_err(sql_io_err)?;
+        Ok(())
+    }
+
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let conn = self.lock_conn()?;
+        let now_str = Timestamp::now().to_string();
+        let changed = match expected {
+            None => conn.execute(
+                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(namespace, entry_key) DO NOTHING",
+                rusqlite::params![namespace, key, value_json, now_str],
+            ),
+            Some(previous) => conn.execute(
+                "UPDATE operator_kv SET value_json = ?3, updated_at = ?4
+                 WHERE namespace = ?1 AND entry_key = ?2 AND value_json = ?5",
+                rusqlite::params![namespace, key, value_json, now_str, previous],
+            ),
+        }
+        .map_err(sql_io_err)?;
+        Ok(changed == 1)
+    }
+
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT value_json FROM operator_kv WHERE namespace = ?1 AND entry_key = ?2 LIMIT 1",
+            rusqlite::params![namespace, key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_io_err)
+    }
+
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT entry_key, value_json FROM operator_kv WHERE namespace = ?1 ORDER BY entry_key ASC",
+            )
+            .map_err(sql_io_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params![namespace], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql_io_err)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(sql_io_err)?);
+        }
+        Ok(out)
+    }
+
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM operator_kv WHERE namespace = ?1 AND entry_key = ?2",
+            rusqlite::params![namespace, key],
+        )
+        .map_err(sql_io_err)?;
+        Ok(())
+    }
+}
+
 impl RelationalStorePort for SqliteRelationalStore {
     fn profile(&self) -> ProfileKind {
         ProfileKind::Embedded
@@ -381,28 +492,7 @@ impl RelationalStorePort for SqliteRelationalStore {
 
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC")
-            .map_err(sql_io_err)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let ver_i64: i64 = row.get(0)?;
-                let name: String = row.get(1)?;
-                let applied_at: String = row.get(2)?;
-                Ok((ver_i64, name, applied_at))
-            })
-            .map_err(sql_io_err)?;
-
-        let mut out = Vec::new();
-        for item in rows {
-            let (ver_i64, name, applied_at) = item.map_err(sql_io_err)?;
-            out.push(MigrationRecord {
-                version: u32::try_from(ver_i64).unwrap_or(0),
-                name,
-                applied_at,
-            });
-        }
-        Ok(out)
+        read_ledger(&conn)
     }
 }
 

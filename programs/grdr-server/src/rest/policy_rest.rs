@@ -82,9 +82,10 @@ pub async fn update_browser_policy(
     ) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let Ok(Value::Object(obj)) =
         parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
     else {
@@ -118,7 +119,11 @@ pub async fn update_browser_policy(
         block_secret_paste,
         managed_extension_only,
     };
-    match state.update_browser_policy(&id, input).await {
+    let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
+        Ok(writer) => writer,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
+    match state.update_browser_policy(writer, &id, input).await {
         Ok(updated) => {
             state.bump_revision(CollectionKind::BrowserPolicies);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -140,9 +145,10 @@ pub async fn create_rule(
     ) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
         Err(err) => return api_error_json_response(&err.into()),
@@ -189,9 +195,10 @@ pub async fn update_rule(
     ) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
         Err(err) => return api_error_json_response(&err.into()),
@@ -233,9 +240,10 @@ pub async fn delete_rule(
     ) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
         Err(err) => return api_error_json_response(&err.into()),
@@ -264,9 +272,10 @@ pub async fn rule_action(
             ) {
                 return api_error_json_response(&err);
             }
-            if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-                return api_error_json_response(&err);
-            }
+            let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+                Ok(guard) => guard,
+                Err(err) => return api_error_json_response(&err),
+            };
             let Ok(Value::Object(obj)) =
                 parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
             else {

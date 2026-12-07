@@ -3,7 +3,7 @@ name: eval-diff
 description: "Clean-context reviewer of a change's diff, including the structure rubric and audit A01; runs on both models for high-tier and trust-core changes. Use on every change; at most three rounds per issue."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate
@@ -68,10 +68,12 @@ you ran on in your verdict. Review as if you were the only one.
    or Pre-existing. A Pre-existing one is filed as an issue (below), never a blocker here.
 
 ## Rounds
-Round 1 reviews the whole diff and runs the audits in full. From round 2 review only the new
-commits and never repeat a finding on code unchanged since round 1; the audits run once more on
-the final head over only the change since round 1. On round 3 report every remaining finding at
-once.
+Round 1 reviews the whole diff (`origin/main...HEAD`) and runs the audits in full. From round 2
+review only newly modified commits since the previous reviewed commit (`node .claude/hooks/review-check.mjs --scope`),
+directly affected callers/invariants, and closure of prior findings; never repeat or raise new findings on
+code unchanged since round 1. Flag similar bugs together: sweep the diff in scope and group every matching
+`file:line` instance into one finding with one shared fix. After round 3 fails, stop incremental patching
+and require reconsidering the approach (`node .claude/hooks/review-check.mjs --reconsider`).
 
 ## Findings outside the change
 Search open issues and comment on a match; otherwise file it with `gh issue create` and its

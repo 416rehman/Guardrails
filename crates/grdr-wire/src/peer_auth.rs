@@ -8,20 +8,17 @@
 use grdr_crypto::fill_random;
 
 use crate::frame::{
-    CreditFlow, DEFAULT_INITIAL_CREDIT, IPC_WIRE_VERSION, IpcFrameError, MAX_CREDIT_WINDOW,
-    WireFrame, WirePayload, decode_proto_payload, encode_proto_payload,
+    ChannelCreditPolicy, CreditFlow, DEFAULT_INITIAL_CREDIT, IPC_WIRE_VERSION, IpcFrameError,
+    MAX_CREDIT_WINDOW, WireFrame, WirePayload, decode_proto_payload, encode_proto_payload,
 };
-use crate::limits::embedded_limits;
 use crate::messages::{
-    CreditGrantFrame, EndpointServiceKind, HandoverStage, HelloFrame, ReadyFrame,
+    CreditGrantFrame, EndpointServiceKind, ErrorFrame, HandoverStage, HelloFrame, ReadyFrame,
 };
-use crate::peer_policy::{verify_client_peer, verify_server_peer};
+use crate::peer_policy::{
+    SERVER_NONCE_ENTROPY_LEN, profile_wire_id, validate_client_nonce, validate_max_frame_limit,
+    validate_server_nonce, verify_client_peer, verify_server_peer,
+};
 pub use crate::peer_types::*;
-
-const MIN_CLIENT_NONCE_LEN: usize = 16;
-const MAX_CLIENT_NONCE_LEN: usize = 64;
-const SERVER_NONCE_ENTROPY_LEN: usize = 16;
-const MAX_SERVER_NONCE_LEN: usize = MAX_CLIENT_NONCE_LEN + SERVER_NONCE_ENTROPY_LEN;
 
 pub trait FrameStream {
     fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError>;
@@ -33,6 +30,7 @@ pub struct AuthenticatedChannel<S> {
     stream: S,
     peer: VerifiedPeer,
     credit: CreditFlow,
+    credit_policy: ChannelCreditPolicy,
     next_seq: u64,
     max_frame_bytes: usize,
 }
@@ -43,37 +41,6 @@ pub struct PendingPeer<S> {
     pre_peer: Option<VerifiedPeer>,
     policy: ServerIdentityPolicy,
     connected_at_ticks: u64,
-}
-
-const fn profile_wire_id(profile: Profile) -> i32 {
-    match profile {
-        Profile::Protected => 1,
-        Profile::User => 2,
-        Profile::Inherited => 3,
-    }
-}
-
-fn validate_max_frame_limit(requested: usize) -> Result<usize, Refusal> {
-    let embedded = embedded_limits().map_err(|err| {
-        Refusal::ProtocolRejected(Evidence::FrameError {
-            detail: err.to_string(),
-        })
-    })?;
-    if requested == 0 || requested > embedded.max_frame_bytes {
-        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
-            detail: "max_frame_bytes outside configured embedded bounds".to_string(),
-        }));
-    }
-    Ok(requested)
-}
-
-fn validate_client_nonce(nonce: &[u8]) -> Result<(), Refusal> {
-    if !(MIN_CLIENT_NONCE_LEN..=MAX_CLIENT_NONCE_LEN).contains(&nonce.len()) {
-        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
-            detail: "HelloFrame client_nonce must be 16..=64 bytes".to_string(),
-        }));
-    }
-    Ok(())
 }
 
 impl<S: FrameStream> PendingPeer<S> {
@@ -123,39 +90,11 @@ impl<S: FrameStream> PendingPeer<S> {
                 detail: "first frame on channel must be HelloFrame".to_string(),
             }));
         };
-        if hello.protocol_version != IPC_WIRE_VERSION {
-            return Err(Refusal::ProtocolRejected(
-                Evidence::ProtocolVersionMismatch {
-                    expected: IPC_WIRE_VERSION,
-                    found: hello.protocol_version,
-                },
-            ));
-        }
-        if hello.service != expected_service as i32 {
-            return Err(Refusal::ProtocolRejected(Evidence::ChannelMismatch {
-                expected: expected_service,
-                found: hello.service,
-            }));
-        }
-        let expected_profile_wire = profile_wire_id(self.policy.profile);
-        if hello.profile != expected_profile_wire {
-            return Err(Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
-                profile: self.policy.profile,
-                detail: "peer advertised unexpected profile".to_string(),
-            }));
-        }
-        validate_client_nonce(&hello.client_nonce)?;
-
-        let peer = match (self.pre_peer, post_read) {
-            (Some(verified), None) => verified,
-            (_, Some(verify_fn)) => {
-                let claims = verify_fn(&mut self.stream)?;
-                verify_client_peer(&claims, self.connected_at_ticks, &self.policy)?
-            }
-            (None, None) => {
-                return Err(Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
-                    detail: "deferred peer verification callback required".to_string(),
-                }));
+        let peer = match self.validate_hello_and_peer(&hello, expected_service, post_read) {
+            Ok(verified) => verified,
+            Err(refusal) => {
+                self.send_handshake_refusal(frame.stream_id, &refusal, bounded_max);
+                return Err(refusal);
             }
         };
 
@@ -207,11 +146,73 @@ impl<S: FrameStream> PendingPeer<S> {
                 stream: self.stream,
                 peer,
                 credit: CreditFlow::new(DEFAULT_INITIAL_CREDIT),
+                credit_policy: ChannelCreditPolicy::for_service(expected_service),
                 next_seq: 2,
                 max_frame_bytes: bounded_max,
             },
             hello,
         ))
+    }
+
+    fn validate_hello_and_peer<F>(
+        &mut self,
+        hello: &HelloFrame,
+        expected_service: EndpointServiceKind,
+        post_read: Option<F>,
+    ) -> Result<VerifiedPeer, Refusal>
+    where
+        F: FnOnce(&mut S) -> Result<OsPeerClaims, Refusal>,
+    {
+        if hello.protocol_version != IPC_WIRE_VERSION {
+            return Err(Refusal::ProtocolRejected(
+                Evidence::ProtocolVersionMismatch {
+                    expected: IPC_WIRE_VERSION,
+                    found: hello.protocol_version,
+                },
+            ));
+        }
+        if hello.service != expected_service as i32 {
+            return Err(Refusal::ProtocolRejected(Evidence::ChannelMismatch {
+                expected: expected_service,
+                found: hello.service,
+            }));
+        }
+        let expected_profile_wire = profile_wire_id(self.policy.profile);
+        if hello.profile != expected_profile_wire {
+            return Err(Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
+                profile: self.policy.profile,
+                detail: "peer advertised unexpected profile".to_string(),
+            }));
+        }
+        validate_client_nonce(&hello.client_nonce)?;
+
+        match (self.pre_peer.take(), post_read) {
+            (Some(verified), None) => Ok(verified),
+            (_, Some(verify_fn)) => {
+                let claims = verify_fn(&mut self.stream)?;
+                verify_client_peer(&claims, self.connected_at_ticks, &self.policy)
+            }
+            (None, None) => Err(Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                detail: "deferred peer verification callback required".to_string(),
+            })),
+        }
+    }
+
+    fn send_handshake_refusal(&mut self, stream_id: u64, refusal: &Refusal, max_bytes: usize) {
+        let err_frame = WireFrame::with_payload(
+            stream_id,
+            1,
+            WirePayload::Error(ErrorFrame {
+                code: refusal.code().to_string(),
+                message: refusal.redacted_summary().to_string(),
+                retryable: false,
+            }),
+        );
+        if let Ok(encoded) = encode_proto_payload(&err_frame, max_bytes) {
+            match self.stream.send_frame_bytes(&encoded) {
+                Ok(()) | Err(_) => {}
+            }
+        }
     }
 }
 
@@ -224,6 +225,11 @@ impl<S: FrameStream> AuthenticatedChannel<S> {
     #[must_use]
     pub const fn credit(&self) -> &CreditFlow {
         &self.credit
+    }
+
+    #[must_use]
+    pub const fn credit_policy(&self) -> ChannelCreditPolicy {
+        self.credit_policy
     }
 
     #[must_use]
@@ -245,11 +251,13 @@ impl<S: FrameStream> AuthenticatedChannel<S> {
             }));
         }
         let mut next_credit = self.credit;
-        next_credit.try_consume_send(&frame).map_err(|err| {
-            Refusal::ProtocolRejected(Evidence::FrameError {
-                detail: err.to_string(),
-            })
-        })?;
+        next_credit
+            .try_consume_send_with_policy(&frame, self.credit_policy)
+            .map_err(|err| {
+                Refusal::ProtocolRejected(Evidence::FrameError {
+                    detail: err.to_string(),
+                })
+            })?;
         if !matches!(frame.payload, Some(WirePayload::CreditGrant(_)))
             && frame.credit_delta == 0
             && let Some(delta) = next_credit.recommended_inbound_grant()
@@ -326,11 +334,13 @@ impl<S: FrameStream> AuthenticatedChannel<S> {
                 detail: "unexpected handshake frame after channel open".to_string(),
             }));
         }
-        self.credit.record_inbound(&frame).map_err(|err| {
-            Refusal::ProtocolRejected(Evidence::FrameError {
-                detail: err.to_string(),
-            })
-        })?;
+        self.credit
+            .record_inbound_with_policy(&frame, self.credit_policy)
+            .map_err(|err| {
+                Refusal::ProtocolRejected(Evidence::FrameError {
+                    detail: err.to_string(),
+                })
+            })?;
         Ok(frame)
     }
 
@@ -398,6 +408,11 @@ pub fn open<S: FrameStream>(
         }));
     }
     validate_client_nonce(&hello.client_nonce)?;
+    let requested_service = hello.service;
+    let credit_policy = EndpointServiceKind::try_from(requested_service).map_or(
+        ChannelCreditPolicy::UnblockableDecide,
+        ChannelCreditPolicy::for_service,
+    );
     let sent_nonce = hello.client_nonce.clone();
     let frame = WireFrame::with_payload(1, 1, WirePayload::Hello(hello));
     let encoded = encode_proto_payload(&frame, bounded_max).map_err(|err| {
@@ -425,10 +440,22 @@ pub fn open<S: FrameStream>(
             detail: "server ReadyFrame stream_id mismatch".to_string(),
         }));
     }
-    let Some(WirePayload::Ready(ready)) = reply.payload else {
-        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
-            detail: "server reply to HelloFrame must be ReadyFrame".to_string(),
-        }));
+    let ready = match reply.payload {
+        Some(WirePayload::Ready(ready)) => ready,
+        Some(WirePayload::Error(err)) => {
+            return Err(Refusal::from_handshake_error(
+                policy.profile,
+                policy.minimum_integrity_rid,
+                requested_service,
+                &err.code,
+                &err.message,
+            ));
+        }
+        _ => {
+            return Err(Refusal::ProtocolRejected(Evidence::FrameError {
+                detail: "server reply to HelloFrame must be ReadyFrame".to_string(),
+            }));
+        }
     };
     if ready.protocol_version != IPC_WIRE_VERSION {
         return Err(Refusal::ProtocolRejected(
@@ -454,19 +481,13 @@ pub fn open<S: FrameStream>(
         })
     })?;
     let negotiated_max = bounded_max.min(server_max);
-    if !ready.server_nonce.starts_with(&sent_nonce)
-        || ready.server_nonce.len() < sent_nonce.len().saturating_add(SERVER_NONCE_ENTROPY_LEN)
-        || ready.server_nonce.len() > MAX_SERVER_NONCE_LEN
-    {
-        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
-            detail: "server ReadyFrame server_nonce challenge failed".to_string(),
-        }));
-    }
+    validate_server_nonce(&sent_nonce, &ready.server_nonce)?;
     Ok((
         AuthenticatedChannel {
             stream,
             peer,
             credit: CreditFlow::new(ready.initial_credit),
+            credit_policy,
             next_seq: 2,
             max_frame_bytes: negotiated_max,
         },

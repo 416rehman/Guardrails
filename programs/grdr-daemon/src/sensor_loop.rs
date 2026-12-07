@@ -4,38 +4,46 @@
 
 //! Live OS sensor instantiation (`SensorPort`), periodic polling, and dispatch
 //! into the daemon evaluation pipeline (`DecideRequestFrame`). Every coverage gap and
-//! every failure is published as a [`SensorReport`] instead of being swallowed.
+//! every failure is published as a [`SensorReport`] instead of being swallowed. The sensor runs
+//! on its own thread: a batch of decisions can take seconds, and child supervision must still
+//! send the heartbeats the engine and the updater exit without.
 
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::SensorPort;
-#[cfg(target_os = "linux")]
-use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 
-#[cfg(target_os = "linux")]
-use crate::catalogue_guard::build_linux_harness_catalogue;
-use crate::dir_guard::default_principal;
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::state::DaemonState;
 
 const MAX_SENSOR_BATCH: usize = 16;
+const SENSOR_POLL_PERIOD: Duration = Duration::from_secs(1);
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
 #[cfg(target_os = "linux")]
-type OsSensor = grdr_sensor_linux::LinuxProcSensor;
+type OsSensor = crate::node_sensor::LinuxOsSensor;
 #[cfg(target_os = "macos")]
 type OsSensor = grdr_sensor_macos::MacOsSensor<grdr_sensor_macos::MacOsTier1EventSource>;
 #[cfg(target_os = "windows")]
 type OsSensor = grdr_sensor_windows::WindowsSensor<grdr_sensor_windows::LiveWindowsEtwSource>;
 
-struct OsSensorSetup {
-    sensor: Option<OsSensor>,
-    reports: Vec<SensorReport>,
-    polled_source: &'static str,
+pub(crate) struct OsSensorSetup {
+    pub(crate) sensor: Option<OsSensor>,
+    pub(crate) reports: Vec<SensorReport>,
+    pub(crate) polled_source: &'static str,
+}
+
+/// The thread that polls the OS sensor and dispatches its events.
+pub(crate) enum SensorThread {
+    Running {
+        stop: Sender<()>,
+        thread: JoinHandle<()>,
+    },
+    FailedToStart(String),
 }
 
 pub(crate) struct PlatformSensor {
@@ -47,9 +55,74 @@ pub(crate) struct PlatformSensor {
     hook_seq: u64,
 }
 
+impl SensorThread {
+    pub(crate) fn start(device_id: String, device_name: String, state: DaemonState) -> Self {
+        Self::spawn(SENSOR_POLL_PERIOD, move || {
+            let mut sensor = PlatformSensor::initialize(&device_id, &device_name, &state);
+            move || poll_and_dispatch_sensors(&state, &mut sensor)
+        })
+    }
+
+    /// Runs the poll that `make_poll` builds on a new thread, once every `period` until stopped.
+    fn spawn<F, P>(period: Duration, make_poll: F) -> Self
+    where
+        F: FnOnce() -> P + Send + 'static,
+        P: FnMut(),
+    {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name("sensor".to_owned())
+            .spawn(move || {
+                let mut poll = make_poll();
+                loop {
+                    poll();
+                    if !matches!(stopped.recv_timeout(period), Err(RecvTimeoutError::Timeout)) {
+                        break;
+                    }
+                }
+            });
+        match spawned {
+            Ok(thread) => Self::Running { stop, thread },
+            Err(err) => Self::FailedToStart(err.to_string()),
+        }
+    }
+
+    /// Why the sensor no longer runs, when it stopped without being asked to.
+    pub(crate) fn failure(&self) -> Option<String> {
+        match self {
+            Self::FailedToStart(err) => Some(format!("start the sensor thread: {err}")),
+            Self::Running { thread, .. } if thread.is_finished() => {
+                Some("the sensor thread exited".to_owned())
+            }
+            Self::Running { .. } => None,
+        }
+    }
+
+    /// Stops the sensor around `shutdown`: no new batch starts while it runs, and the batch in
+    /// progress is waited for after it. Stop the engine in `shutdown`, so the rest of that batch is
+    /// answered from the floor at once instead of waiting on the engine.
+    pub(crate) fn stop_after<T>(self, shutdown: impl FnOnce() -> T) -> T {
+        let thread = match self {
+            // Dropping the sender wakes the thread, which then starts no new batch.
+            Self::Running { stop, thread } => {
+                drop(stop);
+                Some(thread)
+            }
+            Self::FailedToStart(_) => None,
+        };
+        let result = shutdown();
+        if let Some(thread) = thread
+            && thread.join().is_err()
+        {
+            tracing::warn!("GRDR-DAEM-0002: the sensor thread panicked");
+        }
+        result
+    }
+}
+
 impl PlatformSensor {
-    pub(crate) fn initialize(device_id: &str, device_name: &str) -> Self {
-        let setup = os_sensor_setup(device_id, device_name);
+    fn initialize(device_id: &str, device_name: &str, state: &DaemonState) -> Self {
+        let setup = os_sensor_setup(device_id, device_name, state);
         Self {
             sensor: setup.sensor,
             baseline: setup.reports,
@@ -76,6 +149,8 @@ impl PlatformSensor {
                 },
             )
             .collect();
+        #[cfg(target_os = "linux")]
+        reports.extend(self.sensor.iter().flat_map(OsSensor::runtime_reports));
         if let Some(fault) = &self.dispatch_fault {
             reports.push(SensorReport::new(
                 DISPATCH_SOURCE,
@@ -107,41 +182,12 @@ impl PlatformSensor {
 }
 
 #[cfg(target_os = "linux")]
-fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
-    let ebpf = SensorReport::new(
-        "linux-ebpf",
-        SensorCoverage::Unavailable(SensorReason::new(SensorReasonCode::RingBufferNotAttached)),
-    );
-    let (sensor, procfs) = match embedded_limits() {
-        Ok(limits) => (
-            Some(
-                grdr_sensor_linux::LinuxProcSensor::new(
-                    PathBuf::from("/proc"),
-                    device_id,
-                    device_name,
-                    limits.catalogue_file_max_bytes,
-                )
-                .with_catalogue(build_linux_harness_catalogue()),
-            ),
-            SensorCoverage::Reduced(SensorReason::new(SensorReasonCode::ProcfsPollOnly)),
-        ),
-        Err(err) => (
-            None,
-            SensorCoverage::Unavailable(SensorReason::with_detail(
-                SensorReasonCode::LimitsUnavailable,
-                &err.to_string(),
-            )),
-        ),
-    };
-    OsSensorSetup {
-        sensor,
-        reports: vec![ebpf, SensorReport::new("linux-procfs", procfs)],
-        polled_source: "linux-procfs",
-    }
+fn os_sensor_setup(device_id: &str, device_name: &str, state: &DaemonState) -> OsSensorSetup {
+    crate::node_sensor::linux_setup(device_id, device_name, state)
 }
 
 #[cfg(target_os = "macos")]
-fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> OsSensorSetup {
     OsSensorSetup {
         sensor: Some(grdr_sensor_macos::MacOsSensor::new(
             grdr_sensor_macos::MacOsTier1EventSource::live(),
@@ -159,7 +205,7 @@ fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
 }
 
 #[cfg(target_os = "windows")]
-fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> OsSensorSetup {
     use grdr_sensor_windows::{EtwSessionState, WindowsSensorError};
 
     let start_failed = |err: WindowsSensorError| OsSensorSetup {
@@ -214,18 +260,17 @@ fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
     }
 }
 
-pub(crate) fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
+fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
     let attempts = sensor.poll_attempts();
     let mut first_dispatch_error = None;
     if !attempts.is_empty() {
         let mono_ms = SystemClock::new()
             .boot_uptime()
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let principal = default_principal();
         for attempt in attempts {
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_request(&req, Some(&principal)) {
+            if let Err(err) = state.decide_sensor_request(&req) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)
@@ -309,5 +354,74 @@ const fn map_action_class_to_wire(ac: ActionClass) -> WireActionClass {
         ActionClass::Elevate => WireActionClass::Elevate,
         ActionClass::UiAct => WireActionClass::UiAct,
         ActionClass::DataFlow => WireActionClass::DataFlow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Instant;
+
+    use super::*;
+
+    const PERIOD: Duration = Duration::from_millis(20);
+
+    fn wait_until(condition: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while !condition() {
+            if started.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    #[test]
+    fn the_sensor_thread_polls_until_stopped_and_stops_promptly() {
+        let polls = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&polls);
+        let sensor = SensorThread::spawn(Duration::from_secs(60), move || {
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        assert!(wait_until(|| polls.load(Ordering::SeqCst) == 1));
+        assert_eq!(sensor.failure(), None);
+        let started = Instant::now();
+        sensor.stop_after(|| ());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stop must not wait a poll period"
+        );
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_stopped_sensor_thread_starts_no_new_batch() {
+        let polls = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&polls);
+        let (release, released) = mpsc::sync_channel::<()>(0);
+        let sensor = SensorThread::spawn(PERIOD, move || {
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = released.recv_timeout(Duration::from_secs(5));
+            }
+        });
+        assert!(wait_until(|| polls.load(Ordering::SeqCst) == 1));
+        sensor.stop_after(|| release.send(()).expect("release the batch in progress"));
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_sensor_thread_that_exits_is_reported() {
+        let sensor = SensorThread::spawn(PERIOD, || || panic!("sensor poll failed"));
+        assert!(wait_until(|| sensor.failure().is_some()));
+        assert_eq!(
+            sensor.failure().as_deref(),
+            Some("the sensor thread exited")
+        );
+        sensor.stop_after(|| ());
     }
 }

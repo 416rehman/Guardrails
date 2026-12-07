@@ -10,6 +10,11 @@ privilege = "privileged"
 surface = "internal"
 renders = "none"
 
+[features]
+default = []
+# Test-only snapshot sealing key removal helper; never part of a release build.
+test-support = []
+
 [dependencies]
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }
@@ -28,14 +33,22 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+grdr-compat = { workspace = true }
+grdr-crypto = { workspace = true, features = ["test-keys"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = { version = "3", features = ["OSX_10_15"] }
+security-framework-sys = { version = "2", features = ["OSX_10_15"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 

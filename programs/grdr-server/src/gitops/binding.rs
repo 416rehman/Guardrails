@@ -12,14 +12,14 @@ use jiff::Timestamp;
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::AppState;
-use crate::store::kv::Expect;
+use crate::store::kv::{Expect, etag_mismatch};
 
-use super::audit::PolicyApplyAudit;
 use super::binding_verify::{
     BUNDLE_SIGNING_DOMAIN, bundle_signing_payload, verify_bundle_envelope, verify_reconcile_packs,
 };
 pub(crate) use super::binding_verify::{
-    append_audit_entry, apply_packs_to_store, failed_precondition, invalid_arg, not_found_change,
+    PackChange, append_operator_audit_entry, apply_packs_to_store, failed_precondition,
+    invalid_arg, not_found_change,
 };
 use super::diff::compute_effective_hash;
 use super::store::{BINDING_KEY, GitopsStore, NS_BINDING};
@@ -65,6 +65,7 @@ impl GitopsStore {
         app_state: &AppState,
         auth: &AuthContext,
         req: UpsertGitopsBindingRequest,
+        expected_binding_version: Option<u64>,
     ) -> Result<GitopsBinding, ApiError> {
         require_operator_plane(auth)?;
         if Self::is_agent_lineage(auth) {
@@ -73,8 +74,17 @@ impl GitopsStore {
                 "AgentSession cannot modify GitOps bindings.",
             ));
         }
-        let _gate = self.kv.lock().await;
+        let _policy = self.lock_policy_writes().await;
+        let _gate = self.op_kv.lock().await;
         let existing = self.load_binding()?;
+        let current_version = existing.as_ref().map_or(0, |b| b.version);
+        if let Some(expected) = expected_binding_version
+            && expected != current_version
+        {
+            return Err(etag_mismatch(
+                "If-Match does not match the GitOps binding's current etag.",
+            ));
+        }
         if existing
             .as_ref()
             .is_some_and(|b| b.value.source != GitopsSourceKind::None)
@@ -91,15 +101,23 @@ impl GitopsStore {
         let mut next = self
             .binding_from_request(app_state, &req, &auth.principal_id, bundle_version)
             .await?;
-        next.version = self.kv.put(NS_BINDING, BINDING_KEY, expect, &next)?;
-        append_audit_entry(
+        let intent = append_operator_audit_entry(
             app_state,
             &auth.principal_id,
             "policy.gitops.binding.created",
             &format!("GitOps binding set to {:?}", next.source),
         )
         .await?;
-        Ok(next)
+        match self.op_kv.put(NS_BINDING, BINDING_KEY, expect, &next) {
+            Ok(version) => {
+                next.version = version;
+                Ok(next)
+            }
+            Err(err) => {
+                app_state.record_operator_abort(&intent).await;
+                Err(err.into())
+            }
+        }
     }
 
     pub(crate) async fn binding_from_request(
@@ -143,6 +161,8 @@ impl GitopsStore {
         })
     }
 
+    /// The signed policy bundle for Git or Terraform. A console (tenant) export of the tenant's
+    /// own enforced policy; the operator plane has no route to it.
     pub async fn export_bundle(&self, app_state: &AppState) -> Result<GitopsBundle, ApiError> {
         let packs = app_state.inner.read().await.packs.clone();
         let binding = self.load_binding()?.map(|v| v.value).unwrap_or_default();
@@ -170,6 +190,7 @@ impl GitopsStore {
         app_state: &AppState,
         auth: &AuthContext,
         req: ReconcileBundleRequest,
+        expected_binding_version: Option<u64>,
     ) -> Result<GitopsBinding, ApiError> {
         require_operator_plane(auth)?;
         if Self::is_agent_lineage(auth) {
@@ -199,9 +220,17 @@ impl GitopsStore {
             ));
         }
 
-        let _gate = self.kv.lock().await;
+        let _policy = self.lock_policy_writes().await;
+        let _gate = self.op_kv.lock().await;
         let existing = self.load_binding()?.ok_or_else(not_bound)?;
         let loaded_version = existing.version;
+        if let Some(expected) = expected_binding_version
+            && expected != loaded_version
+        {
+            return Err(etag_mismatch(
+                "If-Match does not match the GitOps binding's current etag.",
+            ));
+        }
         let mut binding = existing.value;
         if binding.source == GitopsSourceKind::None {
             return Err(not_bound());
@@ -209,6 +238,7 @@ impl GitopsStore {
         verify_bundle_envelope(&binding, &binding.signers, &bundle)?;
         let current_packs = app_state.inner.read().await.packs.clone();
         verify_reconcile_packs(&current_packs, &bundle.packs, &binding.signers)?;
+        let before = compute_effective_hash(&current_packs)?;
 
         let source = match binding.source {
             GitopsSourceKind::Git => PolicyAuditSource::Git,
@@ -218,16 +248,22 @@ impl GitopsStore {
         apply_packs_to_store(
             app_state,
             bundle.packs,
-            Some(&compute_effective_hash(&current_packs)?),
-            PolicyApplyAudit {
-                actor: &auth.principal_id,
-                approver: None,
+            Some(&before),
+            PackChange::Operator {
+                operators: &auth.principal_id,
                 source,
                 source_ref: Some(&bundle.commit),
                 change_id: &bundle.commit,
-                summary: "Reconciled GitOps bundle",
+                operator_summary: &format!(
+                    "Reconciled GitOps bundle {}@{}",
+                    bundle.repo_url, bundle.commit
+                ),
+                tenant_summary: &format!(
+                    "Policy packs reconciled from the GitOps source {}@{}",
+                    bundle.repo_url, bundle.commit
+                ),
+                bypass: false,
             },
-            None,
         )
         .await?;
 
@@ -239,13 +275,54 @@ impl GitopsStore {
         binding.drift_status = DriftStatus::InSync;
         binding.last_reconciled_at = Some(now.clone());
         binding.updated_at = now;
-        binding.version = self.kv.put(
+        match self.op_kv.put(
             NS_BINDING,
             BINDING_KEY,
             Expect::Version(loaded_version),
             &binding,
-        )?;
-        Ok(binding)
+        ) {
+            Ok(version) => {
+                binding.version = version;
+                Ok(binding)
+            }
+            Err(err) => {
+                tracing::error!(error = ?err, "GitOps binding update failed after reconciled packs were applied");
+                self.mark_binding_drifted(app_state).await;
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Records that the live packs no longer match what the binding says it last reconciled.
+    /// Used when the packs changed but the binding update that should follow did not land.
+    pub(crate) async fn mark_binding_drifted(&self, app_state: &AppState) {
+        let actual = match Self::current_effective_hash(app_state).await {
+            Ok(hash) => hash,
+            Err(err) => {
+                tracing::error!(reason = %err.reason(), "GitOps drift marking could not hash packs");
+                return;
+            }
+        };
+        let loaded = match self.load_binding() {
+            Ok(Some(loaded)) => loaded,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::error!(reason = %err.reason(), "GitOps drift marking could not load the binding");
+                return;
+            }
+        };
+        let mut binding = loaded.value;
+        binding.drift_status = DriftStatus::Drifted;
+        binding.actual_effective_hash = actual;
+        binding.updated_at = Timestamp::now().to_string();
+        if let Err(err) = self.op_kv.put(
+            NS_BINDING,
+            BINDING_KEY,
+            Expect::Version(loaded.version),
+            &binding,
+        ) {
+            tracing::error!(error = ?err, "GitOps binding could not be marked drifted");
+        }
     }
 }
 

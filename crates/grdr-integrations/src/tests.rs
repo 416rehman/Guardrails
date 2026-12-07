@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use grdr_egress::{DeliveryOutcome, validate_url};
 use grdr_model::{ActionClass, AssuranceLevel, ControlPoint, ProvenanceSource};
 use jiff::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::outbox::Admission;
 use crate::test_support::strict_policy;
@@ -232,6 +232,7 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
         OutboxLimits {
             max_items: 16,
             max_cursors: 16,
+            dedup_ttl_ms: 60_000,
         },
     );
 
@@ -445,6 +446,7 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
         OutboxLimits {
             max_items: 1,
             max_cursors: 8,
+            dedup_ttl_ms: 60_000,
         },
     );
     let env = ExportEnvelope {
@@ -469,19 +471,196 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
             t0,
         )
         .expect("deliver");
-    queue.enqueue(env).expect("idempotent re-enqueue");
+    queue.enqueue(env.clone()).expect("idempotent re-enqueue");
     assert!(matches!(
-        queue.item(&id).expect("item").state,
-        OutboxItemState::Delivered { .. }
+        queue.terminal_state(&id),
+        Some(OutboxItemState::Delivered { .. })
     ));
-    assert!(matches!(
-        queue.enqueue(ExportEnvelope {
-            dedup_key: "finding:f2:1".into(),
-            record_id: "f2".into(),
-            ..queue.item(&id).expect("item").envelope.clone()
+    assert!(queue.item(&id).is_none());
+    assert!(
+        queue
+            .enqueue(ExportEnvelope {
+                dedup_key: "finding:f2:1".into(),
+                record_id: "f2".into(),
+                ..env
+            })
+            .is_ok()
+    );
+}
+
+#[test]
+fn outbox_cursor_waits_for_pending_deliveries() {
+    let mut queue = OutboxQueue::new(
+        "webhook",
+        CircuitBreakerConfig {
+            failure_threshold: 3,
+            open_cooldown_secs: 60,
+            half_open_success_threshold: 1,
+        },
+        OutboxLimits {
+            max_items: 4,
+            max_cursors: 4,
+            dedup_ttl_ms: 60_000,
+        },
+    );
+    let now = ts(1_760_000_000);
+    let stream = ExportStream::Finding;
+    for id in ["first", "second", "third", "fourth"] {
+        queue
+            .enqueue(ExportEnvelope {
+                grdr_export: "1".into(),
+                stream,
+                record_id: id.into(),
+                revision: 1,
+                dedup_key: id.into(),
+                emitted_at: now,
+                organisation: "org-local".into(),
+                replay: false,
+                record: json!({}),
+            })
+            .unwrap();
+    }
+    queue.record_delivered("fourth", now).unwrap();
+    queue.record_delivered("second", now).unwrap();
+    assert!(queue.cursor(stream).is_none());
+    queue.record_delivered("first", now).unwrap();
+    assert_eq!(queue.cursor(stream).unwrap().last_acked_sequence, 2);
+    queue
+        .record_dead_letter("third", "sink rejection".into(), now)
+        .unwrap();
+    assert_eq!(queue.cursor(stream).unwrap().last_acked_sequence, 4);
+}
+
+#[tokio::test]
+async fn signed_webhook_receiver_verifies_the_wire_body_and_rotation_keys() {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use grdr_crypto::SigningKeypair;
+    use grdr_export::signatures::{
+        DEFAULT_WEBHOOK_TOLERANCE_SECS, WebhookSigningKey, verify_standard_webhook_ed25519,
+        verify_standard_webhook_hmac,
+    };
+    use grdr_model::{ApprovalGrade, FindingClass};
+
+    use crate::notifications::{
+        ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationRoute,
+        QuietHoursPolicy, dispatch_notification,
+    };
+    use crate::test_support::loopback_policy;
+
+    let ed25519 = SigningKeypair::from_seed([8; 32]);
+    let previous_ed25519 = SigningKeypair::from_seed([7; 32]);
+    let hmac = b"current-notification-test-key";
+    let previous_hmac = b"previous-notification-test-key";
+    let (receive, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/hook",
+        post(move |headers: HeaderMap, body: Bytes| async move {
+            receive.send((headers, body)).expect("receiver");
+            StatusCode::OK
         }),
-        Err(IntegrationError::OutboxState(_))
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/hook", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let alert = NotificationAlert {
+        alert_id: "alert-signature".to_owned(),
+        finding_class: FindingClass::Threat,
+        severity_label: "high".to_owned(),
+        title: "Notification".to_owned(),
+        untrusted_summary: "A notification about caf\u{e9}".to_owned(),
+        console_url: String::new(),
+        rule_id: "rule-1".to_owned(),
+        rule_min_grade: ApprovalGrade::G0,
+        author_principal_id: "author".to_owned(),
+        created_at: Timestamp::UNIX_EPOCH,
+    };
+    let buttons = ChatButtonPolicy {
+        buttons_enabled: false,
+    };
+    let quiet = QuietHoursPolicy {
+        enabled: false,
+        start_hour_utc: 0,
+        end_hour_utc: 0,
+        bypass_for_tamper: false,
+    };
+    let policy = loopback_policy();
+    let route = NotificationRoute {
+        channel: NotificationChannelKind::SignedWebhook,
+        endpoint_url: &url,
+        routing_key: None,
+        webhook_signing_keys: &[],
+        quiet_hours_recheck_secs: 300,
+    };
+    assert!(matches!(
+        dispatch_notification(route, &alert, &buttons, &quiet, "Brand", &policy).await,
+        Err(IntegrationError::WebhookSigning(_))
     ));
+    assert!(requests.try_recv().is_err());
+
+    let rotated_ed25519 = [
+        WebhookSigningKey::Ed25519(&ed25519),
+        WebhookSigningKey::Ed25519(&previous_ed25519),
+    ];
+    let rotated_hmac = [
+        WebhookSigningKey::HmacSha256(hmac),
+        WebhookSigningKey::HmacSha256(previous_hmac),
+    ];
+    for keys in [&rotated_ed25519, &rotated_hmac] {
+        let route = NotificationRoute {
+            webhook_signing_keys: keys,
+            ..route
+        };
+        let outcome = dispatch_notification(route, &alert, &buttons, &quiet, "Brand", &policy)
+            .await
+            .expect("deliver");
+        assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
+        let (headers, body) = requests.try_recv().expect("request reached receiver");
+        let header = |name| headers.get(name).expect("header").to_str().expect("text");
+        let id = header("webhook-id");
+        assert_eq!(id, alert.alert_id);
+        let timestamp = header("webhook-timestamp").parse().expect("timestamp");
+        let signature = header("webhook-signature");
+        assert_eq!(signature.split_whitespace().count(), keys.len());
+        let body = std::str::from_utf8(&body).expect("JSON");
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("payload")["alert_id"],
+            id
+        );
+        let changed_body = format!("{body} ");
+        let verify = |key, body| {
+            let now = Timestamp::now().as_second();
+            match key {
+                WebhookSigningKey::Ed25519(key) => verify_standard_webhook_ed25519(
+                    id,
+                    timestamp,
+                    signature,
+                    body,
+                    &key.public_key_bytes(),
+                    now,
+                    DEFAULT_WEBHOOK_TOLERANCE_SECS,
+                ),
+                WebhookSigningKey::HmacSha256(secret) => verify_standard_webhook_hmac(
+                    id,
+                    timestamp,
+                    signature,
+                    body,
+                    secret,
+                    now,
+                    DEFAULT_WEBHOOK_TOLERANCE_SECS,
+                ),
+            }
+        };
+        for key in keys {
+            assert!(verify(*key, body).is_ok());
+            assert!(verify(*key, &changed_body).is_err());
+        }
+    }
+    server.abort();
 }
 
 #[tokio::test]
@@ -507,6 +686,7 @@ async fn chat_sink_reaches_an_internal_range_only_once_the_organisation_allows_i
     });
     let url = format!("http://{addr}/hook");
     let route = NotificationRoute {
+        webhook_signing_keys: &[],
         channel: NotificationChannelKind::Slack,
         endpoint_url: &url,
         routing_key: None,

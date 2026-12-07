@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 variable "project_id" {
   type        = string
   description = "GCP project id hosting the Guardrails ADR deployment."
@@ -88,6 +91,18 @@ variable "ingress_tls_secret_name" {
   }
 }
 
+variable "ingress_proxy_tls_secret_name" {
+  type        = string
+  description = "Secret containing the CA for the Console HTTPS backend."
+  default     = "grdr-api-proxy-tls"
+}
+
+variable "operator_proxy_tls_secret_name" {
+  type        = string
+  description = "Secret containing the CA for the Operator HTTPS backend and a client identity if Operator mTLS is enabled."
+  default     = "grdr-operator-proxy-tls"
+}
+
 variable "operator_host" {
   type        = string
   description = "Distinct hostname for D-70 operator plane ingress."
@@ -126,6 +141,12 @@ variable "operator_allow_cidrs" {
 variable "api_ingress_namespaces" {
   type        = list(string)
   description = "Kubernetes namespaces permitted to reach the public API port via NetworkPolicy."
+  default     = ["ingress-nginx"]
+}
+
+variable "operator_ingress_namespaces" {
+  type        = list(string)
+  description = "Namespaces of ingress controllers permitted to reach the Operator HTTPS backend."
   default     = ["ingress-nginx"]
 }
 

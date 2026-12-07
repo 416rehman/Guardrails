@@ -4,17 +4,18 @@
 use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
-    FindingRepo, KvSnapshotRepo, PolicyRepo, SessionSummaryRepo, SingleCtx, TenantCtx,
-    TenantUserRecord, UserRepo,
+    FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, SchemaStatus, SessionSummaryRepo,
+    SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
-use grdr_rel_postgres::PostgresRelationalStore;
+use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
     Sqlite(SqliteRelationalStore),
-    Postgres(PostgresRelationalStore),
+    Postgres(std::sync::Arc<PostgresRelationalStore>),
 }
 
 pub(crate) enum ServerBus {
@@ -23,10 +24,46 @@ pub(crate) enum ServerBus {
 }
 
 impl ServerRelational {
-    pub(crate) fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    pub(crate) fn connect_postgres_store(
+        dsn: &str,
+        policy: BackendTransportPolicy,
+        ca_pem: Option<&str>,
+    ) -> Result<std::sync::Arc<PostgresRelationalStore>, CodedError> {
+        let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, ca_pem)?;
+        let store = PostgresRelationalStore::connect(config)?;
+        store.check_runtime_schema()?;
+        grdr_server_config::state_layout::refuse_unfinished_import(
+            &store,
+            jiff::Timestamp::now().as_millisecond(),
+        )?;
+        Ok(std::sync::Arc::new(store))
+    }
+
+    pub(crate) fn schema_status(&self) -> Result<SchemaStatus, CodedError> {
         match self {
-            Self::Sqlite(s) => s.list_packs(ctx),
-            Self::Postgres(p) => p.list_packs(ctx),
+            Self::Sqlite(store) => store.schema_status(),
+            Self::Postgres(store) => store.schema_status(),
+        }
+    }
+
+    pub(crate) fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
+        match self {
+            Self::Sqlite(store) => store.delete_pack_if_unchanged(ctx, stored),
+            Self::Postgres(store) => store.delete_pack_if_unchanged(ctx, stored),
+        }
+    }
+
+    pub(crate) fn list_pack_rows(
+        &self,
+        ctx: &TenantCtx,
+    ) -> Result<Vec<StoredPolicyPack>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.list_pack_rows(ctx),
+            Self::Postgres(p) => p.list_pack_rows(ctx),
         }
     }
 
@@ -66,6 +103,17 @@ impl ServerRelational {
         }
     }
 
+    pub(crate) fn get_device(
+        &self,
+        ctx: &TenantCtx,
+        id: &str,
+    ) -> Result<Option<Device>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.get_device(ctx, id),
+            Self::Postgres(p) => p.get_device(ctx, id),
+        }
+    }
+
     pub(crate) fn list_devices(&self, ctx: &TenantCtx) -> Result<Vec<Device>, CodedError> {
         match self {
             Self::Sqlite(s) => s.list_devices(ctx),
@@ -77,6 +125,13 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.upsert_device(ctx, dev),
             Self::Postgres(p) => p.upsert_device(ctx, dev),
+        }
+    }
+
+    pub(crate) fn delete_device(&self, ctx: &SingleCtx, id: &str) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_device(ctx, id),
+            Self::Postgres(p) => p.delete_device(ctx, id),
         }
     }
 
@@ -95,6 +150,17 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.upsert_finding(ctx, finding),
             Self::Postgres(p) => p.upsert_finding(ctx, finding),
+        }
+    }
+
+    pub(crate) fn delete_finding(
+        &self,
+        ctx: &SingleCtx,
+        finding_id: &str,
+    ) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_finding(ctx, finding_id),
+            Self::Postgres(p) => p.delete_finding(ctx, finding_id),
         }
     }
 
@@ -124,6 +190,17 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.upsert_session_summary(ctx, summary),
             Self::Postgres(p) => p.upsert_session_summary(ctx, summary),
+        }
+    }
+
+    pub(crate) fn delete_session_summary(
+        &self,
+        ctx: &SingleCtx,
+        session_id: &str,
+    ) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_session_summary(ctx, session_id),
+            Self::Postgres(p) => p.delete_session_summary(ctx, session_id),
         }
     }
 
@@ -186,6 +263,49 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.delete_kv(ctx, namespace, key),
             Self::Postgres(p) => p.delete_kv(ctx, namespace, key),
+        }
+    }
+
+    pub(crate) fn get_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.get_operator_kv(namespace, key),
+            Self::Postgres(p) => p.get_operator_kv(namespace, key),
+        }
+    }
+
+    pub(crate) fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.put_operator_kv_if_unchanged(namespace, key, expected, value_json),
+            Self::Postgres(p) => {
+                p.put_operator_kv_if_unchanged(namespace, key, expected, value_json)
+            }
+        }
+    }
+
+    pub(crate) fn list_operator_kv(
+        &self,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.list_operator_kv(namespace),
+            Self::Postgres(p) => p.list_operator_kv(namespace),
+        }
+    }
+
+    pub(crate) fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_operator_kv(namespace, key),
+            Self::Postgres(p) => p.delete_operator_kv(namespace, key),
         }
     }
 }

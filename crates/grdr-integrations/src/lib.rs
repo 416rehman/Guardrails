@@ -21,6 +21,8 @@ pub mod pollers;
 pub mod saas;
 pub mod vpa;
 pub(crate) mod vpa_auth;
+pub mod vpa_callout;
+pub mod vpa_jwks;
 #[cfg(test)]
 pub mod wasm_runtime;
 #[cfg(test)]
@@ -44,8 +46,8 @@ pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context
 pub use extender_sdk::{
     CassetteInteraction, FaultInjectionKind, FaultVariantReport, HttpCassette,
     ScaffoldedIntegration, SunsetWorkItemAlert, check_cassette_freshness,
-    check_vendor_sunset_alerts, load_dynamic_scrub_markers, record_and_scrub_cassette,
-    run_fault_injection_suite, scaffold_integration_template,
+    check_vendor_sunset_alerts, record_and_scrub_cassette, run_fault_injection_suite,
+    scaffold_integration_template,
 };
 pub use grc::{
     CisoAssistantEvidencePayload, GrcControlStatus, GrcEvidenceInput, GrcLimits, GrcPushEnvelope,
@@ -54,8 +56,8 @@ pub use grc::{
 };
 pub use importers::{
     DeclaredSourceEntity, ForeignHookEntry, ImportExactness, ImportOutcome, ImportedItemReport,
-    import_claude_code_settings, import_codex_requirements, import_copilot_settings,
-    parse_numbat_ndjson, parse_openshell_yaml,
+    MAX_IMPORT_BYTES, import_claude_code_settings, import_codex_requirements,
+    import_copilot_settings, parse_numbat_ndjson, parse_openshell_yaml,
 };
 pub use mailer::{
     AddressSuppressionLedger, EmailDeliveryStatus, EmailTemplateArg, EmailTemplateRequest,
@@ -71,18 +73,19 @@ pub use notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationRoute,
     PagingDecision, QuietHoursPolicy, SoarGeneratedArtifacts, SyncOrigin, TicketLinkRecord,
     TicketVendor, apply_ticket_sync, build_alertmanager_payload, build_pagerduty_event_payload,
-    build_slack_or_mattermost_payload, build_teams_card_payload, dispatch_notification,
-    escape_inert_slack_text, escape_inert_teams_text, evaluate_paging_route,
-    generate_soar_artifacts, verify_chat_callback_action,
+    build_slack_or_mattermost_payload, build_teams_card_payload, chat_callback_json,
+    dispatch_notification, escape_inert_slack_text, escape_inert_teams_text, evaluate_paging_route,
+    generate_soar_artifacts, verify_chat_callback_action, verify_chat_callback_signature,
 };
 pub use outbox::{
     CircuitBreakerConfig, CircuitState, ExportCursor, ExportEnvelope, ExportStream, OutboxItem,
     OutboxItemState, OutboxLimits, OutboxQueue,
 };
 pub use pollers::{
-    McpRegistryEntry, McpRegistryPage, TimeWindowSlice, parse_defender_agents_info,
-    parse_falcon_guardian_entities, parse_mcp_registry_page, plan_falcon_time_windows,
-    poll_anthropic_compliance_live, poll_mcp_registry_all, poll_openai_compliance_live,
+    CompliancePage, CompliancePollRequest, McpRegistryEntry, McpRegistryPage, TimeWindowSlice,
+    parse_defender_agents_info, parse_falcon_guardian_entities, parse_mcp_registry_page,
+    plan_falcon_time_windows, poll_anthropic_compliance_live, poll_mcp_registry_all,
+    poll_openai_compliance_live,
 };
 pub use saas::{
     AnthropicActivityEvent, AnthropicActivityPage, AnthropicActor, OpenAiComplianceEvent,
@@ -94,7 +97,12 @@ pub use vpa::{
     AnthropicHookRequest, CalloutDecision, CopilotEnvPolicy, CopilotStudioRequest,
     VerdictProviderAdapter, VpaEvalResult, VpaReplayAndEnvTracker, apply_restrict_only_callout,
     evaluate_stateless_only, handle_anthropic_inference_hook, handle_copilot_studio_webhook,
+    verify_anthropic_hook_signature, verify_copilot_bearer,
 };
+pub use vpa_callout::{
+    CalloutBounds, CalloutOutcome, CalloutProvider, call_restrict_only_provider,
+};
+pub use vpa_jwks::{JwksCache, jwt_key_id};
 #[cfg(test)]
 pub use wasm_runtime::{
     ComponentLifecycle, EmittedConnectorRecord, HighWaterCursor, MintedShortLivedCredential,
@@ -106,8 +114,12 @@ pub use wasm_runtime::{
 };
 pub use yaml_manifest::parse_integration_yaml_manifest;
 
+pub const CODE_WEBHOOK_SIGNING: &str = "GRDR-INTEG-0001";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IntegrationError {
+    #[error("{code}: invalid Signed webhook signing configuration: {0}", code = CODE_WEBHOOK_SIGNING)]
+    WebhookSigning(&'static str),
     #[error("GRDR-INT-0001: manifest validation failed: {0}")]
     InvalidManifest(String),
     #[error("GRDR-INT-0002: forbidden action scope `{0}` rejected by SR-33")]

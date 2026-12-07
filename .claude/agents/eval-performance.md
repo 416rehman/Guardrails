@@ -3,7 +3,7 @@ name: eval-performance
 description: "Measures latency, footprint and storage targets. Use on hook, fast-path, engine, proxy and storage changes."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate
@@ -53,7 +53,7 @@ most 3.
 
 ## Rules
 - A benchmark you could not run is `cannot-evaluate`, never `pass`.
-- On round 3 report every remaining finding at once.
+- From round 2 inspect only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings; flag similar performance regressions together in one grouped finding. After round 3 fails, stop incremental patching and require reconsidering the approach (`--reconsider`).
 - A hot-path cost in code this change did not touch is not a finding against it: search open issues,
   comment on a match or file it with `gh issue create` and its evidence, and name its
   number in your verdict.

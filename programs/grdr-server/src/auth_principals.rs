@@ -13,11 +13,24 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, PrincipalIdentity,
-    ServerSecurityConfig, constant_time_eq,
+    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT,
+    OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
 };
 
 impl ServerSecurityConfig {
+    pub(crate) fn is_admin_token(&self, token: &str) -> bool {
+        [self.api_token.as_deref(), self.operator_token.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|secret| constant_time_eq(secret, token))
+            || self
+                .principal_for_token(token, AuthPlane::Console)
+                .is_some()
+            || self
+                .principal_for_token(token, AuthPlane::Operator)
+                .is_some()
+    }
+
     pub(crate) fn principal_for_token(
         &self,
         token: &str,
@@ -46,8 +59,8 @@ pub(crate) fn resolve_console_principal(
         && constant_time_eq(token, expected)
     {
         return Some(AuthContext {
-            principal_id: "console-admin".into(),
-            tenant_id: "org-default".into(),
+            principal_id: CONSOLE_ADMIN_ID.into(),
+            tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             confirmation: hdr_confirm,
@@ -74,16 +87,10 @@ pub(crate) fn resolve_operator_principal(
         && constant_time_eq(token, expected)
     {
         return Some(AuthContext {
-            principal_id: "operator-admin".into(),
-            tenant_id: "operator-realm".into(),
+            principal_id: OPERATOR_ADMIN_ID.into(),
+            tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec![
-                "operator:*".into(),
-                "overview:read".into(),
-                "keys:read".into(),
-                "audit:export".into(),
-                "audit:read".into(),
-            ],
+            scopes: vec!["operator:*".into()],
             confirmation: hdr_confirm,
         });
     }
@@ -93,7 +100,12 @@ pub(crate) fn resolve_operator_principal(
             principal_id: id.principal_id.clone(),
             tenant_id: id.tenant_id.clone(),
             plane: AuthPlane::Operator,
-            scopes: id.scopes.clone(),
+            scopes: id
+                .scopes
+                .iter()
+                .filter(|scope| scope.starts_with("operator:"))
+                .cloned()
+                .collect(),
             confirmation: parse_confirm_assertion(headers, id.assurance),
         })
 }
@@ -134,6 +146,11 @@ pub(crate) async fn with_step_up_proof(
     else {
         return Ok((ctx, request));
     };
+    if !ctx.confirmation.is_step_up() {
+        ctx.confirmation = ConfirmAssertion::ApprovalKeyRegistered {
+            confirmed: ctx.confirmation.is_confirmed(),
+        };
+    }
     if !request.headers().contains_key(crate::step_up::PROOF_HEADER) {
         return Ok((ctx, request));
     }
@@ -166,7 +183,12 @@ pub(crate) async fn with_step_up_proof(
         if_match,
         body_sha256: &body_sha256,
     };
-    if crate::step_up::proves_step_up(&auth_state.app.kv, &ctx, public_key, &parts.headers, scope) {
+    let step_up_kv = if ctx.plane == AuthPlane::Operator {
+        &auth_state.app.operator_kv
+    } else {
+        &auth_state.app.kv
+    };
+    if crate::step_up::proves_step_up(step_up_kv, &ctx, public_key, &parts.headers, scope) {
         ctx.confirmation = ConfirmAssertion::StepUpVerified;
     }
     Ok((

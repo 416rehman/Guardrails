@@ -646,6 +646,35 @@ mod tests {
     }
 
     #[test]
+    fn windows_desktop_user_sids_isolate_pinning_failures_across_accounts() {
+        let cache = PinningFailureCache::default();
+        let t0 = 1_760_000_000_i64;
+        let user_a_sid = grdr_peer_os::tcp_peer::WindowsSid::parse("S-1-5-21-10-20-30-1001")
+            .expect("valid user A SID");
+        let user_b_sid = grdr_peer_os::tcp_peer::WindowsSid::parse("S-1-5-21-10-20-30-1002")
+            .expect("valid user B SID");
+        let shared_pid_key = PEER_A_KEY;
+        let peer_user_a = PeerProcess::Attributed {
+            principal: grdr_peer_os::tcp_peer::LoopbackPrincipal::WindowsDesktopUser(user_a_sid),
+            process: shared_pid_key,
+        };
+        let peer_user_b = PeerProcess::Attributed {
+            principal: grdr_peer_os::tcp_peer::LoopbackPrincipal::WindowsDesktopUser(user_b_sid),
+            process: shared_pid_key,
+        };
+
+        assert_eq!(
+            cache.record_failure("api.anthropic.com", "claude-code", peer_user_a, t0),
+            PinningRecord::Recorded
+        );
+        assert!(cache.is_degraded("api.anthropic.com", "claude-code", peer_user_a, t0 + 1));
+        assert!(
+            !cache.is_degraded("api.anthropic.com", "claude-code", peer_user_b, t0 + 1),
+            "pinning degradation for one Windows desktop SID must not degrade another user SID"
+        );
+    }
+
+    #[test]
     fn ca_name_constraints_exclude_the_amazonaws_com_apex() {
         let manifest =
             crate::tls_policy::load_swg_coexistence_manifest(Profile::Protected).unwrap();

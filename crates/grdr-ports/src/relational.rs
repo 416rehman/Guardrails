@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 
+use crate::schema_migration::MigrationRecord;
 use crate::tenant::{ProfileKind, SingleCtx, TenantCtx};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -38,17 +39,11 @@ pub struct TenantUserRecord {
     pub pseudonym_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MigrationRecord {
-    pub version: u32,
-    pub name: String,
-    pub applied_at: String,
-}
-
 pub trait DeviceRepo {
     fn upsert_device(&self, ctx: &SingleCtx, device: &Device) -> Result<(), CodedError>;
     fn get_device(&self, ctx: &TenantCtx, device_id: &str) -> Result<Option<Device>, CodedError>;
     fn list_devices(&self, ctx: &TenantCtx) -> Result<Vec<Device>, CodedError>;
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError>;
 }
 
 pub trait SessionSummaryRepo {
@@ -63,6 +58,7 @@ pub trait SessionSummaryRepo {
         session_id: &str,
     ) -> Result<Option<SessionSummary>, CodedError>;
     fn list_session_summaries(&self, ctx: &TenantCtx) -> Result<Vec<SessionSummary>, CodedError>;
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError>;
 }
 
 pub trait FindingRepo {
@@ -70,12 +66,30 @@ pub trait FindingRepo {
     fn get_finding(&self, ctx: &TenantCtx, finding_id: &str)
     -> Result<Option<Finding>, CodedError>;
     fn list_findings(&self, ctx: &TenantCtx) -> Result<Vec<Finding>, CodedError>;
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError>;
+}
+
+#[derive(serde::Deserialize)]
+pub struct StoredPolicyPack {
+    pub row_id: String,
+    pub payload_json: String,
 }
 
 pub trait PolicyRepo {
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError>;
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError>;
     fn get_pack(&self, ctx: &TenantCtx, pack_id: &str) -> Result<Option<PolicyPack>, CodedError>;
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError>;
+    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError>;
+    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+        self.list_pack_rows(ctx)?
+            .iter()
+            .map(StoredPolicyPack::decode)
+            .collect()
+    }
 }
 
 pub trait UserRepo {
@@ -121,8 +135,33 @@ pub trait KvSnapshotRepo {
     fn delete_kv(&self, ctx: &SingleCtx, namespace: &str, key: &str) -> Result<(), CodedError>;
 }
 
+pub trait OperatorKvRepo {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError>;
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError>;
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError>;
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError>;
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError>;
+}
+
 pub trait RelationalStorePort:
-    DeviceRepo + SessionSummaryRepo + FindingRepo + PolicyRepo + UserRepo + KvSnapshotRepo
+    DeviceRepo
+    + SessionSummaryRepo
+    + FindingRepo
+    + PolicyRepo
+    + UserRepo
+    + KvSnapshotRepo
+    + OperatorKvRepo
 {
     fn profile(&self) -> ProfileKind;
     fn search_entities(
@@ -132,6 +171,32 @@ pub trait RelationalStorePort:
         limit: usize,
     ) -> Result<Vec<EntitySearchHit>, CodedError>;
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError>;
+}
+
+impl StoredPolicyPack {
+    pub fn decode(&self) -> Result<PolicyPack, CodedError> {
+        serde_json::from_str(&self.payload_json).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_CORRUPT,
+                "Could not read a stored policy pack.",
+                "Inspect the policy pack in the relational store.",
+            )
+        })
+    }
+
+    pub fn from_pack(pack: &PolicyPack) -> Result<Self, CodedError> {
+        let payload_json = serde_json::to_string(pack).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "Could not encode a policy pack.",
+                "Check the pack and retry.",
+            )
+        })?;
+        Ok(Self {
+            row_id: pack.id.clone(),
+            payload_json,
+        })
+    }
 }
 
 impl EntityKind {

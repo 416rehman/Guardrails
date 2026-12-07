@@ -11,9 +11,9 @@ services:
       - no-new-privileges:true
     command:
       - "--bind"
-      - "0.0.0.0:8787"
+      - "127.0.0.1:8787"
       - "--operator-bind"
-      - "0.0.0.0:44444"
+      - "127.0.0.1:44444"
       - "--profile"
       - "embedded"
       - "--data-dir"
@@ -24,6 +24,7 @@ services:
       - "/opt/grdr/operator-web"
     environment:
       RUST_LOG: info
+      GRDR_PUBLIC_URL: "http://127.0.0.1:8787"
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting QA compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting QA compose}
     healthcheck:
@@ -53,17 +54,17 @@ services:
       grdr-server:
         condition: service_healthy
     environment:
-      GRDR_SERVER_URL: "http://grdr-server:8787"
-      GRDR_OPERATOR_URL: "http://grdr-server:44444"
+      GRDR_SERVER_URL: "http://127.0.0.1:8787"
+      GRDR_OPERATOR_URL: "http://127.0.0.1:44444"
       XDG_RUNTIME_DIR: "/home/grdrqa/.local/state/grdr/run"
       GRDR_DECIDE_ENDPOINT: "/home/grdrqa/.local/state/grdr/run/decide.sock"
       GRDR_LOCAL_ENDPOINT: "/home/grdrqa/.local/state/grdr/run/local.sock"
+      GRDR_SENSOR_INGEST_ENDPOINT: "/home/grdrqa/.local/state/grdr/run/sensor-ingest.sock"
       RUST_LOG: info
     tmpfs:
       - /home/grdrqa:rw,nosuid,nodev,uid=10001,gid=10001,size=64m
       - /tmp:rw,noexec,nosuid,nodev,size=32m
-    networks:
-      - qa-internal
+    network_mode: service:grdr-server
 
   playwright-e2e:
     build:
@@ -80,9 +81,8 @@ services:
       grdr-server:
         condition: service_healthy
     environment:
-      GRDR_E2E_BASE_URL: "http://grdr-server:8787"
-    networks:
-      - qa-internal
+      GRDR_E2E_BASE_URL: "http://127.0.0.1:8787"
+    network_mode: service:grdr-server
 
 networks:
   qa-internal:

@@ -189,8 +189,8 @@ pub async fn post_authzen_evaluate(
 ) -> Result<Json<AuthZenEvaluationResponse>, FedError> {
     st.ensure_healthy()?;
     let caller = require_console_scope(auth.as_deref(), "identity:read")?;
-    let is_registered_gateway =
-        caller.allows_scope("gateway:delegate") || caller.principal_id == "console-admin";
+    let is_registered_gateway = caller.allows_scope("gateway:delegate")
+        || caller.principal_id == crate::auth::CONSOLE_ADMIN_ID;
     if !is_registered_gateway && req.subject.id != caller.principal_id {
         return Err(api_denied(
             "ordinary caller cannot assert another AuthZEN subject.id",
@@ -248,7 +248,7 @@ fn evaluate_authzen_decision(
     }
     if req.subject.id != caller.principal_id
         && !caller.allows_scope("gateway:delegate")
-        && caller.principal_id != "console-admin"
+        && caller.principal_id != crate::auth::CONSOLE_ADMIN_ID
     {
         return false;
     }

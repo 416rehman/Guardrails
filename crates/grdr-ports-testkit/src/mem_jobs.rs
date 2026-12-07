@@ -10,8 +10,9 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_NOT_FOUND, CODE_JOBS_STALE_FENCE, FencingToken,
-    JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord, JobState, JobStepRecord,
+    JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord, JobState, JobStepRecord,
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx, TenantCtx,
+    cancellation_refusal,
 };
 
 use crate::mem_blob::sha256_hex;
@@ -279,6 +280,27 @@ impl JobPort for MemoryJobJournal {
         }
     }
 
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError> {
+        let mut g = lock_jobs(&self.inner)?;
+        let job = g
+            .jobs
+            .get_mut(&(ctx.organisation_id().as_str().into(), job_id.into()))
+            .ok_or_else(|| {
+                CodedError::new(
+                    CODE_JOBS_NOT_FOUND,
+                    format!("Job `{job_id}` was not found."),
+                    "Verify job_id and organisation context.",
+                )
+            })?;
+        if let Some(refusal) = cancellation_refusal(job) {
+            return Err(refusal);
+        }
+        job.state = JobState::Cancelled {
+            finished_at_ms: now_ms,
+        };
+        Ok(job.clone())
+    }
+
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError> {
         let g = lock_jobs(&self.inner)?;
         for org in ctx.organisation_ids() {
@@ -287,6 +309,83 @@ impl JobPort for MemoryJobJournal {
             }
         }
         Ok(None)
+    }
+
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
+        let g = lock_jobs(&self.inner)?;
+        let mut jobs: Vec<JobRecord> = g
+            .jobs
+            .values()
+            .filter(|job| ctx.contains(&job.organisation_id))
+            .filter(|job| before_id.is_none_or(|before| job.id.as_str() < before))
+            .cloned()
+            .collect();
+        jobs.sort_by(|a, b| b.id.cmp(&a.id));
+        jobs.truncate(limit);
+        Ok(jobs)
+    }
+
+    fn reschedule(
+        &self,
+        ctx: &SingleCtx,
+        job_id: &str,
+        fence: FencingToken,
+        payload_json: &str,
+        not_before_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), CodedError> {
+        let mut inner = lock_jobs(&self.inner)?;
+        let job = inner.jobs.get_mut(&(ctx.organisation_id().as_str().into(), job_id.into()))
+            .filter(|job| matches!(job.state, JobState::Running { fence: active, lease_expires_at_ms, .. } if active == fence && lease_expires_at_ms > now_ms))
+            .ok_or_else(|| CodedError::new(CODE_JOBS_STALE_FENCE, "The job lease is no longer current.", "Reclaim the job before rescheduling."))?;
+        job.state = JobState::Queued;
+        job.not_before_ms = not_before_ms;
+        job.payload_json = payload_json.into();
+        Ok(())
+    }
+
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError> {
+        let job = &export.job;
+        if job.organisation_id != *ctx.organisation_id()
+            || export
+                .steps
+                .iter()
+                .any(|s| s.organisation_id != job.organisation_id || s.job_id != job.id)
+        {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "The imported job belongs to another organisation or job.",
+                "Import each job under its own organisation.",
+            ));
+        }
+        let mut g = lock_jobs(&self.inner)?;
+        let org = job.organisation_id.as_str().to_string();
+        let key = (org.clone(), job.id.clone());
+        if g.jobs.contains_key(&key)
+            || g.idempotency
+                .contains_key(&(org.clone(), job.idempotency_key.clone()))
+        {
+            return Ok(());
+        }
+        g.idempotency
+            .insert((org.clone(), job.idempotency_key.clone()), job.id.clone());
+        g.jobs.insert(key, job.clone());
+        for step in &export.steps {
+            g.steps
+                .insert((org.clone(), job.id.clone(), step.step_index), step.clone());
+        }
+        Ok(())
+    }
+
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError> {
+        let mut g = lock_jobs(&self.inner)?;
+        g.next_fence = g.next_fence.max(floor.value());
+        Ok(())
     }
 
     fn acquire_lease(

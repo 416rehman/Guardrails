@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 name: "grdr"
 arch: "${NFPM_ARCH}"
 platform: "linux"
@@ -94,7 +96,7 @@ contents:
       owner: root
       group: root
       mode: 0750
-  - dst: "/var/lib/guardrails"
+  - dst: "/var/lib/grdr"
     type: dir
     file_info:
       owner: root
@@ -110,3 +112,4 @@ contents:
 scripts:
   postinstall: "deploy/packaging/deb/scripts/postinstall.sh"
   preremove: "deploy/packaging/deb/scripts/preremove.sh"
+  postremove: "deploy/packaging/deb/scripts/postrm.sh"

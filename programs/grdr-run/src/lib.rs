@@ -6,10 +6,14 @@
 
 //! Dedicated D-21 containment launcher (`Delegate`, `WrapTools`, `WrapAgent`).
 
+#[cfg(target_os = "linux")]
+pub mod connect_supervisor;
 pub mod executor;
 pub mod floor_fallback;
 pub mod gate;
 pub mod ipc_transport;
+pub mod linux_probe;
+pub mod linux_runtime;
 pub mod planner;
 pub mod planner_macos;
 
@@ -20,6 +24,8 @@ pub const CODE_RUN_POLICY_DENIED: &str = "GRDR-RUN-0002";
 pub const CODE_RUN_GATE_UNAVAILABLE: &str = "GRDR-RUN-0003";
 pub const CODE_RUN_FLOOR_UNTRUSTED: &str = "GRDR-RUN-0004";
 pub const CODE_RUN_SPAWN_FAILED: &str = "GRDR-RUN-0005";
+pub const CODE_RUN_SUPERVISOR_UNAVAILABLE: &str = "GRDR-RUN-0006";
+pub const CODE_RUN_INPUT_TOO_LARGE: &str = "GRDR-RUN-0007";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunError {
@@ -33,6 +39,14 @@ pub enum RunError {
     FloorUntrusted,
     #[error("GRDR-RUN-0005: failed to prepare or spawn contained process: {0}")]
     SpawnFailed(String),
+    #[error(
+        "GRDR-RUN-0006: this host cannot run the connect supervisor a Protected launch needs: {0}"
+    )]
+    SupervisorUnavailable(String),
+    #[error(
+        "GRDR-RUN-0007: the launch's decision request is {len} bytes, over the {max} byte limit policy can evaluate (endpoint.ipc.max_frame_bytes)"
+    )]
+    InputTooLarge { len: usize, max: usize },
 }
 
 impl From<RunError> for CodedError {
@@ -43,6 +57,8 @@ impl From<RunError> for CodedError {
             RunError::GateUnavailable(_) => CODE_RUN_GATE_UNAVAILABLE,
             RunError::FloorUntrusted => CODE_RUN_FLOOR_UNTRUSTED,
             RunError::SpawnFailed(_) => CODE_RUN_SPAWN_FAILED,
+            RunError::SupervisorUnavailable(_) => CODE_RUN_SUPERVISOR_UNAVAILABLE,
+            RunError::InputTooLarge { .. } => CODE_RUN_INPUT_TOO_LARGE,
         };
         CodedError::new(
             code,

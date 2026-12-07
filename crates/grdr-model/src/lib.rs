@@ -7,10 +7,12 @@ pub mod artifacts;
 pub mod browser;
 pub mod connect;
 pub mod domain;
+pub mod enrolment;
 pub mod error;
 pub mod eval;
 mod eval_rules;
 pub mod identity;
+pub mod install_profile;
 pub mod key_purpose;
 pub mod log_safe;
 pub mod policy;
@@ -19,6 +21,7 @@ pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;
 pub mod signing;
+mod trace;
 
 pub use grdr_schema::{
     AuditLane, CommitmentClass, ContentKind, DataClass as CanonicalDataClass, FiveWayCommitments,
@@ -32,9 +35,11 @@ pub use connect::*;
 pub use domain::*;
 pub use error::*;
 pub use identity::*;
+pub use install_profile::UnknownInstallProfile;
 pub use key_purpose::*;
 pub use log_safe::*;
 pub use policy::*;
 pub use query_catalog::*;
 pub use query_ir::*;
 pub use signing::*;
+pub use trace::receipt_target_fingerprint;

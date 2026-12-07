@@ -5,8 +5,9 @@ use rusqlite::OptionalExtension;
 
 use grdr_model::CodedError;
 use grdr_ports::{
-    CODE_JOBS_STALE_FENCE, FencingToken, JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord,
-    JobState, JobStepRecord, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx, TenantCtx,
+    CODE_JOBS_STALE_FENCE, FencingToken, JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort,
+    JobRecord, JobState, JobStepRecord, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx,
+    TenantCtx,
 };
 
 use crate::journal::{SqliteJobJournal, allocate_fence, finish_job};
@@ -96,8 +97,67 @@ impl JobPort for SqliteJobJournal {
         )
     }
 
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError> {
+        self.cancel_impl(ctx, job_id, now_ms)
+    }
+
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError> {
         self.get_job_impl(ctx, job_id)
+    }
+
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
+        let conn = self.lock_conn()?;
+        crate::row_codec::list_jobs_newest_first(&conn, ctx, before_id, limit)
+    }
+
+    fn reschedule(
+        &self,
+        ctx: &SingleCtx,
+        job_id: &str,
+        fence: FencingToken,
+        payload_json: &str,
+        not_before_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), CodedError> {
+        let updated = self
+            .lock_conn()?
+            .execute(
+                "UPDATE job SET status_tag = 'queued', state_json = ?1,
+                    not_before_ms = ?2, lease_expires_at_ms = NULL, payload_json = ?3
+             WHERE organisation_id = ?4 AND id = ?5 AND status_tag = 'running'
+               AND fence = ?6 AND lease_expires_at_ms > ?7",
+                rusqlite::params![
+                    encode_json(&JobState::Queued)?,
+                    not_before_ms,
+                    payload_json,
+                    ctx.organisation_id().as_str(),
+                    job_id,
+                    i64::try_from(fence.value()).unwrap_or(i64::MAX),
+                    now_ms
+                ],
+            )
+            .map_err(jobs_sql_err)?;
+        if updated == 0 {
+            return Err(CodedError::new(
+                CODE_JOBS_STALE_FENCE,
+                "The job lease is no longer current.",
+                "Reclaim the job before rescheduling.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError> {
+        self.import_job_impl(ctx, export)
+    }
+
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError> {
+        self.raise_fence_floor_impl(floor)
     }
 
     fn acquire_lease(

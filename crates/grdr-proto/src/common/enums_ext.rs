@@ -91,12 +91,32 @@ pub enum ProvenanceSource {
     Reconciled = 4,
 }
 proto_enum_codec!(ProvenanceSource, provenance_source_serde, [
-    ProvenanceSource::Unspecified => "PROVENANCE_SOURCE_UNSPECIFIED",
+    ProvenanceSource::Unspecified => "PROVENANCE_SOURCE_UNSPECIFIED" | "unverified",
     ProvenanceSource::Claimed => "PROVENANCE_SOURCE_CLAIMED" | "claimed",
     ProvenanceSource::Observed => "PROVENANCE_SOURCE_OBSERVED" | "observed",
     ProvenanceSource::Mediated => "PROVENANCE_SOURCE_MEDIATED" | "mediated",
     ProvenanceSource::Reconciled => "PROVENANCE_SOURCE_RECONCILED" | "reconciled",
 ]);
+
+pub(super) fn deserialize_provenance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i32, D::Error> {
+    use crate::serde_proto::ProtoEnumCodec as _;
+    use serde::Deserialize as _;
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Name(String),
+        Number(i32),
+    }
+
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Name(name)) => ProvenanceSource::from_proto_str(&name).unwrap_or_default(),
+        Some(Value::Number(number)) => number,
+        None => ProvenanceSource::Unspecified as i32,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -327,9 +347,11 @@ pub enum StorageKind {
     Unspecified = 0,
     Memory = 1,
     Sqlite = 2,
+    Postgres = 3,
 }
 proto_enum_codec!(StorageKind, storage_kind_serde, [
     StorageKind::Unspecified => "STORAGE_KIND_UNSPECIFIED",
     StorageKind::Memory => "STORAGE_KIND_MEMORY" | "memory",
     StorageKind::Sqlite => "STORAGE_KIND_SQLITE" | "sqlite",
+    StorageKind::Postgres => "STORAGE_KIND_POSTGRES" | "postgres",
 ]);

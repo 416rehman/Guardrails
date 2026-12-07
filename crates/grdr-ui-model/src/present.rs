@@ -4,8 +4,9 @@
 //! Words for rules, action classes and degraded reasons, so no surface prints a raw id or code
 //! as if it were a name.
 
-use grdr_model::{ActionClass, GrantScope, Verdict};
-use grdr_strings::{Locale, MessageKey, sanitize_untrusted_text};
+use grdr_messages::present_enum;
+use grdr_model::{ActionClass, ApprovalGrade, GrantScope, Verdict};
+use grdr_strings::{Locale, MessageKey, english_by_id, format_for_locale, sanitize_untrusted_text};
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{ModeLevel, RulePreset, RuleRowVm, format_clock, say};
@@ -74,6 +75,13 @@ pub fn mode_label(locale: Locale, mode: ModeLevel) -> String {
         ModeLevel::Block => MessageKey::ApproveModeBlock,
     };
     say(locale, key, &[])
+}
+
+/// The label `presentation.toml` declares for an assurance level id such as `AL0`, or `None`
+/// when the id is not a declared level.
+#[must_use]
+pub fn assurance_label(locale: Locale, level: &str) -> Option<String> {
+    present_enum("AssuranceLevel", level, locale).map(|presented| presented.label)
 }
 
 /// The preset the rules' modes amount to, or `None` when the unlocked rules do not all hold the
@@ -239,6 +247,39 @@ pub fn grant_scope_label(locale: Locale, scope: GrantScope) -> String {
     say(locale, key, &[])
 }
 
+fn format_until_timestamp(locale: Locale, ends: Timestamp) -> String {
+    let local = TimeZone::system().to_datetime(ends);
+    say(
+        locale,
+        MessageKey::UiGrantExpiresAt,
+        &[("time", &format_clock(locale, local.hour(), local.minute()))],
+    )
+}
+
+#[must_use]
+pub fn approval_grade_label(locale: Locale, grade: ApprovalGrade) -> String {
+    match grade {
+        ApprovalGrade::G0 => format_for_locale(
+            locale,
+            english_by_id("approval.grade.g1").unwrap_or("Approval required"),
+        ),
+        ApprovalGrade::G1 => say(locale, MessageKey::UiApprovalPresence, &[]),
+        ApprovalGrade::G2 => format_for_locale(
+            locale,
+            english_by_id("approval.grade.g2").unwrap_or("Admin approval"),
+        ),
+        ApprovalGrade::G3 => format_for_locale(
+            locale,
+            english_by_id("approval.grade.g3").unwrap_or("Two approvers"),
+        ),
+    }
+}
+
+#[must_use]
+pub fn approval_expiry_label(locale: Locale, expires_at: Timestamp) -> String {
+    format_until_timestamp(locale, expires_at)
+}
+
 /// When a grant ends. A one-use grant says nothing here, since its scope already says "Once".
 #[must_use]
 pub fn grant_expiry_label(
@@ -252,12 +293,7 @@ pub fn grant_expiry_label(
     let Some(ends) = expires_at_unix_s.and_then(|s| Timestamp::from_second(s).ok()) else {
         return say(locale, MessageKey::UiGrantUntilSessionEnd, &[]);
     };
-    let local = TimeZone::system().to_datetime(ends);
-    say(
-        locale,
-        MessageKey::UiGrantExpiresAt,
-        &[("time", &format_clock(locale, local.hour(), local.minute()))],
-    )
+    format_until_timestamp(locale, ends)
 }
 
 /// A stable word for a verdict, for the status code line of an agent notice. The architecture
@@ -289,6 +325,28 @@ mod tests {
             locked,
             effective_note: String::new(),
         }
+    }
+
+    #[test]
+    fn an_assurance_label_is_the_one_presentation_toml_declares() {
+        assert_eq!(
+            assurance_label(Locale::EnUs, "AL0").as_deref(),
+            Some("AL0 Inventoried")
+        );
+        assert_eq!(
+            assurance_label(Locale::EnUs, "AL1").as_deref(),
+            Some("AL1 Observed")
+        );
+        assert_eq!(
+            assurance_label(Locale::EnUs, "AL4").as_deref(),
+            Some("AL4 Enforced")
+        );
+    }
+
+    #[test]
+    fn an_undeclared_assurance_level_has_no_label() {
+        assert_eq!(assurance_label(Locale::EnUs, "AL9"), None);
+        assert_eq!(assurance_label(Locale::EnUs, ""), None);
     }
 
     #[test]

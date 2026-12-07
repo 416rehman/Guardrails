@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 const IPV4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -16,42 +17,60 @@ const IPV6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PORT_RESERVATION_ATTEMPTS: usize = 16;
 
+// A port one test releases for its proxy can be handed straight to the other test's
+// reservation, so the tests take turns.
+static PORT_TURN: Mutex<()> = Mutex::const_new(());
+
 #[tokio::test]
-async fn http_and_tunnel_serve_on_both_loopback_addresses() {
-    if !has_ipv6_loopback().await.unwrap() {
-        return;
-    }
-    let (http_port, http_reservation) = reserve_dual_stack_port().await.unwrap();
-    let (tunnel_port, tunnel_reservation) = reserve_dual_stack_port().await.unwrap();
+async fn http_and_tunnel_serve_on_available_loopback_addresses() -> io::Result<()> {
+    let _turn = PORT_TURN.lock().await;
+    let ipv6_available = has_ipv6_loopback().await?;
+    let (http_port, http_reservation) = reserve_loopback_port(ipv6_available).await?;
+    let (tunnel_port, tunnel_reservation) = reserve_loopback_port(ipv6_available).await?;
     let mut command = proxy_command(http_port, tunnel_port);
     drop((http_reservation, tunnel_reservation));
-    let mut child = command.spawn().expect("start grdr-proxy");
+    let mut child = command.spawn()?;
 
-    for ip in [IPV4, IPV6] {
+    for ip in std::iter::once(IPV4).chain(ipv6_available.then_some(IPV6)) {
         let addr = SocketAddr::new(ip, http_port);
         let response = timeout(TEST_TIMEOUT, empty_otlp_request(&mut child, addr))
             .await
-            .unwrap_or_else(|err| panic!("HTTP request to {addr} timed out: {err}"))
-            .unwrap_or_else(|err| panic!("HTTP request to {addr} failed: {err}"));
-        assert!(response.starts_with("HTTP/1.1 403 "), "{addr}: {response}");
-        assert!(
-            response.contains("OTLP body length out of allowed bounds"),
-            "{addr}: {response}"
-        );
+            .map_err(|err| {
+                io::Error::new(
+                    ErrorKind::TimedOut,
+                    format!("HTTP request to {addr}: {err}"),
+                )
+            })??;
+        if !response.starts_with("HTTP/1.1 403 ")
+            || !response.contains("OTLP body length out of allowed bounds")
+        {
+            return Err(io::Error::other(format!(
+                "unexpected HTTP response from {addr}: {response}"
+            )));
+        }
 
         let addr = SocketAddr::new(ip, tunnel_port);
         let selection = timeout(TEST_TIMEOUT, socks5_greeting(&mut child, addr))
             .await
-            .unwrap_or_else(|err| panic!("SOCKS5 greeting to {addr} timed out: {err}"))
-            .unwrap_or_else(|err| panic!("SOCKS5 greeting to {addr} failed: {err}"));
-        assert_eq!(selection, [0x05, 0x02], "{addr}");
+            .map_err(|err| {
+                io::Error::new(
+                    ErrorKind::TimedOut,
+                    format!("SOCKS5 greeting to {addr}: {err}"),
+                )
+            })??;
+        if selection != [0x05, 0x02] {
+            return Err(io::Error::other(format!(
+                "unexpected SOCKS5 method from {addr}: {selection:?}"
+            )));
+        }
     }
 
-    child.kill().await.expect("stop grdr-proxy");
+    child.kill().await
 }
 
 #[tokio::test]
 async fn startup_reports_the_address_and_code_when_a_bind_fails() -> io::Result<()> {
+    let _turn = PORT_TURN.lock().await;
     let ipv4 = TcpListener::bind((IPV4, 0)).await?;
     let ipv4_addr = ipv4.local_addr()?;
     assert_startup_fails(proxy_command(ipv4_addr.port(), 0), "HTTP", ipv4_addr).await?;
@@ -59,8 +78,9 @@ async fn startup_reports_the_address_and_code_when_a_bind_fails() -> io::Result<
     if !has_ipv6_loopback().await? {
         return Ok(());
     }
-    let (http_port, http_reservation) = reserve_dual_stack_port().await?;
-    let (tunnel_port, [tunnel_v4, tunnel_v6]) = reserve_dual_stack_port().await?;
+    let (http_port, http_reservation) = reserve_loopback_port(true).await?;
+    let (tunnel_port, (tunnel_v4, tunnel_v6)) = reserve_loopback_port(true).await?;
+    let tunnel_v6 = tunnel_v6.ok_or_else(|| io::Error::other("expected an IPv6 reservation"))?;
     let tunnel_v6_addr = tunnel_v6.local_addr()?;
     drop((http_reservation, tunnel_v4));
     assert_startup_fails(
@@ -88,12 +108,17 @@ async fn has_ipv6_loopback() -> io::Result<bool> {
     }
 }
 
-async fn reserve_dual_stack_port() -> io::Result<(u16, [TcpListener; 2])> {
+async fn reserve_loopback_port(
+    ipv6_available: bool,
+) -> io::Result<(u16, (TcpListener, Option<TcpListener>))> {
     for _ in 0..PORT_RESERVATION_ATTEMPTS {
         let ipv4 = TcpListener::bind((IPV4, 0)).await?;
         let port = ipv4.local_addr()?.port();
+        if !ipv6_available {
+            return Ok((port, (ipv4, None)));
+        }
         match TcpListener::bind((IPV6, port)).await {
-            Ok(ipv6) => return Ok((port, [ipv4, ipv6])),
+            Ok(ipv6) => return Ok((port, (ipv4, Some(ipv6)))),
             Err(err) if err.kind() == ErrorKind::AddrInUse => {}
             Err(err) => return Err(err),
         }

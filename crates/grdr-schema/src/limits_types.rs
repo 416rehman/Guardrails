@@ -3,8 +3,20 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_ipc::EndpointIpcLimits;
+pub use crate::limits_keys::ServerKeysLimits;
+pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
+use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_rpc::ServerRpcLimits;
+pub use crate::limits_tls::ServerTlsLimits;
+pub use crate::limits_types_ops::{
+    LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
+    ServerOutboxLimits,
+};
+pub use crate::limits_updater::UpdaterLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
@@ -17,8 +29,11 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub airgap: AirgapLimits,
+    pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
+    pub model: ModelLimits,
 }
 
 /// Bounds of the `grdr` command line program.
@@ -51,11 +66,14 @@ pub struct EndpointLimits {
     pub disk_mb: EndpointDiskMb,
     pub latency_ms: EndpointLatencyMs,
     pub ipc: EndpointIpcLimits,
+    pub enrolment: EndpointEnrolmentLimits,
     pub prompts: EndpointPromptLimits,
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
+    pub local_identity: EndpointLocalIdentityLimits,
+    pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }
@@ -68,6 +86,39 @@ pub struct EndpointLinuxSensorLimits {
     pub cri_annotations_max: usize,
     pub trampoline_cap: u16,
     pub trampoline_slots_enforce: u16,
+    pub dns_map_max_entries: u32,
+    pub expectation_map_max_entries: u32,
+    pub protected_inodes_max_entries: u32,
+    pub proc_lineage_max_entries: u32,
+    pub net_scope_policy_max_entries: u32,
+    pub broker_sockets_max_entries: u32,
+    pub self_protect_max_entries: u32,
+    pub session_cgroups_max_entries: u32,
+    pub ringbuf_size_per_cpu_bytes: u32,
+    pub dns_ttl_max_secs: u32,
+    pub dns_upstream_timeout_ms: u32,
+    pub dns_message_max_bytes: u32,
+    pub cri_request_timeout_ms: u32,
+    pub cri_message_max_bytes: u32,
+    pub fanotify_hold_max_ms: u32,
+    pub fanotify_worker_threads: u32,
+    pub seccheck_read_timeout_ms: u32,
+    pub store_watch_processes_max: u32,
+    pub store_watch_findings_max: u32,
+    pub cri_containers_max: u32,
+    pub cri_poll_interval_s: u32,
+    pub cgroup_scan_entries_max: u32,
+    pub ring_drain_frames_max: u32,
+    pub kernel_object_max_bytes: u32,
+    pub kernel_btf_max_bytes: u32,
+    pub kernel_config_max_bytes: u32,
+    pub fanotify_poll_ms: u32,
+    pub dns_workers: u32,
+    pub dns_peer_queries_per_s: u32,
+    pub dns_peers_max: u32,
+    pub dns_listen_poll_ms: u32,
+    pub dns_failure_backoff_ms: u32,
+    pub seccomp_send_max_bytes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,8 +144,20 @@ pub struct EndpointWindowsSensorLimits {
     pub amsi_server_max_clients: u32,
     pub amsi_fault_trip_count: u32,
     pub amsi_fault_window_s: u64,
+    /// Largest AMSI content, in bytes, streamed to the daemon; the rest is reported truncated.
+    pub amsi_max_stream_bytes: usize,
+    /// Bytes each AMSI chunk repeats from the previous one so a match across a boundary is seen.
+    pub amsi_stream_overlap_bytes: usize,
+    /// Agent-lineage processes the shared AMSI lineage table holds at once.
+    pub amsi_lineage_max_processes: usize,
     pub driver_reply_deadline_ms: u32,
     pub driver_reply_deadline_max_ms: u32,
+    pub driver_clean_uptime_reset_s: u64,
+    pub driver_max_early_bugchecks: u32,
+    pub driver_tracked_pids_max: usize,
+    pub driver_floor_patterns_max: usize,
+    pub driver_floor_pattern_max_chars: usize,
+    pub driver_max_payload_bytes: u32,
     pub max_buffered_findings: usize,
     pub wfp_sublayer_weight: u16,
     pub wfp_weight_block_all: u64,
@@ -120,6 +183,10 @@ pub struct EndpointSandboxLimits {
     pub seccomp_denied_rules_max: usize,
     pub default_memory_limit_bytes: u64,
     pub default_cgroup_pids_max: u32,
+    pub bridge_io_timeout_s: u32,
+    pub bridge_accept_poll_ms: u32,
+    pub bridge_connections_max: u32,
+    pub helper_exec_wait_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,11 +233,13 @@ pub struct EndpointLatencyMs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointIpcLimits {
-    pub max_frame_bytes: usize,
-    pub connect_timeout_ms: u64,
-    pub read_timeout_ms: u64,
-    pub command_hold_max_ms: u64,
+pub struct EndpointEnrolmentLimits {
+    pub record_max_bytes: u64,
+    pub credential_file_max_bytes: u64,
+    pub audit_scan_max_bytes: u64,
+    pub verify_timeout_ms: u64,
+    pub state_reset_request_ttl_s: u64,
+    pub state_reset_request_max_future_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +252,9 @@ pub struct EndpointPromptLimits {
     pub user_widening_timelock_s: u64,
     pub block_toast_cooldown_s: u64,
     pub step_up_timeout_s: u64,
+    pub local_approval_queue_max: usize,
+    pub local_approval_sessions_max: usize,
+    pub local_approval_ttl_s: u64,
     pub dialog_call_preview_max_chars: u64,
     pub dialog_short_max_chars: u64,
     pub dialog_medium_max_chars: u64,
@@ -207,6 +279,7 @@ pub struct EndpointUiLimits {
     pub desktop_receipt_fetch_limit: u64,
     pub desktop_cluster_cap: u64,
     pub desktop_chip_max_chars: u64,
+    pub console_quoted_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,16 +339,37 @@ pub struct RetryPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerLimits {
+    pub federation: ServerFederationLimits,
     pub ingest: ServerIngestLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
     pub tenancy: ServerTenancyLimits,
     pub preflight: ServerPreflightLimits,
     pub enrolment: ServerEnrolmentLimits,
+    pub tls: ServerTlsLimits,
+    pub keys: ServerKeysLimits,
     pub operator: ServerOperatorLimits,
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
+    pub rpc: ServerRpcLimits,
     pub outbox: ServerOutboxLimits,
+    pub integrations: ServerIntegrationsLimits,
+}
+
+/// Token service bounds and defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFederationLimits {
+    pub allowed_oidc_scopes: Vec<String>,
+    pub default_oidc_scopes: Vec<String>,
+    pub ssf_events_requested: Vec<String>,
+    pub max_snapshot_bytes: usize,
+    pub device_expires_secs: u32,
+    pub device_poll_interval_secs: u32,
+    pub max_device_codes: usize,
+    pub max_ssf_events: usize,
+    pub max_leases: usize,
+    pub max_workload_issuers: usize,
+    pub jwks_cache_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +383,8 @@ pub struct ServerRestLimits {
     pub shed_bulk_percent: u32,
     pub shed_standard_percent: u32,
     pub max_body_bytes: usize,
+    /// The smallest request-body limit `--max-body-bytes` may set.
+    pub min_body_bytes: usize,
     pub max_batch_events: usize,
     pub webhook_timeout_ms: u64,
     pub webhook_endpoints_per_tenant: usize,
@@ -309,9 +405,12 @@ pub struct ServerRestLimits {
     pub idempotency_in_flight_secs: u64,
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
+    pub console_launch_secs: u64,
+    pub shutdown_drain_ms: u64,
+    pub console_session_secs: u64,
+    pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
     pub policy_changes_per_tenant: usize,
-    pub cancelled_operations_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
 }
@@ -356,6 +455,14 @@ pub struct ServerLakeLimits {
 pub struct ServerRelationalLimits {
     pub transaction_life_ms: u64,
     pub set_transaction_life_ms: u64,
+    pub migration_lock_wait_ms: u64,
+    pub migration_lock_poll_ms: u64,
+    pub sqlite_busy_timeout_ms: u64,
+    pub schema_health_interval_ms: u64,
+    pub migration_copy_chunk_bytes: usize,
+    pub migration_bus_batch: usize,
+    pub writer_lease_ttl_ms: u64,
+    pub writer_lease_renew_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,61 +491,14 @@ pub struct ServerPreflightLimits {
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
     pub tcp_probe_timeout_ms: u64,
-    pub tls_connect_timeout_ms: u64,
-    pub tls_read_timeout_ms: u64,
-    pub nats_banner_read_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
+    pub s3_data_probe_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
+    pub max_pg_query_rows: usize,
     pub max_ca_chain_depth: usize,
     pub max_s3_response_bytes: usize,
     pub max_cert_pem_bytes: usize,
     pub max_drill_marker_bytes: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerEnrolmentLimits {
-    pub default_rate_per_hour: u32,
-    pub vdi_pool_rate_per_hour: u32,
-    pub max_devices_default: u32,
-    pub token_ttl_hours: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerOutboxLimits {
-    pub max_destinations_file_bytes: u64,
-    pub secret_recheck_secs: u64,
-    pub quiet_hours_recheck_secs: u64,
-    pub breaker_failure_threshold: u32,
-    pub breaker_open_cooldown_secs: u64,
-    pub breaker_half_open_success_threshold: u32,
-    pub dead_letter_retention_days: u32,
-    pub worker_interval_ms: u64,
-    pub claim_lease_ms: u64,
-    pub store_busy_timeout_ms: u64,
-    pub queue_max_items: u32,
-    pub queue_max_cursors: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerOperatorLimits {
-    pub settings_apply_timeout_s: u64,
-    pub rto_relational_minutes: u32,
-    pub rto_events_hours: u32,
-    pub rollback_circuit_breaker_pct: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum LimitsError {
-    #[error("GRDR-LIMITS-0001: limits parse error at line {line}: {message}")]
-    Parse { line: usize, message: String },
-    #[error("GRDR-LIMITS-0002: missing required limits key `{key}`")]
-    MissingKey { key: String },
-    #[error(
-        "GRDR-LIMITS-0003: invalid limits schema `{found}`; expected `{LIMITS_SCHEMA_V1ALPHA1}`"
-    )]
-    UnsupportedSchema { found: String },
-    #[error("GRDR-LIMITS-0004: invalid limit bound for `{key}`: {reason}")]
-    InvalidBound { key: String, reason: String },
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import {
   normActionClass,
   normArtifact,
@@ -256,8 +259,14 @@ export function normOverview(raw: RawRecord): OverviewResponse {
 export function normHealth(raw: RawRecord): HealthResponse {
   const sm = rec(raw.storageMode ?? raw.storage_mode);
   const kind = stripEnum(sm.kind, "STORAGE_KIND_", "memory");
+  const schemaVersion = num(sm.schemaVersion ?? sm.schema_version);
+  const schema = schemaVersion > 0 ? { schema_version: schemaVersion } : {};
   const storage_mode: StorageMode =
-    kind === "sqlite" ? { kind: "sqlite", path: str(sm.path) } : { kind: "memory" };
+    kind === "sqlite"
+      ? { kind: "sqlite", path: str(sm.path), ...schema }
+      : kind === "postgres"
+        ? { kind: "postgres", ...schema }
+        : { kind: "memory" };
   return {
     status: stripEnum(raw.status, "SERVER_HEALTH_", "healthy") as ServerHealth,
     version: str(raw.version),

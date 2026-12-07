@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces Guardrails Studio design tokens and signs-of-ai-design rules across Web and Desktop UI.
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveCommandPlan } from "./command-cwd.mjs";
+import { withCommitScope } from "./commit-scope.mjs";
+import { gitRequiredLinesZ, readBatchBytesForSource, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const UI_PATH_RE =
   /^(?:web\/(?:packages|apps)|desktop\/|contracts\/interface\/brand\/|crates\/grdr-ui-model\/src\/).+\.(?:[cm]?[jt]sx?|css|html|rs|svg)$/;
@@ -31,7 +33,6 @@ const ASTRYX_OR_UISDK_IMPORT_RE = /['"]@(?:astryxdesign|ui-sdk)\//;
 const RAW_SVG_RE = /<svg\b|<path\s+[^>]*\bd\s*=/i;
 const RAW_HTML_CONTROL_RE = /<(?:select|input|textarea|dialog)\b/;
 const CUSTOMER_JARGON_RE = /\b(?:AL[0-4]\s*[/–-]\s*AL[0-4]|G1\/G2|D-50|grdr-approve)\b/;
-const GENERATED_HEADER_RE = /^\s*\/\/\s*@generated\b/;
 const QUOTED_LITERAL_RE = /"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`([^`\\]|\\.)*`/g;
 const JSX_INLINE_TEXT_RE = />([^<>{}]*)</g;
 const SEMICOLON_PROSE_RE = /[A-Za-z0-9];\s+[A-Za-z]/;
@@ -40,6 +41,15 @@ const SEMICOLON_DATA_ALLOW_RE =
 const ENTITY_JSX_PATH_RE = /^(?:web\/apps\/console\/|web\/packages\/kit\/).+\.[jt]sx$/;
 const ENTITY_EXPR_RE = /\b(?:device_name|deviceHostname|agent_name|session_id|rule_id|[A-Za-z_]\w*\.hostname)\b/;
 const JSX_CHILD_ENTITY_INLINE_RE = />[^{<\n]*\{[^}\n]*\b(?:device_name|deviceHostname|agent_name|session_id|rule_id|[A-Za-z_]\w*\.hostname)\b[^}\n]*\}[^{<\n]*</;
+
+function hasGeneratedHeader(content) {
+  for (const line of content.split("\n")) {
+    const text = line.trim();
+    if (!text.startsWith("//")) return false;
+    if (text.slice(2).trimStart().startsWith("@generated")) return true;
+  }
+  return false;
+}
 
 function hasPlaintextEntityJsx(relPath, content) {
   if (!ENTITY_JSX_PATH_RE.test(relPath) || relPath.endsWith("/EntityLink.tsx")) {
@@ -122,7 +132,7 @@ export function checkDesignContent(relPath, content) {
       `design-check (${relPath}): hand-authored .svg files are forbidden; use official icon libraries or source PNG assets.`,
     );
   }
-  if (!GENERATED_HEADER_RE.test(content) && RAW_SVG_RE.test(content)) {
+  if (!hasGeneratedHeader(content) && RAW_SVG_RE.test(content)) {
     findings.push(
       ["design-check (", relPath, "): hand-drawn <svg>/<path d=> markup is forbidden; use official icon packages, uploaded brand assets, or registered chart/graph libraries (@grdr/ui)."].join(""),
     );
@@ -201,27 +211,38 @@ export function checkDesignContent(relPath, content) {
   return findings;
 }
 
-function stagedFiles(cwd) {
-  const out = execFileSync(
-    "git",
-    ["diff", "--cached", "--name-only", "--diff-filter=d"],
-    { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "ignore"] },
-  );
-  return out.split(/\r?\n/).filter(Boolean);
-}
-
-export function evaluateStagedUiFiles(cwd = process.cwd()) {
+export function evaluateUiFilesForScope(scope) {
+  if (!scope.ok) return [`design-check: cannot inspect files for git ${scope.subcommand ?? "commit"} (${scope.error}).`];
+  const uiFiles = scope.files.filter((relPath) => !scope.deleted.has(relPath) && isUiSourcePath(relPath));
+  if (uiFiles.length === 0) return [];
+  const bytesByPath = readBatchBytesForSource(scope.rootDir, uiFiles, {
+    source: scope.source,
+    headRef: scope.treeOrHeadRef,
+    canonicalClean: Boolean(scope.canonicalClean),
+    ctx: scope.scopeCtx,
+  });
   const findings = [];
-  for (const relPath of stagedFiles(cwd)) {
-    if (!isUiSourcePath(relPath)) continue;
-    const full = resolve(cwd, relPath);
-    if (!existsSync(full)) continue;
-    findings.push(...checkDesignContent(relPath, readFileSync(full, "utf8")));
+  for (const [relPath, buf] of bytesByPath) {
+    findings.push(...checkDesignContent(relPath, buf.toString("utf8")));
   }
   return findings;
 }
 
-export function evaluateDesignToolPayload(payload, cwd = process.cwd()) {
+export function evaluateStagedUiFiles(cwd = process.cwd(), ctx) {
+  const rootDir = resolveRepoRoot(cwd, ctx);
+  const stagedRes = gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], rootDir, ctx);
+  if (!stagedRes.ok) return [`design-check: cannot inspect staged files for commit (${stagedRes.error}).`];
+  return evaluateUiFilesForScope({
+    ok: true,
+    rootDir,
+    files: stagedRes.lines,
+    deleted: new Set(),
+    source: "staged",
+    scopeCtx: ctx,
+  });
+}
+
+export function evaluateDesignToolPayload(payload, cwd = process.cwd(), options = {}) {
   if (!payload || typeof payload !== "object") return [];
 
   // Antigravity write_file / edit_file
@@ -249,11 +270,16 @@ export function evaluateDesignToolPayload(payload, cwd = process.cwd()) {
 
   // Bash / PowerShell / run_command pre-commit verification
   const command = payload?.tool_input?.command ?? payload?.toolCall?.args?.CommandLine ?? "";
-  if (typeof command === "string" && /\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) {
-    return evaluateStagedUiFiles(cwd);
+  if (typeof command !== "string" || !command) return [];
+  const plan = options.commandPlan ?? resolveCommandPlan(command, cwd, payload);
+  const found = options.commandPlan ? [] : [...plan.errors];
+  for (const act of plan.actions) {
+    if (act.type !== "commit") continue;
+    withCommitScope(act, (scope) => {
+      found.push(...evaluateUiFilesForScope(scope));
+    });
   }
-
-  return [];
+  return found;
 }
 
 function isMainModule() {

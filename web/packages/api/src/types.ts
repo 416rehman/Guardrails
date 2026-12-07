@@ -31,7 +31,7 @@ export type SpanKind =
   | "os_effect"
   | "subagent_spawn"
   | "compaction";
-export type ProvenanceSource = "claimed" | "observed" | "mediated" | "reconciled";
+export type ProvenanceSource = "unverified" | "claimed" | "observed" | "mediated" | "reconciled";
 
 export type ActionClass =
   | "exec"
@@ -50,15 +50,8 @@ export type ActionClass =
   | "ui.act"
   | "data.flow";
 
-export type NavRoute =
-  | "home"
-  | "users"
-  | "inventory"
-  | "sessions"
-  | "protect"
-  | "respond"
-  | "coverage"
-  | "tester";
+/** The console area a server tile or setup step links to, by route id. */
+export type NavRoute = "home" | "activity" | "respond" | "protect" | "inventory" | "coverage" | "settings";
 
 export interface AssuranceRecord {
   visibility: string;
@@ -400,10 +393,17 @@ export type ServerHealth = "ok" | "healthy" | "degraded" | "unavailable";
 
 export type StorageMode =
   | { kind: "memory" }
-  | { kind: "sqlite"; path: string };
+  | { kind: "sqlite"; path: string; schema_version?: number }
+  | { kind: "postgres"; schema_version?: number };
+
+export function isPersistentStorage(mode: StorageMode): boolean {
+  return mode.kind !== "memory";
+}
 
 export function formatStorageMode(mode: StorageMode): string {
-  return mode.kind === "memory" ? "embedded:memory" : `embedded:sqlite:${mode.path}`;
+  if (mode.kind === "memory") return "embedded:memory";
+  const label = mode.kind === "postgres" ? "PostgreSQL" : `embedded:sqlite:${mode.path}`;
+  return mode.schema_version === undefined ? label : `${label}, schema ${mode.schema_version}`;
 }
 
 export interface OverviewResponse {

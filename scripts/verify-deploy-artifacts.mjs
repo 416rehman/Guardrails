@@ -3,8 +3,12 @@
 // Verifies Issue #87 deployment, packaging, Helm, Terraform, Compose, and config registries.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+
+import { REPLICA_TPL, renderReplicaTpl, replicaSafeProfiles } from "./gen-replica-profiles.mjs";
+import { parseSimpleToml } from "./toml-parse.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -27,7 +31,6 @@ const REQUIRED_FILES = [
   "deploy/release/release-manifest.schema.json",
   "deploy/docker/Containerfile.server",
   "deploy/docker/Containerfile.node-sensor",
-  "deploy/docker/Containerfile.keys-pkcs11",
   "deploy/compose/embedded.yml",
   "deploy/compose/ha.yml",
   "deploy/helm/grdr-server/Chart.yaml",
@@ -54,6 +57,8 @@ const REQUIRED_FILES = [
   "deploy/packaging/deb/nfpm.yaml",
   "deploy/packaging/deb/scripts/postinstall.sh",
   "deploy/packaging/deb/scripts/preremove.sh",
+  "deploy/packaging/deb/scripts/postrm.sh",
+  "deploy/packaging/uninstall.toml",
   "deploy/packaging/rpm/nfpm.yaml",
   "deploy/packaging/rpm/scripts/postinstall.sh",
   "deploy/packaging/rpm/scripts/preremove.sh",
@@ -109,12 +114,20 @@ function mustCommand(cmd, args, extraEnv = {}) {
   return out;
 }
 
-function assertCommandFails(cmd, args, desc, errors) {
+function assertCommandFails(cmd, args, desc, errors, expectedError) {
   try {
     execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     errors.push(`negative test failed (${desc}): expected failure but succeeded`);
   } catch (err) {
-    if (err.code === "ENOENT") errors.push(`required CLI "${cmd}" missing for ${desc}`);
+    if (err.code === "ENOENT") {
+      errors.push(`required CLI "${cmd}" missing for ${desc}`);
+    } else if (expectedError) {
+      const stderr = err.stderr || "";
+      const matched = expectedError instanceof RegExp ? expectedError.test(stderr) : stderr.includes(expectedError);
+      if (!matched) {
+        errors.push(`negative test failed (${desc}): ${stderr || err.message}`);
+      }
+    }
   }
 }
 
@@ -199,6 +212,10 @@ for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
 dist = tomls["deploy/release/dist.toml"]
 assert dist["phone_home"] is False
 assert len(dist["updates"]["sources"]) >= 2
+for trust_key in ("initial_root_path", "trusted_root_path"):
+    trust_file = Path(dist["trust"][trust_key])
+    assert trust_file.is_file(), f"dist.toml trust.{trust_key} names {trust_file}, which does not exist"
+    json.loads(trust_file.read_text("utf-8"))
 
 support = tomls["contracts/support.toml"]
 assert support["platform"]["databases"]["postgresql_major"] == 18
@@ -211,7 +228,7 @@ risks = {r["id"] for r in tomls["docs/plan/risks.toml"]["risk"]}
 assert len(risks) == 30, f"expected 30 risks, got {len(risks)}"
 
 schema = json.loads(Path("deploy/release/release-manifest.schema.json").read_text("utf-8"))
-for req in ["bundle_version", "commit", "channel", "components", "artefacts", "compat", "wire_major", "schema_rev", "trusted_root"]:
+for req in ["bundle_version", "commit", "channel", "components", "artefacts", "compat", "wire_major", "schema_rev", "trusted_root", "oidc"]:
     assert req in schema["required"], f"missing {req} in release-manifest.schema.json"
 
 for chart in ["grdr-server", "grdr-node-sensor"]:
@@ -240,11 +257,39 @@ json.loads(Path("deploy/packaging/windows/grdr-services.json").read_text("utf-8"
   }
 }
 
+function workspacePackageNames() {
+  const names = new Set();
+  for (const base of ["crates", "programs"]) {
+    const dir = join(ROOT, base);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      const manifest = join(dir, entry, "Cargo.toml");
+      if (!existsSync(manifest)) continue;
+      const name = readFileSync(manifest, "utf8").match(/^\s*name\s*=\s*"([^"]+)"/m);
+      if (name) names.add(name[1]);
+    }
+  }
+  return names;
+}
+
+function checkDanglingReferences(errors) {
+  const dist = readRel("deploy/release/dist.toml");
+  for (const m of dist.matchAll(/^\s*\w+_path\s*=\s*"([^"]+)"/gm)) {
+    if (!existsSync(join(ROOT, m[1]))) errors.push(`deploy/release/dist.toml: path "${m[1]}" does not exist`);
+  }
+  const packages = workspacePackageNames();
+  const dockerDir = join(ROOT, "deploy/docker");
+  for (const file of readdirSync(dockerDir).filter((f) => f.startsWith("Containerfile."))) {
+    for (const m of readRel(`deploy/docker/${file}`).matchAll(/^\s*ARG\s+\w*PACKAGE\w*=(\S+)/gm)) {
+      if (!packages.has(m[1])) errors.push(`deploy/docker/${file}: build package "${m[1]}" is not in the workspace`);
+    }
+  }
+}
+
 function checkContainersAndCompose(errors) {
   for (const cf of [
     "deploy/docker/Containerfile.server",
     "deploy/docker/Containerfile.node-sensor",
-    "deploy/docker/Containerfile.keys-pkcs11",
   ]) {
     const txt = readRel(cf);
     for (const line of txt.split(/\r?\n/)) {
@@ -260,13 +305,6 @@ function checkContainersAndCompose(errors) {
   }
   if (!readRel("deploy/docker/Containerfile.server").includes("FROM scratch")) {
     errors.push("deploy/docker/Containerfile.server: runtime stage must use scratch");
-  }
-  const pkcs11Code = readRel("deploy/docker/Containerfile.keys-pkcs11")
-    .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith("#"))
-    .join("\n");
-  if (pkcs11Code.includes("grdr-server")) {
-    errors.push("deploy/docker/Containerfile.keys-pkcs11: must not alias grdr-server");
   }
 
   for (const comp of ["deploy/compose/embedded.yml", "deploy/compose/ha.yml"]) {
@@ -288,12 +326,18 @@ function checkContainersAndCompose(errors) {
   const composeEnv = {
     GRDR_API_TOKEN: "verify-placeholder-token",
     GRDR_OPERATOR_TOKEN: "verify-placeholder-op-token",
-    GRDR_ENROLL_TOKEN: "verify-placeholder-token",
+    GRDR_ENROLL_TOKEN: "verify-placeholder-enrol-token",
     GRDR_POSTGRES_PASSWORD: "verify-placeholder-pass",
-    GRDR_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
+    GRDR_PUBLIC_URL: "https://app.example.invalid",
+    GRDR_OPERATOR_HOST: "operator.example.invalid",
+    GRDR_POSTGRES_DSN: "postgresql://grdr_runtime@postgres:5432/grdr?sslmode=verify-full",
+    GRDR_SCHEMA_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
+    GRDR_OUTBOX_KEY_FILE: "/run/verify/grdr-outbox-key",
     GRDR_CA_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
     GRDR_PG_TLS_CERT_FILE: "/etc/ssl/certs/pg-server.crt",
     GRDR_PG_TLS_KEY_FILE: "/etc/ssl/certs/pg-server.key",
+    GRDR_CONSOLE_TLS_DIR: "/etc/grdr/tls/console",
+    GRDR_OPERATOR_TLS_DIR: "/etc/grdr/tls/operator",
   };
   for (const comp of ["deploy/compose/embedded.yml", "deploy/compose/ha.yml", "deploy/qa/docker-compose.yml"]) {
     try {
@@ -302,9 +346,35 @@ function checkContainersAndCompose(errors) {
       errors.push(`${comp}: ${err.message}`);
     }
   }
+  const { services } = JSON.parse(
+    mustCommand("docker", ["compose", "-f", "deploy/compose/ha.yml", "config", "--format", "json"], composeEnv),
+  );
+  const schemaEnv = services["grdr-schema"]?.environment;
+  if (schemaEnv?.GRDR_POSTGRES_DSN !== composeEnv.GRDR_POSTGRES_DSN ||
+      schemaEnv?.GRDR_SCHEMA_POSTGRES_DSN !== composeEnv.GRDR_SCHEMA_POSTGRES_DSN) {
+    errors.push("deploy/compose/ha.yml: the schema service must receive both database connections");
+  }
+  const servers = Object.keys(services).filter((name) => name.startsWith("grdr-server"));
+  if (servers.length !== 1) {
+    errors.push("deploy/compose/ha.yml: the ha profile is not replica-safe, so it must run exactly one server");
+  }
+  for (const name of servers) {
+    const server = services[name];
+    if (server?.depends_on?.["grdr-schema"]?.condition !== "service_completed_successfully" ||
+        server?.environment?.GRDR_SCHEMA_POSTGRES_DSN !== undefined) {
+      errors.push(`deploy/compose/ha.yml: ${name} must wait for schema setup and use only the runtime credential`);
+    }
+  }
+  if (!services.postgres?.volumes?.some((mount) => mount.target === "/var/lib/postgresql")) {
+    errors.push("deploy/compose/ha.yml: the named volume must cover the PostgreSQL 18 data directory");
+  }
 }
 
 function checkHelmCharts(errors) {
+  const consoleCredentials = ["--set", "secrets.bootstrapExistingSecret=api-sec"];
+  const consoleTlsArgs = ["--set", "secrets.tlsExistingSecret=api-tls"];
+  const serverTlsArgs = [...consoleTlsArgs, "--set", "operator.tlsExistingSecret=ops-tls"];
+  const publicUrlArgs = ["--set", "publicUrl=https://app.example.invalid"];
   for (const chart of ["grdr-server", "grdr-node-sensor"]) {
     const base = `deploy/helm/${chart}`;
     const valuesTxt = readRel(`${base}/values.yaml`);
@@ -332,7 +402,13 @@ function checkHelmCharts(errors) {
 
     const lintArgs = ["lint", base, "--set", `image.digest=${TEST_DIGEST}`];
     if (chart === "grdr-server") {
-      lintArgs.push("--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec");
+      lintArgs.push(
+        "--set", "operator.existingSecret=op-sec",
+        "--set", "storage.database.existingSecret=db-sec",
+        ...consoleCredentials,
+        ...serverTlsArgs,
+        ...publicUrlArgs,
+      );
     }
     mustCommand("helm", lintArgs);
   }
@@ -342,19 +418,35 @@ function checkHelmCharts(errors) {
     "--set", `image.digest=${TEST_DIGEST}`,
     "--set", "profile=embedded",
     "--set", "storage.embedded.persistence.enabled=false",
+    ...consoleCredentials,
     "--set", "operator.existingSecret=op-sec",
     "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid",
     "--set", "ingress.tls.secretName=api-tls",
+    "--set", "ingress.proxyTlsExistingSecret=api-backend-ca",
     "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
     "--set", "operator.ingress.tls.secretName=ops-tls",
+    "--set", "operator.ingress.proxyTlsExistingSecret=ops-backend-ca",
     "--set", "global.imageRegistry=mirror.example.invalid/grdr",
   ]);
+  if (!embeddedOut.includes('"https://app.example.invalid"')) {
+    errors.push("grdr-server Console ingress must supply its HTTPS origin");
+  }
   if (!embeddedOut.includes("kind: StatefulSet")) errors.push("grdr-server embedded profile must render StatefulSet");
   if (!embeddedOut.includes("mirror.example.invalid/grdr/grdr-server@sha256:")) {
     errors.push("grdr-server global.imageRegistry override did not apply to digest-pinned image");
   }
-  if (!embeddedOut.includes("name: test-grdr-server-operator") || !embeddedOut.includes("OverviewService/GetHealth")) {
-    errors.push("grdr-server rendered output missing D-70 operator Service or GetHealth probe");
+  if (!embeddedOut.includes("name: test-grdr-server-operator")) {
+    errors.push("grdr-server rendered output missing D-70 operator Service");
+  }
+  for (const path of ["/livez", "/readyz"]) {
+    if (!new RegExp(`path: ${path}\\s+port: management`).test(embeddedOut)) {
+      errors.push(`grdr-server rendered output must probe ${path} on the management port`);
+    }
+  }
+  if (!embeddedOut.includes("appProtocol: https") || !embeddedOut.includes("nginx.ingress.kubernetes.io/backend-protocol: HTTPS") ||
+      !embeddedOut.includes('nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"') ||
+      !embeddedOut.includes("nginx.ingress.kubernetes.io/proxy-ssl-protocols: TLSv1.3")) {
+    errors.push("grdr-server must render HTTPS Services and verified TLS 1.3 Ingress backends");
   }
   if (!embeddedOut.includes("runAsNonRoot: true") || !embeddedOut.includes("readOnlyRootFilesystem: true")) {
     errors.push("grdr-server rendered output must enforce Pod Security restricted fields");
@@ -367,21 +459,91 @@ function checkHelmCharts(errors) {
     "template", "test", "deploy/helm/grdr-server",
     "--set", `image.digest=${TEST_DIGEST}`,
     "--set", "profile=ha",
+    "--set", "secrets.bootstrapExistingSecret=console-sec",
     "--set", "operator.existingSecret=op-sec",
     "--set", "storage.database.existingSecret=db-sec",
-    "--set", "pkcs11Sidecar.enabled=true",
-    "--set", `pkcs11Sidecar.image.digest=${TEST_DIGEST}`,
-    "--set", "autoscaling.enabled=true",
+    ...serverTlsArgs,
+    ...publicUrlArgs,
   ]);
-  if (!haOut.includes("kind: Deployment") || !haOut.includes("kind: PodDisruptionBudget")) {
-    errors.push("grdr-server ha profile must render Deployment and PodDisruptionBudget");
+  if (!haOut.includes("kind: Deployment") || haOut.includes("kind: PodDisruptionBudget")) {
+    errors.push("grdr-server ha profile must render a single-replica Deployment without a PodDisruptionBudget");
   }
   if (!haOut.includes("name: object-store-data") || !haOut.includes("/var/lib/grdr-objects")) {
     errors.push("grdr-server ha profile must mount isolated /var/lib/grdr-objects volume");
   }
+  if (!haOut.includes("name: schema") || !haOut.includes("name: GRDR_SCHEMA_POSTGRES_DSN") ||
+      !haOut.includes("key: migration-url")) {
+    errors.push("grdr-server ha profile must run schema migrations with separate database credentials");
+  }
+  if (!haOut.includes("name: console-sec") || !haOut.includes("key: api-token")) {
+    errors.push("grdr-server ha profile must pass the Console credential to the server");
+  }
   const haNetPol = (haOut.split("kind: NetworkPolicy")[1] || "").split(/\r?\n---/)[0];
   if (haNetPol.includes("port: 44444")) {
     errors.push("grdr-server must default-deny operator port 44444 when operator.ingress.enabled is false");
+  }
+  const operatorMtlsArgs = [
+    "template", "mtls", "deploy/helm/grdr-server",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "profile=embedded",
+    "--set", "operator.existingSecret=op-sec",
+    ...consoleCredentials,
+    ...serverTlsArgs,
+    ...publicUrlArgs,
+    "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
+    "--set", "operator.ingress.tls.secretName=ops-tls",
+    "--set", "operator.clientCA.existingSecret=ops-client-ca",
+  ];
+  assertCommandFails("helm", operatorMtlsArgs, "missing authenticated Operator backend", errors,
+    "set operator.ingress.proxyTlsExistingSecret to verify the Operator HTTPS backend");
+  const operatorMtlsOut = mustCommand("helm", [
+    ...operatorMtlsArgs,
+    "--set", "operator.ingress.proxyTlsExistingSecret=ops-proxy-client",
+    "--set-string", "operator.ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/ssl-passthrough=true",
+  ]);
+  if (!operatorMtlsOut.includes('operator_client_ca_file = "/etc/grdr/tls/operator-client-ca/ca.crt"') ||
+      !operatorMtlsOut.includes('secretName: "ops-client-ca"') ||
+      !operatorMtlsOut.includes('nginx.ingress.kubernetes.io/auth-tls-verify-client: "on"') ||
+      !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/auth-tls-secret: default/ops-client-ca") ||
+      !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/proxy-ssl-secret: default/ops-proxy-client") ||
+      !operatorMtlsOut.includes('nginx.ingress.kubernetes.io/ssl-passthrough: "false"') ||
+      !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/whitelist-source-range:")) {
+    errors.push("grdr-server must authenticate Operator clients on both TLS hops and enforce the Ingress allow-list");
+  }
+  assertCommandFails("helm", [...operatorMtlsArgs, "--set", "publicUrl=https://OPS.example.invalid.:8443"],
+    "Operator hostname matches explicit Console origin", errors,
+    "publicUrl must use a hostname distinct from operator.ingress.host");
+  const embeddedTlsTemplate = [
+    "template", "tls", "deploy/helm/grdr-server",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "profile=embedded",
+    "--set", "operator.existingSecret=op-sec",
+  ];
+  assertCommandFails(
+    "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...consoleCredentials], "missing Console TLS secret", errors,
+    "set secrets.tlsExistingSecret or ingress.tls.secretName for Console HTTPS",
+  );
+  assertCommandFails(
+    "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...consoleCredentials, ...consoleTlsArgs],
+    "missing Operator TLS secret", errors,
+    "set operator.tlsExistingSecret or operator.ingress.tls.secretName for Operator HTTPS",
+  );
+  assertCommandFails(
+    "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...serverTlsArgs], "missing Console credentials secret", errors,
+    "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener",
+  );
+
+  const consoleOnlyOut = mustCommand("helm", [
+    "template", "test", "deploy/helm/grdr-server",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "publicUrl=https://app.example.invalid",
+    "--set", "storage.database.existingSecret=db-sec",
+    "--set", "operator.enabled=false",
+    ...consoleCredentials,
+    ...consoleTlsArgs,
+  ]);
+  if (!consoleOnlyOut.includes("127.0.0.1:44444")) {
+    errors.push("grdr-server must bind the disabled Operator listener to loopback");
   }
 
   const sensorOut = mustCommand("helm", [
@@ -395,16 +557,33 @@ function checkHelmCharts(errors) {
     errors.push("grdr-node-sensor hybrid mode missing DaemonSet, ValidatingAdmissionPolicy, or Ignore webhook");
   }
 
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server"], "empty image.digest", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${ZERO_DIGEST}`], "zero image.digest", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "extraEnv[0].name=LD_PRELOAD", "--set", "extraEnv[0].value=/tmp/evil.so"], "extraEnv LD_PRELOAD", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "extraEnv[0].name=SSL_CERT_FILE", "--set", "extraEnv[0].value=/tmp/evil.pem"], "extraEnv SSL_CERT_FILE", errors);
+  const validEmbedded = [...embeddedTlsTemplate, ...consoleCredentials, ...serverTlsArgs, ...publicUrlArgs];
+  const haTemplate = [
+    "template", "test", "deploy/helm/grdr-server",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "operator.existingSecret=op-sec",
+    "--set", "storage.database.existingSecret=db-sec",
+    ...consoleCredentials,
+    ...serverTlsArgs,
+  ];
+  assertCommandFails("helm", haTemplate, "missing publicUrl without Console ingress", errors,
+    "Set publicUrl to the HTTPS Console origin when Console ingress is disabled");
+  const validHa = [...haTemplate, ...publicUrlArgs];
+  for (const [digest, description] of [["", "empty image.digest"], [ZERO_DIGEST, "zero image.digest"]]) {
+    assertCommandFails("helm", [...validEmbedded, "--set", `image.digest=${digest}`], description, errors);
+  }
+  assertCommandFails("helm", [...validEmbedded, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
+  assertCommandFails("helm", [...validHa, "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
+  assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
+  assertCommandFails("helm", [
+    ...validHa,
+    "--set", "storage.database.migrationUrlKey=database-url",
+  ], "shared ha database secret key", errors, "storage.database.migrationUrlKey must name a separate Secret key");
+  assertCommandFails("helm", [...validEmbedded, "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
+  assertCommandFails("helm", [...validHa, "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
+  assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);
+  assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=LD_PRELOAD", "--set", "extraEnv[0].value=/tmp/evil.so"], "extraEnv LD_PRELOAD", errors);
+  assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=SSL_CERT_FILE", "--set", "extraEnv[0].value=/tmp/evil.pem"], "extraEnv SSL_CERT_FILE", errors);
   for (const badCidr of [
     "169.254.169.254/32",
     "169.252.0.0/14",
@@ -439,7 +618,8 @@ function checkHelmCharts(errors) {
     "64.0.0.0/2",
     "126.0.0.0/7",
   ]) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors);
+    assertCommandFails("helm", [...validHa, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors,
+      /networkPolicy[./]allowEgressCidrs/);
     assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `sensor disallowed egress CIDR ${badCidr}`, errors);
   }
   for (const badOpCidr of [
@@ -458,16 +638,47 @@ function checkHelmCharts(errors) {
     "::fffe:0:0/95",
     "0:0:0:0:0:8000:0:0/81",
   ]) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors);
+    assertCommandFails("helm", [...validHa, "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors,
+      /operator[./]ingress[./]allowCidrs/);
   }
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "ingress.enabled=true", "--set", "ingress.host=Example.Invalid.", "--set", "ingress.tls.secretName=api-tls", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls"], "normalized D-70 host collision", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid", "--set", "ingress.tls.enabled=false"], "ingress.tls.enabled=false", errors);
+  assertCommandFails("helm", [...validEmbedded, "--set", "ingress.enabled=true", "--set", "ingress.host=Example.Invalid.", "--set", "ingress.tls.secretName=api-tls", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls"], "normalized D-70 host collision", errors,
+    "operator.ingress.host must be distinct from ingress.host");
+  assertCommandFails("helm", [...validEmbedded, "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid", "--set", "ingress.tls.enabled=false"], "ingress.tls.enabled=false", errors,
+    "ingress.tls.enabled must remain true");
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "sidecar.enabled=true", "--set", "sidecar.mutatingWebhook.enabled=true"], "webhook missing CA", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "server.sslInsecureSkipVerify=true"], "sensor sslInsecureSkipVerify=true", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={169.254.169.254/32}"], "sensor IMDS egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={127.0.0.1/32}"], "sensor loopback egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={\"\"}"], "sensor empty egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.serverNamespace=", "--set", "networkPolicy.allowEgressCidrs={}"], "sensor empty networkPolicy targets", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.mountCriSocket=true", "--set", "daemonset.criSocketPath=/run/../etc/passwd"], "sensor criSocketPath traversal", errors);
+
+  const kernelSensorOut = mustCommand("helm", [
+    "template", "kernel-sensor", "deploy/helm/grdr-node-sensor",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "daemonset.pinBpfMaps=true",
+    "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o",
+    "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "--set", "daemonset.mountCriSocket=true",
+    "--set", "daemonset.criSocketPath=/run/crio/crio.sock",
+    "--set", "server.pinnedKeys[0]=checkin-reply:fleet-key=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+  ]);
+  if (!kernelSensorOut.includes("- NET_ADMIN")) {
+    errors.push("grdr-node-sensor with kernelObject must add NET_ADMIN capability");
+  }
+  if (!kernelSensorOut.includes("mountPath: /sys/fs/cgroup") || !kernelSensorOut.includes("path: /sys/fs/cgroup")) {
+    errors.push("grdr-node-sensor with mountKernelFs must mount host /sys/fs/cgroup");
+  }
+  if (!kernelSensorOut.includes("mountPath: /sys/fs/bpf") || kernelSensorOut.includes("mountPath: /sys/fs/bpf/grdr") || kernelSensorOut.includes("DirectoryOrCreate")) {
+    errors.push("grdr-node-sensor with pinBpfMaps=true must mount host /sys/fs/bpf directly without DirectoryOrCreate sub-mount");
+  }
+  if (!kernelSensorOut.includes('mountPath: "/run/crio/crio.sock"') || !kernelSensorOut.includes('path: "/run/crio/crio.sock"')) {
+    errors.push("grdr-node-sensor must mount cri-socket at configured daemonset.criSocketPath");
+  }
+  if (!kernelSensorOut.includes("checkin-reply:fleet-key=") || !kernelSensorOut.includes("kernel-object:grdr-kernel-object-manifest=")) {
+    errors.push("grdr-node-sensor must pass server.pinnedKeys alongside kernel-object pinned key");
+  }
 }
 
 function checkTerraformModules(errors) {
@@ -535,13 +746,16 @@ function checkPackagingUnits(errors) {
   for (const nfpm of ["deploy/packaging/deb/nfpm.yaml", "deploy/packaging/rpm/nfpm.yaml"]) {
     const txt = readRel(nfpm);
     if (!txt.includes("bubblewrap") || !txt.includes("socat") || !txt.includes("owner: root")) {
-      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/guardrails`);
+      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/grdr`);
     }
   }
   for (const nfpmSrv of ["deploy/packaging/deb/nfpm-server.yaml", "deploy/packaging/rpm/nfpm-server.yaml"]) {
     const txt = readRel(nfpmSrv);
     if (!txt.includes("owner: grdr-server") || !txt.includes("/etc/grdr-server")) {
       errors.push(`${nfpmSrv}: must isolate /etc/grdr-server and /var/lib/grdr-server under grdr-server`);
+    }
+    if (!txt.includes('dst: "/usr/libexec/grdr-server/grdr"')) {
+      errors.push(`${nfpmSrv}: must include the server setup CLI`);
     }
   }
   const mc = readRel("deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig");
@@ -558,6 +772,155 @@ function checkPackagingUnits(errors) {
   }
 }
 
+const ROOT_CONTEXT_CONTAINERFILES = [
+  "deploy/docker/Containerfile.server",
+  "deploy/docker/Containerfile.node-sensor",
+  "deploy/release/fips/Containerfile.server-fips",
+];
+
+function parentGlobs(path) {
+  const parts = path.split("/");
+  return parts.map((_, i) => `${parts.slice(0, i + 1).join("/")}/**`);
+}
+
+function eventPaths(workflow, event) {
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.indexOf(`  ${event}:`);
+  if (start < 0) return [];
+  const paths = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line !== "" && !line.startsWith("    ")) break;
+    const m = /^\s+- "([^"]+)"$/.exec(line);
+    if (m) paths.push(m[1]);
+  }
+  return paths;
+}
+
+function initCommand(text, origin) {
+  const joined = text.replace(/\\\r?\n\s*/g, " ");
+  const m = joined.match(/server init [^\n|`]*/);
+  return m ? m[0].replaceAll(origin, "<origin>").replace(/\s+/g, " ").trim() : null;
+}
+
+// One list of build inputs: .dockerignore. Every image copies from it as a whole, and the images
+// workflow rebuilds when anything on it changes.
+function checkImageBuildContext(errors) {
+  const allowed = readRel(".dockerignore")
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("!"))
+    .map((line) => line.slice(1).trim());
+  const workflow = readRel(".github/workflows/images.yml");
+  const pull = eventPaths(workflow, "pull_request");
+  const push = eventPaths(workflow, "push");
+  if (JSON.stringify(pull) !== JSON.stringify(push)) {
+    errors.push(".github/workflows/images.yml: pull_request and push must list the same paths");
+  }
+  const required = [
+    ...allowed.map((entry) => [entry, [entry, ...parentGlobs(entry)]]),
+    ...ROOT_CONTEXT_CONTAINERFILES.map((file) => [file, [`${file.replace(/\/[^/]+$/, "")}/**`]]),
+    ["deploy/compose", ["deploy/compose/**"]],
+    [".dockerignore", [".dockerignore"]],
+    [".github/workflows/images.yml", [".github/workflows/images.yml"]],
+  ];
+  for (const [what, accepted] of required) {
+    if (!pull.some((path) => accepted.includes(path))) {
+      errors.push(`.github/workflows/images.yml: no path filter covers ${what}`);
+    }
+  }
+  for (const file of ROOT_CONTEXT_CONTAINERFILES) {
+    const copies = readRel(file)
+      .split(/\r?\n/)
+      .filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
+    const handKept = copies.filter((line) => /\b(?:Cargo\.toml|crates|programs|contracts|bpf|packs|spec)\b/.test(line));
+    const whole = copies.filter((line) => {
+      const words = line.split(" ");
+      return words.slice(1, -2).every((word) => word.startsWith("--exclude=")) && words.slice(-2).join(" ") === ". ./";
+    });
+    if (handKept.length > 0 || whole.length !== 1) {
+      errors.push(`${file}: the Rust stage must take the build context whole with "COPY . ./", not a hand-kept folder list`);
+    }
+  }
+  const composeInit = initCommand(readRel("deploy/compose/README.md"), "https://guardrails.example.com:8443");
+  const ciInit = initCommand(workflow, '"$SERVER_ORIGIN"');
+  if (!composeInit || composeInit !== ciInit) {
+    errors.push("deploy/compose/README.md: the setup command must match the one in .github/workflows/images.yml");
+  }
+}
+
+function replicaArgs(profile) {
+  const args = [
+    "--set", `image.digest=${TEST_DIGEST}`, "--set", `profile=${profile}`,
+    "--set", "secrets.bootstrapExistingSecret=console-sec", "--set", "operator.existingSecret=op-sec",
+    "--set", "secrets.tlsExistingSecret=api-tls", "--set", "operator.tlsExistingSecret=ops-tls",
+    "--set", "publicUrl=https://app.example.invalid",
+  ];
+  if (profile !== "embedded") args.push("--set", "storage.database.existingSecret=db-sec");
+  if (profile === "distributed") args.push("--set", "storage.nats.url=tls://nats.example.invalid:4222");
+  return args;
+}
+
+// contracts/support.toml [platform.replica_safe] is the one list of profiles that may run
+// more than one server replica; the chart's template is generated from it and refuses more
+// for any other profile.
+function checkReplicaSafety(errors) {
+  const table = parseSimpleToml(readRel("contracts/support.toml")).platform?.replica_safe ?? {};
+  const profiles = Object.keys(table).sort();
+  const safe = replicaSafeProfiles(ROOT);
+  const schemaProfiles = JSON.parse(readRel("deploy/helm/grdr-server/values.schema.json")).properties.profile.enum;
+  if (JSON.stringify([...schemaProfiles].sort()) !== JSON.stringify(profiles)) {
+    errors.push("contracts/support.toml [platform.replica_safe] must name every grdr-server chart profile");
+  }
+  if (readRel(REPLICA_TPL).replace(/\r\n/g, "\n") !== renderReplicaTpl(safe)) {
+    errors.push(`${REPLICA_TPL}: stale; run node scripts/gen-replica-profiles.mjs`);
+  }
+  for (const profile of profiles) {
+    const args = ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile), "--set", "replicaCount=2"];
+    if (safe.includes(profile)) {
+      try {
+        mustCommand("helm", args);
+      } catch (err) {
+        errors.push(`grdr-server must render two replicas for the replica-safe ${profile} profile: ${err.message}`);
+      }
+      continue;
+    }
+    assertCommandFails("helm", args, `${profile} profile with two replicas`, errors, "runs one server replica");
+    assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile),
+      "--set", "autoscaling.enabled=true"], `${profile} profile with autoscaling`, errors, "runs one server replica");
+    if (profile !== "embedded") {
+      const rendered = mustCommand("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile)]);
+      if (!/strategy:\s*type: Recreate/.test(rendered)) {
+        errors.push(`grdr-server ${profile} profile must upgrade its one server pod with the Recreate strategy`);
+      }
+      for (const surge of ["0", "1"]) {
+        assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile),
+          "--set", "upgrade.strategy=RollingUpdate", "--set", `upgrade.maxSurge=${surge}`, "--set", "upgrade.maxUnavailable=1"],
+        `${profile} profile rolling with maxSurge ${surge}`, errors, "must not start a second pod");
+      }
+    }
+  }
+
+  // A profile marked replica-safe renders several replicas with a budget and an autoscaler.
+  const dir = mkdtempSync(join(tmpdir(), "grdr-chart-"));
+  try {
+    const chart = join(dir, "grdr-server");
+    cpSync(join(ROOT, "deploy/helm/grdr-server"), chart, { recursive: true });
+    writeFileSync(join(chart, "templates/_replicas.tpl"), renderReplicaTpl(profiles));
+    const out = mustCommand("helm", ["template", "r", chart, ...replicaArgs("ha"),
+      "--set", "replicaCount=2", "--set", "autoscaling.enabled=true"]);
+    if (!out.includes("kind: PodDisruptionBudget") || !out.includes("kind: HorizontalPodAutoscaler")) {
+      errors.push("grdr-server replica-safe profile must render a PodDisruptionBudget and HorizontalPodAutoscaler");
+    }
+    if (!/type: RollingUpdate\s*rollingUpdate:\s*maxSurge: 1\s*maxUnavailable: 0/.test(out)) {
+      errors.push("grdr-server replica-safe profile must roll with maxSurge 1 and maxUnavailable 0 by default");
+    }
+    assertCommandFails("helm", ["template", "r", chart, ...replicaArgs("ha"), "--set", "replicaCount=2",
+      "--set", "upgrade.maxSurge=0", "--set", "upgrade.maxUnavailable=0"],
+    "replica-safe profile rolling with maxSurge 0 and maxUnavailable 0", errors, "never replaces a pod");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function main() {
   const errors = [];
   for (const rel of REQUIRED_FILES) {
@@ -571,7 +934,10 @@ function main() {
   checkHygiene(errors, targetFiles);
   checkTomlAndSchemas(errors, findPython());
   checkContainersAndCompose(errors);
+  checkDanglingReferences(errors);
+  checkImageBuildContext(errors);
   checkHelmCharts(errors);
+  checkReplicaSafety(errors);
   checkTerraformModules(errors);
   checkPackagingUnits(errors);
 

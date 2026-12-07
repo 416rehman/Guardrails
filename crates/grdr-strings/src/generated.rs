@@ -118,14 +118,67 @@ pub enum MessageKey {
     CommonModeProtected,
     CommonModeUser,
     CommonProfileLabel,
+    CommonProvenanceClaimed,
+    CommonProvenanceMediated,
+    CommonProvenanceObserved,
+    CommonProvenanceReconciled,
+    CommonProvenanceUnverified,
     CommonStateNotApplicable,
     CommonStateNotChecked,
     CommonStateNotReported,
     CommonStateNotVerified,
     CommonStateUnavailable,
+    EmailApprovalBody,
+    EmailApprovalSubject,
+    EmailFindingBody,
+    EmailFindingSubject,
+    DesktopActionCloseWhy,
+    DesktopActionConfirmInDialog,
+    DesktopActionConfirmStepUp,
+    DesktopActionFreeze,
+    DesktopActionInspectRules,
+    DesktopActionInspectSessionWeb,
+    DesktopActionKeepProtected,
+    DesktopActionKeepStricter,
+    DesktopActionOpenWebConsole,
+    DesktopActionResume,
+    DesktopActionReview,
+    DesktopActionReviewWaiting,
+    DesktopActionRevoke,
+    DesktopActionRunDiagnostics,
+    DesktopActionSuppress,
+    DesktopActionWhy,
+    DesktopActivityAgentTold,
+    DesktopActivityAskedCount,
+    DesktopActivityBlockedCount,
+    DesktopActivityComponentPack,
+    DesktopActivityHeldBlocked,
+    DesktopActivityHitMany,
+    DesktopActivityHitOne,
+    DesktopActivityLatestBlocked,
+    DesktopActivityNoHeld,
+    DesktopActivityNoSessions,
+    DesktopActivityRecordedSessions,
+    DesktopActivitySessionActive,
+    DesktopActivitySessionDetails,
+    DesktopActivitySignedReceipt,
+    DesktopActivityTitleBlurb,
+    DesktopActivityTriaged,
+    DesktopActivityWhyExplanation,
     ConditionEnforcementOff,
+    DesktopFirstRunIntro,
+    DesktopFirstRunProgress,
+    DesktopFirstRunStepDone,
+    DesktopFirstRunStepPending,
+    DesktopFirstRunStepsHeader,
+    DesktopFirstRunTitle,
     DesktopFreezeOffAgent,
+    DesktopHomeAgentsHeader,
+    DesktopHomeAgentsNone,
     HomeAgentsScanning,
+    DesktopHomeAllProtectedHeadline,
+    DesktopHomeChecksHeader,
+    DesktopHomeConnectingHeadline,
     HomeHeadlineCalls,
     HomeHeadlineDegraded,
     HomeHeadlineNoCalls,
@@ -133,12 +186,131 @@ pub enum MessageKey {
     HomeHeadlinePending,
     HomeHeadlineScanning,
     HomeHeadlineStale,
+    DesktopHomeMetricActions,
+    DesktopHomeMetricAgents,
+    DesktopHomeMetricRules,
+    DesktopHomeMetricWaiting,
+    DesktopHomeNoAgentsHeadline,
+    DesktopHomeNoteCompiledLocally,
+    DesktopHomeNoteLocalDiscovery,
+    DesktopHomeNoteNativePrompt,
+    DesktopHomeNoteOffline,
+    DesktopHomeOfflineHeadline,
+    DesktopHomeWaitingHeader,
     HomeWaitingNone,
+    DesktopHomeWaitingOffline,
+    DesktopKitAssuranceUnknown,
+    DesktopKitBannerWithDetail,
+    DesktopKitBrandSubtitle,
+    DesktopKitCopyFullText,
+    DesktopKitDeviceWithOs,
+    DesktopKitHeaderCountActive,
+    DesktopKitHeaderCountDetected,
+    DesktopKitHeaderCountOpen,
+    DesktopKitHiddenCharsFlagged,
+    DesktopKitModeSegmentLabel,
+    DesktopKitNavCollapse,
+    DesktopKitNavExpand,
+    DesktopKitNavSetup,
+    DesktopKitOn,
+    DesktopKitPendingCount,
+    DesktopKitSetupStepsDone,
+    DesktopKitStatusOffline,
+    DesktopKitStatusReadOnly,
+    DesktopKitStatusSetup,
+    DesktopKitThemeToDark,
+    DesktopKitThemeToLight,
+    DesktopNoticeAppliedMode,
+    DesktopNoticeConfirmationWiden,
+    DesktopNoticeCopiedReference,
+    DesktopNoticeInspectingWhy,
+    DesktopNoticeOpenedApproval,
+    DesktopNoticeOpeningConsole,
+    DesktopNoticeRequestedConfirmation,
+    DesktopNoticeRevokedGrant,
+    DesktopPrivacyAgentsMore,
+    DesktopPrivacyDisclosureHeader,
+    DesktopPrivacyDisclosureOrg,
+    DesktopPrivacyDisclosureStandalone,
+    DesktopPrivacyEgressOffline,
+    DesktopPrivacyEgressOrg,
+    DesktopPrivacyEgressStandalone,
+    DesktopPrivacyGuaranteesHeader,
+    DesktopPrivacyGuaranteesNote,
+    DesktopPrivacyHoldsActive,
+    DesktopPrivacyLocalAgents,
+    DesktopPrivacyLocalOnly,
     ManagedOrgUnnamed,
+    DesktopPrivacyPipelineHeader,
+    DesktopPrivacyPipelineNote,
+    DesktopPrivacyReadersNone,
+    DesktopPrivacyReadsQuarter,
+    DesktopPrivacyRetentionDays,
+    DesktopPrivacyRowCapture,
+    DesktopPrivacyRowEgress,
+    DesktopPrivacyRowHolds,
+    DesktopPrivacyRowReaders,
+    DesktopPrivacyRowReads,
+    DesktopPrivacyRowRegime,
+    DesktopPrivacyRowRetention,
+    DesktopPrivacyStageAgent,
+    DesktopPrivacyStageEgress,
+    DesktopPrivacyStagePolicy,
+    DesktopPrivacyStagePolicyNote,
+    DesktopPrivacyStageReceipts,
+    DesktopPrivacyStageReceiptsNote,
+    DesktopPrivacyStaysLocal,
+    DesktopRulesCountMany,
+    DesktopRulesCountOne,
+    DesktopRulesFloorLocked,
+    DesktopRulesIntro,
+    DesktopRulesNotReportedReason,
+    DesktopRulesPresetLabel,
+    DesktopRulesUnreachable,
+    DesktopSettingsContrastHigh,
+    DesktopSettingsContrastLabel,
+    DesktopSettingsContrastStandard,
+    DesktopSettingsGrantsHeader,
+    DesktopSettingsGrantsNone,
+    DesktopSettingsMotionLabel,
+    DesktopSettingsMotionReduced,
+    DesktopSettingsMotionStandard,
+    DesktopSettingsPreferences,
+    DesktopSettingsRowAppearance,
+    DesktopSettingsRowContrast,
+    DesktopSettingsRowMotion,
+    DesktopSettingsSync,
+    DesktopSettingsThemeDark,
+    DesktopSettingsThemeLabel,
+    DesktopSettingsThemeLight,
+    DesktopSettingsTitleBlurb,
     DegradedStatus,
     PausedStatus,
     SafeModeStatus,
     StaleStatus,
+    DesktopVizAgentsFound,
+    DesktopVizAssuranceLevel,
+    DesktopVizCountsReason,
+    DesktopVizCountsUnavailable,
+    DesktopVizLegendAllowed,
+    DesktopVizLegendAsk,
+    DesktopVizLegendBlocked,
+    DesktopVizLiveUnavailable,
+    DesktopVizNoActions,
+    DesktopVizNotVerified,
+    DesktopVizSandboxedOf,
+    DesktopVizVelocityAverage,
+    DesktopVizVelocityTitle,
+    DesktopWhyClusterMany,
+    DesktopWhyClusterOne,
+    DesktopWhyClusterTold,
+    DesktopWhyNoReceipt,
+    DesktopWhyNoReceiptTold,
+    DesktopWhyPack,
+    DesktopWhyReceipt,
+    DesktopWhySignedRecord,
+    DesktopWhyTitle,
+    DesktopWhyUnknownRule,
     FormatClock12h,
     FormatClock24h,
     FormatClockAm,
@@ -209,6 +381,46 @@ pub enum MessageKey {
     UiGrantScoped,
     UiGrantSession,
     UiGrantUntilSessionEnd,
+    UiModelBannerDegraded,
+    UiModelBannerEmpty,
+    UiModelBannerError,
+    UiModelBannerLagging,
+    UiModelBannerLoading,
+    UiModelBannerPartial,
+    UiModelBannerReadOnly,
+    UiModelBannerStale,
+    UiModelBannerUnavailable,
+    UiModelBannerUnreachable,
+    UiModelHooksBoundary,
+    UiModelHooksObserve,
+    UiModelHooksRequest,
+    UiModelOsHost,
+    UiModelRefuseApprove,
+    UiModelRefuseLockedRule,
+    UiModelRefusePause,
+    UiModelRefusePauseConfirm,
+    UiModelRefusePreset,
+    UiModelRefuseProfile,
+    UiModelRefuseProtection,
+    UiModelRefuseRevoke,
+    UiModelRefuseRuleMode,
+    UiModelRefuseTriage,
+    UiModelRefuseWidening,
+    UiModelRemediationOffline,
+    UiModelStateDegraded,
+    UiModelStateEmpty,
+    UiModelStateError,
+    UiModelStateLagging,
+    UiModelStateLoading,
+    UiModelStatePartial,
+    UiModelStateReadOnly,
+    UiModelStateReady,
+    UiModelStateStale,
+    UiModelStateUnavailable,
+    UiModelStateUnreachable,
+    UiModelSyncLive,
+    UiModelSyncNever,
+    UiModelTelemetryUnavailable,
     UiNoticeActionBlocked,
     UiNoticeApprovalWaiting,
     UiNoticeChangeFailed,
@@ -525,13 +737,23 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.users",
-        lucide: "users",
+        key: "nav.setup",
+        lucide: "check-circle",
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.inventory",
-        lucide: "cpu",
+        key: "nav.why",
+        lucide: "info",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.activity",
+        lucide: "activity",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.events",
+        lucide: "list",
         mirror: false,
     },
     IconRegistryEntry {
@@ -540,8 +762,13 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.protect",
-        lucide: "shield",
+        key: "nav.patterns",
+        lucide: "radar",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.hunt",
+        lucide: "binoculars",
         mirror: false,
     },
     IconRegistryEntry {
@@ -550,13 +777,153 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
+        key: "nav.approvals",
+        lucide: "hand",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.review",
+        lucide: "list",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.findings",
+        lucide: "alert-triangle",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.incidents",
+        lucide: "alert-octagon",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.kill_switch",
+        lucide: "ban",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.protect",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.rules",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.packs",
+        lucide: "box",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.grants",
+        lucide: "key-round",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.rollouts",
+        lucide: "git-merge",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.browser",
+        lucide: "globe",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.test",
+        lucide: "terminal",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.inventory",
+        lucide: "cpu",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.devices",
+        lucide: "hard-drive",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.add_devices",
+        lucide: "plus-circle",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.agents",
+        lucide: "cpu",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.mcp_servers",
+        lucide: "plug",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.skills",
+        lucide: "file-code",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.model_endpoints",
+        lucide: "server",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.users",
+        lucide: "users",
+        mirror: false,
+    },
+    IconRegistryEntry {
         key: "nav.coverage",
         lucide: "shield-check",
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.tester",
-        lucide: "terminal",
+        key: "nav.matrix",
+        lucide: "layout-grid",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.blind_spots",
+        lucide: "circle-question-mark",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.deployment_health",
+        lucide: "heart-pulse",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.integrations",
+        lucide: "plug",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.settings",
+        lucide: "sliders-horizontal",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.workbench",
+        lucide: "layers",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.organisations",
+        lucide: "building",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.reports",
+        lucide: "file-text",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "notification.digest",
+        lucide: "file-text",
         mirror: false,
     },
     IconRegistryEntry {
@@ -570,58 +937,18 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.operator_settings",
-        lucide: "settings",
-        mirror: false,
-    },
-    IconRegistryEntry {
         key: "nav.operator_audit",
         lucide: "file-text",
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.first_run",
-        lucide: "check-circle",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.why",
-        lucide: "info",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.review",
-        lucide: "list",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.compliance",
-        lucide: "file-text",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.settings",
-        lucide: "sliders-horizontal",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.provider",
-        lucide: "layers",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.integrations",
-        lucide: "plug",
+        key: "nav.operator_orgs",
+        lucide: "building",
         mirror: false,
     },
     IconRegistryEntry {
         key: "nav.operator_upgrades",
         lucide: "refresh",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.operator_orgs",
-        lucide: "building",
         mirror: false,
     },
     IconRegistryEntry {
@@ -632,6 +959,36 @@ pub const ICONS: &[IconRegistryEntry] = &[
     IconRegistryEntry {
         key: "nav.operator_backups",
         lucide: "hard-drive",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.operator_settings",
+        lucide: "settings",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "provenance.unverified",
+        lucide: "circle-question-mark",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "provenance.claimed",
+        lucide: "quote",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "provenance.observed",
+        lucide: "radar",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "provenance.mediated",
+        lucide: "shield-check",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "provenance.reconciled",
+        lucide: "git-merge",
         mirror: false,
     },
 ];
@@ -1221,6 +1578,46 @@ pub const PRESENTATIONS: &[PresentationRegistryEntry] = &[
         icon_key: "security.lock",
         tone: "danger",
     },
+    PresentationRegistryEntry {
+        enum_name: "ProvenanceSource",
+        value: "unverified",
+        label_key: "common.provenance.unverified",
+        description_key: None,
+        icon_key: "provenance.unverified",
+        tone: "neutral",
+    },
+    PresentationRegistryEntry {
+        enum_name: "ProvenanceSource",
+        value: "claimed",
+        label_key: "common.provenance.claimed",
+        description_key: None,
+        icon_key: "provenance.claimed",
+        tone: "warning",
+    },
+    PresentationRegistryEntry {
+        enum_name: "ProvenanceSource",
+        value: "observed",
+        label_key: "common.provenance.observed",
+        description_key: None,
+        icon_key: "provenance.observed",
+        tone: "success",
+    },
+    PresentationRegistryEntry {
+        enum_name: "ProvenanceSource",
+        value: "mediated",
+        label_key: "common.provenance.mediated",
+        description_key: None,
+        icon_key: "provenance.mediated",
+        tone: "success",
+    },
+    PresentationRegistryEntry {
+        enum_name: "ProvenanceSource",
+        value: "reconciled",
+        label_key: "common.provenance.reconciled",
+        description_key: None,
+        icon_key: "provenance.reconciled",
+        tone: "success",
+    },
 ];
 
 impl Locale {
@@ -1384,14 +1781,67 @@ impl MessageKey {
             Self::CommonModeProtected => "common.mode.protected",
             Self::CommonModeUser => "common.mode.user",
             Self::CommonProfileLabel => "common.profile.label",
+            Self::CommonProvenanceClaimed => "common.provenance.claimed",
+            Self::CommonProvenanceMediated => "common.provenance.mediated",
+            Self::CommonProvenanceObserved => "common.provenance.observed",
+            Self::CommonProvenanceReconciled => "common.provenance.reconciled",
+            Self::CommonProvenanceUnverified => "common.provenance.unverified",
             Self::CommonStateNotApplicable => "common.state.not_applicable",
             Self::CommonStateNotChecked => "common.state.not_checked",
             Self::CommonStateNotReported => "common.state.not_reported",
             Self::CommonStateNotVerified => "common.state.not_verified",
             Self::CommonStateUnavailable => "common.state.unavailable",
+            Self::EmailApprovalBody => "email.approval.body",
+            Self::EmailApprovalSubject => "email.approval.subject",
+            Self::EmailFindingBody => "email.finding.body",
+            Self::EmailFindingSubject => "email.finding.subject",
+            Self::DesktopActionCloseWhy => "desktop.action.close_why",
+            Self::DesktopActionConfirmInDialog => "desktop.action.confirm_in_dialog",
+            Self::DesktopActionConfirmStepUp => "desktop.action.confirm_step_up",
+            Self::DesktopActionFreeze => "desktop.action.freeze",
+            Self::DesktopActionInspectRules => "desktop.action.inspect_rules",
+            Self::DesktopActionInspectSessionWeb => "desktop.action.inspect_session_web",
+            Self::DesktopActionKeepProtected => "desktop.action.keep_protected",
+            Self::DesktopActionKeepStricter => "desktop.action.keep_stricter",
+            Self::DesktopActionOpenWebConsole => "desktop.action.open_web_console",
+            Self::DesktopActionResume => "desktop.action.resume",
+            Self::DesktopActionReview => "desktop.action.review",
+            Self::DesktopActionReviewWaiting => "desktop.action.review_waiting",
+            Self::DesktopActionRevoke => "desktop.action.revoke",
+            Self::DesktopActionRunDiagnostics => "desktop.action.run_diagnostics",
+            Self::DesktopActionSuppress => "desktop.action.suppress",
+            Self::DesktopActionWhy => "desktop.action.why",
+            Self::DesktopActivityAgentTold => "desktop.activity.agent_told",
+            Self::DesktopActivityAskedCount => "desktop.activity.asked_count",
+            Self::DesktopActivityBlockedCount => "desktop.activity.blocked_count",
+            Self::DesktopActivityComponentPack => "desktop.activity.component_pack",
+            Self::DesktopActivityHeldBlocked => "desktop.activity.held_blocked",
+            Self::DesktopActivityHitMany => "desktop.activity.hit_many",
+            Self::DesktopActivityHitOne => "desktop.activity.hit_one",
+            Self::DesktopActivityLatestBlocked => "desktop.activity.latest_blocked",
+            Self::DesktopActivityNoHeld => "desktop.activity.no_held",
+            Self::DesktopActivityNoSessions => "desktop.activity.no_sessions",
+            Self::DesktopActivityRecordedSessions => "desktop.activity.recorded_sessions",
+            Self::DesktopActivitySessionActive => "desktop.activity.session_active",
+            Self::DesktopActivitySessionDetails => "desktop.activity.session_details",
+            Self::DesktopActivitySignedReceipt => "desktop.activity.signed_receipt",
+            Self::DesktopActivityTitleBlurb => "desktop.activity.title_blurb",
+            Self::DesktopActivityTriaged => "desktop.activity.triaged",
+            Self::DesktopActivityWhyExplanation => "desktop.activity.why_explanation",
             Self::ConditionEnforcementOff => "desktop.condition.enforcement_off",
+            Self::DesktopFirstRunIntro => "desktop.first_run.intro",
+            Self::DesktopFirstRunProgress => "desktop.first_run.progress",
+            Self::DesktopFirstRunStepDone => "desktop.first_run.step_done",
+            Self::DesktopFirstRunStepPending => "desktop.first_run.step_pending",
+            Self::DesktopFirstRunStepsHeader => "desktop.first_run.steps_header",
+            Self::DesktopFirstRunTitle => "desktop.first_run.title",
             Self::DesktopFreezeOffAgent => "desktop.freeze.off_agent",
+            Self::DesktopHomeAgentsHeader => "desktop.home.agents_header",
+            Self::DesktopHomeAgentsNone => "desktop.home.agents_none",
             Self::HomeAgentsScanning => "desktop.home.agents_scanning",
+            Self::DesktopHomeAllProtectedHeadline => "desktop.home.all_protected_headline",
+            Self::DesktopHomeChecksHeader => "desktop.home.checks_header",
+            Self::DesktopHomeConnectingHeadline => "desktop.home.connecting_headline",
             Self::HomeHeadlineCalls => "desktop.home.headline_calls",
             Self::HomeHeadlineDegraded => "desktop.home.headline_degraded",
             Self::HomeHeadlineNoCalls => "desktop.home.headline_no_calls",
@@ -1399,12 +1849,131 @@ impl MessageKey {
             Self::HomeHeadlinePending => "desktop.home.headline_pending",
             Self::HomeHeadlineScanning => "desktop.home.headline_scanning",
             Self::HomeHeadlineStale => "desktop.home.headline_stale",
+            Self::DesktopHomeMetricActions => "desktop.home.metric_actions",
+            Self::DesktopHomeMetricAgents => "desktop.home.metric_agents",
+            Self::DesktopHomeMetricRules => "desktop.home.metric_rules",
+            Self::DesktopHomeMetricWaiting => "desktop.home.metric_waiting",
+            Self::DesktopHomeNoAgentsHeadline => "desktop.home.no_agents_headline",
+            Self::DesktopHomeNoteCompiledLocally => "desktop.home.note_compiled_locally",
+            Self::DesktopHomeNoteLocalDiscovery => "desktop.home.note_local_discovery",
+            Self::DesktopHomeNoteNativePrompt => "desktop.home.note_native_prompt",
+            Self::DesktopHomeNoteOffline => "desktop.home.note_offline",
+            Self::DesktopHomeOfflineHeadline => "desktop.home.offline_headline",
+            Self::DesktopHomeWaitingHeader => "desktop.home.waiting_header",
             Self::HomeWaitingNone => "desktop.home.waiting_none",
+            Self::DesktopHomeWaitingOffline => "desktop.home.waiting_offline",
+            Self::DesktopKitAssuranceUnknown => "desktop.kit.assurance_unknown",
+            Self::DesktopKitBannerWithDetail => "desktop.kit.banner_with_detail",
+            Self::DesktopKitBrandSubtitle => "desktop.kit.brand_subtitle",
+            Self::DesktopKitCopyFullText => "desktop.kit.copy_full_text",
+            Self::DesktopKitDeviceWithOs => "desktop.kit.device_with_os",
+            Self::DesktopKitHeaderCountActive => "desktop.kit.header_count_active",
+            Self::DesktopKitHeaderCountDetected => "desktop.kit.header_count_detected",
+            Self::DesktopKitHeaderCountOpen => "desktop.kit.header_count_open",
+            Self::DesktopKitHiddenCharsFlagged => "desktop.kit.hidden_chars_flagged",
+            Self::DesktopKitModeSegmentLabel => "desktop.kit.mode_segment_label",
+            Self::DesktopKitNavCollapse => "desktop.kit.nav_collapse",
+            Self::DesktopKitNavExpand => "desktop.kit.nav_expand",
+            Self::DesktopKitNavSetup => "desktop.kit.nav_setup",
+            Self::DesktopKitOn => "desktop.kit.on",
+            Self::DesktopKitPendingCount => "desktop.kit.pending_count",
+            Self::DesktopKitSetupStepsDone => "desktop.kit.setup_steps_done",
+            Self::DesktopKitStatusOffline => "desktop.kit.status_offline",
+            Self::DesktopKitStatusReadOnly => "desktop.kit.status_read_only",
+            Self::DesktopKitStatusSetup => "desktop.kit.status_setup",
+            Self::DesktopKitThemeToDark => "desktop.kit.theme_to_dark",
+            Self::DesktopKitThemeToLight => "desktop.kit.theme_to_light",
+            Self::DesktopNoticeAppliedMode => "desktop.notice.applied_mode",
+            Self::DesktopNoticeConfirmationWiden => "desktop.notice.confirmation_widen",
+            Self::DesktopNoticeCopiedReference => "desktop.notice.copied_reference",
+            Self::DesktopNoticeInspectingWhy => "desktop.notice.inspecting_why",
+            Self::DesktopNoticeOpenedApproval => "desktop.notice.opened_approval",
+            Self::DesktopNoticeOpeningConsole => "desktop.notice.opening_console",
+            Self::DesktopNoticeRequestedConfirmation => "desktop.notice.requested_confirmation",
+            Self::DesktopNoticeRevokedGrant => "desktop.notice.revoked_grant",
+            Self::DesktopPrivacyAgentsMore => "desktop.privacy.agents_more",
+            Self::DesktopPrivacyDisclosureHeader => "desktop.privacy.disclosure_header",
+            Self::DesktopPrivacyDisclosureOrg => "desktop.privacy.disclosure_org",
+            Self::DesktopPrivacyDisclosureStandalone => "desktop.privacy.disclosure_standalone",
+            Self::DesktopPrivacyEgressOffline => "desktop.privacy.egress_offline",
+            Self::DesktopPrivacyEgressOrg => "desktop.privacy.egress_org",
+            Self::DesktopPrivacyEgressStandalone => "desktop.privacy.egress_standalone",
+            Self::DesktopPrivacyGuaranteesHeader => "desktop.privacy.guarantees_header",
+            Self::DesktopPrivacyGuaranteesNote => "desktop.privacy.guarantees_note",
+            Self::DesktopPrivacyHoldsActive => "desktop.privacy.holds_active",
+            Self::DesktopPrivacyLocalAgents => "desktop.privacy.local_agents",
+            Self::DesktopPrivacyLocalOnly => "desktop.privacy.local_only",
             Self::ManagedOrgUnnamed => "desktop.privacy.managed_org_unnamed",
+            Self::DesktopPrivacyPipelineHeader => "desktop.privacy.pipeline_header",
+            Self::DesktopPrivacyPipelineNote => "desktop.privacy.pipeline_note",
+            Self::DesktopPrivacyReadersNone => "desktop.privacy.readers_none",
+            Self::DesktopPrivacyReadsQuarter => "desktop.privacy.reads_quarter",
+            Self::DesktopPrivacyRetentionDays => "desktop.privacy.retention_days",
+            Self::DesktopPrivacyRowCapture => "desktop.privacy.row_capture",
+            Self::DesktopPrivacyRowEgress => "desktop.privacy.row_egress",
+            Self::DesktopPrivacyRowHolds => "desktop.privacy.row_holds",
+            Self::DesktopPrivacyRowReaders => "desktop.privacy.row_readers",
+            Self::DesktopPrivacyRowReads => "desktop.privacy.row_reads",
+            Self::DesktopPrivacyRowRegime => "desktop.privacy.row_regime",
+            Self::DesktopPrivacyRowRetention => "desktop.privacy.row_retention",
+            Self::DesktopPrivacyStageAgent => "desktop.privacy.stage_agent",
+            Self::DesktopPrivacyStageEgress => "desktop.privacy.stage_egress",
+            Self::DesktopPrivacyStagePolicy => "desktop.privacy.stage_policy",
+            Self::DesktopPrivacyStagePolicyNote => "desktop.privacy.stage_policy_note",
+            Self::DesktopPrivacyStageReceipts => "desktop.privacy.stage_receipts",
+            Self::DesktopPrivacyStageReceiptsNote => "desktop.privacy.stage_receipts_note",
+            Self::DesktopPrivacyStaysLocal => "desktop.privacy.stays_local",
+            Self::DesktopRulesCountMany => "desktop.rules.count_many",
+            Self::DesktopRulesCountOne => "desktop.rules.count_one",
+            Self::DesktopRulesFloorLocked => "desktop.rules.floor_locked",
+            Self::DesktopRulesIntro => "desktop.rules.intro",
+            Self::DesktopRulesNotReportedReason => "desktop.rules.not_reported_reason",
+            Self::DesktopRulesPresetLabel => "desktop.rules.preset_label",
+            Self::DesktopRulesUnreachable => "desktop.rules.unreachable",
+            Self::DesktopSettingsContrastHigh => "desktop.settings.contrast_high",
+            Self::DesktopSettingsContrastLabel => "desktop.settings.contrast_label",
+            Self::DesktopSettingsContrastStandard => "desktop.settings.contrast_standard",
+            Self::DesktopSettingsGrantsHeader => "desktop.settings.grants_header",
+            Self::DesktopSettingsGrantsNone => "desktop.settings.grants_none",
+            Self::DesktopSettingsMotionLabel => "desktop.settings.motion_label",
+            Self::DesktopSettingsMotionReduced => "desktop.settings.motion_reduced",
+            Self::DesktopSettingsMotionStandard => "desktop.settings.motion_standard",
+            Self::DesktopSettingsPreferences => "desktop.settings.preferences",
+            Self::DesktopSettingsRowAppearance => "desktop.settings.row_appearance",
+            Self::DesktopSettingsRowContrast => "desktop.settings.row_contrast",
+            Self::DesktopSettingsRowMotion => "desktop.settings.row_motion",
+            Self::DesktopSettingsSync => "desktop.settings.sync",
+            Self::DesktopSettingsThemeDark => "desktop.settings.theme_dark",
+            Self::DesktopSettingsThemeLabel => "desktop.settings.theme_label",
+            Self::DesktopSettingsThemeLight => "desktop.settings.theme_light",
+            Self::DesktopSettingsTitleBlurb => "desktop.settings.title_blurb",
             Self::DegradedStatus => "desktop.status.degraded",
             Self::PausedStatus => "desktop.status.paused",
             Self::SafeModeStatus => "desktop.status.safe_mode",
             Self::StaleStatus => "desktop.status.stale",
+            Self::DesktopVizAgentsFound => "desktop.viz.agents_found",
+            Self::DesktopVizAssuranceLevel => "desktop.viz.assurance_level",
+            Self::DesktopVizCountsReason => "desktop.viz.counts_reason",
+            Self::DesktopVizCountsUnavailable => "desktop.viz.counts_unavailable",
+            Self::DesktopVizLegendAllowed => "desktop.viz.legend_allowed",
+            Self::DesktopVizLegendAsk => "desktop.viz.legend_ask",
+            Self::DesktopVizLegendBlocked => "desktop.viz.legend_blocked",
+            Self::DesktopVizLiveUnavailable => "desktop.viz.live_unavailable",
+            Self::DesktopVizNoActions => "desktop.viz.no_actions",
+            Self::DesktopVizNotVerified => "desktop.viz.not_verified",
+            Self::DesktopVizSandboxedOf => "desktop.viz.sandboxed_of",
+            Self::DesktopVizVelocityAverage => "desktop.viz.velocity_average",
+            Self::DesktopVizVelocityTitle => "desktop.viz.velocity_title",
+            Self::DesktopWhyClusterMany => "desktop.why.cluster_many",
+            Self::DesktopWhyClusterOne => "desktop.why.cluster_one",
+            Self::DesktopWhyClusterTold => "desktop.why.cluster_told",
+            Self::DesktopWhyNoReceipt => "desktop.why.no_receipt",
+            Self::DesktopWhyNoReceiptTold => "desktop.why.no_receipt_told",
+            Self::DesktopWhyPack => "desktop.why.pack",
+            Self::DesktopWhyReceipt => "desktop.why.receipt",
+            Self::DesktopWhySignedRecord => "desktop.why.signed_record",
+            Self::DesktopWhyTitle => "desktop.why.title",
+            Self::DesktopWhyUnknownRule => "desktop.why.unknown_rule",
             Self::FormatClock12h => "format.clock.12h",
             Self::FormatClock24h => "format.clock.24h",
             Self::FormatClockAm => "format.clock.am",
@@ -1475,6 +2044,46 @@ impl MessageKey {
             Self::UiGrantScoped => "ui.grant.scoped",
             Self::UiGrantSession => "ui.grant.session",
             Self::UiGrantUntilSessionEnd => "ui.grant.until_session_end",
+            Self::UiModelBannerDegraded => "ui.model.banner_degraded",
+            Self::UiModelBannerEmpty => "ui.model.banner_empty",
+            Self::UiModelBannerError => "ui.model.banner_error",
+            Self::UiModelBannerLagging => "ui.model.banner_lagging",
+            Self::UiModelBannerLoading => "ui.model.banner_loading",
+            Self::UiModelBannerPartial => "ui.model.banner_partial",
+            Self::UiModelBannerReadOnly => "ui.model.banner_read_only",
+            Self::UiModelBannerStale => "ui.model.banner_stale",
+            Self::UiModelBannerUnavailable => "ui.model.banner_unavailable",
+            Self::UiModelBannerUnreachable => "ui.model.banner_unreachable",
+            Self::UiModelHooksBoundary => "ui.model.hooks_boundary",
+            Self::UiModelHooksObserve => "ui.model.hooks_observe",
+            Self::UiModelHooksRequest => "ui.model.hooks_request",
+            Self::UiModelOsHost => "ui.model.os_host",
+            Self::UiModelRefuseApprove => "ui.model.refuse_approve",
+            Self::UiModelRefuseLockedRule => "ui.model.refuse_locked_rule",
+            Self::UiModelRefusePause => "ui.model.refuse_pause",
+            Self::UiModelRefusePauseConfirm => "ui.model.refuse_pause_confirm",
+            Self::UiModelRefusePreset => "ui.model.refuse_preset",
+            Self::UiModelRefuseProfile => "ui.model.refuse_profile",
+            Self::UiModelRefuseProtection => "ui.model.refuse_protection",
+            Self::UiModelRefuseRevoke => "ui.model.refuse_revoke",
+            Self::UiModelRefuseRuleMode => "ui.model.refuse_rule_mode",
+            Self::UiModelRefuseTriage => "ui.model.refuse_triage",
+            Self::UiModelRefuseWidening => "ui.model.refuse_widening",
+            Self::UiModelRemediationOffline => "ui.model.remediation_offline",
+            Self::UiModelStateDegraded => "ui.model.state_degraded",
+            Self::UiModelStateEmpty => "ui.model.state_empty",
+            Self::UiModelStateError => "ui.model.state_error",
+            Self::UiModelStateLagging => "ui.model.state_lagging",
+            Self::UiModelStateLoading => "ui.model.state_loading",
+            Self::UiModelStatePartial => "ui.model.state_partial",
+            Self::UiModelStateReadOnly => "ui.model.state_read_only",
+            Self::UiModelStateReady => "ui.model.state_ready",
+            Self::UiModelStateStale => "ui.model.state_stale",
+            Self::UiModelStateUnavailable => "ui.model.state_unavailable",
+            Self::UiModelStateUnreachable => "ui.model.state_unreachable",
+            Self::UiModelSyncLive => "ui.model.sync_live",
+            Self::UiModelSyncNever => "ui.model.sync_never",
+            Self::UiModelTelemetryUnavailable => "ui.model.telemetry_unavailable",
             Self::UiNoticeActionBlocked => "ui.notice.action_blocked",
             Self::UiNoticeApprovalWaiting => "ui.notice.approval_waiting",
             Self::UiNoticeChangeFailed => "ui.notice.change_failed",
@@ -1663,16 +2272,77 @@ impl MessageKey {
             Self::CommonModeProtected => "Protected",
             Self::CommonModeUser => "User mode",
             Self::CommonProfileLabel => "Protection profile",
+            Self::CommonProvenanceClaimed => "Claimed only",
+            Self::CommonProvenanceMediated => "Mediated boundary",
+            Self::CommonProvenanceObserved => "Observed OS",
+            Self::CommonProvenanceReconciled => "Reconciled",
+            Self::CommonProvenanceUnverified => "Unverified",
             Self::CommonStateNotApplicable => "Not applicable",
             Self::CommonStateNotChecked => "Not checked",
             Self::CommonStateNotReported => "Not reported",
             Self::CommonStateNotVerified => "Not verified",
             Self::CommonStateUnavailable => "Unavailable",
+            Self::EmailApprovalBody => "Decision needed, rule {$rule}: {$summary} {$url}",
+            Self::EmailApprovalSubject => "{$brand}: approval needed: {$title}",
+            Self::EmailFindingBody => "Rule {$rule}: {$summary} Open {$url}",
+            Self::EmailFindingSubject => "{$brand}: {$severity} finding: {$title}",
+            Self::DesktopActionCloseWhy => "Close Why",
+            Self::DesktopActionConfirmInDialog => "Confirm in the approval dialog",
+            Self::DesktopActionConfirmStepUp => "Confirm step-up",
+            Self::DesktopActionFreeze => "Freeze agent actions",
+            Self::DesktopActionInspectRules => "Inspect rules",
+            Self::DesktopActionInspectSessionWeb => "Inspect session in web console",
+            Self::DesktopActionKeepProtected => "Keep Protected",
+            Self::DesktopActionKeepStricter => "Keep stricter mode",
+            Self::DesktopActionOpenWebConsole => "Open web console",
+            Self::DesktopActionResume => "Resume agent actions",
+            Self::DesktopActionReview => "Review",
+            Self::DesktopActionReviewWaiting => "Review waiting action",
+            Self::DesktopActionRevoke => "Revoke",
+            Self::DesktopActionRunDiagnostics => "Run diagnostics",
+            Self::DesktopActionSuppress => "Suppress",
+            Self::DesktopActionWhy => "Why?",
+            Self::DesktopActivityAgentTold => "What the agent was told",
+            Self::DesktopActivityAskedCount => ".input {$count :number}\n{{{$count} asked}}",
+            Self::DesktopActivityBlockedCount => ".input {$count :number}\n{{{$count} blocked}}",
+            Self::DesktopActivityComponentPack => {
+                ".input {$component :string}\n.input {$pack :string}\n{{{$component} · Pack {$pack}}}"
+            }
+            Self::DesktopActivityHeldBlocked => "Held and blocked actions",
+            Self::DesktopActivityHitMany => ".input {$count :number}\n{{{$count} hits}}",
+            Self::DesktopActivityHitOne => "1 hit",
+            Self::DesktopActivityLatestBlocked => "Latest blocked action",
+            Self::DesktopActivityNoHeld => "No held or blocked actions to review.",
+            Self::DesktopActivityNoSessions => "No agent sessions are recorded yet.",
+            Self::DesktopActivityRecordedSessions => "Recorded sessions",
+            Self::DesktopActivitySessionActive => {
+                ".input {$agent :string}\n{{{$agent} session active}}"
+            }
+            Self::DesktopActivitySessionDetails => "Session details",
+            Self::DesktopActivitySignedReceipt => "Signed receipt",
+            Self::DesktopActivityTitleBlurb => {
+                "Recent agent sessions on this device and local enforcement receipts."
+            }
+            Self::DesktopActivityTriaged => "Triaged",
+            Self::DesktopActivityWhyExplanation => "Why explanation",
             Self::ConditionEnforcementOff => "Enforcement is turned off on this device.",
+            Self::DesktopFirstRunIntro => {
+                "Read-only agent scan complete. Choose Protected so your agents cannot remove hooks or local rules."
+            }
+            Self::DesktopFirstRunProgress => "Setup progress",
+            Self::DesktopFirstRunStepDone => "Done",
+            Self::DesktopFirstRunStepPending => "Pending",
+            Self::DesktopFirstRunStepsHeader => "Onboarding steps",
+            Self::DesktopFirstRunTitle => "First run setup",
             Self::DesktopFreezeOffAgent => {
                 "Freeze unavailable: an agent session opened this console"
             }
+            Self::DesktopHomeAgentsHeader => "Agents on this device",
+            Self::DesktopHomeAgentsNone => "No coding agents detected on this endpoint yet.",
             Self::HomeAgentsScanning => "Scanning this device for coding agents",
+            Self::DesktopHomeAllProtectedHeadline => "All coding agents protected",
+            Self::DesktopHomeChecksHeader => "Status checks",
+            Self::DesktopHomeConnectingHeadline => "Connecting to the protection service",
             Self::HomeHeadlineCalls => {
                 ".input {$count :number}\n{{Agent actions recorded: {$count}}}"
             }
@@ -1684,12 +2354,185 @@ impl MessageKey {
             }
             Self::HomeHeadlineScanning => "Checking this device for coding agents",
             Self::HomeHeadlineStale => "Showing the last known state",
+            Self::DesktopHomeMetricActions => "Recorded actions",
+            Self::DesktopHomeMetricAgents => "Agents on device",
+            Self::DesktopHomeMetricRules => "Policy rules",
+            Self::DesktopHomeMetricWaiting => "Waiting approvals",
+            Self::DesktopHomeNoAgentsHeadline => "No coding agents detected yet",
+            Self::DesktopHomeNoteCompiledLocally => "Compiled locally",
+            Self::DesktopHomeNoteLocalDiscovery => "Local discovery",
+            Self::DesktopHomeNoteNativePrompt => "Native OS prompt",
+            Self::DesktopHomeNoteOffline => "Service offline",
+            Self::DesktopHomeOfflineHeadline => "Protection service offline",
+            Self::DesktopHomeWaitingHeader => "Waiting on you",
             Self::HomeWaitingNone => "Nothing is waiting for your decision",
+            Self::DesktopHomeWaitingOffline => {
+                "Waiting approvals cannot be checked while the service is offline."
+            }
+            Self::DesktopKitAssuranceUnknown => "Unknown",
+            Self::DesktopKitBannerWithDetail => {
+                ".input {$summary :string}\n.input {$detail :string}\n{{{$summary} ({$detail})}}"
+            }
+            Self::DesktopKitBrandSubtitle => "Desktop console",
+            Self::DesktopKitCopyFullText => "Copy full text",
+            Self::DesktopKitDeviceWithOs => {
+                ".input {$device :string}\n.input {$os :string}\n{{{$device} ({$os})}}"
+            }
+            Self::DesktopKitHeaderCountActive => ".input {$count :number}\n{{{$count} active}}",
+            Self::DesktopKitHeaderCountDetected => ".input {$count :number}\n{{{$count} detected}}",
+            Self::DesktopKitHeaderCountOpen => ".input {$count :number}\n{{{$count} open}}",
+            Self::DesktopKitHiddenCharsFlagged => {
+                "Hidden characters were found and replaced by spaces"
+            }
+            Self::DesktopKitModeSegmentLabel => {
+                ".input {$rule :string}\n{{Enforcement mode for {$rule}}}"
+            }
+            Self::DesktopKitNavCollapse => "Collapse navigation",
+            Self::DesktopKitNavExpand => "Expand navigation",
+            Self::DesktopKitNavSetup => "Setup",
+            Self::DesktopKitOn => "on",
+            Self::DesktopKitPendingCount => ".input {$count :number}\n{{{$count} pending}}",
+            Self::DesktopKitSetupStepsDone => {
+                ".input {$done :string}\n.input {$total :string}\n{{{$done} of {$total} setup steps complete}}"
+            }
+            Self::DesktopKitStatusOffline => "Service offline",
+            Self::DesktopKitStatusReadOnly => "Read-only agent view",
+            Self::DesktopKitStatusSetup => "Setup in progress",
+            Self::DesktopKitThemeToDark => "Dark mode",
+            Self::DesktopKitThemeToLight => "Light mode",
+            Self::DesktopNoticeAppliedMode => {
+                ".input {$mode :string}\n.input {$rule :string}\n{{Applied {$mode} mode cleanly to {$rule}}}"
+            }
+            Self::DesktopNoticeConfirmationWiden => {
+                ".input {$rule :string}\n.input {$mode :string}\n{{Confirmation required to widen {$rule} -> {$mode}}}"
+            }
+            Self::DesktopNoticeCopiedReference => {
+                ".input {$count :number}\n{{Copied reference ({$count} chars)}}"
+            }
+            Self::DesktopNoticeInspectingWhy => {
+                ".input {$reference :string}\n{{Inspecting Why Card for {$reference}}}"
+            }
+            Self::DesktopNoticeOpenedApproval => {
+                ".input {$id :string}\n{{Opened approval prompt for {$id}}}"
+            }
+            Self::DesktopNoticeOpeningConsole => {
+                ".input {$route :string}\n{{Opening local web console at /{$route}}}"
+            }
+            Self::DesktopNoticeRequestedConfirmation => {
+                ".input {$target :string}\n.input {$value :string}\n{{Requested OS confirmation to change {$target} -> {$value}}}"
+            }
+            Self::DesktopNoticeRevokedGrant => ".input {$id :string}\n{{Revoked grant {$id}}}",
+            Self::DesktopPrivacyAgentsMore => {
+                ".input {$names :string}\n.input {$extra :string}\n{{{$names} (+{$extra} more)}}"
+            }
+            Self::DesktopPrivacyDisclosureHeader => "Quarterly disclosure",
+            Self::DesktopPrivacyDisclosureOrg => "Dual-approver legal holds and unmasks",
+            Self::DesktopPrivacyDisclosureStandalone => "Standalone local transparency",
+            Self::DesktopPrivacyEgressOffline => "Local only while the service is offline",
+            Self::DesktopPrivacyEgressOrg => "Org audit summaries only",
+            Self::DesktopPrivacyEgressStandalone => "Local-only (standalone)",
+            Self::DesktopPrivacyGuaranteesHeader => "Privacy guarantees",
+            Self::DesktopPrivacyGuaranteesNote => "Cannot be disabled",
+            Self::DesktopPrivacyHoldsActive => ".input {$count :number}\n{{{$count} active}}",
+            Self::DesktopPrivacyLocalAgents => "Local coding agents",
+            Self::DesktopPrivacyLocalOnly => "Local only",
             Self::ManagedOrgUnnamed => "Your organisation",
+            Self::DesktopPrivacyPipelineHeader => "Data handling pipeline",
+            Self::DesktopPrivacyPipelineNote => "Zero remote content route",
+            Self::DesktopPrivacyReadersNone => "None (standalone mode)",
+            Self::DesktopPrivacyReadsQuarter => {
+                ".input {$count :number}\n{{{$count} this quarter}}"
+            }
+            Self::DesktopPrivacyRetentionDays => {
+                ".input {$days :string}\n{{{$days} days on this endpoint}}"
+            }
+            Self::DesktopPrivacyRowCapture => "Capture level",
+            Self::DesktopPrivacyRowEgress => "Telemetry egress",
+            Self::DesktopPrivacyRowHolds => "Active legal holds",
+            Self::DesktopPrivacyRowReaders => "Organisation readers",
+            Self::DesktopPrivacyRowReads => "Remote reads of your data",
+            Self::DesktopPrivacyRowRegime => "Privacy regime",
+            Self::DesktopPrivacyRowRetention => "Local retention",
+            Self::DesktopPrivacyStageAgent => "1. Agent actions",
+            Self::DesktopPrivacyStageEgress => "4. External egress",
+            Self::DesktopPrivacyStagePolicy => "2. Policy check",
+            Self::DesktopPrivacyStagePolicyNote => "Evaluated locally",
+            Self::DesktopPrivacyStageReceipts => "3. Local receipts",
+            Self::DesktopPrivacyStageReceiptsNote => "Signed log on disk",
+            Self::DesktopPrivacyStaysLocal => {
+                ".input {$brand :string}\n{{{$brand} prompts stay local unless you explicitly join an organisation.}}"
+            }
+            Self::DesktopRulesCountMany => ".input {$count :number}\n{{{$count} rules}}",
+            Self::DesktopRulesCountOne => "1 rule",
+            Self::DesktopRulesFloorLocked => "Floor locked",
+            Self::DesktopRulesIntro => {
+                "Tightening a rule applies locally right away. Relaxing a rule opens a native confirmation prompt."
+            }
+            Self::DesktopRulesNotReportedReason => {
+                "The service has not reported its rules, so none can be shown or changed."
+            }
+            Self::DesktopRulesPresetLabel => "Policy preset",
+            Self::DesktopRulesUnreachable => "No rules are shown while the service is unreachable.",
+            Self::DesktopSettingsContrastHigh => "High contrast",
+            Self::DesktopSettingsContrastLabel => "Contrast mode",
+            Self::DesktopSettingsContrastStandard => "Standard",
+            Self::DesktopSettingsGrantsHeader => "Active temporary grants",
+            Self::DesktopSettingsGrantsNone => "No temporary approval grants active.",
+            Self::DesktopSettingsMotionLabel => "Motion mode",
+            Self::DesktopSettingsMotionReduced => "Reduced",
+            Self::DesktopSettingsMotionStandard => "Standard",
+            Self::DesktopSettingsPreferences => "Preferences",
+            Self::DesktopSettingsRowAppearance => "Appearance",
+            Self::DesktopSettingsRowContrast => "Contrast",
+            Self::DesktopSettingsRowMotion => "Motion",
+            Self::DesktopSettingsSync => ".input {$label :string}\n{{Sync: {$label}}}",
+            Self::DesktopSettingsThemeDark => "Dark",
+            Self::DesktopSettingsThemeLabel => "Appearance theme",
+            Self::DesktopSettingsThemeLight => "Light",
+            Self::DesktopSettingsTitleBlurb => {
+                "Choose the protection profile and accessibility contrast, manage grants, and run diagnostics."
+            }
             Self::DegradedStatus => "Degraded, protection limited",
             Self::PausedStatus => "Paused, not protecting",
             Self::SafeModeStatus => "Safe mode, protection limited",
             Self::StaleStatus => "Stale, showing last known state",
+            Self::DesktopVizAgentsFound => ".input {$total :string}\n{{{$total} agents found}}",
+            Self::DesktopVizAssuranceLevel => "Assurance level",
+            Self::DesktopVizCountsReason => {
+                "Not counted while the service is offline or its sensors are reduced"
+            }
+            Self::DesktopVizCountsUnavailable => "Counts unavailable",
+            Self::DesktopVizLegendAllowed => ".input {$count :number}\n{{Allowed {$count}}}",
+            Self::DesktopVizLegendAsk => ".input {$count :number}\n{{Ask {$count}}}",
+            Self::DesktopVizLegendBlocked => ".input {$count :number}\n{{Blocked {$count}}}",
+            Self::DesktopVizLiveUnavailable => "Live status unavailable",
+            Self::DesktopVizNoActions => "No actions to chart yet",
+            Self::DesktopVizNotVerified => "Not verified",
+            Self::DesktopVizSandboxedOf => {
+                ".input {$count :number}\n.input {$total :string}\n{{{$count} of {$total} sandboxed}}"
+            }
+            Self::DesktopVizVelocityAverage => ".input {$count :number}\n{{avg {$count}/day}}",
+            Self::DesktopVizVelocityTitle => {
+                ".input {$total :string}\n{{7-day decision velocity ({$total})}}"
+            }
+            Self::DesktopWhyClusterMany => {
+                ".input {$title :string}\n.input {$count :number}\n.input {$rule :string}\n{{Rule {$title} matched {$count} local events ({$rule}).}}"
+            }
+            Self::DesktopWhyClusterOne => {
+                ".input {$title :string}\n.input {$rule :string}\n{{Rule {$title} matched 1 local event ({$rule}).}}"
+            }
+            Self::DesktopWhyClusterTold => {
+                ".input {$brand :string}\n.input {$target :string}\n.input {$rule :string}\n.input {$reference :string}\n{{{$brand} held {$target} [rule {$rule}; ref {$reference}].\nReason: Local policy enforcement.\nNext: Review policy or approve in {$brand}.}}"
+            }
+            Self::DesktopWhyNoReceipt => "No local receipt matches this reference.",
+            Self::DesktopWhyNoReceiptTold => {
+                ".input {$reference :string}\n{{No local receipt stored for reference {$reference}.}}"
+            }
+            Self::DesktopWhyPack => ".input {$pack :string}\n{{Pack {$pack}}}",
+            Self::DesktopWhyReceipt => ".input {$reference :string}\n{{Receipt {$reference}}}",
+            Self::DesktopWhySignedRecord => "Signed local record",
+            Self::DesktopWhyTitle => "Why this happened",
+            Self::DesktopWhyUnknownRule => "unknown",
             Self::FormatClock12h => {
                 ".input {$hour :string}\n.input {$minute :string}\n.input {$period :string}\n{{{$hour}:{$minute} {$period}}}"
             }
@@ -1802,6 +2645,48 @@ impl MessageKey {
             Self::UiGrantScoped => "Scoped",
             Self::UiGrantSession => "Session",
             Self::UiGrantUntilSessionEnd => "Until the session ends",
+            Self::UiModelBannerDegraded => "Protection is degraded. Check health conditions.",
+            Self::UiModelBannerEmpty => "Connected. No agent actions recorded yet.",
+            Self::UiModelBannerError => "Could not read the service status. Run diagnostics.",
+            Self::UiModelBannerLagging => "Local audit spool has pending backlog items.",
+            Self::UiModelBannerLoading => "Connecting to the local protection service.",
+            Self::UiModelBannerPartial => "Showing local discovery while live data catches up.",
+            Self::UiModelBannerReadOnly => "Viewing from an agent session. Changes are locked.",
+            Self::UiModelBannerStale => "Rules or update signatures are overdue for refresh.",
+            Self::UiModelBannerUnavailable => "This diagnostic view is not available on this host.",
+            Self::UiModelBannerUnreachable => {
+                "The protection service is offline. Showing the last known local state."
+            }
+            Self::UiModelHooksBoundary => "Hooks and sandbox active",
+            Self::UiModelHooksObserve => "Hooks not yet verified",
+            Self::UiModelHooksRequest => "Hooks active (requests checked)",
+            Self::UiModelOsHost => "Host",
+            Self::UiModelRefuseApprove => "Agent callers cannot approve requests.",
+            Self::UiModelRefuseLockedRule => "Locked rules cannot be changed locally.",
+            Self::UiModelRefusePause => "Agent callers cannot pause protection.",
+            Self::UiModelRefusePauseConfirm => "Agent callers cannot confirm pause protection.",
+            Self::UiModelRefusePreset => "Agent callers cannot alter policy presets.",
+            Self::UiModelRefuseProfile => "Agent callers cannot modify install profile.",
+            Self::UiModelRefuseProtection => "Agent callers cannot confirm protection settings.",
+            Self::UiModelRefuseRevoke => "Agent callers cannot revoke grants.",
+            Self::UiModelRefuseRuleMode => "Agent callers cannot modify rule enforcement modes.",
+            Self::UiModelRefuseTriage => "Agent callers cannot modify review triage status.",
+            Self::UiModelRefuseWidening => "Agent callers cannot confirm widening changes.",
+            Self::UiModelRemediationOffline => "Start the protection service or run diagnostics.",
+            Self::UiModelStateDegraded => "Degraded",
+            Self::UiModelStateEmpty => "No activity yet",
+            Self::UiModelStateError => "Error",
+            Self::UiModelStateLagging => "Audit lagging",
+            Self::UiModelStateLoading => "Connecting",
+            Self::UiModelStatePartial => "Partial view",
+            Self::UiModelStateReadOnly => "Read-only",
+            Self::UiModelStateReady => "Live",
+            Self::UiModelStateStale => "Stale bundle",
+            Self::UiModelStateUnavailable => "Unavailable",
+            Self::UiModelStateUnreachable => "Service offline",
+            Self::UiModelSyncLive => "live",
+            Self::UiModelSyncNever => "not yet synced",
+            Self::UiModelTelemetryUnavailable => "Local telemetry unavailable.",
             Self::UiNoticeActionBlocked => ".input {$rule :string}\n{{Action blocked by {$rule}}}",
             Self::UiNoticeApprovalWaiting => {
                 ".input {$rule :string}\n{{Approval waiting for {$rule}}}"
@@ -2054,6 +2939,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "common.mode.protected" => Some("Protected"),
         "common.mode.user" => Some("User mode"),
         "common.profile.label" => Some("Protection profile"),
+        "common.provenance.claimed" => Some("Claimed only"),
+        "common.provenance.mediated" => Some("Mediated boundary"),
+        "common.provenance.observed" => Some("Observed OS"),
+        "common.provenance.reconciled" => Some("Reconciled"),
+        "common.provenance.unverified" => Some("Unverified"),
         "common.state.not_applicable" => Some("Not applicable"),
         "common.state.not_checked" => Some("Not checked"),
         "common.state.not_reported" => Some("Not reported"),
@@ -2063,6 +2953,10 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "deployment_key_status.exhausted" => Some("Quota reached"),
         "deployment_key_status.expired" => Some("Expired"),
         "deployment_key_status.revoked" => Some("Revoked"),
+        "email.approval.body" => Some("Decision needed, rule {$rule}: {$summary} {$url}"),
+        "email.approval.subject" => Some("{$brand}: approval needed: {$title}"),
+        "email.finding.body" => Some("Rule {$rule}: {$summary} Open {$url}"),
+        "email.finding.subject" => Some("{$brand}: {$severity} finding: {$title}"),
         "grdr.brand.name" => Some("Guardrails ADR"),
         "grdr.brand.operator_subtitle" => Some("Operator plane"),
         "grdr.brand.subtitle" => Some("Agent protection"),
@@ -2107,34 +3001,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Protection strength across agents and operating systems.")
         }
         "console.coverage.title" => Some("Coverage"),
-        "console.nav.compliance" => Some("Compliance"),
-        "console.nav.coverage" => Some("Coverage"),
-        "console.nav.first_run" => Some("First run"),
-        "console.nav.group.fleet" => Some("Fleet & Activity"),
-        "console.nav.group.overview" => Some("Overview"),
-        "console.nav.group.protection" => Some("Protection & Response"),
-        "console.nav.home" => Some("Home"),
-        "console.nav.integrations" => Some("Integrations"),
-        "console.nav.inventory" => Some("Inventory"),
-        "console.nav.inventory.agents" => Some("Agents"),
-        "console.nav.inventory.connect" => Some("Connect & MDM"),
-        "console.nav.inventory.endpoints" => Some("Endpoints"),
-        "console.nav.inventory.mcps" => Some("MCP servers"),
-        "console.nav.inventory.skills" => Some("Skills & rules"),
-        "console.nav.protect" => Some("Protect"),
-        "console.nav.protect.browser" => Some("Browser AI"),
-        "console.nav.protect.rules" => Some("Policy rules"),
-        "console.nav.provider" => Some("Provider"),
-        "console.nav.respond" => Some("Respond"),
-        "console.nav.review" => Some("Review queue"),
-        "console.nav.sessions" => Some("Sessions"),
-        "console.nav.sessions.graph" => Some("Sessions"),
-        "console.nav.sessions.timeline" => Some("Timeline"),
-        "console.nav.sessions.trace" => Some("Trace waterfall"),
-        "console.nav.settings" => Some("Settings & privacy"),
-        "console.nav.tester" => Some("Live Tester"),
-        "console.nav.users" => Some("Users"),
-        "console.nav.why" => Some("Decision explanation"),
+        "console.notification.digest" => Some("Compliance digest"),
         "console.policy_history.after" => Some("After"),
         "console.policy_history.approver" => Some("Approved by {$value}"),
         "console.policy_history.before" => Some("Before"),
@@ -2211,8 +3078,13 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.mode_control.scope_with_requests" => {
             Some("{$modeLabel} on {$boundaryDevicesText} and {$requestAgentsText}.")
         }
-        "kit.quoted.bidi_badge" => Some("Bidi stripped"),
         "kit.quoted.bidi_flagged" => Some("Contains hidden or directional control characters"),
+        "kit.quoted.flag_badge" => Some(
+            ".input {$count :number}\n.match $count\none {{{$count} hidden character shown}}\n* {{{$count} hidden characters shown}}",
+        ),
+        "kit.quoted.hidden_char" => Some("Hidden character {$code}"),
+        "kit.quoted.show_full" => Some("Show full ({$count} characters)"),
+        "kit.quoted.show_less" => Some("Show less"),
         "kit.quoted.untrusted" => Some("Untrusted agent input"),
         "kit.view_state.empty" => Some("Nothing recorded yet"),
         "kit.view_state.error" => Some("Connection failed"),
@@ -2235,15 +3107,67 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.why.unsigned_record" => Some("Unsigned record"),
         "kit.why.verified_receipt" => Some("Verified receipt"),
         "kit.why.what_happened" => Some("What happened"),
+        "desktop.action.close_why" => Some("Close Why"),
+        "desktop.action.confirm_in_dialog" => Some("Confirm in the approval dialog"),
+        "desktop.action.confirm_step_up" => Some("Confirm step-up"),
+        "desktop.action.freeze" => Some("Freeze agent actions"),
+        "desktop.action.inspect_rules" => Some("Inspect rules"),
+        "desktop.action.inspect_session_web" => Some("Inspect session in web console"),
+        "desktop.action.keep_protected" => Some("Keep Protected"),
+        "desktop.action.keep_stricter" => Some("Keep stricter mode"),
+        "desktop.action.open_web_console" => Some("Open web console"),
+        "desktop.action.resume" => Some("Resume agent actions"),
+        "desktop.action.review" => Some("Review"),
+        "desktop.action.review_waiting" => Some("Review waiting action"),
+        "desktop.action.revoke" => Some("Revoke"),
+        "desktop.action.run_diagnostics" => Some("Run diagnostics"),
+        "desktop.action.suppress" => Some("Suppress"),
+        "desktop.action.why" => Some("Why?"),
+        "desktop.activity.agent_told" => Some("What the agent was told"),
+        "desktop.activity.asked_count" => Some(".input {$count :number}\n{{{$count} asked}}"),
+        "desktop.activity.blocked_count" => Some(".input {$count :number}\n{{{$count} blocked}}"),
+        "desktop.activity.component_pack" => Some(
+            ".input {$component :string}\n.input {$pack :string}\n{{{$component} · Pack {$pack}}}",
+        ),
+        "desktop.activity.held_blocked" => Some("Held and blocked actions"),
+        "desktop.activity.hit_many" => Some(".input {$count :number}\n{{{$count} hits}}"),
+        "desktop.activity.hit_one" => Some("1 hit"),
+        "desktop.activity.latest_blocked" => Some("Latest blocked action"),
+        "desktop.activity.no_held" => Some("No held or blocked actions to review."),
+        "desktop.activity.no_sessions" => Some("No agent sessions are recorded yet."),
+        "desktop.activity.recorded_sessions" => Some("Recorded sessions"),
+        "desktop.activity.session_active" => {
+            Some(".input {$agent :string}\n{{{$agent} session active}}")
+        }
+        "desktop.activity.session_details" => Some("Session details"),
+        "desktop.activity.signed_receipt" => Some("Signed receipt"),
+        "desktop.activity.title_blurb" => {
+            Some("Recent agent sessions on this device and local enforcement receipts.")
+        }
+        "desktop.activity.triaged" => Some("Triaged"),
+        "desktop.activity.why_explanation" => Some("Why explanation"),
         "desktop.approver.admin" => Some("An administrator"),
         "desktop.approver.quorum" => Some("Two approvers"),
         "desktop.approver.self" => Some("You"),
         "desktop.approver.sponsor" => Some("Your team's sponsor"),
         "desktop.condition.enforcement_off" => Some("Enforcement is turned off on this device."),
+        "desktop.first_run.intro" => Some(
+            "Read-only agent scan complete. Choose Protected so your agents cannot remove hooks or local rules.",
+        ),
+        "desktop.first_run.progress" => Some("Setup progress"),
+        "desktop.first_run.step_done" => Some("Done"),
+        "desktop.first_run.step_pending" => Some("Pending"),
+        "desktop.first_run.steps_header" => Some("Onboarding steps"),
+        "desktop.first_run.title" => Some("First run setup"),
         "desktop.freeze.off_agent" => {
             Some("Freeze unavailable: an agent session opened this console")
         }
+        "desktop.home.agents_header" => Some("Agents on this device"),
+        "desktop.home.agents_none" => Some("No coding agents detected on this endpoint yet."),
         "desktop.home.agents_scanning" => Some("Scanning this device for coding agents"),
+        "desktop.home.all_protected_headline" => Some("All coding agents protected"),
+        "desktop.home.checks_header" => Some("Status checks"),
+        "desktop.home.connecting_headline" => Some("Connecting to the protection service"),
         "desktop.home.headline_calls" => {
             Some(".input {$count :number}\n{{Agent actions recorded: {$count}}}")
         }
@@ -2255,17 +3179,155 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         }
         "desktop.home.headline_scanning" => Some("Checking this device for coding agents"),
         "desktop.home.headline_stale" => Some("Showing the last known state"),
+        "desktop.home.metric_actions" => Some("Recorded actions"),
+        "desktop.home.metric_agents" => Some("Agents on device"),
+        "desktop.home.metric_rules" => Some("Policy rules"),
+        "desktop.home.metric_waiting" => Some("Waiting approvals"),
+        "desktop.home.no_agents_headline" => Some("No coding agents detected yet"),
+        "desktop.home.note_compiled_locally" => Some("Compiled locally"),
+        "desktop.home.note_local_discovery" => Some("Local discovery"),
+        "desktop.home.note_native_prompt" => Some("Native OS prompt"),
+        "desktop.home.note_offline" => Some("Service offline"),
+        "desktop.home.offline_headline" => Some("Protection service offline"),
+        "desktop.home.waiting_header" => Some("Waiting on you"),
         "desktop.home.waiting_none" => Some("Nothing is waiting for your decision"),
+        "desktop.home.waiting_offline" => {
+            Some("Waiting approvals cannot be checked while the service is offline.")
+        }
+        "desktop.kit.assurance_unknown" => Some("Unknown"),
+        "desktop.kit.banner_with_detail" => {
+            Some(".input {$summary :string}\n.input {$detail :string}\n{{{$summary} ({$detail})}}")
+        }
+        "desktop.kit.brand_subtitle" => Some("Desktop console"),
+        "desktop.kit.copy_full_text" => Some("Copy full text"),
+        "desktop.kit.device_with_os" => {
+            Some(".input {$device :string}\n.input {$os :string}\n{{{$device} ({$os})}}")
+        }
+        "desktop.kit.header_count_active" => Some(".input {$count :number}\n{{{$count} active}}"),
+        "desktop.kit.header_count_detected" => {
+            Some(".input {$count :number}\n{{{$count} detected}}")
+        }
+        "desktop.kit.header_count_open" => Some(".input {$count :number}\n{{{$count} open}}"),
+        "desktop.kit.hidden_chars_flagged" => {
+            Some("Hidden characters were found and replaced by spaces")
+        }
+        "desktop.kit.mode_segment_label" => {
+            Some(".input {$rule :string}\n{{Enforcement mode for {$rule}}}")
+        }
+        "desktop.kit.nav_collapse" => Some("Collapse navigation"),
+        "desktop.kit.nav_expand" => Some("Expand navigation"),
+        "desktop.kit.nav_setup" => Some("Setup"),
+        "desktop.kit.on" => Some("on"),
+        "desktop.kit.pending_count" => Some(".input {$count :number}\n{{{$count} pending}}"),
+        "desktop.kit.setup_steps_done" => Some(
+            ".input {$done :string}\n.input {$total :string}\n{{{$done} of {$total} setup steps complete}}",
+        ),
+        "desktop.kit.status_offline" => Some("Service offline"),
+        "desktop.kit.status_read_only" => Some("Read-only agent view"),
+        "desktop.kit.status_setup" => Some("Setup in progress"),
+        "desktop.kit.theme_to_dark" => Some("Dark mode"),
+        "desktop.kit.theme_to_light" => Some("Light mode"),
         "desktop.nav.activity" => Some("My activity"),
         "desktop.nav.first_run" => Some("First run"),
         "desktop.nav.home" => Some("Home"),
         "desktop.nav.privacy" => Some("Privacy"),
         "desktop.nav.rules" => Some("Rules"),
         "desktop.nav.settings" => Some("Settings"),
+        "desktop.notice.applied_mode" => Some(
+            ".input {$mode :string}\n.input {$rule :string}\n{{Applied {$mode} mode cleanly to {$rule}}}",
+        ),
+        "desktop.notice.confirmation_widen" => Some(
+            ".input {$rule :string}\n.input {$mode :string}\n{{Confirmation required to widen {$rule} -> {$mode}}}",
+        ),
+        "desktop.notice.copied_reference" => {
+            Some(".input {$count :number}\n{{Copied reference ({$count} chars)}}")
+        }
+        "desktop.notice.inspecting_why" => {
+            Some(".input {$reference :string}\n{{Inspecting Why Card for {$reference}}}")
+        }
+        "desktop.notice.opened_approval" => {
+            Some(".input {$id :string}\n{{Opened approval prompt for {$id}}}")
+        }
+        "desktop.notice.opening_console" => {
+            Some(".input {$route :string}\n{{Opening local web console at /{$route}}}")
+        }
+        "desktop.notice.requested_confirmation" => Some(
+            ".input {$target :string}\n.input {$value :string}\n{{Requested OS confirmation to change {$target} -> {$value}}}",
+        ),
+        "desktop.notice.revoked_grant" => Some(".input {$id :string}\n{{Revoked grant {$id}}}"),
+        "desktop.privacy.agents_more" => {
+            Some(".input {$names :string}\n.input {$extra :string}\n{{{$names} (+{$extra} more)}}")
+        }
         "desktop.privacy.disclosure" => Some("What Guardrails observes and retains on this device"),
+        "desktop.privacy.disclosure_header" => Some("Quarterly disclosure"),
+        "desktop.privacy.disclosure_org" => Some("Dual-approver legal holds and unmasks"),
+        "desktop.privacy.disclosure_standalone" => Some("Standalone local transparency"),
+        "desktop.privacy.egress_offline" => Some("Local only while the service is offline"),
+        "desktop.privacy.egress_org" => Some("Org audit summaries only"),
+        "desktop.privacy.egress_standalone" => Some("Local-only (standalone)"),
+        "desktop.privacy.guarantees_header" => Some("Privacy guarantees"),
+        "desktop.privacy.guarantees_note" => Some("Cannot be disabled"),
+        "desktop.privacy.holds_active" => Some(".input {$count :number}\n{{{$count} active}}"),
+        "desktop.privacy.local_agents" => Some("Local coding agents"),
+        "desktop.privacy.local_only" => Some("Local only"),
         "desktop.privacy.managed_org_unnamed" => Some("Your organisation"),
+        "desktop.privacy.pipeline_header" => Some("Data handling pipeline"),
+        "desktop.privacy.pipeline_note" => Some("Zero remote content route"),
+        "desktop.privacy.readers_none" => Some("None (standalone mode)"),
+        "desktop.privacy.reads_quarter" => {
+            Some(".input {$count :number}\n{{{$count} this quarter}}")
+        }
+        "desktop.privacy.retention_days" => {
+            Some(".input {$days :string}\n{{{$days} days on this endpoint}}")
+        }
+        "desktop.privacy.row_capture" => Some("Capture level"),
+        "desktop.privacy.row_egress" => Some("Telemetry egress"),
+        "desktop.privacy.row_holds" => Some("Active legal holds"),
+        "desktop.privacy.row_readers" => Some("Organisation readers"),
+        "desktop.privacy.row_reads" => Some("Remote reads of your data"),
+        "desktop.privacy.row_regime" => Some("Privacy regime"),
+        "desktop.privacy.row_retention" => Some("Local retention"),
+        "desktop.privacy.stage_agent" => Some("1. Agent actions"),
+        "desktop.privacy.stage_egress" => Some("4. External egress"),
+        "desktop.privacy.stage_policy" => Some("2. Policy check"),
+        "desktop.privacy.stage_policy_note" => Some("Evaluated locally"),
+        "desktop.privacy.stage_receipts" => Some("3. Local receipts"),
+        "desktop.privacy.stage_receipts_note" => Some("Signed log on disk"),
+        "desktop.privacy.stays_local" => Some(
+            ".input {$brand :string}\n{{{$brand} prompts stay local unless you explicitly join an organisation.}}",
+        ),
         "desktop.render.web_fallback" => Some("Running in Web tier. Opening local console."),
+        "desktop.rules.count_many" => Some(".input {$count :number}\n{{{$count} rules}}"),
+        "desktop.rules.count_one" => Some("1 rule"),
+        "desktop.rules.floor_locked" => Some("Floor locked"),
+        "desktop.rules.intro" => Some(
+            "Tightening a rule applies locally right away. Relaxing a rule opens a native confirmation prompt.",
+        ),
+        "desktop.rules.not_reported_reason" => {
+            Some("The service has not reported its rules, so none can be shown or changed.")
+        }
+        "desktop.rules.preset_label" => Some("Policy preset"),
+        "desktop.rules.unreachable" => Some("No rules are shown while the service is unreachable."),
         "desktop.rules.widening_confirm" => Some("Guardrails will stop enforcing below this floor"),
+        "desktop.settings.contrast_high" => Some("High contrast"),
+        "desktop.settings.contrast_label" => Some("Contrast mode"),
+        "desktop.settings.contrast_standard" => Some("Standard"),
+        "desktop.settings.grants_header" => Some("Active temporary grants"),
+        "desktop.settings.grants_none" => Some("No temporary approval grants active."),
+        "desktop.settings.motion_label" => Some("Motion mode"),
+        "desktop.settings.motion_reduced" => Some("Reduced"),
+        "desktop.settings.motion_standard" => Some("Standard"),
+        "desktop.settings.preferences" => Some("Preferences"),
+        "desktop.settings.row_appearance" => Some("Appearance"),
+        "desktop.settings.row_contrast" => Some("Contrast"),
+        "desktop.settings.row_motion" => Some("Motion"),
+        "desktop.settings.sync" => Some(".input {$label :string}\n{{Sync: {$label}}}"),
+        "desktop.settings.theme_dark" => Some("Dark"),
+        "desktop.settings.theme_label" => Some("Appearance theme"),
+        "desktop.settings.theme_light" => Some("Light"),
+        "desktop.settings.title_blurb" => Some(
+            "Choose the protection profile and accessibility contrast, manage grants, and run diagnostics.",
+        ),
         "desktop.status.degraded" => Some("Degraded, protection limited"),
         "desktop.status.paused" => Some("Paused, not protecting"),
         "desktop.status.protected" => Some("Protected"),
@@ -2273,10 +3335,47 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.status.safe_mode" => Some("Safe mode, protection limited"),
         "desktop.status.scan_only" => Some("Scan only, not protecting"),
         "desktop.status.stale" => Some("Stale, showing last known state"),
+        "desktop.viz.agents_found" => Some(".input {$total :string}\n{{{$total} agents found}}"),
+        "desktop.viz.assurance_level" => Some("Assurance level"),
+        "desktop.viz.counts_reason" => {
+            Some("Not counted while the service is offline or its sensors are reduced")
+        }
+        "desktop.viz.counts_unavailable" => Some("Counts unavailable"),
+        "desktop.viz.legend_allowed" => Some(".input {$count :number}\n{{Allowed {$count}}}"),
+        "desktop.viz.legend_ask" => Some(".input {$count :number}\n{{Ask {$count}}}"),
+        "desktop.viz.legend_blocked" => Some(".input {$count :number}\n{{Blocked {$count}}}"),
+        "desktop.viz.live_unavailable" => Some("Live status unavailable"),
+        "desktop.viz.no_actions" => Some("No actions to chart yet"),
+        "desktop.viz.not_verified" => Some("Not verified"),
+        "desktop.viz.sandboxed_of" => Some(
+            ".input {$count :number}\n.input {$total :string}\n{{{$count} of {$total} sandboxed}}",
+        ),
+        "desktop.viz.velocity_average" => Some(".input {$count :number}\n{{avg {$count}/day}}"),
+        "desktop.viz.velocity_title" => {
+            Some(".input {$total :string}\n{{7-day decision velocity ({$total})}}")
+        }
         "desktop.why.blocked" => Some("Why this was blocked"),
+        "desktop.why.cluster_many" => Some(
+            ".input {$title :string}\n.input {$count :number}\n.input {$rule :string}\n{{Rule {$title} matched {$count} local events ({$rule}).}}",
+        ),
+        "desktop.why.cluster_one" => Some(
+            ".input {$title :string}\n.input {$rule :string}\n{{Rule {$title} matched 1 local event ({$rule}).}}",
+        ),
+        "desktop.why.cluster_told" => Some(
+            ".input {$brand :string}\n.input {$target :string}\n.input {$rule :string}\n.input {$reference :string}\n{{{$brand} held {$target} [rule {$rule}; ref {$reference}].\nReason: Local policy enforcement.\nNext: Review policy or approve in {$brand}.}}",
+        ),
         "desktop.why.delayed" => Some("Why this was delayed"),
         "desktop.why.modified" => Some("Why this was changed"),
+        "desktop.why.no_receipt" => Some("No local receipt matches this reference."),
+        "desktop.why.no_receipt_told" => Some(
+            ".input {$reference :string}\n{{No local receipt stored for reference {$reference}.}}",
+        ),
+        "desktop.why.pack" => Some(".input {$pack :string}\n{{Pack {$pack}}}"),
+        "desktop.why.receipt" => Some(".input {$reference :string}\n{{Receipt {$reference}}}"),
+        "desktop.why.signed_record" => Some("Signed local record"),
         "desktop.why.step_up" => Some("Why this needs approval"),
+        "desktop.why.title" => Some("Why this happened"),
+        "desktop.why.unknown_rule" => Some("unknown"),
         "format.clock.12h" => Some(
             ".input {$hour :string}\n.input {$minute :string}\n.input {$period :string}\n{{{$hour}:{$minute} {$period}}}",
         ),
@@ -2300,14 +3399,479 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "operator.context.banner" => Some(
             "Operator context: Deployment administration realm only. No route to tenant prompts or agent content.",
         ),
-        "operator.nav.audit" => Some("Audit log"),
-        "operator.nav.backups" => Some("Backups"),
-        "operator.nav.health" => Some("Health"),
-        "operator.nav.keys" => Some("Keys"),
-        "operator.nav.orgs" => Some("Organisations"),
-        "operator.nav.overview" => Some("Overview"),
-        "operator.nav.settings" => Some("Settings"),
-        "operator.nav.upgrades" => Some("Upgrades"),
+        "operator.route.activity" => Some("Deployment activity"),
+        "operator.route.activity.purpose" => {
+            Some("Who changed this deployment, and can the record be trusted?")
+        }
+        "operator.route.backups" => Some("Backups"),
+        "operator.route.backups.backups" => Some("Backups"),
+        "operator.route.backups.backups.purpose" => {
+            Some("Which backups exist, and are they complete?")
+        }
+        "operator.route.backups.drills" => Some("Restore drills"),
+        "operator.route.backups.drills.purpose" => Some("Did the last restore drill pass?"),
+        "operator.route.backups.purpose" => {
+            Some("Can we restore this deployment, and when did we last prove it?")
+        }
+        "operator.route.group.deployment" => Some("Deployment"),
+        "operator.route.group.monitor" => Some("Monitor"),
+        "operator.route.group.operate" => Some("Operate"),
+        "operator.route.health" => Some("Health"),
+        "operator.route.health.purpose" => {
+            Some("Which targets and checks are failing, and since when?")
+        }
+        "operator.route.keys" => Some("Keys"),
+        "operator.route.keys.kek" => Some("KEK versions"),
+        "operator.route.keys.kek.purpose" => Some("Which key encryption key versions exist?"),
+        "operator.route.keys.passkeys" => Some("Passkeys"),
+        "operator.route.keys.passkeys.purpose" => Some("Which passkeys may sign in to this plane?"),
+        "operator.route.keys.purpose" => {
+            Some("Which keys does this deployment trust, and when were they rotated?")
+        }
+        "operator.route.keys.root" => Some("Root & delegations"),
+        "operator.route.keys.root.purpose" => {
+            Some("Which root key and cell delegations are in force?")
+        }
+        "operator.route.keys.rotation" => Some("Rotation"),
+        "operator.route.keys.rotation.purpose" => Some("When are keys due for rotation?"),
+        "operator.route.organisations" => Some("Organisations"),
+        "operator.route.organisations.purpose" => {
+            Some("Which organisations live here, and in which state?")
+        }
+        "operator.route.overview" => Some("Overview"),
+        "operator.route.overview.purpose" => {
+            Some("Is this deployment healthy, and does anything need me?")
+        }
+        "operator.route.settings" => Some("Settings"),
+        "operator.route.settings.mail" => Some("Mail"),
+        "operator.route.settings.mail.purpose" => Some("How does this deployment send mail?"),
+        "operator.route.settings.purpose" => {
+            Some("How is this deployment configured, and what changed?")
+        }
+        "operator.route.settings.runtime" => Some("Runtime revisions"),
+        "operator.route.settings.runtime.purpose" => {
+            Some("Which runtime configuration is live, and what would change?")
+        }
+        "operator.route.settings.sign_on" => Some("Operator sign-on"),
+        "operator.route.settings.sign_on.purpose" => Some("How do operators sign in?"),
+        "operator.route.settings.verification_keys" => Some("Verification keys"),
+        "operator.route.settings.verification_keys.purpose" => {
+            Some("Which keys verify signed receipts here?")
+        }
+        "operator.route.upgrades" => Some("Upgrades"),
+        "operator.route.upgrades.available" => Some("Available"),
+        "operator.route.upgrades.available.purpose" => {
+            Some("Which bundle is offered, and what changes?")
+        }
+        "operator.route.upgrades.history" => Some("History"),
+        "operator.route.upgrades.history.purpose" => {
+            Some("Which upgrades ran, and how did they go?")
+        }
+        "operator.route.upgrades.import" => Some("Import"),
+        "operator.route.upgrades.import.purpose" => Some("How do I bring in an offline bundle?"),
+        "operator.route.upgrades.preflight" => Some("Preflight"),
+        "operator.route.upgrades.preflight.purpose" => {
+            Some("Would this upgrade work with what is deployed?")
+        }
+        "operator.route.upgrades.purpose" => {
+            Some("Is a newer bundle available, and is it safe to apply?")
+        }
+        "route.activity" => Some("Activity"),
+        "route.activity.device" => Some("My activity"),
+        "route.activity.events" => Some("Events"),
+        "route.activity.events.event" => Some("Event"),
+        "route.activity.events.event.content.purpose" => {
+            Some("What did the agent send or receive?")
+        }
+        "route.activity.events.event.decision.purpose" => Some("Which rule decided, and why?"),
+        "route.activity.events.event.evidence.purpose" => {
+            Some("What evidence was kept for this event?")
+        }
+        "route.activity.events.event.purpose" => {
+            Some("What exactly did the agent try, and what was decided?")
+        }
+        "route.activity.events.event.raw.purpose" => Some("What is the full event record?"),
+        "route.activity.events.event.summary.purpose" => Some("What happened in one sentence?"),
+        "route.activity.events.purpose" => Some("Which agent actions match what I am looking for?"),
+        "route.activity.hunt" => Some("Hunt"),
+        "route.activity.hunt.purpose" => {
+            Some("Does this behaviour appear anywhere in the organisation?")
+        }
+        "route.activity.overview.purpose" => {
+            Some("How much agent activity is there, and where is it concentrated?")
+        }
+        "route.activity.patterns" => Some("Patterns"),
+        "route.activity.patterns.purpose" => {
+            Some("Which behaviours repeat across devices and agents?")
+        }
+        "route.activity.purpose" => Some("What have agents been doing?"),
+        "route.activity.sessions.purpose" => {
+            Some("Which agent sessions ran, and what did each one do?")
+        }
+        "route.activity.sessions.session" => Some("Session"),
+        "route.activity.sessions.session.files.purpose" => {
+            Some("Which files did the session read or change?")
+        }
+        "route.activity.sessions.session.findings.purpose" => {
+            Some("Which Findings did this session raise?")
+        }
+        "route.activity.sessions.session.purpose" => {
+            Some("What happened in this session, step by step?")
+        }
+        "route.activity.sessions.session.receipts.purpose" => {
+            Some("Which signed Receipts prove the decisions in this session?")
+        }
+        "route.activity.sessions.session.trace.purpose" => {
+            Some("In what order did the agent act, and what was decided?")
+        }
+        "route.coverage" => Some("Coverage"),
+        "route.coverage.blind_spots" => Some("Blind spots"),
+        "route.coverage.blind_spots.purpose" => {
+            Some("Where can we not see agent activity, and why?")
+        }
+        "route.coverage.deployment_health" => Some("Deployment health"),
+        "route.coverage.deployment_health.purpose" => {
+            Some("Are sensors installed, current and reporting?")
+        }
+        "route.coverage.matrix" => Some("Matrix"),
+        "route.coverage.matrix.purpose" => {
+            Some("Which agent and operating system pairs reach which Assurance level?")
+        }
+        "route.coverage.overview.purpose" => Some("How much of our agent use is covered?"),
+        "route.coverage.purpose" => Some("Where are we protected, and where are we blind?"),
+        "route.group.administer" => Some("Administer"),
+        "route.group.compliance_audit" => Some("Compliance & audit"),
+        "route.group.control" => Some("Control"),
+        "route.group.data_plan" => Some("Data & plan"),
+        "route.group.monitor" => Some("Monitor"),
+        "route.group.organisation" => Some("Organisation"),
+        "route.group.provider" => Some("Provider"),
+        "route.group.trust_privacy" => Some("Trust & privacy"),
+        "route.group.you" => Some("You"),
+        "route.home" => Some("Home"),
+        "route.home.purpose" => Some("Is everything working, and does anything need me?"),
+        "route.integrations" => Some("Integrations"),
+        "route.integrations.integration" => Some("Integration"),
+        "route.integrations.integration.configuration.purpose" => {
+            Some("How is this integration set up?")
+        }
+        "route.integrations.integration.delivery_health.purpose" => {
+            Some("Is data arriving on time?")
+        }
+        "route.integrations.integration.log.purpose" => {
+            Some("What did this integration send and receive?")
+        }
+        "route.integrations.integration.purpose" => {
+            Some("Is this integration set up and delivering?")
+        }
+        "route.integrations.purpose" => {
+            Some("Which tools do we send data to or receive data from?")
+        }
+        "route.inventory" => Some("Inventory"),
+        "route.inventory.agents.agent" => Some("Agent"),
+        "route.inventory.agents.agent.activity.purpose" => Some("What has this agent done?"),
+        "route.inventory.agents.agent.assurance.purpose" => {
+            Some("Which Assurance level does this agent reach, and why?")
+        }
+        "route.inventory.agents.agent.devices.purpose" => Some("Which devices run this agent?"),
+        "route.inventory.agents.agent.overview.purpose" => {
+            Some("What is this agent, and where does it run?")
+        }
+        "route.inventory.agents.agent.purpose" => {
+            Some("What is this agent, and how well can we control it?")
+        }
+        "route.inventory.agents.agent.rules.purpose" => Some("Which rules apply to this agent?"),
+        "route.inventory.agents.purpose" => {
+            Some("Which agents run here, and at which Assurance level?")
+        }
+        "route.inventory.devices.add" => Some("Add devices"),
+        "route.inventory.devices.add.purpose" => Some("How do I enrol more devices?"),
+        "route.inventory.devices.device" => Some("Device"),
+        "route.inventory.devices.device.activity.purpose" => {
+            Some("What have agents done on this device?")
+        }
+        "route.inventory.devices.device.agents.purpose" => Some("Which agents run on this device?"),
+        "route.inventory.devices.device.commands.purpose" => {
+            Some("Which commands were sent to this device?")
+        }
+        "route.inventory.devices.device.findings.purpose" => {
+            Some("Which Findings involve this device?")
+        }
+        "route.inventory.devices.device.overview.purpose" => {
+            Some("Is this device protected and healthy?")
+        }
+        "route.inventory.devices.device.purpose" => {
+            Some("Is this device protected, and what runs on it?")
+        }
+        "route.inventory.devices.purpose" => {
+            Some("Which devices are enrolled, and are they healthy?")
+        }
+        "route.inventory.mcp_servers" => Some("MCP servers"),
+        "route.inventory.mcp_servers.mcp_server" => Some("MCP server"),
+        "route.inventory.mcp_servers.mcp_server.activity.purpose" => {
+            Some("Which calls went to this MCP server?")
+        }
+        "route.inventory.mcp_servers.mcp_server.devices.purpose" => {
+            Some("Which devices connect to this MCP server?")
+        }
+        "route.inventory.mcp_servers.mcp_server.overview.purpose" => {
+            Some("What is this MCP server, and is it trusted?")
+        }
+        "route.inventory.mcp_servers.mcp_server.purpose" => {
+            Some("What does this MCP server expose, and who uses it?")
+        }
+        "route.inventory.mcp_servers.mcp_server.tools.purpose" => {
+            Some("Which tools does this MCP server offer?")
+        }
+        "route.inventory.mcp_servers.purpose" => Some("Which MCP servers do agents connect to?"),
+        "route.inventory.model_endpoints" => Some("Model endpoints"),
+        "route.inventory.model_endpoints.purpose" => Some("Which model providers do agents call?"),
+        "route.inventory.purpose" => Some("Which devices, agents and tools do we have?"),
+        "route.inventory.skills" => Some("Skills"),
+        "route.inventory.skills.purpose" => Some("Which skills and agent files are installed?"),
+        "route.inventory.skills.skill" => Some("Skill"),
+        "route.inventory.skills.skill.devices.purpose" => {
+            Some("Which devices have this skill installed?")
+        }
+        "route.inventory.skills.skill.overview.purpose" => Some("What does this skill do?"),
+        "route.inventory.skills.skill.purpose" => {
+            Some("What does this skill do, and where is it installed?")
+        }
+        "route.inventory.skills.skill.versions.purpose" => {
+            Some("Which versions of this skill exist?")
+        }
+        "route.inventory.users" => Some("Users"),
+        "route.inventory.users.purpose" => Some("Who uses agents, and on which devices?"),
+        "route.inventory.users.user" => Some("User"),
+        "route.inventory.users.user.activity.purpose" => {
+            Some("What have this person's agents done?")
+        }
+        "route.inventory.users.user.devices.purpose" => {
+            Some("Which devices and agents does this person use?")
+        }
+        "route.inventory.users.user.overview.purpose" => {
+            Some("Who is this person in the directory?")
+        }
+        "route.inventory.users.user.purpose" => {
+            Some("Which devices and agents does this person use?")
+        }
+        "route.organisations" => Some("Organisations"),
+        "route.organisations.purpose" => {
+            Some("Which organisations do we look after, and are they healthy?")
+        }
+        "route.protect" => Some("Protect"),
+        "route.protect.browser" => Some("Browser"),
+        "route.protect.browser.purpose" => {
+            Some("Which browser controls apply to AI sites and extensions?")
+        }
+        "route.protect.grants" => Some("Grants & exceptions"),
+        "route.protect.grants.purpose" => {
+            Some("Which Grants and exceptions are active, and when do they end?")
+        }
+        "route.protect.packs" => Some("Packs"),
+        "route.protect.packs.pack" => Some("Pack"),
+        "route.protect.packs.pack.changes.purpose" => Some("What changed between versions?"),
+        "route.protect.packs.pack.purpose" => {
+            Some("What does this pack contain, and what changed?")
+        }
+        "route.protect.packs.pack.rules.purpose" => Some("Which rules does this pack contain?"),
+        "route.protect.packs.pack.versions.purpose" => Some("Which versions of this pack exist?"),
+        "route.protect.packs.purpose" => {
+            Some("Which rule packs are installed, and at which version?")
+        }
+        "route.protect.purpose" => Some("Which rules protect us, and in which Mode?"),
+        "route.protect.rollouts" => Some("Rollouts"),
+        "route.protect.rollouts.purpose" => {
+            Some("Which policy changes are rolling out, and how far have they got?")
+        }
+        "route.protect.rules.new" => Some("New rule"),
+        "route.protect.rules.new.purpose" => {
+            Some("What should the new rule watch for, and what should it do?")
+        }
+        "route.protect.rules.purpose" => {
+            Some("Which rules are in force, and what does each one do?")
+        }
+        "route.protect.rules.rule" => Some("Rule"),
+        "route.protect.rules.rule.edit.purpose" => Some("How should this rule change?"),
+        "route.protect.rules.rule.history.purpose" => Some("Who changed this rule, and when?"),
+        "route.protect.rules.rule.hits.purpose" => Some("Which actions did this rule match?"),
+        "route.protect.rules.rule.overview.purpose" => {
+            Some("What does this rule do, and in which Mode?")
+        }
+        "route.protect.rules.rule.purpose" => Some("What does this rule do, and in which Mode?"),
+        "route.protect.rules.rule.replay.purpose" => {
+            Some("What would this rule have decided on past activity?")
+        }
+        "route.protect.test" => Some("Test a rule"),
+        "route.protect.test.purpose" => Some("What would the rules decide for this action?"),
+        "route.reports" => Some("Reports"),
+        "route.reports.purpose" => {
+            Some("Which reports do we send to the organisations we look after?")
+        }
+        "route.respond" => Some("Respond"),
+        "route.respond.approvals" => Some("Approvals"),
+        "route.respond.approvals.approval" => Some("Approval"),
+        "route.respond.approvals.approval.purpose" => Some("Should this agent request be allowed?"),
+        "route.respond.approvals.purpose" => {
+            Some("Which agent requests are waiting for my decision?")
+        }
+        "route.respond.findings.finding" => Some("Finding"),
+        "route.respond.findings.finding.evidence.purpose" => {
+            Some("Which events support this Finding?")
+        }
+        "route.respond.findings.finding.history.purpose" => {
+            Some("Who changed this Finding, and when?")
+        }
+        "route.respond.findings.finding.purpose" => {
+            Some("What was found, and what should happen next?")
+        }
+        "route.respond.findings.finding.sessions.purpose" => Some("Which sessions are involved?"),
+        "route.respond.findings.finding.summary.purpose" => {
+            Some("What was found, and how sure are we?")
+        }
+        "route.respond.findings.purpose" => {
+            Some("Which Findings are open, and how severe are they?")
+        }
+        "route.respond.incidents" => Some("Incidents"),
+        "route.respond.incidents.incident" => Some("Incident"),
+        "route.respond.incidents.incident.observables.purpose" => {
+            Some("Which hosts, files and endpoints are involved?")
+        }
+        "route.respond.incidents.incident.purpose" => {
+            Some("What is the scope of this Incident, and what has been done?")
+        }
+        "route.respond.incidents.incident.response.purpose" => {
+            Some("Which response actions were taken?")
+        }
+        "route.respond.incidents.incident.sessions.purpose" => {
+            Some("Which sessions belong to this Incident?")
+        }
+        "route.respond.incidents.incident.summary.purpose" => {
+            Some("What is this Incident about, and how severe is it?")
+        }
+        "route.respond.incidents.incident.timeline.purpose" => {
+            Some("In what order did things happen?")
+        }
+        "route.respond.incidents.purpose" => {
+            Some("Which Incidents are open, and who is working on them?")
+        }
+        "route.respond.kill_switch" => Some("Kill switch"),
+        "route.respond.kill_switch.new" => Some("Freeze"),
+        "route.respond.kill_switch.new.purpose" => Some("What should be frozen, and for how long?"),
+        "route.respond.kill_switch.purpose" => {
+            Some("Is anything frozen, and what would freezing stop?")
+        }
+        "route.respond.purpose" => Some("What needs a decision or a response now?"),
+        "route.respond.review_queue" => Some("Review queue"),
+        "route.respond.review_queue.purpose" => {
+            Some("Which agents and actions should I review and decide on?")
+        }
+        "route.rollout_rings" => Some("Rollout rings"),
+        "route.rollout_rings.purpose" => {
+            Some("Which baseline reaches which organisations, and when?")
+        }
+        "route.settings" => Some("Settings"),
+        "route.settings.audit_log" => Some("Audit log"),
+        "route.settings.audit_log.purpose" => Some("Who changed what, and when?"),
+        "route.settings.branding" => Some("Branding"),
+        "route.settings.branding.purpose" => Some("How does the console look for our people?"),
+        "route.settings.disclosure" => Some("Disclosure ledger"),
+        "route.settings.disclosure.purpose" => {
+            Some("Which content was disclosed, to whom and why?")
+        }
+        "route.settings.enrolment" => Some("Enrolment"),
+        "route.settings.enrolment.purpose" => Some("Which deployment keys can enrol devices?"),
+        "route.settings.evidence" => Some("Evidence"),
+        "route.settings.evidence.purpose" => {
+            Some("Which signed evidence can we hand to an auditor?")
+        }
+        "route.settings.export" => Some("Export & delete"),
+        "route.settings.export.purpose" => Some("How do we take our data out or delete it?"),
+        "route.settings.frameworks" => Some("Frameworks"),
+        "route.settings.frameworks.purpose" => {
+            Some("How do our controls map to the frameworks we report against?")
+        }
+        "route.settings.general" => Some("General"),
+        "route.settings.general.purpose" => {
+            Some("What is our organisation called, and where is its data kept?")
+        }
+        "route.settings.keys" => Some("Keys & roster"),
+        "route.settings.keys.purpose" => Some("Which keys protect our data, and who may approve?"),
+        "route.settings.legal_holds" => Some("Legal holds"),
+        "route.settings.legal_holds.purpose" => Some("Which records must be kept, and until when?"),
+        "route.settings.members" => Some("Members & roles"),
+        "route.settings.members.purpose" => Some("Who can sign in, and what may each person do?"),
+        "route.settings.plan" => Some("Plan"),
+        "route.settings.plan.purpose" => Some("Which plan are we on, and what does it include?"),
+        "route.settings.preferences" => Some("Preferences"),
+        "route.settings.preferences.purpose" => {
+            Some("How should Guardrails look and behave for me?")
+        }
+        "route.settings.privacy" => Some("Privacy"),
+        "route.settings.privacy.purpose" => {
+            Some("What is collected, who can read it, and who looked?")
+        }
+        "route.settings.purpose" => Some("How is Guardrails set up for us?"),
+        "route.settings.reidentification" => Some("Re-identification"),
+        "route.settings.reidentification.new" => Some("Request re-identification"),
+        "route.settings.reidentification.new.purpose" => {
+            Some("Whose real name is needed, and for which Incident?")
+        }
+        "route.settings.reidentification.purpose" => {
+            Some("Who asked to see a real name, and was it approved?")
+        }
+        "route.settings.retention" => Some("Retention"),
+        "route.settings.retention.purpose" => Some("How long is each kind of data kept?"),
+        "route.settings.shortcuts" => Some("Shortcuts"),
+        "route.settings.shortcuts.purpose" => Some("Which keys do what?"),
+        "route.settings.subject_requests" => Some("Subject requests"),
+        "route.settings.subject_requests.purpose" => Some("Which data subject requests are open?"),
+        "route.settings.usage" => Some("Usage"),
+        "route.settings.usage.purpose" => Some("How much are we using, against which quota?"),
+        "route.settings.workload_identity" => Some("Workload identity"),
+        "route.settings.workload_identity.purpose" => {
+            Some("Which workloads may act for us, and how are they proven?")
+        }
+        "route.setup" => Some("Setup"),
+        "route.setup.purpose" => Some("What is left to finish before protection is complete?"),
+        "route.tab.activity" => Some("Activity"),
+        "route.tab.agents" => Some("Agents"),
+        "route.tab.assurance" => Some("Assurance"),
+        "route.tab.changes" => Some("Changes"),
+        "route.tab.commands" => Some("Commands"),
+        "route.tab.configuration" => Some("Configuration"),
+        "route.tab.content" => Some("Content"),
+        "route.tab.decision" => Some("Decision"),
+        "route.tab.delivery_health" => Some("Delivery health"),
+        "route.tab.devices" => Some("Devices"),
+        "route.tab.devices_agents" => Some("Devices & agents"),
+        "route.tab.edit" => Some("Edit"),
+        "route.tab.evidence" => Some("Evidence"),
+        "route.tab.files" => Some("Files"),
+        "route.tab.findings" => Some("Findings"),
+        "route.tab.history" => Some("History"),
+        "route.tab.hits" => Some("Hits"),
+        "route.tab.log" => Some("Log"),
+        "route.tab.observables" => Some("Observables"),
+        "route.tab.overview" => Some("Overview"),
+        "route.tab.raw" => Some("Raw"),
+        "route.tab.receipts" => Some("Receipts"),
+        "route.tab.replay" => Some("Replay"),
+        "route.tab.response" => Some("Response"),
+        "route.tab.rules" => Some("Rules"),
+        "route.tab.rules_in_force" => Some("Rules in force"),
+        "route.tab.sessions" => Some("Sessions"),
+        "route.tab.summary" => Some("Summary"),
+        "route.tab.timeline" => Some("Timeline"),
+        "route.tab.tools" => Some("Tools"),
+        "route.tab.trace" => Some("Trace"),
+        "route.tab.versions" => Some("Versions"),
+        "route.why" => Some("Why"),
+        "route.why.purpose" => Some("Why was this action blocked, held or allowed?"),
+        "route.workbench" => Some("Workbench"),
+        "route.workbench.purpose" => {
+            Some("What needs attention across the organisations we look after?")
+        }
         "tray.freeze.canonical_call" => Some("Freeze every agent action on this device"),
         "tray.freeze.why" => Some("You asked to freeze agent actions on this device."),
         "tray.menu.activity" => Some(".input {$summary :string}\n{{My activity ({$summary})}}"),
@@ -2400,6 +3964,50 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.grant.scoped" => Some("Scoped"),
         "ui.grant.session" => Some("Session"),
         "ui.grant.until_session_end" => Some("Until the session ends"),
+        "ui.model.banner_degraded" => Some("Protection is degraded. Check health conditions."),
+        "ui.model.banner_empty" => Some("Connected. No agent actions recorded yet."),
+        "ui.model.banner_error" => Some("Could not read the service status. Run diagnostics."),
+        "ui.model.banner_lagging" => Some("Local audit spool has pending backlog items."),
+        "ui.model.banner_loading" => Some("Connecting to the local protection service."),
+        "ui.model.banner_partial" => Some("Showing local discovery while live data catches up."),
+        "ui.model.banner_read_only" => Some("Viewing from an agent session. Changes are locked."),
+        "ui.model.banner_stale" => Some("Rules or update signatures are overdue for refresh."),
+        "ui.model.banner_unavailable" => {
+            Some("This diagnostic view is not available on this host.")
+        }
+        "ui.model.banner_unreachable" => {
+            Some("The protection service is offline. Showing the last known local state.")
+        }
+        "ui.model.hooks_boundary" => Some("Hooks and sandbox active"),
+        "ui.model.hooks_observe" => Some("Hooks not yet verified"),
+        "ui.model.hooks_request" => Some("Hooks active (requests checked)"),
+        "ui.model.os_host" => Some("Host"),
+        "ui.model.refuse_approve" => Some("Agent callers cannot approve requests."),
+        "ui.model.refuse_locked_rule" => Some("Locked rules cannot be changed locally."),
+        "ui.model.refuse_pause" => Some("Agent callers cannot pause protection."),
+        "ui.model.refuse_pause_confirm" => Some("Agent callers cannot confirm pause protection."),
+        "ui.model.refuse_preset" => Some("Agent callers cannot alter policy presets."),
+        "ui.model.refuse_profile" => Some("Agent callers cannot modify install profile."),
+        "ui.model.refuse_protection" => Some("Agent callers cannot confirm protection settings."),
+        "ui.model.refuse_revoke" => Some("Agent callers cannot revoke grants."),
+        "ui.model.refuse_rule_mode" => Some("Agent callers cannot modify rule enforcement modes."),
+        "ui.model.refuse_triage" => Some("Agent callers cannot modify review triage status."),
+        "ui.model.refuse_widening" => Some("Agent callers cannot confirm widening changes."),
+        "ui.model.remediation_offline" => Some("Start the protection service or run diagnostics."),
+        "ui.model.state_degraded" => Some("Degraded"),
+        "ui.model.state_empty" => Some("No activity yet"),
+        "ui.model.state_error" => Some("Error"),
+        "ui.model.state_lagging" => Some("Audit lagging"),
+        "ui.model.state_loading" => Some("Connecting"),
+        "ui.model.state_partial" => Some("Partial view"),
+        "ui.model.state_read_only" => Some("Read-only"),
+        "ui.model.state_ready" => Some("Live"),
+        "ui.model.state_stale" => Some("Stale bundle"),
+        "ui.model.state_unavailable" => Some("Unavailable"),
+        "ui.model.state_unreachable" => Some("Service offline"),
+        "ui.model.sync_live" => Some("live"),
+        "ui.model.sync_never" => Some("not yet synced"),
+        "ui.model.telemetry_unavailable" => Some("Local telemetry unavailable."),
         "ui.notice.action_blocked" => Some(".input {$rule :string}\n{{Action blocked by {$rule}}}"),
         "ui.notice.approval_waiting" => {
             Some(".input {$rule :string}\n{{Approval waiting for {$rule}}}")
@@ -2533,29 +4141,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             ),
             "console.coverage.subtitle" => Some("قوة الحماية عبر الوكلاء وأنظمة التشغيل."),
             "console.coverage.title" => Some("التغطية"),
-            "console.nav.compliance" => Some("الامتثال"),
-            "console.nav.coverage" => Some("التغطية"),
-            "console.nav.first_run" => Some("البدء الأول"),
-            "console.nav.group.fleet" => Some("الأسطول والنشاط"),
-            "console.nav.group.overview" => Some("نظرة عامة"),
-            "console.nav.group.protection" => Some("الحماية والاستجابة"),
-            "console.nav.home" => Some("الرئيسية"),
-            "console.nav.integrations" => Some("التكاملات"),
-            "console.nav.inventory" => Some("الجرد"),
-            "console.nav.inventory.agents" => Some("الوكلاء"),
-            "console.nav.inventory.connect" => Some("الربط وMDM"),
-            "console.nav.inventory.endpoints" => Some("الأجهزة"),
-            "console.nav.inventory.mcps" => Some("خوادم MCP"),
-            "console.nav.inventory.skills" => Some("المهارات والقواعد"),
-            "console.nav.protect" => Some("الحماية"),
-            "console.nav.provider" => Some("المزود"),
-            "console.nav.respond" => Some("الاستجابة"),
-            "console.nav.review" => Some("قائمة المراجعة"),
-            "console.nav.sessions" => Some("الجلسات"),
-            "console.nav.settings" => Some("الإعدادات والخصوصية"),
-            "console.nav.tester" => Some("الاختبار الحي"),
-            "console.nav.users" => Some("المستخدمون"),
-            "console.nav.why" => Some("تفسير القرار"),
             "console.stream.connected" => Some("البث المباشر متصل"),
             "console.stream.reconnecting" => Some("التحديثات متوقفة، جاري إعادة الاتصال"),
             "console.verdict.allow" => Some("سماح"),
@@ -2614,7 +4199,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.mode_control.scope_with_requests" => {
                 Some("وضع {$modeLabel}: {$boundaryDevicesText} و{$requestAgentsText}.")
             }
-            "kit.quoted.bidi_badge" => Some("تمت إزالة محارف التحكم"),
             "kit.quoted.bidi_flagged" => Some("يحتوي على محارف تحكم مخفية أو ثنائية الاتجاه"),
             "kit.quoted.untrusted" => Some("مدخل وكيل غير موثوق"),
             "kit.view_state.empty" => Some("لا توجد سجلات بعد"),
@@ -2644,14 +4228,24 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "mode.off.label" => Some("معطل"),
             "mode.watch.desc" => Some("يسجل المطابقات دون مقاطعة أو حظر"),
             "mode.watch.label" => Some("مراقبة"),
-            "operator.nav.audit" => Some("سجل التدقيق"),
-            "operator.nav.backups" => Some("النسخ الاحتياطي"),
-            "operator.nav.health" => Some("الصحة"),
-            "operator.nav.keys" => Some("المفاتيح"),
-            "operator.nav.orgs" => Some("المؤسسات"),
-            "operator.nav.overview" => Some("نظرة عامة"),
-            "operator.nav.settings" => Some("الإعدادات"),
-            "operator.nav.upgrades" => Some("الترقيات"),
+            "operator.route.backups" => Some("النسخ الاحتياطي"),
+            "operator.route.health" => Some("الصحة"),
+            "operator.route.keys" => Some("المفاتيح"),
+            "operator.route.organisations" => Some("المؤسسات"),
+            "operator.route.overview" => Some("نظرة عامة"),
+            "operator.route.settings" => Some("الإعدادات"),
+            "operator.route.upgrades" => Some("الترقيات"),
+            "route.coverage" => Some("التغطية"),
+            "route.home" => Some("الرئيسية"),
+            "route.integrations" => Some("التكاملات"),
+            "route.inventory" => Some("الجرد"),
+            "route.inventory.mcp_servers" => Some("خوادم MCP"),
+            "route.inventory.users" => Some("المستخدمون"),
+            "route.protect" => Some("الحماية"),
+            "route.respond" => Some("الاستجابة"),
+            "route.respond.review_queue" => Some("قائمة المراجعة"),
+            "route.tab.agents" => Some("الوكلاء"),
+            "route.tab.sessions" => Some("الجلسات"),
             "verdict.allow" => Some("سماح"),
             "verdict.defer" => Some("مؤجل"),
             "verdict.deny" => Some("رفض"),
@@ -2671,21 +4265,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => Some(
                 ".input {$count :number}\n.match $count\none {{{$count} eingegrenztes Gerät}}\n* {{{$count} eingegrenzte Geräte}}",
             ),
-            "console.nav.compliance" => Some("Compliance"),
-            "console.nav.coverage" => Some("Abdeckung"),
-            "console.nav.first_run" => Some("Erster Start"),
-            "console.nav.home" => Some("Start"),
-            "console.nav.integrations" => Some("Integrationen"),
-            "console.nav.inventory" => Some("Inventar"),
-            "console.nav.protect" => Some("Schutz"),
-            "console.nav.provider" => Some("Anbieter"),
-            "console.nav.respond" => Some("Reaktion"),
-            "console.nav.review" => Some("Prüfliste"),
-            "console.nav.sessions" => Some("Sitzungen"),
-            "console.nav.settings" => Some("Einstellungen"),
-            "console.nav.tester" => Some("Live-Tester"),
-            "console.nav.users" => Some("Benutzer"),
-            "console.nav.why" => Some("Begründung"),
             "grdr.brand.operator_subtitle" => Some("Betriebsebene"),
             "grdr.brand.subtitle" => Some("Agentenschutz"),
             "kit.approval.allow_hour" => Some("Für eine Stunde erlauben"),
@@ -2705,19 +4284,26 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.mode_control.scope_with_requests" => {
                 Some("{$modeLabel} auf {$boundaryDevicesText} und {$requestAgentsText}.")
             }
-            "kit.quoted.bidi_badge" => Some("Steuerzeichen entfernt"),
             "mode.ask.label" => Some("Nachfragen"),
             "mode.block.label" => Some("Blockieren"),
             "mode.off.label" => Some("Aus"),
             "mode.watch.label" => Some("Beobachten"),
-            "operator.nav.audit" => Some("Prüfprotokoll"),
-            "operator.nav.backups" => Some("Sicherungen"),
-            "operator.nav.health" => Some("Status"),
-            "operator.nav.keys" => Some("Schlüssel"),
-            "operator.nav.orgs" => Some("Organisationen"),
-            "operator.nav.overview" => Some("Übersicht"),
-            "operator.nav.settings" => Some("Einstellungen"),
-            "operator.nav.upgrades" => Some("Aktualisierungen"),
+            "operator.route.backups" => Some("Sicherungen"),
+            "operator.route.health" => Some("Status"),
+            "operator.route.keys" => Some("Schlüssel"),
+            "operator.route.organisations" => Some("Organisationen"),
+            "operator.route.overview" => Some("Übersicht"),
+            "operator.route.settings" => Some("Einstellungen"),
+            "operator.route.upgrades" => Some("Aktualisierungen"),
+            "route.coverage" => Some("Abdeckung"),
+            "route.home" => Some("Start"),
+            "route.integrations" => Some("Integrationen"),
+            "route.inventory" => Some("Inventar"),
+            "route.inventory.users" => Some("Benutzer"),
+            "route.protect" => Some("Schutz"),
+            "route.respond" => Some("Reaktion"),
+            "route.respond.review_queue" => Some("Prüfliste"),
+            "route.tab.sessions" => Some("Sitzungen"),
             "verdict.allow" => Some("Zulassen"),
             "verdict.defer" => Some("Zurückgestellt"),
             "verdict.deny" => Some("Verweigern"),
@@ -2737,21 +4323,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => Some(
                 ".input {$count :number}\n.match $count\none {{{$count} dispositivo contenido}}\n* {{{$count} dispositivos contenidos}}",
             ),
-            "console.nav.compliance" => Some("Cumplimiento"),
-            "console.nav.coverage" => Some("Cobertura"),
-            "console.nav.first_run" => Some("Primer inicio"),
-            "console.nav.home" => Some("Inicio"),
-            "console.nav.integrations" => Some("Integraciones"),
-            "console.nav.inventory" => Some("Inventario"),
-            "console.nav.protect" => Some("Protección"),
-            "console.nav.provider" => Some("Proveedor"),
-            "console.nav.respond" => Some("Respuesta"),
-            "console.nav.review" => Some("Cola de revisión"),
-            "console.nav.sessions" => Some("Sesiones"),
-            "console.nav.settings" => Some("Ajustes y privacidad"),
-            "console.nav.tester" => Some("Probador en vivo"),
-            "console.nav.users" => Some("Usuarios"),
-            "console.nav.why" => Some("Explicación"),
             "grdr.brand.operator_subtitle" => Some("Plano de operador"),
             "grdr.brand.subtitle" => Some("Protección de agentes"),
             "kit.approval.allow_hour" => Some("Permitir una hora"),
@@ -2763,19 +4334,26 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.drawer.close" => Some("Cerrar"),
             "kit.drawer.close_named" => Some("Cerrar {$title}"),
             "kit.locale.label" => Some("Idioma"),
-            "kit.quoted.bidi_badge" => Some("Bidi eliminado"),
             "mode.ask.label" => Some("Consultar"),
             "mode.block.label" => Some("Bloquear"),
             "mode.off.label" => Some("Desactivado"),
             "mode.watch.label" => Some("Observar"),
-            "operator.nav.audit" => Some("Registro de auditoría"),
-            "operator.nav.backups" => Some("Copias de seguridad"),
-            "operator.nav.health" => Some("Salud"),
-            "operator.nav.keys" => Some("Claves"),
-            "operator.nav.orgs" => Some("Organizaciones"),
-            "operator.nav.overview" => Some("Resumen"),
-            "operator.nav.settings" => Some("Ajustes"),
-            "operator.nav.upgrades" => Some("Actualizaciones"),
+            "operator.route.backups" => Some("Copias de seguridad"),
+            "operator.route.health" => Some("Salud"),
+            "operator.route.keys" => Some("Claves"),
+            "operator.route.organisations" => Some("Organizaciones"),
+            "operator.route.overview" => Some("Resumen"),
+            "operator.route.settings" => Some("Ajustes"),
+            "operator.route.upgrades" => Some("Actualizaciones"),
+            "route.coverage" => Some("Cobertura"),
+            "route.home" => Some("Inicio"),
+            "route.integrations" => Some("Integraciones"),
+            "route.inventory" => Some("Inventario"),
+            "route.inventory.users" => Some("Usuarios"),
+            "route.protect" => Some("Protección"),
+            "route.respond" => Some("Respuesta"),
+            "route.respond.review_queue" => Some("Cola de revisión"),
+            "route.tab.sessions" => Some("Sesiones"),
             "verdict.allow" => Some("Permitir"),
             "verdict.defer" => Some("Diferido"),
             "verdict.deny" => Some("Denegar"),
@@ -2795,21 +4373,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => Some(
                 ".input {$count :number}\n.match $count\none {{{$count} appareil confiné}}\n* {{{$count} appareils confinés}}",
             ),
-            "console.nav.compliance" => Some("Conformité"),
-            "console.nav.coverage" => Some("Couverture"),
-            "console.nav.first_run" => Some("Premier démarrage"),
-            "console.nav.home" => Some("Accueil"),
-            "console.nav.integrations" => Some("Intégrations"),
-            "console.nav.inventory" => Some("Inventaire"),
-            "console.nav.protect" => Some("Protection"),
-            "console.nav.provider" => Some("Fournisseur"),
-            "console.nav.respond" => Some("Réponse"),
-            "console.nav.review" => Some("File d'examen"),
-            "console.nav.sessions" => Some("Sessions"),
-            "console.nav.settings" => Some("Paramètres"),
-            "console.nav.tester" => Some("Testeur en direct"),
-            "console.nav.users" => Some("Utilisateurs"),
-            "console.nav.why" => Some("Explication"),
             "grdr.brand.operator_subtitle" => Some("Plan opérateur"),
             "grdr.brand.subtitle" => Some("Protection des agents"),
             "kit.approval.allow_hour" => Some("Autoriser pendant une heure"),
@@ -2821,19 +4384,26 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.drawer.close" => Some("Fermer"),
             "kit.drawer.close_named" => Some("Fermer {$title}"),
             "kit.locale.label" => Some("Langue"),
-            "kit.quoted.bidi_badge" => Some("Bidi retiré"),
             "mode.ask.label" => Some("Demander"),
             "mode.block.label" => Some("Bloquer"),
             "mode.off.label" => Some("Désactivé"),
             "mode.watch.label" => Some("Observer"),
-            "operator.nav.audit" => Some("Journal d'audit"),
-            "operator.nav.backups" => Some("Sauvegardes"),
-            "operator.nav.health" => Some("Santé"),
-            "operator.nav.keys" => Some("Clés"),
-            "operator.nav.orgs" => Some("Organisations"),
-            "operator.nav.overview" => Some("Vue d'ensemble"),
-            "operator.nav.settings" => Some("Paramètres"),
-            "operator.nav.upgrades" => Some("Mises à niveau"),
+            "operator.route.backups" => Some("Sauvegardes"),
+            "operator.route.health" => Some("Santé"),
+            "operator.route.keys" => Some("Clés"),
+            "operator.route.organisations" => Some("Organisations"),
+            "operator.route.overview" => Some("Vue d'ensemble"),
+            "operator.route.settings" => Some("Paramètres"),
+            "operator.route.upgrades" => Some("Mises à niveau"),
+            "route.coverage" => Some("Couverture"),
+            "route.home" => Some("Accueil"),
+            "route.integrations" => Some("Intégrations"),
+            "route.inventory" => Some("Inventaire"),
+            "route.inventory.users" => Some("Utilisateurs"),
+            "route.protect" => Some("Protection"),
+            "route.respond" => Some("Réponse"),
+            "route.respond.review_queue" => Some("File d'examen"),
+            "route.tab.sessions" => Some("Sessions"),
             "verdict.allow" => Some("Autoriser"),
             "verdict.defer" => Some("Différé"),
             "verdict.deny" => Some("Refuser"),
@@ -2853,21 +4423,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => {
                 Some(".input {$count :number}\n.match $count\n* {{{$count}台の分離済みデバイス}}")
             }
-            "console.nav.compliance" => Some("コンプライアンス"),
-            "console.nav.coverage" => Some("カバレッジ"),
-            "console.nav.first_run" => Some("初回セットアップ"),
-            "console.nav.home" => Some("ホーム"),
-            "console.nav.integrations" => Some("連携"),
-            "console.nav.inventory" => Some("インベントリ"),
-            "console.nav.protect" => Some("保護"),
-            "console.nav.provider" => Some("プロバイダー"),
-            "console.nav.respond" => Some("対応"),
-            "console.nav.review" => Some("レビューキュー"),
-            "console.nav.sessions" => Some("セッション"),
-            "console.nav.settings" => Some("設定とプライバシー"),
-            "console.nav.tester" => Some("ライブテスター"),
-            "console.nav.users" => Some("ユーザー"),
-            "console.nav.why" => Some("判断理由"),
             "grdr.brand.operator_subtitle" => Some("運用プレーン"),
             "grdr.brand.subtitle" => Some("エージェント保護"),
             "kit.approval.allow_hour" => Some("1時間許可"),
@@ -2879,19 +4434,26 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.drawer.close" => Some("閉じる"),
             "kit.drawer.close_named" => Some("{$title}を閉じる"),
             "kit.locale.label" => Some("言語"),
-            "kit.quoted.bidi_badge" => Some("制御文字除去済み"),
             "mode.ask.label" => Some("確認"),
             "mode.block.label" => Some("ブロック"),
             "mode.off.label" => Some("オフ"),
             "mode.watch.label" => Some("監視"),
-            "operator.nav.audit" => Some("監査ログ"),
-            "operator.nav.backups" => Some("バックアップ"),
-            "operator.nav.health" => Some("ヘルス"),
-            "operator.nav.keys" => Some("鍵管理"),
-            "operator.nav.orgs" => Some("組織"),
-            "operator.nav.overview" => Some("概要"),
-            "operator.nav.settings" => Some("設定"),
-            "operator.nav.upgrades" => Some("アップグレード"),
+            "operator.route.backups" => Some("バックアップ"),
+            "operator.route.health" => Some("ヘルス"),
+            "operator.route.keys" => Some("鍵管理"),
+            "operator.route.organisations" => Some("組織"),
+            "operator.route.overview" => Some("概要"),
+            "operator.route.settings" => Some("設定"),
+            "operator.route.upgrades" => Some("アップグレード"),
+            "route.coverage" => Some("カバレッジ"),
+            "route.home" => Some("ホーム"),
+            "route.integrations" => Some("連携"),
+            "route.inventory" => Some("インベントリ"),
+            "route.inventory.users" => Some("ユーザー"),
+            "route.protect" => Some("保護"),
+            "route.respond" => Some("対応"),
+            "route.respond.review_queue" => Some("レビューキュー"),
+            "route.tab.sessions" => Some("セッション"),
             "verdict.allow" => Some("許可"),
             "verdict.defer" => Some("保留"),
             "verdict.deny" => Some("拒否"),

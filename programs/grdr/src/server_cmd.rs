@@ -4,17 +4,86 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
+use grdr_server_config::BOOT_CONFIG_PATH_ENV;
+
+use crate::airgap::airgap_site_cmd::{SiteServerCommand, handle_site_server_command};
 use crate::egress::{EgressComponent, EgressEvalOptions, NetworkMode, run_egress_command};
-use crate::server_migrate::{MigrateHaOptions, run_migrate_command};
-use crate::server_preflight::{
-    DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle, env_ssl_cert_file,
-    run_preflight,
-};
+use crate::server_migrate::schema::{SchemaCliOptions, SchemaMode, run_cli_schema_command};
+use crate::server_migrate::trust::TargetFlags;
+use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateOptions, run_migrate_command};
+use crate::server_preflight::boot::{PreflightArgs, run_preflight_command};
+
+// grdr:allow-s4 Independent clap CLI flags rather than state machine
+#[derive(Debug, Args)]
+pub struct ServerMigrateArgs {
+    /// The target cluster's boot configuration; its profile, directories, database, bus and
+    /// trust anchors are used unless a flag repeats them.
+    #[arg(long, env = BOOT_CONFIG_PATH_ENV)]
+    config: Option<PathBuf>,
+
+    /// Apply schema migrations to the database named by --postgres-dsn or --data-dir.
+    #[arg(long, default_value_t = false)]
+    schema: bool,
+
+    /// With --schema: also apply contract steps that drop forms older releases read.
+    #[arg(long, default_value_t = false, requires = "schema")]
+    contract: bool,
+
+    /// With --schema: the embedded data directory holding relational.sqlite3.
+    #[arg(long, requires = "schema", conflicts_with = "postgres_dsn")]
+    data_dir: Option<PathBuf>,
+
+    /// Target profile: `ha` (PostgreSQL) or `distributed` (PostgreSQL and NATS JetStream);
+    /// read from --config when omitted.
+    #[arg(long, conflicts_with = "schema")]
+    to: Option<String>,
+
+    /// The stopped embedded server's data directory.
+    #[arg(long, required_unless_present = "schema", conflicts_with = "schema")]
+    from_data_dir: Option<PathBuf>,
+
+    /// The cluster's object-store directory (`storage.object_store.dir`).
+    #[arg(long, conflicts_with = "schema")]
+    target_object_store_dir: Option<PathBuf>,
+
+    /// The cluster's data directory (`server.data_dir`), which holds its keys and state.
+    #[arg(long, conflicts_with = "schema")]
+    target_data_dir: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
+    postgres_dsn: Option<String>,
+
+    /// NATS JetStream URL for `--to distributed`.
+    #[arg(long, env = "GRDR_NATS_URL", conflicts_with = "schema")]
+    nats_url: Option<String>,
+
+    /// Finish a migration into this database that an earlier run started but did not complete.
+    #[arg(long, default_value_t = false, conflicts_with = "schema")]
+    resume: bool,
+
+    /// Migration owner DSN when --postgres-dsn identifies the runtime role.
+    #[arg(
+        long,
+        env = "GRDR_SCHEMA_POSTGRES_DSN",
+        hide_env_values = true,
+        requires = "schema",
+        conflicts_with = "data_dir"
+    )]
+    migration_dsn: Option<String>,
+
+    #[arg(long, default_value_t = false)]
+    dry_run: bool,
+
+    #[arg(long, default_value_t = false)]
+    json: bool,
+}
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
+    /// Set up HTTPS and write the files for a new server.
+    Init(Box<crate::server_init::InitArgs>),
     /// Inspect effective outbound server egress destinations (empty in isolated mode unless allow-listed).
     Egress {
         #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
@@ -30,80 +99,18 @@ pub enum ServerCommand {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Run storage, database, bus, and object-store preflight checks.
-    Preflight {
-        #[arg(long, default_value = "embedded")]
-        profile: String,
-
-        #[arg(long)]
-        data_dir: Option<PathBuf>,
-
-        #[arg(long)]
-        backup_dir: Option<PathBuf>,
-
-        #[arg(long, env = "GRDR_POSTGRES_DSN")]
-        postgres_dsn: Option<String>,
-
-        #[arg(long, env = "GRDR_NATS_URL")]
-        nats_url: Option<String>,
-
-        #[arg(long)]
-        object_store_dir: Option<PathBuf>,
-
-        #[arg(long, env = "GRDR_OBJECT_STORE_ENDPOINT")]
-        object_store_endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_OBJECT_STORE_BUCKET")]
-        object_store_bucket: Option<String>,
-
-        #[arg(long, env = "GRDR_BACKUP_BUCKET")]
-        backup_bucket: Option<String>,
-
-        #[arg(long, env = "GRDR_OBJECT_STORE_PATH_STYLE", default_value_t = false)]
-        object_store_path_style: bool,
-
-        #[arg(long = "cert-file", alias = "cert")]
-        cert_files: Vec<PathBuf>,
-
-        #[arg(long, default_value_t = false)]
-        check_pg_clock: bool,
-
-        #[arg(long, default_value_t = false)]
-        check_disk: bool,
-
-        #[arg(long)]
-        restore_drill_marker: Option<PathBuf>,
-
-        #[arg(long, default_value_t = false)]
-        json: bool,
-
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-    },
-    /// Migrate an embedded installation to HA (PostgreSQL + object storage).
-    Migrate {
-        #[arg(long, default_value = "ha")]
-        to: String,
-
-        #[arg(long)]
-        from_data_dir: PathBuf,
-
-        #[arg(long)]
-        target_bucket_dir: PathBuf,
-
-        #[arg(long, env = "GRDR_POSTGRES_DSN")]
-        postgres_dsn: Option<String>,
-
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
+    /// Validate the boot configuration, then run storage, database, bus, and object-store checks.
+    Preflight(Box<PreflightArgs>),
+    /// Migrate an embedded installation to HA (PostgreSQL + object storage), or with --schema
+    /// apply this release's relational schema migrations in place.
+    Migrate(Box<ServerMigrateArgs>),
+    #[command(flatten)]
+    Site(Box<SiteServerCommand>),
 }
 
 pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
     match cmd {
+        ServerCommand::Init(args) => crate::server_init::run(&args),
         ServerCommand::Egress {
             network_mode,
             isolated,
@@ -132,96 +139,92 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 json,
             )
         }
-        ServerCommand::Preflight {
-            profile,
-            data_dir,
-            backup_dir,
-            postgres_dsn,
-            nats_url,
-            object_store_dir,
-            object_store_endpoint,
-            object_store_bucket,
-            backup_bucket,
-            object_store_path_style,
-            cert_files,
-            check_pg_clock,
-            check_disk,
-            restore_drill_marker,
-            json,
-            strict,
-        } => {
-            let mut opts = PreflightOptions::for_profile(&profile);
-            opts.data_dir = data_dir.as_deref();
-            opts.backup_dir = backup_dir.as_deref();
-            opts.postgres_dsn = postgres_dsn.as_deref();
-            opts.nats_url = nats_url.as_deref();
-            opts.object_store_dir = object_store_dir.as_deref();
-            opts.object_store_endpoint = object_store_endpoint.as_deref();
-            opts.object_store_bucket = object_store_bucket.as_deref();
-            opts.backup_bucket = backup_bucket.as_deref();
-            opts.object_store_addressing = if object_store_path_style {
-                S3AddressingStyle::PathStyle
-            } else {
-                S3AddressingStyle::VirtualHosted
-            };
-            opts.cert_files = &cert_files;
-            let ssl_cert_file = env_ssl_cert_file();
-            opts.ssl_cert_file = ssl_cert_file.as_deref();
-            opts.pg_clock_probe = if check_pg_clock {
-                PgClockProbe::Enforce
-            } else {
-                PgClockProbe::Skip
-            };
-            opts.disk_headroom_probe = if check_disk {
-                DiskHeadroomProbe::Enforce
-            } else {
-                DiskHeadroomProbe::Skip
-            };
-            opts.restore_drill_marker = restore_drill_marker.as_deref();
-            run_preflight(&opts, json, strict)
-        }
-        ServerCommand::Migrate {
-            to,
-            from_data_dir,
-            target_bucket_dir,
-            postgres_dsn,
-            dry_run,
-            json,
-        } => {
-            let opts = MigrateHaOptions {
-                to_profile: &to,
-                from_data_dir: &from_data_dir,
-                target_bucket_dir: &target_bucket_dir,
-                postgres_dsn: postgres_dsn.as_deref(),
+        ServerCommand::Preflight(args) => run_preflight_command(&args),
+        ServerCommand::Migrate(args) => {
+            let ServerMigrateArgs {
+                config,
+                schema,
+                contract,
+                data_dir,
+                to,
+                from_data_dir,
+                target_object_store_dir,
+                target_data_dir,
+                postgres_dsn,
+                nats_url,
+                resume,
+                migration_dsn,
                 dry_run,
-            };
-            run_migrate_command(&opts, json)
+                json,
+            } = *args;
+            match (schema, from_data_dir) {
+                (true, _) => run_cli_schema_command(
+                    &SchemaCliOptions {
+                        config: config.as_deref(),
+                        postgres_dsn: postgres_dsn.as_deref(),
+                        migration_dsn: migration_dsn.as_deref(),
+                        data_dir: data_dir.as_deref(),
+                        mode: SchemaMode::from_flags(dry_run, contract),
+                    },
+                    json,
+                ),
+                (false, Some(from_data_dir)) => {
+                    let target = match crate::server_migrate::trust::resolve_target(
+                        config.as_deref(),
+                        TargetFlags {
+                            to,
+                            data_dir: target_data_dir,
+                            object_store_dir: target_object_store_dir,
+                            postgres_dsn,
+                            nats_url,
+                        },
+                    ) {
+                        Ok(target) => target,
+                        Err(err) => {
+                            eprintln!("{} (next: {})", err, err.next_step);
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    run_migrate_command(
+                        &MigrateOptions {
+                            to_profile: target.profile.as_deref(),
+                            from_data_dir: &from_data_dir,
+                            target_data_dir: target.data_dir.as_deref(),
+                            target_object_store_dir: target.object_store_dir.as_deref(),
+                            postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            nats_url: target.bus_url.as_deref(),
+                            nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
+                            ca_pem: target.ca_pem.as_deref(),
+                            dry_run,
+                            resume,
+                        },
+                        json,
+                    )
+                }
+                (false, None) => {
+                    eprintln!(
+                        "{CODE_MIGRATE_SOURCE_INVALID}: `grdr server migrate` needs --schema, or --from-data-dir with the target cluster."
+                    );
+                    ExitCode::FAILURE
+                }
+            }
         }
+        ServerCommand::Site(site) => handle_site_server_command(*site),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
 
-    use grdr_blob::FilesystemBlobStore;
-    use grdr_bus_log::SqliteLogBus;
-    use grdr_model::{Device, InstallProfile};
-    use grdr_ports::{
-        BlobPort, BusAppendMessage, BusPort, DeviceRepo, OrgId, SingleCtx, TenantPath,
-    };
-    use grdr_rel_sqlite::SqliteRelationalStore;
     use jiff::Timestamp;
 
     use super::*;
-    use crate::server_migrate::{
-        CODE_MIGRATE_BUCKET_NOT_EMPTY, CODE_MIGRATE_INVALID_TARGET, migrate_embedded_to_ha,
-    };
     use crate::server_preflight::{
-        CheckOutcome, DiskHeadroomProbe, PgClockProbe, S3AddressingStyle, build_preflight_report,
-        build_preflight_report_with_probes, check_loopback_test, evaluate_disk_headroom_sample,
-        parse_limits_thresholds_test, sign_s3_test_headers,
+        CheckOutcome, DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle,
+        build_preflight_report, build_preflight_report_with_probes, check_loopback_test,
+        evaluate_disk_headroom_sample, parse_limits_thresholds_test, run_preflight,
+        sign_s3_test_headers,
     };
 
     const MOCK_IO_WINDOW: Duration = Duration::from_secs(15);
@@ -768,6 +771,85 @@ mod tests {
         None
     }
 
+    fn serve_fresh_pg(
+        listener: &std::net::TcpListener,
+        server: std::sync::Arc<rustls::ServerConfig>,
+    ) {
+        use std::io::{Read, Write};
+
+        let (mut tcp, mut tls) = accept_pg_ssl_connection(listener, server).unwrap();
+        let mut io = rustls::Stream::new(&mut tls, &mut tcp);
+        let mut header = [0; 4];
+        io.read_exact(&mut header).unwrap();
+        let len = u32::from_be_bytes(header) as usize;
+        io.read_exact(&mut vec![0; len.saturating_sub(4)]).unwrap();
+        io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+            .unwrap();
+        io.flush().unwrap();
+        serve_pg_version(&mut io);
+        serve_empty_pg_ledger(&mut io);
+    }
+
+    fn serve_pg_version(io: &mut (impl std::io::Read + std::io::Write)) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("server_version_num")
+        );
+        io.write_all(&[
+            b'D', 0, 0, 0, 16, 0, 1, 0, 0, 0, 6, b'1', b'8', b'0', b'0', b'0', b'4', b'Z', 0, 0, 0,
+            5, b'I',
+        ])
+        .unwrap();
+        io.flush().unwrap();
+        serve_no_pg_import(io);
+    }
+
+    /// Answers the unfinished-import probe with no lease holder.
+    fn serve_no_pg_import(io: &mut (impl std::io::Read + std::io::Write)) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("grdr_job_lease")
+        );
+        io.write_all(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+        io.flush().unwrap();
+    }
+
+    fn serve_empty_pg_ledger(io: &mut (impl std::io::Read + std::io::Write)) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("to_regclass('schema_migrations')")
+        );
+        io.write_all(&[
+            b'D', 0, 0, 0, 15, 0, 1, 0, 0, 0, 5, b'f', b'a', b'l', b's', b'e', b'Z', 0, 0, 0, 5,
+            b'I',
+        ])
+        .unwrap();
+        io.flush().unwrap();
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'X');
+    }
+
     #[test]
     fn server_preflight_validates_all_profiles() {
         let now_s = std::time::SystemTime::now()
@@ -830,20 +912,60 @@ mod tests {
         let pg_addr = pg_listener.local_addr().unwrap();
         let srv_cfg_pg = srv_cfg.clone();
         let pg_thread = std::thread::spawn(move || {
-            let _ = accept_pg_ssl_connection(&pg_listener, srv_cfg_pg);
+            serve_fresh_pg(&pg_listener, srv_cfg_pg);
         });
 
         let nats_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let nats_addr = nats_listener.local_addr().unwrap();
+        let seed = grdr_bus_nats::encode_user_seed(&[17; 32]);
+        let expected_nkey = grdr_bus_nats::public_nkey_from_seed(&seed).unwrap();
+        let credentials =
+            format!("-----BEGIN USER NKEY SEED-----\n{seed}\n------END USER NKEY SEED------\n");
         let nats_thread = std::thread::spawn(move || {
-            use std::io::Write;
+            use std::io::{BufRead, BufReader, Write};
             let mut tcp = accept_within_window(&nats_listener).unwrap();
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(6)))
+                .unwrap();
             let mut tls_srv = rustls::ServerConnection::new(srv_cfg).unwrap();
             while tls_srv.is_handshaking() {
                 tls_srv.complete_io(&mut tcp).unwrap();
             }
-            let mut stream = rustls::Stream::new(&mut tls_srv, &mut tcp);
-            let _ = stream.write_all(b"INFO {\"server_id\":\"test\"}\r\n");
+            let stream = rustls::Stream::new(&mut tls_srv, &mut tcp);
+            let mut stream = BufReader::new(stream);
+            stream
+                .get_mut()
+                .write_all(b"INFO {\"server_id\":\"test\",\"version\":\"2.15.2\",\"jetstream\":true,\"auth_required\":true,\"nonce\":\"test-challenge\"}\r\n")
+                .unwrap();
+            stream.get_mut().flush().unwrap();
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            let connect: serde_json::Value =
+                serde_json::from_str(line.strip_prefix("CONNECT ").unwrap()).unwrap();
+            assert_eq!(connect["nkey"], expected_nkey);
+            assert!(connect["sig"].as_str().is_some_and(|sig| !sig.is_empty()));
+            line.clear();
+            stream.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), "PING");
+            stream.get_mut().write_all(b"PONG\r\n").unwrap();
+            stream.get_mut().flush().unwrap();
+            // Answer the JetStream account-info request the readiness check sends.
+            line.clear();
+            stream.read_line(&mut line).unwrap();
+            let sid = line.split_whitespace().nth(2).unwrap().to_string();
+            for expected in ["UNSUB", "PUB $JS.API.INFO"] {
+                line.clear();
+                stream.read_line(&mut line).unwrap();
+                assert!(line.starts_with(expected), "{line}");
+            }
+            let inbox = line.split_whitespace().nth(2).unwrap().to_string();
+            line.clear();
+            stream.read_line(&mut line).unwrap();
+            let info = br#"{"streams":0,"consumers":0,"limits":{"max_storage":-1}}"#;
+            let frame = format!("MSG {inbox} {sid} {}\r\n", info.len());
+            stream.get_mut().write_all(frame.as_bytes()).unwrap();
+            stream.get_mut().write_all(info).unwrap();
+            stream.get_mut().write_all(b"\r\n").unwrap();
+            stream.get_mut().flush().unwrap();
         });
 
         let live_pg = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
@@ -852,21 +974,28 @@ mod tests {
         let mut live_opts = PreflightOptions::for_profile("distributed");
         live_opts.postgres_dsn = Some(&live_pg);
         live_opts.nats_url = Some(&live_nats);
+        live_opts.nats_credentials = Some(&credentials);
         live_opts.object_store_dir = Some(&obj_dir);
         live_opts.cert_files = &certs;
+        live_opts.boot_ca_pem = Some(&pki.ca_pem);
         let live_ok = build_preflight_report_with_probes(&live_opts, true);
         let _ = pg_thread.join();
         let _ = nats_thread.join();
         assert_eq!(live_ok.overall, CheckOutcome::Pass, "{:?}", live_ok.checks);
+        assert!(live_ok.checks.iter().any(|c| {
+            c.name == "relational_schema"
+                && c.outcome == CheckOutcome::Pass
+                && c.detail.contains("Pending: 0001_expand_core_tables")
+        }));
 
         let _ = std::fs::remove_dir_all(&base);
     }
 
     fn spawn_s3_mock(
+        tls: std::sync::Arc<rustls::ServerConfig>,
         requests: usize,
         date_hdr: Option<String>,
-        versioning_status: u16,
-        versioning_body: &'static str,
+        (versioning_status, versioning_body): (u16, &'static str),
         lifecycle_status: u16,
         lifecycle_body: &'static str,
         object_lock_body: &'static str,
@@ -877,9 +1006,13 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut seen_headers = Vec::new();
             for _ in 0..requests {
-                let Some(mut stream) = accept_within_window(&listener) else {
+                let Some(tcp) = accept_within_window(&listener) else {
                     break;
                 };
+                let Ok(conn) = rustls::ServerConnection::new(std::sync::Arc::clone(&tls)) else {
+                    break;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, tcp);
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -917,6 +1050,7 @@ mod tests {
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                stream.conn.send_close_notify();
                 let _ = stream.flush();
             }
             seen_headers
@@ -1008,23 +1142,27 @@ mod tests {
         let pg_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pg_addr = pg_listener.local_addr().unwrap();
         let pg_thread = std::thread::spawn(move || {
-            let _ = accept_pg_ssl_connection(&pg_listener, srv_cfg);
+            serve_fresh_pg(&pg_listener, srv_cfg);
         });
         let pg_dsn = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
 
         let (s3_addr, s3_ok_thread) = spawn_s3_mock(
+            tls_server_cfg(&pki),
             5,
             Some(ok_date.clone()),
-            200,
-            "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+            (
+                200,
+                "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+            ),
             200,
             "<LifecycleConfiguration><Rule><ID>r1</ID><Status>Enabled</Status><NoncurrentVersionExpiration><NoncurrentDays>35</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>",
             "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>35</Days></DefaultRetention></Rule></ObjectLockConfiguration>",
         );
-        let endpoint = format!("http://{s3_addr}");
+        let endpoint = format!("https://{s3_addr}");
         let certs = vec![ca_path];
         let mut ok_opts = PreflightOptions::for_profile("ha");
         ok_opts.postgres_dsn = Some(&pg_dsn);
+        ok_opts.boot_ca_pem = Some(&pki.ca_pem);
         ok_opts.object_store_endpoint = Some(&endpoint);
         ok_opts.object_store_bucket = Some("grdr-lake");
         ok_opts.backup_bucket = Some("grdr-backup");
@@ -1033,7 +1171,38 @@ mod tests {
         let ok_rep = build_preflight_report_with_probes(&ok_opts, true);
         let _ = s3_ok_thread.join();
         let _ = pg_thread.join();
-        assert_eq!(ok_rep.overall, CheckOutcome::Pass, "{:?}", ok_rep.checks);
+        // The data-plane probe writes real objects, so it runs only on request; the
+        // grdr-blob probe tests cover it against a versioned bucket.
+        let (data_plane, rest): (Vec<_>, Vec<_>) = ok_rep
+            .checks
+            .iter()
+            .partition(|c| c.name == "object_store_data_plane");
+        assert!(
+            rest.iter().all(|c| c.outcome == CheckOutcome::Pass),
+            "{:?}",
+            ok_rep.checks
+        );
+        assert!(
+            data_plane.iter().any(|c| c.outcome == CheckOutcome::Warn
+                && c.code.as_deref() == Some("GRDR-PREFLIGHT-0003")),
+            "{:?}",
+            ok_rep.checks
+        );
+        let mut data_opts = PreflightOptions::for_profile("ha");
+        data_opts.object_store_endpoint = Some(&endpoint);
+        data_opts.object_store_bucket = Some("grdr-lake");
+        data_opts.object_store_data_probe = crate::server_preflight::ObjectStoreDataProbe::Run;
+        let data_rep = build_preflight_report_with_probes(&data_opts, true);
+        assert!(
+            data_rep
+                .checks
+                .iter()
+                .any(|c| c.name == "object_store_data_plane"
+                    && c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("needs object-store credentials")),
+            "{:?}",
+            data_rep.checks
+        );
 
         // Fail on missing Date, 403, missing Expiration rule, GOVERNANCE lock, DTD injection.
         let pg_dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1042,21 +1211,22 @@ mod tests {
             pg_dead.local_addr().unwrap()
         );
         let (bad_s3, s3_bad_thread) = spawn_s3_mock(
+            tls_server_cfg(&pki),
             5,
             None,
-            403,
-            "AccessDenied",
+            (403, "AccessDenied"),
             200,
             "<LifecycleConfiguration><Rule><Status>Enabled</Status></Rule></LifecycleConfiguration>",
             "<!DOCTYPE x [<!ENTITY a 'b'>]><ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>7</Days></DefaultRetention></Rule></ObjectLockConfiguration>",
         );
-        let bad_endpoint = format!("http://{bad_s3}");
+        let bad_endpoint = format!("https://{bad_s3}");
         let mut bad_opts = PreflightOptions::for_profile("ha");
         bad_opts.postgres_dsn = Some(&pg_dead_dsn);
         bad_opts.object_store_endpoint = Some(&bad_endpoint);
         bad_opts.object_store_bucket = Some("grdr-lake");
         bad_opts.backup_bucket = Some("grdr-backup");
         bad_opts.object_store_addressing = S3AddressingStyle::PathStyle;
+        bad_opts.cert_files = &certs;
         let bad_rep = build_preflight_report_with_probes(&bad_opts, true);
         let _ = s3_bad_thread.join();
         drop(pg_dead);
@@ -1092,8 +1262,16 @@ mod tests {
         );
 
         // VirtualHosted on IP literal must instruct passing --object-store-path-style.
-        let (vh_s3, vh_thread) = spawn_s3_mock(1, Some(ok_date), 200, "", 200, "", "");
-        let vh_endpoint = format!("http://{vh_s3}");
+        let (vh_s3, vh_thread) = spawn_s3_mock(
+            tls_server_cfg(&pki),
+            1,
+            Some(ok_date),
+            (200, ""),
+            200,
+            "",
+            "",
+        );
+        let vh_endpoint = format!("https://{vh_s3}");
         let mut vh_opts = PreflightOptions::for_profile("ha");
         vh_opts.postgres_dsn =
             Some("postgres://grdr@pg.example.test:5432/guardrails?sslmode=verify-full");
@@ -1101,6 +1279,7 @@ mod tests {
         vh_opts.object_store_bucket = Some("grdr-lake");
         vh_opts.backup_bucket = Some("grdr-backup");
         vh_opts.object_store_addressing = S3AddressingStyle::VirtualHosted;
+        vh_opts.cert_files = &certs;
         let vh_rep = build_preflight_report_with_probes(&vh_opts, true);
         let _ = vh_thread.join();
         assert!(vh_rep.checks.iter().any(|c| {
@@ -1145,6 +1324,7 @@ mod tests {
             io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
                 .unwrap();
             io.flush().unwrap();
+            serve_pg_version(&mut io);
 
             let mut msg_hdr = [0u8; 5];
             io.read_exact(&mut msg_hdr).unwrap();
@@ -1177,6 +1357,7 @@ mod tests {
         opts.postgres_dsn = Some(&dsn);
         opts.object_store_dir = Some(&obj_dir);
         opts.cert_files = &certs;
+        opts.boot_ca_pem = Some(&pki.ca_pem);
         opts.pg_clock_probe = PgClockProbe::Enforce;
         let rep = build_preflight_report_with_probes(&opts, true);
         let _ = pg_thread.join();
@@ -1289,6 +1470,7 @@ mod tests {
         scram_opts.postgres_dsn = Some(&scram_dsn);
         scram_opts.object_store_dir = Some(&obj_dir);
         scram_opts.cert_files = &certs;
+        scram_opts.boot_ca_pem = Some(&pki.ca_pem);
         scram_opts.pg_clock_probe = PgClockProbe::Enforce;
         let scram_rep = build_preflight_report_with_probes(&scram_opts, true);
         let _ = scram_thread.join();
@@ -1555,184 +1737,24 @@ mod tests {
     }
 
     #[test]
-    fn server_migrate_to_ha_copies_embedded_state_and_refuses_nonempty_bucket() {
-        let base = std::env::temp_dir().join(format!(
-            "grdr-cli-migrate-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        let src_dir = base.join("embedded");
-        let dst_bucket = base.join("ha-bucket");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&src_dir).unwrap();
+    #[ignore = "requires GRDR_TEST_SYSTEM_CA_BUNDLE to point to a stock system bundle"]
+    fn server_preflight_stock_system_ca_bundle() {
+        use crate::server_preflight::{build_s3_client_with_ssl_test, build_tls_cfg_with_ssl_test};
 
-        let org = OrgId::new("org-embedded").unwrap();
-        let ctx = SingleCtx::new(org);
-        let rel = SqliteRelationalStore::open(&src_dir.join("relational.sqlite3")).unwrap();
-        rel.upsert_device(
-            &ctx,
-            &Device {
-                id: "dev-mig-1".into(),
-                hostname: "mig-host".into(),
-                os: "linux".into(),
-                arch: "x86_64".into(),
-                install_profile: InstallProfile::Protected,
-                daemon_version: "0.1.0".into(),
-                online: true,
-                hook_effective: true,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                user_id: None,
-                user_display: None,
-                last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
-                public_key: None,
-                last_refusal: None,
-            },
-        )
-        .unwrap();
-        let bus = SqliteLogBus::open(&src_dir.join("bus.sqlite3")).unwrap();
-        let other_ctx = SingleCtx::new(OrgId::new("org-interleaved").unwrap());
-        let p0_msgs: Vec<BusAppendMessage> = (0..1_030)
-            .map(|idx| BusAppendMessage {
-                key: format!("dev-mig-{idx}"),
-                headers: BTreeMap::new(),
-                payload: b"tail-msg".to_vec(),
-            })
-            .collect();
-        bus.append(&ctx, "events", 0, &p0_msgs[..500], 1_000)
-            .unwrap();
-        let gap_msgs: Vec<BusAppendMessage> = (0..25)
-            .map(|idx| BusAppendMessage {
-                key: format!("other-{idx}"),
-                headers: BTreeMap::new(),
-                payload: b"gap".to_vec(),
-            })
-            .collect();
-        bus.append(&other_ctx, "events", 0, &gap_msgs, 1_500)
-            .unwrap();
-        bus.append(&ctx, "events", 0, &p0_msgs[500..], 2_000)
-            .unwrap();
-        let p1_msgs: Vec<BusAppendMessage> = (0..5)
-            .map(|idx| BusAppendMessage {
-                key: format!("dev-mig-p1-{idx}"),
-                headers: BTreeMap::new(),
-                payload: b"p1-msg".to_vec(),
-            })
-            .collect();
-        bus.append(&ctx, "events", 1, &p1_msgs, 3_000).unwrap();
-
-        let cat_conn = rusqlite::Connection::open(src_dir.join("lake-catalogue.sqlite3")).unwrap();
-        cat_conn
-            .execute_batch(
-                "CREATE TABLE lake_segments (id TEXT PRIMARY KEY);
-                 INSERT INTO lake_segments (id) VALUES ('seg-a'), ('seg-b');",
-            )
-            .unwrap();
-        drop(cat_conn);
-        let mut kek_bytes = [0u8; 32];
-        grdr_crypto::fill_random(&mut kek_bytes).unwrap();
-        std::fs::write(src_dir.join("lake.kek"), kek_bytes).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(
-                src_dir.join("lake.kek"),
-                std::fs::Permissions::from_mode(0o600),
-            )
-            .unwrap();
-        }
-
-        let blobs = FilesystemBlobStore::open(&src_dir.join("blobs")).unwrap();
-        blobs
-            .put(
-                &ctx,
-                &TenantPath::parse(&ctx, "class=decision/day=2026-11-24/seg-1.json").unwrap(),
-                b"{\"ok\":true}",
-            )
-            .unwrap();
-
-        let dry = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "ha",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: true,
-        })
-        .unwrap();
-        assert_eq!(dry.devices_copied, 1);
-        assert_eq!(dry.blobs_copied, 1);
-        assert_eq!(dry.bus_messages_replayed, 1_035);
-        assert_eq!(dry.lake_catalogue_rows_copied, 2);
-        assert!(!dst_bucket.exists());
-
-        let bad_target = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "distributed",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: false,
-        })
-        .unwrap_err();
-        assert_eq!(bad_target.code, CODE_MIGRATE_INVALID_TARGET);
-
-        #[cfg(unix)]
-        {
-            let real_empty = base.join("real-empty-bucket");
-            std::fs::create_dir_all(&real_empty).unwrap();
-            let sym_bucket = base.join("sym-bucket");
-            std::os::unix::fs::symlink(&real_empty, &sym_bucket).unwrap();
-            let sym_err = migrate_embedded_to_ha(&MigrateHaOptions {
-                to_profile: "ha",
-                from_data_dir: &src_dir,
-                target_bucket_dir: &sym_bucket,
-                postgres_dsn: None,
-                dry_run: true,
-            })
-            .unwrap_err();
-            assert_eq!(sym_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
-
-            let parent_sym_bucket = sym_bucket.join("nested-bucket");
-            let p_err = migrate_embedded_to_ha(&MigrateHaOptions {
-                to_profile: "ha",
-                from_data_dir: &src_dir,
-                target_bucket_dir: &parent_sym_bucket,
-                postgres_dsn: None,
-                dry_run: true,
-            })
-            .unwrap_err();
-            assert_eq!(p_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
-        }
-
-        let report = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "ha",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: false,
-        })
-        .unwrap();
-        assert_eq!(report.devices_copied, 1);
-        assert_eq!(report.blobs_copied, 1);
-        assert_eq!(report.bus_messages_replayed, 1_035);
-        assert_eq!(report.lake_catalogue_rows_copied, 2);
-        let dst_state = base.join("ha-bucket-state");
-        assert!(dst_state.join("lake-catalogue.sqlite3").is_file());
-        assert_eq!(
-            std::fs::read(dst_state.join("lake.kek")).unwrap(),
-            kek_bytes.as_slice()
+        let bundle = std::env::var_os("GRDR_TEST_SYSTEM_CA_BUNDLE").unwrap();
+        let path = std::path::Path::new(&bundle);
+        let mut opts = PreflightOptions::for_profile("embedded");
+        opts.ssl_cert_file = Some(path);
+        let report = build_preflight_report(&opts);
+        assert_ne!(report.overall, CheckOutcome::Fail, "{report:?}");
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Pass)
         );
-
-        let err = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "ha",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: false,
-        })
-        .unwrap_err();
-        assert_eq!(err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
-
-        let _ = std::fs::remove_dir_all(&base);
+        assert!(build_tls_cfg_with_ssl_test(&[], Some(path)).is_ok());
+        assert!(build_s3_client_with_ssl_test(&[], Some(path)).is_ok());
     }
 
     #[test]
@@ -1810,6 +1832,26 @@ mod tests {
         assert!(
             !ssl_only_ok.is_empty() && ssl_only_ok.iter().all(|c| c.outcome == CheckOutcome::Pass),
             "expected standalone valid SSL_CERT_FILE to pass"
+        );
+
+        let near_expiry = now_s + 85 * 86_400;
+        let ambient_checks = probe_certs_with_ssl_test(&[], Some(&ca_file), near_expiry);
+        assert!(
+            ambient_checks
+                .iter()
+                .all(|c| c.outcome != CheckOutcome::Fail)
+        );
+        assert!(
+            ambient_checks
+                .iter()
+                .any(|c| c.outcome == CheckOutcome::Warn && c.detail.contains("expires in 5d"))
+        );
+        let explicit_checks =
+            probe_certs_with_ssl_test(std::slice::from_ref(&ca_file), None, near_expiry);
+        assert!(
+            explicit_checks
+                .iter()
+                .any(|c| c.outcome == CheckOutcome::Fail && c.detail.contains("expires in 5d"))
         );
 
         let leaf_only_pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);
@@ -1968,12 +2010,101 @@ mod tests {
             .is_ok()
         );
 
-        let split_checks =
-            probe_certs_with_ssl_test(&[split_leaf_file], Some(&enterprise_ssl_bundle), now_s);
+        let split_checks = probe_certs_with_ssl_test(
+            std::slice::from_ref(&split_leaf_file),
+            Some(&enterprise_ssl_bundle),
+            now_s,
+        );
         assert!(
             !split_checks.is_empty()
                 && split_checks.iter().all(|c| c.outcome == CheckOutcome::Pass),
             "expected split SSL_CERT_FILE root+intermediate to verify --cert-file leaf"
+        );
+
+        let (_, _, untrusted_intermediate, _) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: true,
+                tamper_root: false,
+                root_expired: false,
+                root_path_len: None,
+                ca_key_cert_sign: true,
+            },
+        );
+        let rejected_entries = format!(
+            "-----BEGIN CERTIFICATE-----\ninvalid!\n-----END CERTIFICATE-----\n{}{}{}{}{}",
+            encode_b64_pem(&[0x30, 0x03, 0x01]),
+            encode_b64_pem(&leaf_only_pki.leaf_der),
+            encode_b64_pem(&bad_root_sig_der),
+            encode_b64_pem(&expired_root_der),
+            encode_b64_pem(&untrusted_intermediate),
+        );
+        let mixed_bundle = trust_dir.join("mixed.pem");
+        std::fs::write(
+            &mixed_bundle,
+            format!(
+                "{rejected_entries}{}{}",
+                encode_b64_pem(&ok_root_der),
+                encode_b64_pem(&ok_int_der)
+            ),
+        )
+        .unwrap();
+        let explicit_leaf = std::slice::from_ref(&split_leaf_file);
+        let checks = probe_certs_with_ssl_test(explicit_leaf, Some(&mixed_bundle), now_s);
+        assert!(
+            !checks.iter().any(|c| c.outcome == CheckOutcome::Fail),
+            "mixed system CA bundle should pass preflight"
+        );
+        for (idx, reason) in [
+            "Invalid Base64",
+            "Malformed X.509",
+            "keyCertSign",
+            "signature verification",
+            "expired",
+            "trust-chain",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                checks.iter().any(|c| c.outcome == CheckOutcome::Warn
+                    && c.code.as_deref() == Some("GRDR-PREFLIGHT-0004")
+                    && c.detail
+                        .contains(&format!("Skipped certificate #{idx} in SSL_CERT_FILE"))
+                    && c.detail.contains(reason)),
+                "missing PF-09 warning for certificate #{idx}"
+            );
+        }
+        assert!(build_tls_cfg_with_ssl_test(explicit_leaf, Some(&mixed_bundle)).is_ok());
+        assert!(build_s3_client_with_ssl_test(explicit_leaf, Some(&mixed_bundle)).is_ok());
+
+        let rejected_bundle = trust_dir.join("rejected.pem");
+        std::fs::write(&rejected_bundle, rejected_entries).unwrap();
+        let intermediate_only = trust_dir.join("intermediate-only.pem");
+        std::fs::write(&intermediate_only, encode_b64_pem(&ok_int_der)).unwrap();
+        let explicit_root_file = trust_dir.join("explicit-root.pem");
+        std::fs::write(&explicit_root_file, encode_b64_pem(&ok_root_der)).unwrap();
+        let explicit_root = std::slice::from_ref(&explicit_root_file);
+        for bundle in [&rejected_bundle, &intermediate_only] {
+            let checks = probe_certs_with_ssl_test(explicit_root, Some(bundle), now_s);
+            assert!(
+                checks.iter().any(|c| c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("no usable root CA certificates")),
+                "system CA bundle without a usable root should fail preflight"
+            );
+            assert!(build_tls_cfg_with_ssl_test(explicit_root, Some(bundle)).is_err());
+            assert!(build_s3_client_with_ssl_test(explicit_root, Some(bundle)).is_err());
+        }
+
+        let explicit_mixed = std::slice::from_ref(&mixed_bundle);
+        let checks = probe_certs_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle), now_s);
+        assert!(
+            checks.iter().any(|c| c.outcome == CheckOutcome::Fail),
+            "explicit mixed certificate file should fail preflight"
+        );
+        assert!(build_tls_cfg_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle)).is_err());
+        assert!(
+            build_s3_client_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle)).is_err()
         );
 
         for bad_cert_file in [
@@ -2186,13 +2317,14 @@ mod tests {
                 io.write_all(&ok_z).unwrap();
                 io.flush().unwrap();
                 let _ = &mut ok_z;
+                serve_pg_version(&mut io);
 
                 io.read_exact(&mut tag_len).unwrap();
                 let q_len =
                     u32::from_be_bytes([tag_len[1], tag_len[2], tag_len[3], tag_len[4]]) as usize;
                 let mut q_body = vec![0u8; q_len.saturating_sub(4)];
                 io.read_exact(&mut q_body).unwrap();
-                let val_str = now_s.to_string();
+                let val_str = Timestamp::now().as_second().to_string();
                 let val_bytes = val_str.as_bytes();
                 let row_len = (4 + 2 + 4 + val_bytes.len()) as u32;
                 let mut row = vec![b'D'];
@@ -2203,8 +2335,7 @@ mod tests {
                 row.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
                 io.write_all(&row).unwrap();
                 io.flush().unwrap();
-                let mut drain = [0u8; 16];
-                let _ = io.read(&mut drain);
+                serve_empty_pg_ledger(&mut io);
             });
 
             let certs = vec![ca_path.clone()];
@@ -2213,6 +2344,7 @@ mod tests {
             opts.postgres_dsn = Some(&dsn);
             opts.object_store_dir = Some(&obj_dir);
             opts.cert_files = &certs;
+            opts.boot_ca_pem = Some(&pki.ca_pem);
             opts.pg_clock_probe = PgClockProbe::Enforce;
             let rep = build_preflight_report_with_probes(&opts, true);
             srv_handle.join().unwrap();
@@ -2235,6 +2367,11 @@ mod tests {
                         .any(|c| c.name == "postgres_clock_skew" && c.outcome == CheckOutcome::Pass),
                     "expected SCRAM+TLS clock skew pass: {:?}",
                     rep.checks
+                );
+                assert!(
+                    rep.checks.iter().any(|c| {
+                        c.name == "relational_schema" && c.outcome == CheckOutcome::Pass
+                    })
                 );
             }
         }

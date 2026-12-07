@@ -3,7 +3,7 @@
 
 //! Support contract data model and builder backed by `contracts/support.toml` (`P14`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,12 +47,43 @@ pub struct CompatibilityMatrixContract {
     pub components: Vec<CompatEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceKeySupportStatus {
+    Supported,
+    PreconditionGated,
+    SoftwareFallback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceKeysSupport {
+    pub windows_tpm: DeviceKeySupportStatus,
+    pub macos_secure_enclave: DeviceKeySupportStatus,
+    pub linux_tpm: DeviceKeySupportStatus,
+    pub container_ephemeral: DeviceKeySupportStatus,
+    pub ci_oidc: DeviceKeySupportStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformBaseline {
     pub postgresql_major: u32,
+    /// Whether `grdr server migrate --schema` requires verified TLS to PostgreSQL.
+    pub schema_migration_require_verified_tls: bool,
     pub kubernetes_supported: Vec<String>,
     pub helm_min_v3: SemVer,
     pub helm_min_v4: SemVer,
+    /// The NATS server release the `distributed` profile is tested against.
+    pub nats_server_version: SemVer,
+    /// NATS listeners Guardrails never uses (leafnode, MQTT) that must be closed.
+    pub nats_unused_listener_ports: Vec<u16>,
+    /// Tested object stores, each with the `Server` response header text that names it.
+    pub object_store_server_headers: Vec<TestedObjectStore>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestedObjectStore {
+    pub product: String,
+    pub server_header: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,10 +92,56 @@ pub struct SupportContract {
     pub manifest_schema: String,
     pub release_policy: ReleasePolicy,
     pub platform: PlatformBaseline,
+    pub profile_tls: BTreeMap<String, bool>,
+    pub device_keys: DeviceKeysSupport,
     pub compatibility_matrix: CompatibilityMatrixContract,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct RawDeviceKeys {
+    pub(crate) windows_tpm: Option<String>,
+    pub(crate) macos_secure_enclave: Option<String>,
+    pub(crate) linux_tpm: Option<String>,
+    pub(crate) container_ephemeral: Option<String>,
+    pub(crate) ci_oidc: Option<String>,
+}
+
+impl RawDeviceKeys {
+    pub(crate) fn apply(&mut self, key: &str, val: String) -> bool {
+        match key {
+            "windows_tpm" => self.windows_tpm = Some(val),
+            "macos_secure_enclave" => self.macos_secure_enclave = Some(val),
+            "linux_tpm" => self.linux_tpm = Some(val),
+            "container_ephemeral" => self.container_ephemeral = Some(val),
+            "ci_oidc" => self.ci_oidc = Some(val),
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl DeviceKeySupportStatus {
+    pub fn parse(raw: &str, field: &str) -> Result<Self, CompatError> {
+        match raw {
+            "supported" => Ok(Self::Supported),
+            "precondition-gated" => Ok(Self::PreconditionGated),
+            "software-fallback" => Ok(Self::SoftwareFallback),
+            other => Err(CompatError::InvalidSupportContract(format!(
+                "invalid device key support status `{other}` for `{field}`"
+            ))),
+        }
+    }
+}
+
 impl SupportContract {
+    pub fn requires_verified_tls(&self, profile: &str) -> Result<bool, CompatError> {
+        self.profile_tls.get(profile).copied().ok_or_else(|| {
+            CompatError::InvalidSupportContract(format!(
+                "profiles.{profile}.require_verified_tls is missing"
+            ))
+        })
+    }
+
     #[must_use]
     pub fn to_compat_matrix(&self) -> CompatMatrix {
         CompatMatrix {
@@ -72,6 +149,27 @@ impl SupportContract {
             entries: self.compatibility_matrix.components.clone(),
             contract_error: None,
         }
+    }
+}
+
+/// `nats-jetstream-2.15.2` names the tested NATS server release after its last dash.
+fn nats_server_version(raw: &str) -> Result<SemVer, CompatError> {
+    let version = raw.rsplit('-').next().unwrap_or_default();
+    SemVer::parse(version)
+}
+
+/// `aws-s3=AmazonS3` pairs a tested product with its `Server` header text.
+fn tested_object_store(raw: &str) -> Result<TestedObjectStore, CompatError> {
+    match raw.split_once('=') {
+        Some((product, header)) if !product.is_empty() && !header.is_empty() => {
+            Ok(TestedObjectStore {
+                product: product.to_string(),
+                server_header: header.to_string(),
+            })
+        }
+        _ => Err(CompatError::InvalidSupportContract(format!(
+            "platform.object_stores.tier1_server_headers holds `{raw}`, not `product=Server header`"
+        ))),
     }
 }
 
@@ -135,6 +233,10 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
     }
     let platform = PlatformBaseline {
         postgresql_major: req_field(b.postgresql_major, "platform.databases.postgresql_major")?,
+        schema_migration_require_verified_tls: req_field(
+            b.schema_migration_require_verified_tls,
+            "platform.databases.schema_migration_require_verified_tls",
+        )?,
         kubernetes_supported: k8s_supported,
         helm_min_v3: SemVer::parse(&req_field(
             b.helm_min_v3,
@@ -144,6 +246,30 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
             b.helm_min_v4,
             "platform.kubernetes.helm_min_v4",
         )?)?,
+        nats_server_version: nats_server_version(&req_field(
+            b.nats_distributed,
+            "platform.bus.distributed",
+        )?)?,
+        nats_unused_listener_ports: req_field(
+            b.nats_unused_listener_ports,
+            "platform.nats.unused_listener_ports",
+        )?
+        .iter()
+        .map(|port| {
+            port.parse::<u16>().map_err(|_| {
+                CompatError::InvalidSupportContract(format!(
+                    "platform.nats.unused_listener_ports holds `{port}`, not a port"
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?,
+        object_store_server_headers: req_field(
+            b.object_store_server_headers,
+            "platform.object_stores.tier1_server_headers",
+        )?
+        .iter()
+        .map(|pair| tested_object_store(pair))
+        .collect::<Result<_, _>>()?,
     };
 
     let protocol_version = SemVer::parse(&req_field(
@@ -259,11 +385,44 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         ));
     }
 
+    let profile_tls = profile_tls(b.profiles)?;
+
+    let device_keys = DeviceKeysSupport {
+        windows_tpm: DeviceKeySupportStatus::parse(
+            &req_field(b.device_keys.windows_tpm, "device_keys.windows_tpm")?,
+            "device_keys.windows_tpm",
+        )?,
+        macos_secure_enclave: DeviceKeySupportStatus::parse(
+            &req_field(
+                b.device_keys.macos_secure_enclave,
+                "device_keys.macos_secure_enclave",
+            )?,
+            "device_keys.macos_secure_enclave",
+        )?,
+        linux_tpm: DeviceKeySupportStatus::parse(
+            &req_field(b.device_keys.linux_tpm, "device_keys.linux_tpm")?,
+            "device_keys.linux_tpm",
+        )?,
+        container_ephemeral: DeviceKeySupportStatus::parse(
+            &req_field(
+                b.device_keys.container_ephemeral,
+                "device_keys.container_ephemeral",
+            )?,
+            "device_keys.container_ephemeral",
+        )?,
+        ci_oidc: DeviceKeySupportStatus::parse(
+            &req_field(b.device_keys.ci_oidc, "device_keys.ci_oidc")?,
+            "device_keys.ci_oidc",
+        )?,
+    };
+
     Ok(SupportContract {
         schema,
         manifest_schema,
         release_policy,
         platform,
+        profile_tls,
+        device_keys,
         compatibility_matrix: CompatibilityMatrixContract {
             protocol_version,
             wire_major,
@@ -302,4 +461,20 @@ fn req_field<T>(opt: Option<T>, name: &str) -> Result<T, CompatError> {
     opt.ok_or_else(|| {
         CompatError::InvalidSupportContract(format!("missing required field `{name}`"))
     })
+}
+
+fn profile_tls(
+    profiles: BTreeMap<String, Option<bool>>,
+) -> Result<BTreeMap<String, bool>, CompatError> {
+    profiles
+        .into_iter()
+        .map(|(profile, required)| {
+            let required = required.ok_or_else(|| {
+                CompatError::InvalidSupportContract(format!(
+                    "missing required field `profiles.{profile}.require_verified_tls`"
+                ))
+            })?;
+            Ok((profile, required))
+        })
+        .collect()
 }

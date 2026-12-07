@@ -173,7 +173,7 @@ async fn handle_device_code_token(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map_or_else(|| format!("ses_{}", Uuid::now_v7().simple()), str::to_owned);
-    let max_leases = rt.limits.max_leases;
+    let max_leases = rt.limits.federation.max_leases;
     let tenant = rt.tenant_mut(&tenant_id);
     record_tenant_lease(
         tenant,
@@ -184,6 +184,7 @@ async fn handle_device_code_token(
         &device_id,
         &sub,
         exp,
+        now_sec,
     )?;
     st.persist_runtime(&rt)?;
 
@@ -227,22 +228,48 @@ pub(crate) fn record_tenant_lease(
     device_id: &str,
     sponsor_id: &str,
     expires_at: i64,
+    now_sec: i64,
 ) -> Result<(), FedError> {
-    if tenant.leases.len() >= max_leases {
-        let now_sec = Timestamp::now().as_second();
-        tenant
-            .leases
-            .retain(|lease| !lease.revoked && lease.expires_at > now_sec);
-    }
+    // A revoked token still owns its bit until the token expires.
+    let mut reusable = None;
+    tenant.leases.retain(|lease| {
+        if lease.expires_at > now_sec {
+            return true;
+        }
+        reusable = Some(reusable.map_or(lease.status_index, |index: usize| {
+            index.min(lease.status_index)
+        }));
+        false
+    });
     if tenant.leases.len() >= max_leases {
         return Err(api_denied("tenant active lease capacity reached"));
     }
     let max_status_bits = MAX_STATUS_LIST_BYTES.saturating_mul(8);
-    if tenant.next_status_index >= max_status_bits {
-        return Err(api_denied("tenant status list capacity reached"));
+    let status_idx = if let Some(index) = reusable {
+        index
+    } else if tenant.next_status_index < max_status_bits {
+        let index = tenant.next_status_index;
+        tenant.next_status_index = index.saturating_add(1);
+        index
+    } else {
+        let in_use: std::collections::BTreeSet<_> = tenant
+            .leases
+            .iter()
+            .map(|lease| lease.status_index)
+            .collect();
+        (1..max_status_bits)
+            .find(|index| !in_use.contains(index))
+            .ok_or_else(|| api_denied("tenant status list capacity reached"))?
+    };
+    if status_idx / 8 >= tenant.status_list.as_bytes().len()
+        || tenant.status_list.is_revoked(status_idx)
+    {
+        tenant
+            .status_list
+            .set_revoked(status_idx, false)
+            .map_err(|_| super::runtime::api_internal("invalid lease status index"))?;
+        tenant.status_list_bytes = tenant.status_list.as_bytes().to_vec();
     }
-    let status_idx = tenant.next_status_index;
-    tenant.next_status_index = tenant.next_status_index.saturating_add(1);
     let tenant_id = tenant.tenant_id.clone();
     tenant.leases.push(ActiveServerLease {
         lease_id: format!("lse_{}", Uuid::now_v7().simple()),
@@ -264,5 +291,56 @@ pub(crate) fn token_type_for_dpop(dpop_jkt: Option<&str>) -> String {
         "DPoP".to_string()
     } else {
         "Bearer".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_status_indices_recycle_only_after_expiry() {
+        let mut tenant = TenantFederationState::new("org-test", &[]);
+        record_tenant_lease(&mut tenant, 2, "first", "agi", "ses", "dev", "acc", 3, 1)
+            .expect("first lease");
+        let lease = tenant.leases.first_mut().expect("recorded lease");
+        lease.revoked = true;
+        let first = lease.status_index;
+        tenant
+            .status_list
+            .set_revoked(first, true)
+            .expect("record revocation");
+        record_tenant_lease(&mut tenant, 2, "second", "agi", "ses", "dev", "acc", 3, 2)
+            .expect("second lease");
+        assert_eq!(tenant.leases.len(), 2);
+        assert!(tenant.status_list.is_revoked(first));
+        assert!(
+            record_tenant_lease(&mut tenant, 2, "excess", "agi", "ses", "dev", "acc", 3, 2)
+                .is_err()
+        );
+
+        for now in 3..i64::try_from(MAX_STATUS_LIST_BYTES.saturating_mul(8))
+            .unwrap_or_default()
+            .saturating_add(4)
+        {
+            record_tenant_lease(
+                &mut tenant,
+                2,
+                "later",
+                "agi",
+                "ses",
+                "dev",
+                "acc",
+                now.saturating_add(1),
+                now,
+            )
+            .expect("recycle expired index");
+        }
+        assert_eq!(tenant.leases.len(), 1);
+        assert_eq!(
+            tenant.leases.first().map(|lease| lease.status_index),
+            Some(first)
+        );
+        assert!(!tenant.status_list.is_revoked(first));
     }
 }

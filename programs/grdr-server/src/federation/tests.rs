@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::{SigningKeypair, sha256_digest};
-use grdr_identity::jwt_keys::{TokenKeyRing, default_issuer_origin};
+use grdr_identity::jwt_keys::TokenKeyRing;
 use grdr_identity::standards_adapters::{
     ID_JAG_TYP_V06, IdJagClaims, SecurityEventKind, SetSubjectIdentifier,
     build_security_event_token,
@@ -17,12 +17,14 @@ use grdr_identity::standards_adapters::{
 use grdr_identity::token_exchange::{DpopPayload, sign_dpop_proof};
 use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_model::{CreateDeploymentKeyRequest, IdentityMode};
+use grdr_server_config::BootSettings;
 use jiff::Timestamp;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::federation::FederationState;
+use crate::federation::runtime::test_limits;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -121,8 +123,25 @@ fn dpop_header(
 #[tokio::test]
 async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     let state = AppState::init(StorageBackend::Memory, true).expect("init");
-    let issuer = default_issuer_origin();
-    let app = routes::build_router_with_security(state, None, test_security_config());
+    let boot = BootSettings::load(
+        None,
+        &|key| match key {
+            "GRDR_PUBLIC_URL" => Some(FederationState::TEST_PUBLIC_URL.into()),
+            "GRDR_SERVER_PROFILE" => Some("ha".into()),
+            _ => None,
+        },
+        &crate::boot_config::verify_boot_file_trust,
+    )
+    .expect("boot settings")
+    .resolve()
+    .expect("boot configuration");
+    let issuer = boot
+        .public_origin("0.0.0.0:8787".parse().expect("listener address"))
+        .expect("configured public URL");
+    let fed =
+        FederationState::try_new(state.clone(), issuer.clone(), test_limits()).expect("federation");
+    let app =
+        routes::build_console_router_with_federation(state, None, test_security_config(), fed);
     let tok = Some("console-secret");
 
     let (st_disc, disc) = send_json(
@@ -130,12 +149,22 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         "GET",
         "/.well-known/openid-configuration",
         None,
-        &[],
+        &[("Host", "proxy.example.internal")],
         None,
     )
     .await;
     assert_eq!(st_disc, StatusCode::OK);
     assert_eq!(disc["issuer"], issuer);
+    for (field, path) in [
+        ("jwks_uri", "/.well-known/jwks.json"),
+        ("token_endpoint", "/oauth2/token"),
+        (
+            "device_authorization_endpoint",
+            "/oauth2/device_authorization",
+        ),
+    ] {
+        assert_eq!(disc[field], format!("{issuer}{path}"));
+    }
 
     let (st_jwks, jwks) = send_json(&app, "GET", "/.well-known/jwks.json", None, &[], None).await;
     assert_eq!(st_jwks, StatusCode::OK);
@@ -306,6 +335,24 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     assert_eq!(st_tok1, StatusCode::OK);
     assert_eq!(tok1["token_type"], "DPoP");
     let access_jwt = tok1["access_token"].as_str().expect("jwt").to_owned();
+    let jwks: grdr_identity::jwt_keys::JwkSetDocument = serde_json::from_value(jwks).expect("JWKS");
+    let claims: grdr_identity::token_exchange::GrdrAccessClaims =
+        grdr_identity::jwt_keys::verify_jwt_with_jwks(&access_jwt, Some("at+jwt"), &jwks.keys)
+            .expect("published JWKS verifies token");
+    assert_eq!(claims.iss, issuer);
+    assert_eq!(claims.aud, issuer);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        Some(&access_jwt),
+        &[],
+        Some(serde_json::json!({
+            "kind": "workload_oidc", "issuer_url": "https://issuer.example.test"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let (st_replay_dc, _) = send_json(
         &app,
@@ -989,7 +1036,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
 #[tokio::test]
 async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     let state = AppState::init(StorageBackend::Memory, true).expect("init");
-    let issuer = default_issuer_origin();
+    let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
     let tok = Some("console-secret");
 
@@ -1252,7 +1299,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     assert_eq!(st_poll, StatusCode::OK);
     assert!(!poll["sets"].as_object().expect("sets").is_empty());
 
-    let (st_sl, sl) = send_json(&app, "GET", "/oauth2/status-list", None, &[], None).await;
+    let (st_sl, sl) = send_json(&app, "GET", "/oauth2/status-list", tok, &[], None).await;
     assert_eq!(st_sl, StatusCode::OK);
     assert_eq!(sl["bits"], 1);
 
@@ -1487,11 +1534,13 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-test-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
     let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
-    let issuer = default_issuer_origin();
+    let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
     let tok = Some("console-secret");
 
     let dev_kp = SigningKeypair::generate().expect("dev kp");
+    let dev_kp_m1 = SigningKeypair::generate().expect("dev kp m1");
+    let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
         .create_deployment_key(CreateDeploymentKeyRequest {
             label: "UserProfile".into(),
@@ -1541,6 +1590,23 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     .await;
     assert_eq!(st_dup_dev, StatusCode::PRECONDITION_FAILED);
 
+    let (st_key_reuse, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": user_key.key.id,
+            "device_id": "dev_user_reuse",
+            "hostname": "laptop-reuse",
+            "boot_id": "boot_reuse",
+            "public_key_b64": dev_kp.public_key_b64()
+        })),
+    )
+    .await;
+    assert_eq!(st_key_reuse, StatusCode::FORBIDDEN);
+
     let prot_key = state
         .create_deployment_key(CreateDeploymentKeyRequest {
             label: "Protected-1".into(),
@@ -1562,7 +1628,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_m1",
             "hostname": "host-1",
             "boot_id": "boot_1",
-            "public_key_b64": dev_kp.public_key_b64(),
+            "public_key_b64": dev_kp_m1.public_key_b64(),
             "approve_admission": true
         })),
     )
@@ -1582,7 +1648,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_m2",
             "hostname": "host-2",
             "boot_id": "boot_2",
-            "public_key_b64": dev_kp.public_key_b64()
+            "public_key_b64": dev_kp_m2.public_key_b64()
         })),
     )
     .await;
@@ -1631,6 +1697,14 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     .await;
     assert_eq!(st_oidc_untrusted, StatusCode::FORBIDDEN);
 
+    let list = "/grdr.api.identity.v1alpha1.IdentityService/ListTrustAnchors";
+    let remove = "/grdr.api.identity.v1alpha1.IdentityService/RemoveTrustAnchor";
+    let (status, anchors) = send_json(&app, "POST", list, tok, &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(anchors, serde_json::json!([]));
+    let (status, _) = send_json(&app, "POST", list, Some("operator-secret"), &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     let (st_reg_oidc, _) = send_json(
         &app,
         "POST",
@@ -1639,11 +1713,29 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &[],
         Some(serde_json::json!({
             "kind": "workload_oidc",
-            "jwk": oidc_ring.active_jwk()
+            "jwk": oidc_ring.active_jwk(),
+            "issuer_url": "https://token.actions.githubusercontent.com"
         })),
     )
     .await;
     assert_eq!(st_reg_oidc, StatusCode::OK);
+    let (status, anchors) = send_json(&app, "POST", list, tok, &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        anchors[0]["issuer_url"],
+        "https://token.actions.githubusercontent.com"
+    );
+    let (status, other) = send_json(&app, "POST", list, Some("acme-admin"), &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other, serde_json::json!([]));
+    for (principal, tenant) in [
+        ("acme-admin", "org-default"),
+        ("ordinary-caller", "org-default"),
+    ] {
+        let (status, _) = send_json(&app, "POST", remove, Some(principal), &[],
+            Some(serde_json::json!({"issuer_url": "https://token.actions.githubusercontent.com", "tenant_id": tenant}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
 
     let (st_oidc_ok, oidc_dev) = send_json(
         &app,
@@ -1671,6 +1763,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     )
     .await;
     assert_eq!(st_oidc_ok, StatusCode::OK);
+
     assert!(
         oidc_dev["workload_spiffe_id"]
             .as_str()
@@ -2127,10 +2220,29 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     .await;
     assert_eq!(st_win11_vdi, StatusCode::PRECONDITION_FAILED);
 
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        remove,
+        tok,
+        &[],
+        Some(serde_json::json!({"issuer_url": "https://token.actions.githubusercontent.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, anchors) = send_json(&app, "POST", list, tok, &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(anchors, serde_json::json!([]));
+
     drop(app);
+    drop(state);
     fs::write(dir.join("federation.json"), b"corrupt-ciphertext-tampered").expect("tamper");
     let reloaded = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("reload");
-    let fail_err = match FederationState::try_new(reloaded.clone()) {
+    let fail_err = match FederationState::try_new(
+        reloaded.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        test_limits(),
+    ) {
         Ok(_) => panic!("tampered snapshot must fail try_new"),
         Err(err) => err,
     };
@@ -2138,7 +2250,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
 
     let broken_app = routes::build_router_with_security(reloaded, None, test_security_config());
     let (st_broken_sl, sl_body) =
-        send_json(&broken_app, "GET", "/oauth2/status-list", None, &[], None).await;
+        send_json(&broken_app, "GET", "/oauth2/status-list", tok, &[], None).await;
     assert_eq!(st_broken_sl, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         sl_body["details"][0]["debug"]["metadata"]["code"],
@@ -2155,6 +2267,251 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     )
     .await;
     assert_eq!(st_broken_list, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn embedded_ipv6_loopback_publishes_its_mcp_resource() {
+    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let issuer = BootSettings::load(None, &|_| None, &crate::boot_config::verify_boot_file_trust)
+        .expect("boot settings")
+        .resolve()
+        .expect("boot configuration")
+        .public_origin("[::1]:8787".parse().expect("IPv6 loopback address"))
+        .expect("public URL from loopback listener");
+    let fed = FederationState::try_new(state.clone(), issuer, test_limits()).expect("federation");
+    let app =
+        routes::build_console_router_with_federation(state, None, test_security_config(), fed);
+    let (status, metadata) = send_json(
+        &app,
+        "GET",
+        "/.well-known/oauth-protected-resource",
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(metadata["resource"], "http://[::1]:8787/mcp");
+    assert_eq!(metadata["authorization_servers"][0], "http://[::1]:8787");
+}
+
+#[tokio::test]
+async fn status_list_and_trust_management_use_only_the_console_organisation() {
+    use super::oauth_token::record_tenant_lease;
+    use grdr_identity::standards_adapters::{TokenStatusList, TokenStatusListDocument};
+
+    let state = AppState::init(StorageBackend::Memory, false).expect("init");
+    let fed = FederationState::from_app(state.clone());
+    let sec = test_security_config();
+    let app =
+        routes::build_console_router_with_federation(state.clone(), None, sec.clone(), fed.clone());
+    let operator = routes::build_operator_router_with_security(state, None, sec);
+    let now = Timestamp::now().as_second();
+    let index = {
+        let mut rt = fed.runtime.write().await;
+        let tenant = rt.tenant_mut("org-acme");
+        record_tenant_lease(
+            tenant,
+            5,
+            "jti-acme",
+            "agi-acme",
+            "ses-acme",
+            "dev-acme",
+            "acc-acme",
+            now + 300,
+            now,
+        )
+        .expect("lease");
+        tenant.leases[0].status_index
+    };
+    let revoke = "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease";
+    let list = "/oauth2/status-list?org_id=org-acme";
+    let body = serde_json::json!({"scope":"session", "target_id":"ses-acme"});
+    let (status, _) = send_json(&app, "POST", revoke, Some("acme-admin"), &[], Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    for credential in [None, Some("operator-secret")] {
+        let (status, _) = send_json(&app, "GET", list, credential, &[], None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = send_json(&app, "GET", list, Some("console-secret"), &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, doc) = send_json(&app, "GET", list, Some("acme-admin"), &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let acme: TokenStatusListDocument = serde_json::from_value(doc).expect("acme list");
+    assert!(acme.sub.ends_with("?org_id=org-acme"));
+    assert!(
+        TokenStatusList::from_document(&acme)
+            .expect("decode acme list")
+            .is_revoked(index)
+    );
+    let (status, doc) = send_json(
+        &app,
+        "GET",
+        "/oauth2/status-list",
+        Some("console-secret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let home: TokenStatusListDocument = serde_json::from_value(doc).expect("home list");
+    assert!(home.sub.ends_with("?org_id=org-default"));
+    assert!(
+        !TokenStatusList::from_document(&home)
+            .expect("decode home list")
+            .is_revoked(index)
+    );
+
+    let register = "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor";
+    let body = serde_json::json!({"kind":"workload_oidc", "issuer_url":"https://issuer.example.test", "tenant_id":"org-acme"});
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        register,
+        Some("console-secret"),
+        &[],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_json(
+        &operator,
+        "POST",
+        register,
+        Some("operator-secret"),
+        &[],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_back_on_error() {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-admit-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
+    let fed = FederationState::try_new(
+        state.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        test_limits(),
+    )
+    .expect("federation");
+    let app = routes::build_console_router_with_federation(
+        state.clone(),
+        None,
+        test_security_config(),
+        fed.clone(),
+    );
+    let tok = Some("console-secret");
+
+    let key = state
+        .create_deployment_key(CreateDeploymentKeyRequest {
+            label: "Fed-Auth".into(),
+            wave: "w1".into(),
+            install_profile: "protected".into(),
+            max_uses: 2,
+            ttl_days: 7,
+        })
+        .await
+        .expect("deployment key");
+    let dev_kp = SigningKeypair::generate().expect("dev kp");
+
+    let (bad_id_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "bad device id",
+            "hostname": "host-bad",
+            "boot_id": "boot-bad",
+            "public_key_b64": dev_kp.public_key_b64(),
+        })),
+    )
+    .await;
+    assert_eq!(bad_id_status, StatusCode::BAD_REQUEST);
+    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 0);
+
+    let (admit_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "dev-fed-auth-1",
+            "hostname": "fed-host-1",
+            "boot_id": "boot-fed-1",
+            "public_key_b64": dev_kp.public_key_b64(),
+            "approve_admission": true,
+        })),
+    )
+    .await;
+    assert_eq!(admit_status, StatusCode::OK);
+    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+
+    let endpoint = crate::device_auth_tests::TestEndpoint::with_key(
+        &state,
+        dev_kp.clone(),
+        "dev-fed-auth-1".to_owned(),
+    );
+    let (checkin_status, reply) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(
+            grdr_wire::device_request::CHECKIN_PATH,
+            &endpoint.report("fed-host-1"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(checkin_status, StatusCode::OK, "{reply}");
+
+    let fed_file = dir.join(super::types::FEDERATION_STATE_FILENAME);
+    let _ = fs::remove_file(&fed_file);
+    fs::create_dir_all(&fed_file).expect("dir blocks file rename");
+    let fail_kp = SigningKeypair::generate().expect("fail kp");
+    let (fail_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "dev-fed-rollback",
+            "hostname": "fed-rollback",
+            "boot_id": "boot-rb",
+            "public_key_b64": fail_kp.public_key_b64(),
+            "approve_admission": true,
+        })),
+    )
+    .await;
+    assert!(fail_status.is_server_error());
+    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+    assert!(
+        state
+            .storage
+            .as_ref()
+            .unwrap()
+            .inventory_device("dev-fed-rollback")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !state
+            .inner
+            .read()
+            .await
+            .devices
+            .iter()
+            .any(|d| d.id == "dev-fed-rollback")
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

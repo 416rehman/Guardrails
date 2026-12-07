@@ -20,8 +20,11 @@ fn bulk_destination(addr: std::net::SocketAddr) -> OutboxDestinationSpec {
         destination_id: "siem".to_owned(),
         endpoint_url: format!("http://{addr}/_bulk"),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::ElasticBulk,
+        sink_kind: OutboxSinkKind::ElasticBulk {
+            index: "guardrails".to_owned(),
+        },
         paused: false,
+        feed: Default::default(),
     }
 }
 
@@ -63,7 +66,7 @@ async fn refused_connection_is_retried_and_never_dead_lettered_on_first_failure(
         )
         .expect("enqueue");
 
-    let summary = worker.drain_once(None).await.expect("drain");
+    let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.retried, 1, "{summary:?}");
     assert_eq!(summary.dead_lettered, 0);
     let snap = worker.snapshot_destination(&org, "siem");
@@ -88,8 +91,13 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
                 destination_id: "slack".to_owned(),
                 endpoint_url: "https://hooks.example.test/slack".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::Notification(NotificationChannelKind::Slack),
+                sink_kind: OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    routing_key_secret: None,
+                    signing: None,
+                },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");
@@ -101,7 +109,6 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
             org.as_str(),
             OutboxDispatchPayload::Notification {
                 alert: threat_alert(),
-                routing_key: None,
                 buttons: ChatButtonPolicy {
                     buttons_enabled: false,
                 },
@@ -116,7 +123,7 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
         )
         .expect("enqueue");
 
-    let summary = worker.drain_once(None).await.expect("drain");
+    let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.deferred, 1, "{summary:?}");
     assert_eq!(summary.retried, 0);
     assert_eq!(summary.dead_lettered, 0);

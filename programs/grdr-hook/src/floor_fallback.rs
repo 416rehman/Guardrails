@@ -20,6 +20,7 @@ use grdr_wire::floor_bin::{
 };
 use grdr_wire::messages::WireVerdict;
 
+use crate::dialect::POST_ACTION_POINT;
 use crate::json_scan::ScannedHookInput;
 use crate::offline_spool::system_state_dir;
 
@@ -34,6 +35,9 @@ pub struct HookVerdictOutcome {
     pub floor_fallback: bool,
     pub degraded_reason: String,
     pub retry_token: Option<String>,
+    pub approval_request_id: Option<String>,
+    pub required_grade: Option<String>,
+    pub binding_code: Option<String>,
     pub modified_target: Option<String>,
     pub run_provider_ids: Vec<String>,
 }
@@ -137,12 +141,15 @@ pub fn evaluate_signed_floor_fallback(
             floor_fallback: true,
             degraded_reason: format!("daemon-unreachable-floor-hit{stale_tag}"),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         };
     }
 
-    if input.control_point == 2 {
+    if input.control_point == POST_ACTION_POINT {
         HookVerdictOutcome {
             verdict: WireVerdict::Allow,
             rule_id: "FLOOR-POST-ALLOW".to_string(),
@@ -151,6 +158,9 @@ pub fn evaluate_signed_floor_fallback(
             floor_fallback: true,
             degraded_reason: format!("daemon-unreachable-offline{stale_tag}"),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         }
@@ -163,6 +173,9 @@ pub fn evaluate_signed_floor_fallback(
             floor_fallback: true,
             degraded_reason: format!("daemon-unreachable-floor{stale_tag}"),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         }
@@ -219,7 +232,7 @@ fn read_trusted_bounded_file(
 }
 
 pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdictOutcome {
-    if control_point == 2 {
+    if control_point == POST_ACTION_POINT {
         return HookVerdictOutcome {
             verdict: WireVerdict::Allow,
             rule_id: "HOOK-POST-AUDIT".to_string(),
@@ -228,6 +241,9 @@ pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdi
             floor_fallback: true,
             degraded_reason: "daemon-unreachable".to_string(),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         };
@@ -240,6 +256,9 @@ pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdi
         floor_fallback: false,
         degraded_reason: "fail-closed".to_string(),
         retry_token: None,
+        approval_request_id: None,
+        required_grade: None,
+        binding_code: None,
         modified_target: None,
         run_provider_ids: Vec::new(),
     }

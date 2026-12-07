@@ -6,12 +6,16 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind};
+
 use crate::domain::{
     ActionClass, ApprovalGrade, ApprovalState, ControlPoint, FindingClass, FindingLifecycle,
     FindingSeverity, GrantScope, Mode, SessionLabel, Verdict,
 };
 
 pub use crate::policy_audit::{AuditEntry, PolicyAuditChange, PolicyAuditSource};
+
+pub const APPROVAL_STREAK_LIMIT: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,76 +58,6 @@ pub struct PolicyPack {
     pub key_id: Option<String>,
     #[serde(default)]
     pub signature: Option<String>,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SpanKind {
-    InvokeAgent,
-    Chat,
-    #[default]
-    ExecuteTool,
-    McpCall,
-    OsEffect,
-    SubagentSpawn,
-    Compaction,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ProvenanceSource {
-    Claimed,
-    #[default]
-    Observed,
-    Mediated,
-    Reconciled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecondaryAction {
-    pub command: String,
-    pub action_class: ActionClass,
-    pub target: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActionAttempt {
-    pub id: String,
-    pub session_id: String,
-    pub device_id: String,
-    pub device_name: String,
-    pub agent_name: String,
-    pub action_class: ActionClass,
-    pub control_point: ControlPoint,
-    pub target: String,
-    pub summary: String,
-    pub timestamp: Timestamp,
-    #[serde(default)]
-    pub user_id: Option<String>,
-    #[serde(default)]
-    pub user_display: Option<String>,
-    #[serde(default = "default_turn_index")]
-    pub turn_index: u32,
-    #[serde(default)]
-    pub span_id: Option<String>,
-    #[serde(default)]
-    pub parent_span_id: Option<String>,
-    #[serde(default)]
-    pub span_kind: SpanKind,
-    #[serde(default)]
-    pub duration_ms: u64,
-    #[serde(default)]
-    pub provenance: ProvenanceSource,
-    #[serde(default)]
-    pub secondary_actions: Vec<SecondaryAction>,
-    #[serde(default)]
-    pub skill_used: Option<String>,
-    #[serde(default)]
-    pub compaction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +124,25 @@ pub struct ApprovalRequest {
     pub reason: String,
     pub requested_at: Timestamp,
     pub state: ApprovalState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalApproval {
+    pub request: ApprovalRequest,
+    pub action_digest: String,
+    pub retry_token: String,
+    pub binding_code: String,
+    pub click_approval: LocalClickApproval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalClickApproval {
+    RequiresUserPresence,
+    RequiresHigherGrade,
+    RequiresPolicyDecision,
+    IncompleteTarget,
+    SessionFrozen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,35 +393,26 @@ pub enum ChangePolarity {
     Widening,
 }
 
-impl Default for ActionAttempt {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            session_id: String::new(),
-            device_id: String::new(),
-            device_name: String::new(),
-            agent_name: String::new(),
-            action_class: ActionClass::Exec,
-            control_point: ControlPoint::Hook,
-            target: String::new(),
-            summary: String::new(),
-            timestamp: Timestamp::UNIX_EPOCH,
-            user_id: None,
-            user_display: None,
-            turn_index: default_turn_index(),
-            span_id: None,
-            parent_span_id: None,
-            span_kind: SpanKind::ExecuteTool,
-            duration_ms: 0,
-            provenance: ProvenanceSource::Observed,
-            secondary_actions: Vec::new(),
-            skill_used: None,
-            compaction: false,
-        }
-    }
-}
-
 impl Grant {
+    pub const LOCAL_APPROVAL_PREFIX: &str = "apr-";
+
+    /// Returns the issuer's role claim. Verify the grant signature before trusting the claim.
+    pub fn approver_kind(&self) -> Option<&str> {
+        let role = self.note.trim().strip_prefix("approver:")?.trim_start();
+        let role = role
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | '['))
+            .next()?;
+        (!role.is_empty()).then_some(role)
+    }
+
+    pub fn has_exception_approver(&self) -> bool {
+        self.approver_kind().is_some_and(|role| {
+            ["sponsor", "admin", "quorum"]
+                .iter()
+                .any(|eligible| role.eq_ignore_ascii_case(eligible))
+        })
+    }
+
     pub fn is_active(&self, now: Timestamp) -> bool {
         let uses_ok = match self.scope {
             GrantScope::Once => self.remaining_uses.is_some_and(|uses| uses > 0),
@@ -489,22 +433,31 @@ impl Grant {
     }
 
     pub fn matches(&self, attempt: &ActionAttempt, now: Timestamp) -> bool {
+        self.matches_with_normalized_target(attempt, &attempt.target, now)
+    }
+
+    pub fn matches_with_normalized_target(
+        &self,
+        attempt: &ActionAttempt,
+        normalized_target: &str,
+        now: Timestamp,
+    ) -> bool {
         let session_ok = !matches!(self.scope, GrantScope::Once | GrantScope::Session)
             || self.session_id == attempt.session_id;
         self.is_active(now)
             && self.action_class == attempt.action_class
             && (self.device_id == "*" || self.device_id == attempt.device_id)
             && session_ok
-            && crate::eval::target_pattern_matches(
-                self.action_class,
-                &self.target_pattern,
-                &attempt.target,
-            )
+            && if self.target_pattern.starts_with("sha256:") {
+                self.target_pattern == crate::receipt_target_fingerprint(&attempt.target)
+            } else {
+                crate::eval::target_pattern_matches(
+                    self.action_class,
+                    &self.target_pattern,
+                    normalized_target,
+                )
+            }
     }
-}
-
-fn default_turn_index() -> u32 {
-    1
 }
 
 #[cfg(test)]

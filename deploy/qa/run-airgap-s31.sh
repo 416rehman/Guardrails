@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Milestone 16b Air-Gap S-31 Tier-A QA conformance script (`docs/design/24-deployment-and-packaging.md` S-31).
 set -euo pipefail
 
@@ -32,32 +33,146 @@ for BAD_URL in "https://evil.com?.airgap.test" "https://evil.com#x.airgap.test" 
   fi
 done
 
-echo "[4/8] Building and verifying 2-of-2 signed offline OCI/tar air-gap bundle..."
-TAR_PATH="$WORK_DIR/grdr-airgap-0.1.0.tar"
+echo "[4/8] Building and verifying 2-of-2 ceremony-signed offline OCI/tar air-gap bundle..."
+CEREMONY_DIR="$WORK_DIR/ceremony"
+# The project root's keys (grdr_update::PROJECT_ROOT_KEYS): root, targets and binaries in both
+# environments, every online role in the release-signer environment, each in its own directory.
+CUSTODIANS="release-signer-root:env-release-signer release-signer-targets:env-release-signer
+release-signer-binaries:env-release-signer release-signer-content:env-release-signer
+release-signer-rollout:env-release-signer release-signer-snapshot:env-release-signer
+release-signer-timestamp:env-release-signer rebuilder-root:env-rebuilder
+rebuilder-targets:env-rebuilder rebuilder-binaries:env-rebuilder"
+key_dir() { echo "$CEREMONY_DIR/envs/$2/$1"; }
+DRAFT_ARGS=()
+for PAIR in $CUSTODIANS; do
+  ROLE="${PAIR%%:*}"
+  ENV_NAME="${PAIR##*:}"
+  "$GRDR_BIN" server keys init --ceremony \
+    --phase contribute \
+    --kind project \
+    --ceremony-id s31-qa \
+    --role "$ROLE" \
+    --environment "$ENV_NAME" \
+    --key-dir "$(key_dir "$ROLE" "$ENV_NAME")" \
+    --out "$CEREMONY_DIR/contributions/$ROLE.json" >/dev/null
+  DRAFT_ARGS+=(--contribution "$CEREMONY_DIR/contributions/$ROLE.json")
+done
+"$GRDR_BIN" server keys init --ceremony \
+  --phase draft \
+  --kind project \
+  --ceremony-id s31-qa \
+  "${DRAFT_ARGS[@]}" \
+  --out "$CEREMONY_DIR/root.draft.json" >/dev/null
+for PAIR in "release-signer-root:env-release-signer" "rebuilder-root:env-rebuilder"; do
+  ROLE="${PAIR%%:*}"
+  ENV_NAME="${PAIR##*:}"
+  "$GRDR_BIN" server keys init --ceremony \
+    --phase sign \
+    --ceremony-id s31-qa \
+    --role "$ROLE" \
+    --environment "$ENV_NAME" \
+    --key-dir "$(key_dir "$ROLE" "$ENV_NAME")" \
+    --draft "$CEREMONY_DIR/root.draft.json" \
+    --out "$CEREMONY_DIR/signatures/$ROLE.json" >/dev/null
+done
+"$GRDR_BIN" server keys init --ceremony \
+  --phase combine \
+  --draft "$CEREMONY_DIR/root.draft.json" \
+  --signature "$CEREMONY_DIR/signatures/release-signer-root.json" \
+  --signature "$CEREMONY_DIR/signatures/rebuilder-root.json" \
+  --out-dir "$CEREMONY_DIR/out" \
+  --json > "$WORK_DIR/ceremony.json"
+PROJECT_ROOT="$CEREMONY_DIR/out/1.root.json"
+ROOT_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/ceremony.json")"
+
+TAR_PATH="$WORK_DIR/grdr-airgap-1.0.0.tar"
+BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$GRDR_BIN" airgap build \
   --packs-dir "$ROOT_DIR/packs" \
-  --key-dir "$WORK_DIR/keys" \
+  --version 1.0.0 \
+  --tuf-version 2 \
+  --created-at "$BUILD_TIME" \
+  --out "$TAR_PATH" \
+  --json > "$WORK_DIR/stage.json"
+STAGED_MANIFEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_path"])' "$WORK_DIR/stage.json")"
+MANIFEST_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$WORK_DIR/stage.json")"
+STAGED_TARGETS="$TAR_PATH.targets.json"
+for CUSTODIAN in "release-signer:env-release-signer" "rebuilder:env-rebuilder"; do
+  NAME="${CUSTODIAN%%:*}"
+  ENV_NAME="${CUSTODIAN##*:}"
+  "$GRDR_BIN" airgap sign-manifest \
+    --manifest "$STAGED_MANIFEST" \
+    --expected-manifest-sha256 "$MANIFEST_SHA" \
+    --key "$(key_dir "$NAME-binaries" "$ENV_NAME")/$NAME-binaries.key" \
+    --out "$WORK_DIR/$NAME.manifest.sig.json" >/dev/null
+  "$GRDR_BIN" airgap sign-targets \
+    --targets "$STAGED_TARGETS" \
+    --manifest "$STAGED_MANIFEST" \
+    --expected-manifest-sha256 "$MANIFEST_SHA" \
+    --key "$(key_dir "$NAME-targets" "$ENV_NAME")/$NAME-targets.key" \
+    --out "$WORK_DIR/$NAME.targets.sig.json" >/dev/null
+done
+"$GRDR_BIN" airgap build \
+  --packs-dir "$ROOT_DIR/packs" \
+  --version 1.0.0 \
+  --tuf-version 2 \
+  --created-at "$BUILD_TIME" \
+  --project-root "$PROJECT_ROOT" \
+  --expected-root-fingerprint "$ROOT_FP" \
+  --tuf-key "$(key_dir release-signer-snapshot env-release-signer)/release-signer-snapshot.key" \
+  --tuf-key "$(key_dir release-signer-timestamp env-release-signer)/release-signer-timestamp.key" \
+  --manifest-signature "$WORK_DIR/release-signer.manifest.sig.json" \
+  --manifest-signature "$WORK_DIR/rebuilder.manifest.sig.json" \
+  --targets-signature "$WORK_DIR/release-signer.targets.sig.json" \
+  --targets-signature "$WORK_DIR/rebuilder.targets.sig.json" \
   --out "$TAR_PATH" \
   --json > "$WORK_DIR/build.json"
-ROOT_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/build.json")"
-MANIFEST_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$WORK_DIR/build.json")"
 
-"$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --print-root --json > "$WORK_DIR/root.json"
 if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
-  echo "ERROR: airgap verify succeeded without trusted root or --expected-fingerprint" >&2
+  echo "ERROR: airgap verify succeeded without trusted root" >&2
   exit 1
 fi
-if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --expected-fingerprint "$ROOT_FP" --json >/dev/null 2>&1; then
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
+  echo "ERROR: airgap verify bootstrapped from embedded bundle root without --root" >&2
+  exit 1
+fi
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "$ROOT_FP" --json >/dev/null 2>&1; then
   echo "ERROR: airgap verify succeeded without --accept-terms" >&2
   exit 1
 fi
 
+# The site pins the project root at enrolment; the anchor never comes from the bundle under test.
+AIRGAP_STATE="$WORK_DIR/airgap-state"
+printf '{"token":"airgap-site-enrol-anchor-token","server_url":"https://server.airgap.test:8443","project_root_fingerprint":"%s"}\n' \
+  "$ROOT_FP" > "$WORK_DIR/site-enrol.json"
+"$GRDR_BIN" join "https://server.airgap.test:8443" \
+  --enrol-file "$WORK_DIR/site-enrol.json" \
+  --network-mode isolated \
+  --allow ".airgap.test" \
+  --state-dir "$AIRGAP_STATE" \
+  --json >/dev/null
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>"$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: airgap verify accepted a fingerprint that conflicts with the enrolment pin" >&2
+  exit 1
+fi
+if ! grep -q "conflicts with enrolment project root pin" "$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: the conflicting fingerprint was refused for another reason:" >&2
+  cat "$WORK_DIR/pin-conflict.err" >&2
+  exit 1
+fi
 "$GRDR_BIN" airgap verify \
   --bundle "$TAR_PATH" \
-  --expected-fingerprint "$ROOT_FP" \
+  --root "$PROJECT_ROOT" \
+  --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --extract "$WORK_DIR/extracted" \
   --json > "$WORK_DIR/verified.json"
+"$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$AIRGAP_STATE/project-root.json" --print-root --json > "$WORK_DIR/pinned-root.json"
+PINNED_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/pinned-root.json")"
+if [ "$PINNED_FP" != "$ROOT_FP" ]; then
+  echo "ERROR: the state directory pinned $PINNED_FP, not the enrolled root $ROOT_FP" >&2
+  exit 1
+fi
 
 cp "$TAR_PATH" "$WORK_DIR/tampered.tar"
 python3 -c '
@@ -69,7 +184,7 @@ open(p, "wb").write(data)
 ' "$WORK_DIR/tampered.tar"
 if "$GRDR_BIN" airgap verify \
   --bundle "$WORK_DIR/tampered.tar" \
-  --expected-fingerprint "$ROOT_FP" \
+  --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --json >/dev/null 2>&1; then
   echo "ERROR: tampered air-gap bundle was accepted" >&2
@@ -149,7 +264,7 @@ fi
 grep -q "server.airgap.test" "$WORK_DIR/joined-egress.json"
 "$GRDR_BIN" leave --state-dir "$WORK_DIR/state" --json >/dev/null
 grep -q "rcp_s31_verified_01" "$WORK_DIR/state/audit.log.jsonl"
-"$GRDR_BIN" protect --from "$TAR_PATH" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --state-dir "$WORK_DIR/state" --apply --json >/dev/null
+"$GRDR_BIN" protect --from "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --state-dir "$WORK_DIR/state" --apply --json >/dev/null
 
 echo "[8/8] Verifying zero outbound external socket connectivity under isolated network namespace..."
 if command -v unshare >/dev/null 2>&1 && unshare -Ur -n true >/dev/null 2>&1; then

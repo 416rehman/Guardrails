@@ -186,7 +186,7 @@ pub(crate) fn resolve_system32_disk_path(
 /// A service account: `SYSTEM`, `LocalService`, `NetworkService` or a service's own SID. A person's
 /// account is never one, and neither is a group such as `Administrators`.
 pub(crate) fn is_service_account_sid(sid: &str) -> bool {
-    matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") || sid.starts_with("S-1-5-80-")
+    crate::tcp_peer::is_windows_service_account_sid(sid)
 }
 
 /// A process the caller could not open for a query counts as owned by a more privileged account

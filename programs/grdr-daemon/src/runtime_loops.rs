@@ -3,10 +3,11 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Trusted sibling binary discovery, `grdr-proxy` supervision, and jittered
-//! scheduler ticks for discovery, uplink check-in, spool flush, and updater handover.
+//! scheduler ticks for discovery, uplink check-in, spool flush, offline hook spool ingest, and
+//! updater handover.
 
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
 use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, redact_path_label};
@@ -16,9 +17,14 @@ use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
 use serde::Serialize;
 
 use crate::catalogue_guard::discover_installed_agents;
-use crate::child_loop::{minimal_child_env, verify_binary_ancestors_and_file};
+use crate::child_loop::minimal_child_env;
+use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
 use crate::state::{DaemonState, UplinkState, now_wall};
+use crate::supervisor::child_link::ChildLink;
 use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
+use crate::uplink_transport::UplinkSession;
+
+mod hook_spool_ingest;
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
@@ -62,7 +68,9 @@ pub(crate) struct SchedulerCadence {
     next_checkin_tick: u64,
     next_flush_tick: u64,
     next_updater_tick: u64,
+    next_hook_spool_tick: u64,
     pub(crate) handover_requested: bool,
+    checkin_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ProxyProcessSlot {
@@ -132,7 +140,9 @@ impl SchedulerCadence {
             next_checkin_tick: 2u64.saturating_add(jitter),
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
+            next_hook_spool_tick: 1,
             handover_requested: false,
+            checkin_worker: None,
         }
     }
 
@@ -145,13 +155,17 @@ impl SchedulerCadence {
             self.next_checkin_tick = seq
                 .saturating_add(CHECKIN_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            run_uplink_checkin_tick(seq, state);
+            self.start_checkin_tick(seq, state);
         }
         if seq >= self.next_flush_tick {
             self.next_flush_tick = seq
                 .saturating_add(FLUSH_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
             run_uplink_flush_tick(seq, state);
+        }
+        if seq >= self.next_hook_spool_tick {
+            self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
+            run_hook_spool_ingest(state, state_dir);
         }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
@@ -161,6 +175,56 @@ impl SchedulerCadence {
                 self.handover_requested = true;
             }
         }
+    }
+
+    pub(crate) fn finish_checkin(&mut self) {
+        if let Some(handle) = self.checkin_worker.take()
+            && handle.join().is_err()
+        {
+            tracing::warn!("scheduled check-in worker ended abnormally");
+        }
+    }
+
+    fn start_checkin_tick(&mut self, seq: u64, state: &DaemonState) {
+        if self
+            .checkin_worker
+            .as_ref()
+            .is_some_and(|running| !running.is_finished())
+        {
+            return;
+        }
+        self.finish_checkin();
+        let state = state.clone();
+        match std::thread::Builder::new()
+            .name("uplink-checkin".into())
+            .spawn(move || run_uplink_checkin_tick(seq, &state))
+        {
+            Ok(handle) => self.checkin_worker = Some(handle),
+            Err(err) => tracing::warn!(error = %err, "could not start scheduled check-in"),
+        }
+    }
+}
+
+/// Seconds between offline hook spool passes, from `endpoint.hook.offline_ingest_cadence_s`.
+fn hook_spool_ingest_cadence_secs() -> u64 {
+    grdr_wire::limits::embedded_limits()
+        .map_or(u64::MAX, |limits| limits.hook_offline_ingest_cadence_s)
+}
+
+/// Seals the hook shim's offline spool on the first tick after start and then on a cadence; a
+/// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
+fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
+    match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
+        Ok(report) if report.is_quiet() => {}
+        Ok(report) => tracing::info!(
+            sealed = report.sealed,
+            remaining = report.remaining,
+            malformed = report.malformed,
+            dropped_by_shim = report.dropped_by_shim,
+            rejected = report.rejected.map(|r| r.as_str()),
+            "offline hook spool sealed into the audit spool"
+        ),
+        Err(error) => tracing::warn!(%error, "offline hook spool ingest deferred"),
     }
 }
 
@@ -188,9 +252,8 @@ pub(crate) fn discover_trusted_sibling(base_name: &str, protected: bool) -> Opti
 }
 
 fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
-    verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
-
-    let mut cmd = Command::new(&spec.bin_path);
+    let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
+    let mut cmd = binary.command()?;
     cmd.env_clear();
     for (k, v) in minimal_child_env() {
         cmd.env(k, v);
@@ -209,7 +272,16 @@ fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    cmd.spawn().map_err(|e| format!("spawn grdr-proxy: {e}"))
+    binary.spawn(&mut cmd)
+}
+
+/// Refreshes the uplink transport key outside the slot lock and returns the link to send on.
+fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
+    let session = UplinkSession::from_slot(&state.uplink_child)?;
+    session
+        .ready_link(state)
+        .inspect_err(|error| tracing::debug!(%error, "uplink transport provisioning failed"))
+        .ok()
 }
 
 fn refresh_state_discovery(state: &DaemonState) {
@@ -233,21 +305,16 @@ fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
             return;
         }
     };
-    let reply = {
-        let Ok(mut slot) = state.uplink_child.lock() else {
-            return;
-        };
-        let Some(child) = slot.child.as_mut() else {
-            return;
-        };
-        child.send_uplink_command(UplinkCommandFrame {
-            command_id: format!("sched-checkin-{seq}"),
-            action: "check_in".to_owned(),
-            lane: "decision".to_owned(),
-            seq_hint: 0,
-            payload,
-        })
+    let Some(link) = ready_uplink_link(state) else {
+        return;
     };
+    let reply = link.send_uplink_command(UplinkCommandFrame {
+        command_id: format!("sched-checkin-{seq}"),
+        action: "check_in".to_owned(),
+        lane: "decision".to_owned(),
+        seq_hint: 0,
+        payload,
+    });
     let Ok(frame) = reply else {
         return;
     };
@@ -310,21 +377,16 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
     let Ok(payload) = serde_json::to_vec(&wire) else {
         return;
     };
-    let reply = {
-        let Ok(mut slot) = state.uplink_child.lock() else {
-            return;
-        };
-        let Some(child) = slot.child.as_mut() else {
-            return;
-        };
-        child.send_uplink_command(UplinkCommandFrame {
-            command_id: format!("sched-flush-{seq}"),
-            action: "flush_spool".to_owned(),
-            lane: "decision".to_owned(),
-            seq_hint: seq_tip,
-            payload,
-        })
+    let Some(link) = ready_uplink_link(state) else {
+        return;
     };
+    let reply = link.send_uplink_command(UplinkCommandFrame {
+        command_id: format!("sched-flush-{seq}"),
+        action: "flush_spool".to_owned(),
+        lane: "decision".to_owned(),
+        seq_hint: seq_tip,
+        payload,
+    });
     if let Ok(frame) = reply
         && let Some(WirePayload::UplinkEvent(ev)) = frame.payload
         && ev.durable_through_seq > 0
@@ -341,20 +403,15 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
 }
 
 fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) -> bool {
-    let reply = {
-        let Ok(mut slot) = state.updater_child.lock() else {
-            return false;
-        };
-        let Some(child) = slot.child.as_mut() else {
-            return false;
-        };
-        child.send_updater_command(UpdaterCommandFrame {
-            command_id: format!("sched-updater-{seq}"),
-            action: "prepare_handover".to_owned(),
-            security_floor: 0,
-            payload: Vec::new(),
-        })
+    let Some(link) = crate::child_loop::live_link(&state.updater_child) else {
+        return false;
     };
+    let reply = link.send_updater_command(UpdaterCommandFrame {
+        command_id: format!("sched-updater-{seq}"),
+        action: "prepare_handover".to_owned(),
+        security_floor: 0,
+        payload: Vec::new(),
+    });
     if let Ok(frame) = reply
         && let Some(WirePayload::UpdaterEvent(ev)) = frame.payload
         && ev.handover_active

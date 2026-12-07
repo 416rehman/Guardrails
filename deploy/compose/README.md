@@ -8,23 +8,42 @@ Operators evaluating the server and developers testing a full stack locally.
 
 ## Files
 
-- `embedded.yml`: one `grdr-server` container using the `embedded` profile (SQLite and local files in a volume). The Console is on `127.0.0.1:8787` and the Operator plane on `127.0.0.1:44444`. The container runs as a non-root user with a read-only root file system and all Linux capabilities dropped, and its health check runs `grdr server preflight`.
-- `ha.yml`: a larger set on one host for evaluation: PostgreSQL 18, a SeaweedFS object store and two server containers (`grdr-server-1`, `grdr-server-2`) in the `ha` profile. It needs TLS for PostgreSQL. The file says plainly that real high availability belongs on Kubernetes or highly available virtual machines.
+- `embedded.yml` uses SQLite and local files in a volume. The Console publishes HTTPS on `0.0.0.0:8443`. Set `GRDR_HTTPS_PUBLISH_ADDRESS` to bind a specific host address or `GRDR_HTTPS_PORT` to publish a different port. The Operator Plane is published only on host loopback at `https://localhost:44444`. The container runs as a non-root user with a read-only root file system and all Linux capabilities dropped.
+- `embedded.ci.yml`: an override the `images` workflow adds to `embedded.yml` to publish the `/livez` and `/readyz` listener on host loopback. It is not part of a customer setup.
+- `ha.yml`: a larger set on one host for evaluation: PostgreSQL 18, a SeaweedFS object store and one server container (`grdr-server`) in the `ha` profile. It runs one server because `ha` replicas do not share all their state yet ([server profiles](../../docs/product/operate/server-profiles.md#server-replicas)). It needs TLS for PostgreSQL. The bundled SeaweedFS serves plain HTTP on the internal network, so leave `GRDR_OBJECT_STORE_ENDPOINT` empty: the `ha` profile refuses an `http://` object-store endpoint, and the server keeps lake data in `GRDR_OBJECT_STORE_DIR`. The file says plainly that real high availability belongs on Kubernetes or highly available virtual machines.
 
 ## Use it
 
-The files refuse to start unless you set the tokens they need. Set each to a long random value of your own.
-
-Embedded:
+For an embedded installation, replace the example name with the address machines use to reach the Console. If you override the published port, include it in `--server-origin`. Run setup once per volume.
 
 ```sh
-export GRDR_API_TOKEN=<console token>
-export GRDR_OPERATOR_TOKEN=<operator token>
-export GRDR_ENROLL_TOKEN=<enrolment token>
-docker compose -f deploy/compose/embedded.yml up --build
+docker compose -f deploy/compose/embedded.yml build
+docker compose -f deploy/compose/embedded.yml run --rm --no-deps \
+  --entrypoint /usr/local/bin/grdr grdr-server server init --tls private-ca \
+  --server-origin https://guardrails.example.com:8443 --operator-bind 0.0.0.0:44444
+docker compose -f deploy/compose/embedded.yml up -d --wait
 ```
 
-The `ha` file also needs `GRDR_POSTGRES_DSN` (with `sslmode=verify-full`), `GRDR_POSTGRES_PASSWORD`, and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`.
+The setup command prints the path to `enrol.toml` in the volume. Copy it out with `docker compose -f deploy/compose/embedded.yml cp grdr-server:<printed-path> ./enrol.toml`. Restrict access to this file and use a trusted channel to give each machine a copy. Each copy contains the credential and the CA used by `grdr join` for the configured Console origin.
+
+For a mounted certificate, add read-only certificate directory mounts to the service and use `server init --tls mounted` with the paths inside the container. See the [server setup options](../../programs/grdr-server/README.md).
+
+The `ha` file requires `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin, `GRDR_OPERATOR_HOST` set to the HTTPS Operator hostname, and three distinct tokens in `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Set `GRDR_CONSOLE_TLS_DIR` and `GRDR_OPERATOR_TLS_DIR` to directories containing the PEM certificate chain (`tls.crt`) and private key (`tls.key`) for each listener. It also needs `GRDR_POSTGRES_PASSWORD`, `GRDR_OUTBOX_KEY_FILE` (a root-owned 32-byte key file readable by group `65532`), and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`. Use `sslmode=verify-full` in both `GRDR_SCHEMA_POSTGRES_DSN` (the migration owner) and `GRDR_POSTGRES_DSN` (the application role).
+
+For a fresh local database, bring up the `postgres` service first and provision the application login. As the migration owner, grant it default table and sequence privileges before running `docker compose -f deploy/compose/ha.yml up --build`. The `grdr-schema` service completes before the server starts. The migration ledger accepts changes only from the owner, and `grdr_delivery_key` / `grdr_job_fence` revoke write privileges on creation.
+
+The two DSNs must select the same host, database and default schema. The schema service checks both connections before applying changes. Earlier Compose files mounted the named volume outside the active PostgreSQL 18 data directory. Before replacing an existing PostgreSQL container from one of those files, take a logical backup from that container. Restore it to the PostgreSQL service using the corrected mount at `/var/lib/postgresql` before starting the schema service and the server.
+
+For a runtime login named `grdr_runtime`, the migration owner can configure the grants as follows.
+
+```sql
+GRANT CONNECT ON DATABASE grdr TO grdr_runtime;
+GRANT USAGE ON SCHEMA public TO grdr_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO grdr_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime;
+```
 
 ## Related
 

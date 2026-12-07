@@ -17,7 +17,8 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireVerdict;
 
 use grdr_hook::dialect::{
-    AgentSelection, DecisionRenderExtras, HookDialect, classify_action, is_shell_tool,
+    AgentSelection, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT, bound_control_point,
+    classify_action, is_shell_tool,
 };
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
@@ -37,6 +38,7 @@ use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 struct Args {
     #[arg(long, default_value = grdr_hook::dialect_pack::AUTO_AGENT)]
     agent: String,
+    /// The agent event this hook entry is installed for; it fixes the pre- or post-action phase.
     #[arg(long)]
     event: Option<String>,
     #[arg(long)]
@@ -58,10 +60,7 @@ struct Args {
 type HeldVerdict = (Box<ScannedHookInput>, Box<HookVerdictOutcome>);
 
 enum WorkerResult {
-    Evaluated {
-        input: Box<ScannedHookInput>,
-        outcome: HookVerdictOutcome,
-    },
+    Evaluated(HeldVerdict),
     InputRejected {
         dialect: Option<HookDialect>,
         message: String,
@@ -219,10 +218,7 @@ fn main() -> ExitCode {
                     &mut outcome,
                     &mut publish,
                 );
-                WorkerResult::Evaluated {
-                    input: Box::new(input),
-                    outcome,
-                }
+                WorkerResult::Evaluated((Box::new(input), Box::new(outcome)))
             }
             Err(InvocationError::NoHookFormat) => WorkerResult::NoHookFormat,
             Err(InvocationError::Rejected(message)) => WorkerResult::InputRejected {
@@ -236,10 +232,8 @@ fn main() -> ExitCode {
     });
 
     match wait_for_worker(&rx, watchdog_deadline) {
-        WatchdogWait::Done(WorkerResult::Evaluated { input, outcome }) => {
-            finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
-        }
-        WatchdogWait::TimedOutHolding((input, outcome)) => {
+        WatchdogWait::Done(WorkerResult::Evaluated((input, outcome)))
+        | WatchdogWait::TimedOutHolding((input, outcome)) => {
             finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
         }
         WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format(
@@ -343,6 +337,9 @@ fn emit_evaluated(
         &outcome.rule_id,
         DecisionRenderExtras {
             retry_token: outcome.retry_token.as_deref(),
+            approval_request_id: outcome.approval_request_id.as_deref(),
+            required_grade: outcome.required_grade.as_deref(),
+            binding_code: outcome.binding_code.as_deref(),
             modified_target: outcome.modified_target.as_deref(),
         },
     ) {
@@ -400,7 +397,7 @@ fn parse_invocation(
                 payload_sha256: sha256_hex(&raw_bytes),
                 raw_payload: String::new(),
                 action_class: classify_action(action, &event_name, ""),
-                control_point: 1,
+                control_point: PRE_ACTION_POINT,
             },
             raw_bytes,
         ));
@@ -425,6 +422,7 @@ fn parse_invocation(
         HookCodecError::NoHookFormat => InvocationError::NoHookFormat,
         other => InvocationError::Rejected(other.to_string()),
     })?;
+    scanned.control_point = bound_control_point(event_override, &scanned.event_name);
     if scanned.event_name.is_empty()
         && let Some(ev) = event_override
     {

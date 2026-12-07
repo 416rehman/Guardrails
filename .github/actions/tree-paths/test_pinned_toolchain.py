@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 """The workflow test is WorkflowTest in test_pinned_toolchain.py, with its reader workflow_reader.py and its rules
 pin_rules.py. It reads the working-tree copies of the files in WORKFLOWS and ACTION_FILES, and PIN_ACTION_FILE, and
 each of its rules is a text match. For a workflow or action in a form GitHub runs, whose working-tree copy is the
@@ -453,6 +456,9 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertNotEqual(workflow_problems(fixture(PINNED + CARGO, job_lines=job_lines)), [])
 
+    def test_a_deployment_environment_on_a_job_is_read(self):
+        self.assertEqual(workflow_problems(fixture(PINNED + CARGO, job_lines="    environment: signing\n")), [])
+
     def test_a_workflow_the_reader_does_not_read_is_refused(self):
         for name, job in UNREADABLE.items():
             with self.subTest(case=name):
@@ -487,6 +493,32 @@ class WorkflowTest(unittest.TestCase):
         action = PIN_ACTION_FILE.read_text(encoding="utf-8")
         self.assertIn('pinned_toolchain.py" HEAD >> "$GITHUB_OUTPUT"', action)
         self.assertNotIn("GITHUB_ENV", action.partition("\nruns:\n")[2])
+
+    def test_only_the_listed_bpf_nightly_lines_bypass_the_stable_pin(self):
+        install_line = (
+            "      - run: |\n"
+            '          rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src\n'
+        )
+        build_line = (
+            "      - run: |\n"
+            '          PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN"'
+            ' build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml'
+            ' --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core\n'
+        )
+        for line in (install_line, build_line):
+            self.assertEqual(workflow_problems(fixture(PINNED + line), "kernel-object.yml"), [])
+            self.assertNotEqual(workflow_problems(fixture(PINNED + line), "verify.yml"), [])
+            self.assertNotEqual(
+                workflow_problems(fixture(PINNED + line.rstrip("\n") + " ; cargo test\n"), "kernel-object.yml"),
+                [],
+            )
+        self.assertNotEqual(
+            workflow_problems(
+                fixture(PINNED + build_line.replace("bpf/grdr-sensor-linux-bpf/Cargo.toml", "Cargo.toml")),
+                "kernel-object.yml",
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

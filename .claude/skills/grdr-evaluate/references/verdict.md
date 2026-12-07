@@ -10,6 +10,8 @@
 
 Style and cleanup remarks are not findings at any severity.
 
-## Closure
+## Closure and multi-round rules
 
-The implementer answers a finding in the next round, and you check the answer on the new commits only. An A01 finding or an S4 finding is closed only when the new commits replace the implicit state with a state type; a comment, a new guard or a test alone leaves it open. A finding the implementer answered with `impossible` goes back to the spec's author; you do not judge the spec.
+1. **Focus subsequent rounds on newly modified code:** round 1 inspects `origin/main...HEAD`. From round 2 onward, inspect only newly modified commits since `<lastReviewedSha>` (`node .claude/hooks/review-check.mjs --scope`), directly affected callers/invariants, and whether prior findings are closed. Never raise new findings on code unchanged since the previous round. An A01 or S4 finding closes only when new commits replace the implicit state with an explicit state type; a comment, guard, or test alone leaves it open.
+2. **Flag similar bugs together:** whenever you find a defect or pattern violation, sweep the rest of the diff in scope and list every matching `file:line` together under one finding with a unified fix.
+3. **Reconsider after 3 failed rounds:** an approach gets at most 3 review rounds. After a 3rd failed round, stop incremental patching, rethink the design/decomposition from first principles, and run `node .claude/hooks/review-check.mjs --reconsider --reason "<new approach>"` before editing or starting a new review cycle. A finding the implementer answered with `impossible` goes back to the spec's author.

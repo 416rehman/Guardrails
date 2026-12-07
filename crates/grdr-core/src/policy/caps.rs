@@ -10,13 +10,12 @@ use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, ControlPointCaps, FailureDisposition, HoldCapability,
     ObligationSupport, VerdictDiscriminant,
 };
-use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
+use grdr_schema::limits::{LimitsConfig, LimitsError, load_embedded_limits};
 
 use super::PolicyError;
 
-const FALLBACK_HOLD_CAP_MS: u64 = 1_000;
-static EMBEDDED_LIMITS: LazyLock<Result<LimitsConfig, String>> =
-    LazyLock::new(|| load_embedded_limits().map_err(|e| e.to_string()));
+static EMBEDDED_LIMITS: LazyLock<Result<LimitsConfig, LimitsError>> =
+    LazyLock::new(load_embedded_limits);
 
 pub trait Entropy {
     fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), PolicyError>;
@@ -45,23 +44,35 @@ pub struct AppliedTransform {
     pub rewritten_target: String,
 }
 
-pub(crate) fn cached_limits() -> Option<&'static LimitsConfig> {
-    EMBEDDED_LIMITS.as_ref().ok()
+pub(crate) fn raw_cached_limits() -> Result<&'static LimitsConfig, &'static LimitsError> {
+    EMBEDDED_LIMITS.as_ref()
 }
 
-fn max_hold_cap_ms() -> u64 {
-    cached_limits().map_or(FALLBACK_HOLD_CAP_MS, |l| l.endpoint.ipc.command_hold_max_ms)
-}
-
-#[must_use]
-pub fn prompt_budget_limits() -> (u64, u64, u64) {
-    cached_limits().map_or((1_000, 2_000, 600), |l| {
-        (
-            l.endpoint.prompts.arm_default_ms,
-            l.endpoint.prompts.arm_irreversible_ms,
-            l.endpoint.prompts.block_toast_cooldown_s,
-        )
+pub(crate) fn limits_from_result<'a>(
+    res: Result<&'a LimitsConfig, &LimitsError>,
+) -> Result<&'a LimitsConfig, PolicyError> {
+    res.map_err(|source| PolicyError::LimitsUnavailable {
+        source: source.clone(),
     })
+}
+
+pub(crate) fn cached_limits() -> Result<&'static LimitsConfig, PolicyError> {
+    limits_from_result(raw_cached_limits())
+}
+
+pub fn prompt_budget_limits() -> Result<(u64, u64, u64), PolicyError> {
+    prompt_budget_limits_from(raw_cached_limits())
+}
+
+fn prompt_budget_limits_from(
+    res: Result<&LimitsConfig, &LimitsError>,
+) -> Result<(u64, u64, u64), PolicyError> {
+    let prompts = &limits_from_result(res)?.endpoint.prompts;
+    Ok((
+        prompts.arm_default_ms,
+        prompts.arm_irreversible_ms,
+        prompts.block_toast_cooldown_s,
+    ))
 }
 
 impl Entropy for CryptoEntropy {
@@ -107,7 +118,27 @@ impl Entropy for DeterministicEntropy {
 pub fn default_control_point_caps(
     cp: ControlPoint,
     host_deadline_ms: Option<u64>,
-) -> ControlPointCaps {
+) -> Result<ControlPointCaps, PolicyError> {
+    let hold = control_point_hold(cp, host_deadline_ms)?;
+    Ok(control_point_caps(cp, hold))
+}
+
+pub fn control_point_caps_without_hold(cp: ControlPoint) -> ControlPointCaps {
+    control_point_caps(cp, HoldCapability::NoHold)
+}
+
+pub(super) fn control_point_hold(
+    cp: ControlPoint,
+    host_deadline_ms: Option<u64>,
+) -> Result<HoldCapability, PolicyError> {
+    control_point_hold_from(cp, host_deadline_ms, raw_cached_limits())
+}
+
+fn control_point_hold_from(
+    cp: ControlPoint,
+    host_deadline_ms: Option<u64>,
+    res: Result<&LimitsConfig, &LimitsError>,
+) -> Result<HoldCapability, PolicyError> {
     let hold = match (cp, host_deadline_ms) {
         (
             ControlPoint::McpBroker
@@ -116,11 +147,18 @@ pub fn default_control_point_caps(
             | ControlPoint::Browser
             | ControlPoint::Gateway,
             Some(ms),
-        ) if ms > 0 => HoldCapability::CanHold {
-            deadline_ms: capped_hold_deadline_ms(ms, max_hold_cap_ms()),
-        },
+        ) if ms > 0 => {
+            let max_hold_ms = limits_from_result(res)?.endpoint.ipc.command_hold_max_ms;
+            HoldCapability::CanHold {
+                deadline_ms: capped_hold_deadline_ms(ms, max_hold_ms),
+            }
+        }
         _ => HoldCapability::NoHold,
     };
+    Ok(hold)
+}
+
+pub(super) fn control_point_caps(cp: ControlPoint, hold: HoldCapability) -> ControlPointCaps {
     let (verbs, failure_mode, snapshot, modify) = match cp {
         ControlPoint::Hook => (
             [
@@ -441,4 +479,107 @@ fn redact_aws_env_assign(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_schema::limits::{EMBEDDED_LIMITS_TOML, load_embedded_limits, parse_limits_toml};
+
+    use super::*;
+
+    #[test]
+    fn prompt_budget_limits_derives_from_embedded_limits() {
+        let embedded = load_embedded_limits().expect("embedded limits must load");
+        let got = prompt_budget_limits().expect("prompt budget limits must load");
+        assert_eq!(
+            got,
+            (
+                embedded.endpoint.prompts.arm_default_ms,
+                embedded.endpoint.prompts.arm_irreversible_ms,
+                embedded.endpoint.prompts.block_toast_cooldown_s,
+            )
+        );
+    }
+
+    #[test]
+    fn prompt_budget_limits_from_fails_closed_and_uses_parsed_values() {
+        let err = parse_limits_toml("invalid = [").expect_err("broken limits must fail");
+        let got_err = prompt_budget_limits_from(Err(&err)).expect_err("must not fall back");
+        assert!(matches!(got_err, PolicyError::LimitsUnavailable { .. }));
+        assert!(got_err.to_string().contains("GRDR-POL-0011"));
+
+        let custom_src = EMBEDDED_LIMITS_TOML
+            .replacen("arm_default_ms = 1000", "arm_default_ms = 1234", 1)
+            .replacen(
+                "arm_irreversible_ms = 2000",
+                "arm_irreversible_ms = 3456",
+                1,
+            )
+            .replacen(
+                "block_toast_cooldown_s = 600",
+                "block_toast_cooldown_s = 789",
+                1,
+            );
+        assert_ne!(custom_src, EMBEDDED_LIMITS_TOML);
+        let custom = parse_limits_toml(&custom_src).expect("custom limits must parse");
+        assert_eq!(
+            prompt_budget_limits_from(Ok(&custom)),
+            Ok((1234, 3456, 789))
+        );
+    }
+
+    #[test]
+    fn control_point_hold_and_caps_derive_from_limits_and_fail_closed() {
+        let embedded = load_embedded_limits().expect("embedded limits must load");
+        let mcp_caps = default_control_point_caps(ControlPoint::McpBroker, Some(1_000))
+            .expect("mcp caps must load");
+        assert_eq!(mcp_caps.hold, HoldCapability::CanHold { deadline_ms: 800 });
+
+        let proxy_caps = default_control_point_caps(ControlPoint::Proxy, Some(60_000))
+            .expect("proxy caps must load");
+        assert_eq!(
+            proxy_caps.hold,
+            HoldCapability::CanHold {
+                deadline_ms: embedded.endpoint.ipc.command_hold_max_ms,
+            }
+        );
+
+        let hook_caps = default_control_point_caps(ControlPoint::Hook, Some(1_000))
+            .expect("hook caps must load");
+        assert_eq!(hook_caps.hold, HoldCapability::NoHold);
+
+        for cp in [
+            ControlPoint::Hook,
+            ControlPoint::McpBroker,
+            ControlPoint::Proxy,
+            ControlPoint::Sandbox,
+            ControlPoint::Gateway,
+            ControlPoint::Browser,
+            ControlPoint::Connector,
+            ControlPoint::Sensor,
+        ] {
+            assert_eq!(
+                control_point_caps_without_hold(cp).hold,
+                HoldCapability::NoHold
+            );
+        }
+
+        let custom_src = EMBEDDED_LIMITS_TOML.replacen(
+            "command_hold_max_ms = 1000",
+            "command_hold_max_ms = 2500",
+            1,
+        );
+        assert_ne!(custom_src, EMBEDDED_LIMITS_TOML);
+        let custom = parse_limits_toml(&custom_src).expect("custom limits must parse");
+        assert_eq!(
+            control_point_hold_from(ControlPoint::Proxy, Some(60_000), Ok(&custom)),
+            Ok(HoldCapability::CanHold { deadline_ms: 2500 })
+        );
+
+        let err = parse_limits_toml("invalid = [").expect_err("broken limits must fail");
+        let got_err = control_point_hold_from(ControlPoint::McpBroker, Some(1_000), Err(&err))
+            .expect_err("must not fall back to literal hold cap");
+        assert!(matches!(got_err, PolicyError::LimitsUnavailable { .. }));
+        assert!(got_err.to_string().contains("GRDR-POL-0011"));
+    }
 }

@@ -25,7 +25,7 @@ use crate::rpc::{PageParams, page_collection_ctx, revision_for_ctx};
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
-use super::authz::{RestPolicy, authorize_rest};
+use super::authz::{RestPolicy, authorize_org_rest, authorize_rest};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct CollectionQuery {
@@ -114,7 +114,7 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let items = state.inner.read().await.devices.clone();
@@ -161,7 +161,7 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let guard = state.inner.read().await;
@@ -219,7 +219,7 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let guard = state.inner.read().await;
@@ -277,7 +277,7 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let rows = state.artifacts().await;
@@ -375,7 +375,7 @@ pub async fn get_session(
 fn default_sys_auth() -> AuthContext {
     AuthContext {
         principal_id: "public".into(),
-        tenant_id: "default".into(),
+        tenant_id: crate::auth::DEFAULT_TENANT.into(),
         plane: crate::auth::AuthPlane::Console,
         scopes: Vec::new(),
         confirmation: crate::auth::ConfirmAssertion::None,

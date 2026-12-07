@@ -11,6 +11,28 @@ pub const CODE_JOBS_IO: &str = "GRDR-JOBS-0001";
 pub const CODE_JOBS_STALE_FENCE: &str = "GRDR-JOBS-0002";
 pub const CODE_JOBS_NOT_FOUND: &str = "GRDR-JOBS-0003";
 pub const CODE_JOBS_INVALID_STATE: &str = "GRDR-JOBS-0004";
+/// Kinds of the outbox's delivery jobs (audit, SIEM and other exports), which always run to
+/// the end (D-68).
+pub const DELIVERY_JOB_KIND_PREFIX: &str = "outbox.deliver.";
+
+/// Why the job cannot be cancelled; `None` when it can.
+pub fn cancellation_refusal(job: &JobRecord) -> Option<CodedError> {
+    if job.kind.starts_with(DELIVERY_JOB_KIND_PREFIX) {
+        return Some(CodedError::new(
+            CODE_JOBS_INVALID_STATE,
+            "Delivery jobs are never cancelled.",
+            "Let the delivery finish; it retries until the destination accepts it.",
+        ));
+    }
+    match job.state {
+        JobState::Queued | JobState::Running { .. } => None,
+        _ => Some(CodedError::new(
+            CODE_JOBS_INVALID_STATE,
+            "The job has already finished.",
+            "Only a queued or running job can be cancelled.",
+        )),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -111,6 +133,13 @@ pub struct LeaseRecord {
     pub state: LeaseState,
 }
 
+/// A job and its steps as one journal holds them, so another journal can take them over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobExport {
+    pub job: JobRecord,
+    pub steps: Vec<JobStepRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeaseAcquireOutcome {
     Acquired(LeaseRecord),
@@ -174,8 +203,46 @@ pub trait JobPort {
         now_ms: i64,
     ) -> Result<JobRecord, CodedError>;
 
+    /// Ends a queued or running job as `Cancelled` in one step, so no worker claims it again
+    /// and the fence of a worker still running it no longer records steps or a result. A job
+    /// that has finished is `CODE_JOBS_INVALID_STATE`; delivery jobs of the outbox are never
+    /// cancelled (D-68).
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError>;
+
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError>;
 
+    /// The organisation's jobs newest first: at most `limit` of them, all older than
+    /// `before_id` when one is named. Job ids sort in the order the jobs were added.
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError>;
+
+    /// Requeues a leased job with a new payload and schedule, keeping its claim count.
+    #[allow(clippy::too_many_arguments)]
+    fn reschedule(
+        &self,
+        ctx: &SingleCtx,
+        job_id: &str,
+        fence: FencingToken,
+        payload_json: &str,
+        not_before_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), CodedError>;
+
+    /// Writes a job another journal exported, with its id, state and steps. A job this
+    /// journal already holds under the same id is left as it is.
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError>;
+
+    /// Makes every fence this journal issues from now on greater than `floor`, so a
+    /// fence from the journal it replaces can never pass for a newer one.
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError>;
+
+    /// `now_ms` is the caller's clock. A journal shared by several hosts ignores it and
+    /// reads its own clock inside the claiming statement, so clock skew between holders
+    /// never decides who holds a lease; the returned expiry is on that clock.
     fn acquire_lease(
         &self,
         name: &str,
@@ -184,6 +251,7 @@ pub trait JobPort {
         ttl_ms: i64,
     ) -> Result<LeaseAcquireOutcome, CodedError>;
 
+    /// Reads a lease; `now_ms` is treated as in [`JobPort::acquire_lease`].
     fn inspect_lease(&self, name: &str, now_ms: i64) -> Result<LeaseRecord, CodedError>;
 
     fn release_lease(

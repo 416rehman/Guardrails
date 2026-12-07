@@ -18,6 +18,8 @@ pub mod types;
 #[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
+mod operations_pg_tests;
+#[cfg(test)]
 mod rollout_race_tests;
 #[cfg(test)]
 mod step_up_tests;
@@ -43,6 +45,15 @@ pub use types::{
     ApproveChangeRequest, CreatePolicyChangeRequest, DenyChangeRequest, PolicyChangeState,
 };
 
+const READ_POLICY: RestPolicy = RestPolicy {
+    scope: "policy:read",
+    alt_scope: Some("mcp:propose"),
+    assurance: AssuranceRule::None,
+    actor: ActorRule::AnyAuthenticated,
+    plane: PlaneRule::ConsoleOnly,
+};
+pub(crate) const PROPOSAL_SCOPE: &str = "policy:propose";
+
 pub async fn enforce_gitops_lock_middleware(
     Extension(gitops): Extension<GitopsStore>,
     request: Request,
@@ -55,23 +66,16 @@ pub async fn enforce_gitops_lock_middleware(
         );
         return encode_connect_error(WireEncoding::Json, "gitops-lock", &err);
     };
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return encode_connect_error(WireEncoding::Json, "gitops-lock", &err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return encode_connect_error(WireEncoding::Json, "gitops-lock", &err),
+    };
     next.run(request).await
 }
 
 pub fn api_error_json_response(err: &ApiError) -> Response {
     encode_connect_error(WireEncoding::Json, "rest-gitops", err)
 }
-
-const READ_POLICY: RestPolicy = RestPolicy {
-    scope: "policy:read",
-    alt_scope: Some("mcp:propose"),
-    assurance: AssuranceRule::None,
-    actor: ActorRule::AnyAuthenticated,
-    plane: PlaneRule::ConsoleOnly,
-};
 
 fn change_response(change: types::PolicyChangeRecord) -> Response {
     let version = change.version;
@@ -113,10 +117,15 @@ pub(crate) async fn create_change(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreatePolicyChangeRequest>,
 ) -> Response {
+    let scope = if auth.allows_scope(PROPOSAL_SCOPE) {
+        PROPOSAL_SCOPE
+    } else {
+        "policy:write"
+    };
     if let Err(err) = authorize_rest(
         &auth,
         RestPolicy {
-            scope: "policy:write",
+            scope,
             assurance: AssuranceRule::Confirmed,
             ..READ_POLICY
         },
@@ -247,10 +256,10 @@ pub(crate) async fn get_binding(
     }
     match gitops.get_binding(&state).await {
         Ok(binding) => {
-            let version = binding.version;
+            let status = types::ConsoleGitopsStatus::from_binding(&binding);
             with_etag(
-                (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
-                version,
+                (StatusCode::OK, Json(json!({ "binding": status }))).into_response(),
+                status.version,
             )
         }
         Err(err) => api_error_json_response(&err),

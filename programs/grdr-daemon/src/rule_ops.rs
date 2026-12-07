@@ -5,11 +5,9 @@
 //! Rule mode updates (`SetRuleMode`), `join-team` step-up note validation,
 //! and live `status` rule/grant projections for `grdr-daemon`.
 
-use std::collections::VecDeque;
-
 use grdr_model::eval::essentials_pack;
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyPack, SigningKeypairExt as _,
+    ActionClass, ApprovalGrade, GrantScope, Mode, PolicyPack, SigningKeypairExt as _,
 };
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
@@ -18,44 +16,13 @@ use grdr_wire::messages::{
 };
 use jiff::Timestamp;
 use prost::Message as _;
-use serde::{Deserialize, Deserializer};
 
-use crate::dir_guard::scrub_p8_text;
-use crate::grant_ops::consume_grant;
-use crate::local_dispatch::{local_err, local_ok};
-use crate::state::FleetEnrollment;
-use crate::state::{DaemonData, DaemonState};
+use crate::grant_ops::{consume_grant, minimum_grade, valid_grant_issuer};
+use crate::local_dispatch::{local_err, local_err_for_message, local_ok};
+use crate::p8_scrub::scrub_p8_text;
+use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
-const MAX_STEP_UP_NOTE_BYTES: usize = 8 * 1024;
 const MAX_RULE_ID_LEN: usize = 128;
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GrantStepUpNotePayload {
-    #[serde(default)]
-    pub(crate) summary: String,
-    #[serde(default)]
-    pub(crate) challenge_nonce: String,
-    #[serde(default)]
-    pub(crate) action_digest: String,
-    #[serde(deserialize_with = "deserialize_step_up_grade")]
-    pub(crate) grade: ApprovalGrade,
-}
-
-fn deserialize_step_up_grade<'de, D>(deserializer: D) -> Result<ApprovalGrade, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = String::deserialize(deserializer)?;
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "G0" => Ok(ApprovalGrade::G0),
-        "G1" => Ok(ApprovalGrade::G1),
-        "G2" => Ok(ApprovalGrade::G2),
-        "G3" => Ok(ApprovalGrade::G3),
-        other => Err(serde::de::Error::custom(format!(
-            "unsupported approval grade `{other}`"
-        ))),
-    }
-}
 
 pub(crate) fn parse_mode_wire_str(raw: &str) -> Option<Mode> {
     match raw {
@@ -92,43 +59,16 @@ fn validate_rule_mode_request(frame: &SetRuleModeFrame) -> Result<(&str, Mode), 
     Ok((rule_id, next_mode))
 }
 
-pub(crate) fn validate_join_team_step_up_note(raw: &str) -> Result<GrantStepUpNotePayload, String> {
-    if raw.len() > MAX_STEP_UP_NOTE_BYTES {
-        return Err("GRDR-DAEM-0004: join-team step-up note exceeds size cap".to_owned());
-    }
-    let note: GrantStepUpNotePayload = serde_json::from_str(raw)
-        .map_err(|err| format!("GRDR-DAEM-0004: invalid join-team step-up note JSON: {err}"))?;
-    let Some(tail) = note.summary.strip_prefix("join-team ") else {
-        return Err(
-            "GRDR-DAEM-0004: join-team step-up note summary must begin with `join-team `"
-                .to_owned(),
-        );
-    };
-    if tail.trim().is_empty() {
-        return Err(
-            "GRDR-DAEM-0004: join-team step-up note summary target cannot be empty".to_owned(),
-        );
-    }
-    if note.challenge_nonce.trim().is_empty() {
-        return Err("GRDR-DAEM-0004: join-team step-up note missing challenge_nonce".to_owned());
-    }
-    if note.action_digest.trim().is_empty() {
-        return Err("GRDR-DAEM-0004: join-team step-up note missing action_digest".to_owned());
-    }
-    if note.grade < ApprovalGrade::G1 {
-        return Err(
-            "GRDR-DAEM-0004: join-team confirmation requires step-up grade >= G1".to_owned(),
-        );
-    }
-    Ok(note)
-}
-
 pub(crate) fn apply_rule_mode_mutation(
     guard: &mut DaemonData,
     rule_id: &str,
     next_mode: Mode,
     now: Timestamp,
+    caller: Option<&CallerPrincipal>,
 ) -> Result<(), String> {
+    if let Some(reason) = guard.lifecycle.recovery_reason_string() {
+        return Err(reason);
+    }
     let essentials = essentials_pack();
     if !guard.packs.iter().any(|p| p.id == essentials.id) {
         guard.packs.insert(0, essentials);
@@ -147,18 +87,17 @@ pub(crate) fn apply_rule_mode_mutation(
 
     let is_locked = rule_locked || guard.forced_deny_rule_ids.contains(rule_id);
     if next_mode < current_mode {
-        if is_locked {
+        if is_locked || guard.fleet == FleetEnrollment::Enrolled {
             return Err(format!(
-                "GRDR-DAEM-0004: locked rule `{rule_id}` cannot be widened"
+                "GRDR-DAEM-0004: rule `{rule_id}` cannot be widened locally"
             ));
         }
         let matching_grant = find_active_config_change_grant(
-            &guard.grants,
-            &guard.revoked_grant_ids,
-            &guard.device_id,
+            guard,
             &SetRuleModeFrame::approval_target(rule_id, mode_wire_str(next_mode)),
             rule_id,
             now,
+            caller,
         );
         let Some(grant_id) = matching_grant else {
             return Err(format!(
@@ -168,8 +107,10 @@ pub(crate) fn apply_rule_mode_mutation(
         if !consume_grant(&mut guard.grants, &mut guard.revoked_grant_ids, &grant_id) {
             return Err("GRDR-DAEM-0004: failed consuming ConfigChange Once grant".to_owned());
         }
+        guard.local_grant_owners.remove(&grant_id);
     }
 
+    let previous_packs = guard.packs.clone();
     let Some(pack) = guard.packs.get_mut(pack_idx) else {
         return Err("GRDR-DAEM-0004: rule pack disappeared".to_owned());
     };
@@ -181,34 +122,37 @@ pub(crate) fn apply_rule_mode_mutation(
         .signing_key
         .sign_pack(pack)
         .map_err(|err| format!("GRDR-DAEM-0002: failed signing updated policy pack: {err}"))?;
+    crate::approval_mutations::invalidate_approvals_for_rule_changes(guard, &previous_packs, now);
     Ok(())
 }
 
 fn find_active_config_change_grant(
-    grants: &[Grant],
-    revoked_ids: &VecDeque<String>,
-    device_id: &str,
+    guard: &DaemonData,
     approved_target: &str,
     rule_id: &str,
     now: Timestamp,
+    caller: Option<&CallerPrincipal>,
 ) -> Option<String> {
-    for grant in grants {
-        if revoked_ids.iter().any(|r| r == &grant.grant_id) {
+    let required_grade = minimum_grade(guard, rule_id)?.max(ApprovalGrade::G2);
+    for grant in &guard.grants {
+        if guard.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
             continue;
         }
-        if grant.device_id != device_id || grant.action_class != ActionClass::ConfigChange {
+        if grant.device_id != guard.device_id || grant.action_class != ActionClass::ConfigChange {
             continue;
         }
-        if grant.granted_at.as_second() > now.as_second().saturating_add(60) {
+        if grant.scope != GrantScope::Once || !grant.is_active(now) {
             continue;
         }
-        if grant.expires_at.is_some_and(|exp| exp <= now) {
-            continue;
-        }
-        if grant.scope != GrantScope::Once || grant.remaining_uses.is_none_or(|rem| rem == 0) {
-            continue;
-        }
-        if grant.rule_id == rule_id && grant.target_pattern.trim() == approved_target {
+        if grant.rule_id == rule_id
+            && grant.target_pattern.trim() == approved_target
+            && grant.grade >= required_grade
+            && guard
+                .local_grant_owners
+                .get(&grant.grant_id)
+                .is_none_or(|owner| caller.is_some_and(|caller| caller.may_use_grants_of(owner)))
+            && valid_grant_issuer(guard, grant)
+        {
             return Some(grant.grant_id.clone());
         }
     }
@@ -237,6 +181,7 @@ pub(crate) fn handle_set_rule_mode(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
+    caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     if !privileged_caller {
         return local_err(
@@ -252,13 +197,8 @@ pub(crate) fn handle_set_rule_mode(
         Ok(parsed) => parsed,
         Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     };
-    if let Err(err) = state.set_rule_mode(rule_id, next_mode) {
-        let code = if err.contains("GRDR-DAEM-0004") {
-            "GRDR-DAEM-0004"
-        } else {
-            "GRDR-DAEM-0002"
-        };
-        return local_err(req, code, &scrub_p8_text(&err));
+    if let Err(err) = state.set_rule_mode(rule_id, next_mode, Some(caller)) {
+        return local_err_for_message(req, "GRDR-DAEM-0002", &err);
     }
     match state.rule_mode(rule_id) {
         Some(effective) if effective == next_mode => local_ok(
@@ -282,39 +222,37 @@ pub(crate) fn handle_set_rule_mode(
 pub(crate) fn handle_local_reload(
     req: &LocalRequestFrame,
     state: &DaemonState,
+    caller: &CallerPrincipal,
     privileged_caller: bool,
 ) -> LocalResponseFrame {
-    let arg = req.argument.trim();
-    if arg.starts_with('{') {
-        if !privileged_caller {
-            return local_err(
-                req,
-                "GRDR-DAEM-0004",
-                "join-team confirmation requires a privileged caller",
-            );
-        }
-        return match validate_join_team_step_up_note(arg) {
-            Ok(_) => local_ok(
+    let approval = crate::receipt_audit::now_wall_checked().and_then(|now| {
+        let mut data = state
+            .inner
+            .lock()
+            .map_err(|_| "GRDR-DAEM-0002: state lock poisoned".to_owned())?;
+        crate::approval_ops::accept_reload_proof(
+            &mut data,
+            &req.argument,
+            caller,
+            now,
+            privileged_caller,
+        )
+    });
+    match approval {
+        Ok(grdr_wire::approval::StatementPurpose::JoinTeam) => {
+            return local_ok(
                 req,
                 "join-team-confirmed",
                 Vec::new(),
                 Some(state.health_summary()),
-            ),
-            Err(err) => local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
-        };
-    }
-    if !arg.is_empty() {
-        return local_err(req, "GRDR-DAEM-0004", "unrecognized local reload argument");
-    }
-    if !privileged_caller {
-        return local_err(
-            req,
-            "GRDR-DAEM-0004",
-            "unprivileged caller cannot trigger fleet reload",
-        );
+            );
+        }
+        Ok(grdr_wire::approval::StatementPurpose::Reload) => {}
+        Ok(_) => return local_err(req, "GRDR-DAEM-0004", crate::approval_ops::INVALID_APPROVAL),
+        Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     }
     if let Err(err) = state.recompile_floor(None) {
-        return local_err(req, "GRDR-DAEM-0006", &scrub_p8_text(&err));
+        return local_err_for_message(req, "GRDR-DAEM-0006", &err);
     }
     if state
         .inner
@@ -332,12 +270,11 @@ pub(crate) fn handle_local_reload(
         Ok(bytes) => bytes,
         Err(err) => return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
     };
-    let reply = {
-        let Ok(mut guard) = state.uplink_child.lock() else {
-            return local_err(req, "GRDR-DAEM-0002", "uplink slot lock poisoned");
-        };
-        guard.child.as_mut().map(|uplink| {
-            uplink.send_uplink_command(UplinkCommandFrame {
+    let link = crate::uplink_transport::UplinkSession::from_slot(&state.uplink_child)
+        .map(|session| session.ready_link(state));
+    let reply = link.map(|link| {
+        link.and_then(|link| {
+            link.send_uplink_command(UplinkCommandFrame {
                 command_id: req.request_id.clone(),
                 action: "check_in".to_string(),
                 lane: "decision".to_string(),
@@ -345,7 +282,7 @@ pub(crate) fn handle_local_reload(
                 payload,
             })
         })
-    };
+    });
     let Some(reply_res) = reply else {
         return local_err(
             req,
@@ -372,7 +309,7 @@ pub(crate) fn handle_local_reload(
                     &ev.checkin_response_cert_b64,
                 )
             {
-                return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err));
+                return local_err_for_message(req, "GRDR-DAEM-0002", &err);
             }
         }
         Ok(_) => {
@@ -431,6 +368,7 @@ mod tests {
         let principal = CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
@@ -545,7 +483,12 @@ mod tests {
 
         // Issue signed ConfigChange Once grant, verify Status grants visibility vs !privileged isolation.
         let (device_id, signing_key) = match state.inner.lock() {
-            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Ok(mut g) => {
+                let key = grdr_crypto::SigningKeypair::generate().expect("approver key");
+                g.trusted_keys
+                    .push(key.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+                (g.device_id.clone(), key)
+            }
             Err(_) => return,
         };
         let now = Timestamp::now();
@@ -569,7 +512,7 @@ mod tests {
             signature: None,
         };
         assert!(signing_key.sign_grant(&mut cfg_grant).is_ok());
-        assert!(state.issue_grant(cfg_grant).is_ok());
+        assert!(state.issue_grant(cfg_grant, None).is_ok());
 
         // Privileged status exposes grant details; non-privileged status returns `grants: []`.
         let st_unpriv = dispatch_local_command(
@@ -662,7 +605,7 @@ mod tests {
 
         assert!(
             state
-                .set_rule_mode("essentials.secret-exfil-egress", Mode::Block)
+                .set_rule_mode("essentials.secret-exfil-egress", Mode::Block, None)
                 .is_ok()
         );
         let widen_reused = dispatch_local_command(
@@ -695,7 +638,6 @@ mod tests {
             assert_eq!(bad.error_code, "GRDR-DAEM-0004");
         }
 
-        // join-team step-up note validation: G0 and unprivileged callers rejected; G1 from a privileged caller accepted.
         let jt_g0 = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "jt-g0".to_owned(),
@@ -738,8 +680,8 @@ mod tests {
             true,
             &principal,
         );
-        assert!(jt_ok.ok, "{jt_ok:?}");
-        assert_eq!(jt_ok.message, "join-team-confirmed");
+        assert!(!jt_ok.ok, "{jt_ok:?}");
+        assert_eq!(jt_ok.error_code, "GRDR-DAEM-0004");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -753,21 +695,36 @@ mod tests {
         let state =
             DaemonState::initialize(dir.join("data"), dir.join("state"), InstallProfile::User)
                 .expect("DaemonState init");
-        state.inner.lock().expect("lock").fleet = fleet;
+        let caller = crate::dir_guard::default_principal();
+        let note = {
+            use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
+            use grdr_wire::approval::{RELOAD_TARGET, StatementPurpose};
+
+            let now = Timestamp::now();
+            let mut data = state.inner.lock().expect("lock");
+            data.fleet = fleet;
+            let approver = install_approver(&mut data, ApprovalGrade::G1);
+            let statement = command_statement(
+                &data,
+                StatementPurpose::Reload,
+                "",
+                RELOAD_TARGET,
+                ApprovalGrade::G0,
+                now,
+            );
+            signed_note(&mut data, &statement, &approver, &caller, now)
+        };
         let response = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "reload-fleet".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
-                argument: String::new(),
+                argument: serde_json::to_string(&note).expect("reload note"),
                 payload: Vec::new(),
                 limit: 0,
             },
             &state,
             true,
-            &CallerPrincipal {
-                uid: Some(1000),
-                windows_sid: None,
-            },
+            &caller,
         );
         let _ = std::fs::remove_dir_all(&dir);
         response
@@ -787,6 +744,7 @@ mod tests {
         CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         }
     }
 
@@ -847,9 +805,14 @@ mod tests {
             return;
         };
         let rule = "essentials.secret-exfil-egress";
-        assert!(state.set_rule_mode(rule, Mode::Block).is_ok());
+        assert!(state.set_rule_mode(rule, Mode::Block, None).is_ok());
         let (device_id, signing_key) = match state.inner.lock() {
-            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Ok(mut g) => {
+                let key = grdr_crypto::SigningKeypair::generate().expect("approver key");
+                g.trusted_keys
+                    .push(key.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+                (g.device_id.clone(), key)
+            }
             Err(_) => return,
         };
         let now = Timestamp::now();
@@ -870,7 +833,7 @@ mod tests {
             signature: None,
         };
         assert!(signing_key.sign_grant(&mut ask_grant).is_ok());
-        assert!(state.issue_grant(ask_grant).is_ok());
+        assert!(state.issue_grant(ask_grant, None).is_ok());
 
         let wider = dispatch_local_command(
             &set_mode_request("wider".to_owned(), rule, "off"),
@@ -900,9 +863,14 @@ mod tests {
             return;
         };
         let rule = "essentials.secret-exfil-egress";
-        assert!(state.set_rule_mode(rule, Mode::Block).is_ok());
+        assert!(state.set_rule_mode(rule, Mode::Block, None).is_ok());
         let (device_id, signing_key) = match state.inner.lock() {
-            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Ok(mut g) => {
+                let key = grdr_crypto::SigningKeypair::generate().expect("approver key");
+                g.trusted_keys
+                    .push(key.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+                (g.device_id.clone(), key)
+            }
             Err(_) => return,
         };
         let now = Timestamp::now();
@@ -923,7 +891,7 @@ mod tests {
             signature: None,
         };
         assert!(signing_key.sign_grant(&mut grant).is_ok());
-        assert!(state.issue_grant(grant).is_ok());
+        assert!(state.issue_grant(grant, None).is_ok());
         let reply = dispatch_local_command(
             &set_mode_request("session".to_owned(), rule, "ask"),
             &state,
@@ -943,7 +911,12 @@ mod tests {
             return;
         };
         let (device_id, signing_key) = match state.inner.lock() {
-            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Ok(mut g) => {
+                let key = grdr_crypto::SigningKeypair::generate().expect("approver key");
+                g.trusted_keys
+                    .push(key.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+                (g.device_id.clone(), key)
+            }
             Err(_) => return,
         };
         let now = Timestamp::now();
@@ -969,7 +942,10 @@ mod tests {
         for (id, expiry) in [("no-expiry", None), ("too-long", day)] {
             let mut grant = build(id, expiry);
             assert!(signing_key.sign_grant(&mut grant).is_ok());
-            assert!(state.issue_grant(grant).is_err(), "{id} must be refused");
+            assert!(
+                state.issue_grant(grant, None).is_err(),
+                "{id} must be refused"
+            );
         }
     }
 

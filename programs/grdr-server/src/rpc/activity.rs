@@ -20,18 +20,21 @@ use grdr_proto::api::activity::{
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT};
-use crate::rpc::{CollectionPageSpec, PageParams, page_collection, revision_for, run_rpc};
+use crate::rpc::{
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+};
 use crate::store::AppState;
 
 pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
         state,
         request,
-        |state, req: ListSessionsRequest| async move {
+        |state, auth, req: ListSessionsRequest| async move {
             let sessions = state.sessions().await;
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 sessions,
                 PageParams {
                     page_size: req.page_size,
@@ -61,13 +64,14 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
 }
 
 pub async fn get_session(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetSession",
         state,
         request,
-        |state, req: GetSessionRequest| async move {
-            let rev = revision_for(
+        |state, auth, req: GetSessionRequest| async move {
+            let rev = revision_for_ctx(
                 &state,
+                &auth,
                 CollectionKind::Sessions,
                 &format!("session={}", req.id),
             );

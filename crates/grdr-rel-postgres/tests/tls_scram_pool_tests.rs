@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use base64::Engine;
@@ -312,10 +312,21 @@ fn send_single_row(sock: &mut dyn Write, val: &str) {
 }
 
 fn serve_pg_session(
+    tcp: TcpStream,
+    tls_mode: &ServerTlsMode,
+    leaf_der: Option<&[u8]>,
+    auth: ServerAuthMode<'_>,
+) {
+    serve_pg_session_with_options(tcp, tls_mode, leaf_der, auth, None, false);
+}
+
+fn serve_pg_session_with_options(
     mut tcp: TcpStream,
     tls_mode: &ServerTlsMode,
     leaf_der: Option<&[u8]>,
     auth: ServerAuthMode<'_>,
+    query_log: Option<&Mutex<Vec<String>>>,
+    fail_discard: bool,
 ) {
     let mut len_buf = [0u8; 4];
     if tcp.read_exact(&mut len_buf).is_err() {
@@ -491,8 +502,17 @@ fn serve_pg_session(
     while let Some((tag, body)) = read_pg_frame_opt(stream.as_mut()) {
         match tag {
             b'Q' => {
-                let sql = String::from_utf8_lossy(&body);
-                if sql.contains("SELECT 'force_error'") {
+                let sql = String::from_utf8_lossy(&body)
+                    .trim_end_matches('\0')
+                    .to_string();
+                if let Some(log) = query_log
+                    && let Ok(mut guard) = log.lock()
+                {
+                    guard.push(sql.clone());
+                }
+                if sql.contains("SELECT 'force_error'")
+                    || (fail_discard && sql.contains("DISCARD ALL"))
+                {
                     let msg = b"Minjected pool error\0\0";
                     let elen = u32::try_from(4usize.saturating_add(msg.len())).unwrap_or(u32::MAX);
                     let _ = stream.write_all(b"E");
@@ -568,6 +588,7 @@ fn postgres_tls_verify_full_verify_ca_require_and_scram_plus() {
             mode.as_str()
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(pki.ca_pem.clone());
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         let ctx = TenantCtx::Single(SingleCtx::new(OrgId::new("org-tls").unwrap()));
@@ -618,6 +639,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             mode.as_str()
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(good_pki.ca_pem.clone());
         let err = PostgresRelationalStore::connect(cfg).unwrap_err();
         assert_eq!(err.code, CODE_PG_WIRE);
@@ -653,6 +675,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             mode.as_str()
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(wrong_host_pki.ca_pem.clone());
         let res = PostgresRelationalStore::connect(cfg);
         assert_eq!(res.is_ok(), expect_ok);
@@ -684,6 +707,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             "postgres://grdr:secret-password@{addr}/guardrails?sslmode=verify-full"
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(expired_pki.ca_pem.clone());
         assert_eq!(
             PostgresRelationalStore::connect(cfg).unwrap_err().code,
@@ -715,6 +739,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             "postgres://grdr:secret-password@{addr}/guardrails?sslmode=require"
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(good_pki.ca_pem);
         assert_eq!(
             PostgresRelationalStore::connect(cfg).unwrap_err().code,
@@ -772,6 +797,7 @@ fn postgres_scram_adversarial_and_pool_poison_eviction() {
             "postgres://grdr:{client_pw}@{addr}/guardrails?sslmode=verify-full"
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(pki.ca_pem.clone());
         let err = PostgresRelationalStore::connect(cfg).unwrap_err();
         assert_eq!(err.code, CODE_PG_WIRE);
@@ -804,6 +830,7 @@ fn postgres_scram_adversarial_and_pool_poison_eviction() {
         "postgres://grdr:pool-password@{addr}/guardrails?sslmode=verify-full&pool_size=2"
     ))
     .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
     .with_ca_cert_pem(pki.ca_pem);
     let pool = grdr_rel_postgres::PgConnectionPool::new(&cfg).unwrap();
     let _ = pool.execute_simple("SELECT 1", 2_000).unwrap();
@@ -903,6 +930,7 @@ fn postgres_tls_scram_omitted_plus_sends_y_flag_and_rejects_cleartext_everywhere
         "postgres://grdr:pw123@{addr}/guardrails?sslmode=verify-full"
     ))
     .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
     .with_ca_cert_pem(pki.ca_pem.clone());
     assert!(PostgresRelationalStore::connect(cfg).is_err());
     srv.join().unwrap();
@@ -928,6 +956,7 @@ fn postgres_tls_scram_omitted_plus_sends_y_flag_and_rejects_cleartext_everywhere
         "postgres://grdr:pw123@{addr}/guardrails?sslmode=verify-full"
     ))
     .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
     .with_ca_cert_pem(pki.ca_pem);
     let err = PostgresRelationalStore::connect(cfg).unwrap_err();
     assert_eq!(err.code, CODE_PG_WIRE);
@@ -1054,6 +1083,7 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
         "postgres://grdr:{bus_pw}@{addr}/guardrails?sslmode=verify-full"
     ))
     .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
     .with_ca_cert_pem(pki.ca_pem);
     let bus = PostgresLogBus::connect(cfg).unwrap();
 
@@ -1083,5 +1113,96 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
         .unwrap_err();
     assert_eq!(commit_err.code, grdr_ports::CODE_BUS_STALE_FENCE);
     drop(bus);
+    srv.join().unwrap();
+}
+
+#[test]
+fn postgres_pool_pins_search_path_resets_discard_all_and_evicts_failed_reset() {
+    let ip: IpAddr = "127.0.0.1".parse().unwrap();
+    let pki = build_pki("pg.poolhygiene.test", ip, false).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_cfg = Arc::clone(&pki.server_config);
+    let leaf = pki.leaf_der.clone();
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log_srv = Arc::clone(&log);
+    let srv = thread::spawn(move || {
+        let Ok((tcp, _)) = listener.accept() else {
+            return;
+        };
+        serve_pg_session_with_options(
+            tcp,
+            &ServerTlsMode::AcceptTls(srv_cfg),
+            Some(&leaf),
+            ServerAuthMode::Scram {
+                password: "pool-password",
+                iterations: 4_096,
+                tamper_server_sig: false,
+            },
+            Some(&log_srv),
+            false,
+        );
+    });
+    let cfg = PostgresConfig::parse_dsn(&format!(
+        "postgres://grdr:pool-password@{addr}/guardrails?sslmode=verify-full&pool_size=1"
+    ))
+    .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+    .with_ca_cert_pem(pki.ca_pem.clone());
+    let pool = grdr_rel_postgres::PgConnectionPool::new(&cfg).unwrap();
+    let _ = pool.execute_simple("SELECT 11", 2_000).unwrap();
+    let _ = pool.execute_simple("SELECT 22", 2_000).unwrap();
+    let stats = pool.stats().unwrap();
+    assert_eq!(stats.total_connects, 1);
+    assert_eq!(stats.reused_checkouts, 1);
+    assert_eq!(stats.idle_connections, 1);
+    drop(pool);
+    srv.join().unwrap();
+
+    let seen = log.lock().unwrap();
+    assert!(
+        seen.first()
+            .is_some_and(|s| s.contains("set_config") && s.contains("pg_temp"))
+    );
+    assert_eq!(
+        seen.iter().filter(|s| s.as_str() == "DISCARD ALL").count(),
+        2
+    );
+
+    // Verify DISCARD ALL errors evict the connection rather than returning dirty state.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_cfg = Arc::clone(&pki.server_config);
+    let leaf = pki.leaf_der.clone();
+    let srv = thread::spawn(move || {
+        let Ok((tcp, _)) = listener.accept() else {
+            return;
+        };
+        serve_pg_session_with_options(
+            tcp,
+            &ServerTlsMode::AcceptTls(srv_cfg),
+            Some(&leaf),
+            ServerAuthMode::Scram {
+                password: "pool-password",
+                iterations: 4_096,
+                tamper_server_sig: false,
+            },
+            None,
+            true,
+        );
+    });
+    let cfg = PostgresConfig::parse_dsn(&format!(
+        "postgres://grdr:pool-password@{addr}/guardrails?sslmode=verify-full&pool_size=1"
+    ))
+    .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+    .with_ca_cert_pem(pki.ca_pem);
+    let pool = grdr_rel_postgres::PgConnectionPool::new(&cfg).unwrap();
+    let _ = pool.execute_simple("SELECT 1", 2_000).unwrap();
+    let stats = pool.stats().unwrap();
+    assert_eq!(stats.discarded_connections, 1);
+    assert_eq!(stats.idle_connections, 0);
+    drop(pool);
     srv.join().unwrap();
 }

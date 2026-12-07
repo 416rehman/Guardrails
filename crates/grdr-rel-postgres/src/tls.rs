@@ -3,14 +3,14 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{WebPkiServerVerifier, verify_server_cert_signed_by_trust_anchor};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, RootCertStore,
@@ -20,7 +20,10 @@ use rustls::{
 use grdr_crypto::sha256_digest;
 use grdr_model::CodedError;
 
-use crate::config::{CODE_PG_CONFIG, CODE_PG_WIRE, MAX_CA_PEM_BYTES, PostgresSslMode};
+use crate::config::{
+    CODE_PG_CONFIG, CODE_PG_WIRE, MAX_CA_PEM_BYTES, PostgresConfig, PostgresSslMode,
+    PostgresTransport,
+};
 use crate::tls_hash::sha512_digest;
 use crate::wire_codec::wire_io_err;
 
@@ -31,6 +34,15 @@ const OID_ECDSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04
 const OID_RSASSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
 const OID_SHA384_DIGEST: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
 const OID_SHA512_DIGEST: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+
+static BUNDLED_ROOT_ANCHORS: LazyLock<Result<Vec<TrustAnchor<'static>>, String>> =
+    LazyLock::new(|| {
+        let mut store = RootCertStore::empty();
+        for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+            store.add(cert.clone()).map_err(|e| e.to_string())?;
+        }
+        Ok(store.roots)
+    });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TlsVerificationPolicy {
@@ -177,6 +189,59 @@ impl PostgresTlsContext {
             server_name,
         }))
     }
+
+    fn handshake(
+        &self,
+        tcp: TcpStream,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        let conn = ClientConnection::new(Arc::clone(&self.client_config), self.server_name.clone())
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_PG_WIRE,
+                    format!("Failed creating PostgreSQL TLS client session: {e}"),
+                    "Verify PostgreSQL TLS hostname and CA trust configuration.",
+                )
+            })?;
+        let mut tls_stream = StreamOwned::new(conn, tcp);
+        while tls_stream.conn.is_handshaking() {
+            tls_stream
+                .conn
+                .complete_io(&mut tls_stream.sock)
+                .map_err(|e| {
+                    CodedError::new(
+                        CODE_PG_WIRE,
+                        format!("PostgreSQL TLS handshake failed: {e}"),
+                        "Verify server certificate trust chain, SAN hostname, and TLS 1.2/1.3 support.",
+                    )
+                })?;
+        }
+        Ok(tls_stream)
+    }
+}
+
+impl PostgresConfig {
+    /// Upgrades a socket after PostgreSQL accepts SSLRequest, using the DSN's TLS mode once
+    /// the transport policy accepts it.
+    pub fn connect_tls(
+        &self,
+        tcp: TcpStream,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        self.validate()?;
+        let context = match &self.transport {
+            PostgresTransport::TcpWire { endpoint, .. } => {
+                PostgresTlsContext::build(self.ssl_mode, endpoint, self.ca_cert_pem.as_deref())?
+            }
+            PostgresTransport::OfflineEmbedded => None,
+        };
+        let context = context.ok_or_else(|| {
+            CodedError::new(
+                CODE_PG_CONFIG,
+                "PostgreSQL TLS probe requires a TCP connection with TLS enabled.",
+                "Use a PostgreSQL DSN with sslmode=verify-full.",
+            )
+        })?;
+        context.handshake(tcp)
+    }
 }
 
 impl PgStream {
@@ -241,27 +306,7 @@ pub(crate) fn wrap_tls_stream(
     tcp: TcpStream,
     ctx: &PostgresTlsContext,
 ) -> Result<PgStream, CodedError> {
-    let conn = ClientConnection::new(Arc::clone(&ctx.client_config), ctx.server_name.clone())
-        .map_err(|e| {
-            CodedError::new(
-                CODE_PG_WIRE,
-                format!("Failed creating PostgreSQL TLS client session: {e}"),
-                "Verify PostgreSQL TLS hostname and CA trust configuration.",
-            )
-        })?;
-    let mut tls_stream = StreamOwned::new(conn, tcp);
-    while tls_stream.conn.is_handshaking() {
-        tls_stream
-            .conn
-            .complete_io(&mut tls_stream.sock)
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_PG_WIRE,
-                    format!("PostgreSQL TLS handshake failed: {e}"),
-                    "Verify server certificate trust chain, SAN hostname, and TLS 1.2/1.3 support.",
-                )
-            })?;
-    }
+    let tls_stream = ctx.handshake(tcp)?;
     let peer_cert_binding = tls_stream
         .conn
         .peer_certificates()
@@ -393,7 +438,7 @@ pub(crate) fn validate_ca_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>,
     Ok(out)
 }
 
-fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedError> {
+pub(crate) fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedError> {
     let mut store = RootCertStore::empty();
     if let Some(pem) = ca_cert_pem {
         let certs = validate_ca_pem(pem)?;
@@ -409,15 +454,14 @@ fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedErro
         return Ok(store);
     }
 
-    for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-        store.add(cert.clone()).map_err(|e| {
-            CodedError::new(
-                CODE_PG_CONFIG,
-                format!("Failed loading built-in PostgreSQL CA certificate: {e}"),
-                "Verify built-in CA certificate store.",
-            )
-        })?;
-    }
+    let bundled = BUNDLED_ROOT_ANCHORS.as_ref().map_err(|e| {
+        CodedError::new(
+            CODE_PG_CONFIG,
+            format!("Failed loading built-in PostgreSQL CA certificate: {e}"),
+            "Verify built-in CA certificate store.",
+        )
+    })?;
+    store.extend(bundled.iter().cloned());
     let native = rustls_native_certs::load_native_certs();
     let (_native_added, _native_ignored) = store.add_parsable_certificates(native.certs);
     if store.is_empty() {
@@ -512,5 +556,35 @@ mod tests {
         let b256 = tls_server_end_point_binding(&sha1_cert);
         assert_eq!(b256.len(), 32);
         assert_eq!(b256, sha256_digest(&sha1_cert).to_vec());
+    }
+
+    fn pem_of(der: &[u8]) -> String {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        format!(
+            "-----BEGIN CERTIFICATE-----
+{b64}
+-----END CERTIFICATE-----
+"
+        )
+    }
+
+    #[test]
+    fn pinned_ca_replaces_platform_roots() {
+        let mut platform = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+        let (Some(pinned_ca), Some(other_public_ca)) = (platform.next(), platform.next()) else {
+            panic!("bundled WebPKI roots are empty");
+        };
+        let pinned = load_root_store(Some(&pem_of(pinned_ca))).unwrap();
+        assert_eq!(pinned.len(), 1);
+        let other = load_root_store(Some(&pem_of(other_public_ca))).unwrap();
+        let other_subject = &other.roots.first().unwrap().subject;
+        assert!(
+            !pinned
+                .roots
+                .iter()
+                .any(|anchor| &anchor.subject == other_subject)
+        );
+        assert!(load_root_store(None).unwrap().len() > 1);
     }
 }

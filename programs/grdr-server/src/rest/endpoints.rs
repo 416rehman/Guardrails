@@ -50,47 +50,11 @@ pub struct TerraformBinding {
     pub id_field: Option<String>,
 }
 
-impl TerraformBinding {
-    fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
-        let invalid = |why: &str| {
-            Err(EndpointManifestError(format!(
-                "terraform binding of `{operation_id}`: {why}"
-            )))
-        };
-        match (&self.resource, &self.data_source) {
-            (Some(_), Some(_)) | (None, None) => {
-                invalid("name exactly one of resource or data_source")
-            }
-            (Some(_), None) if self.role.is_none() => invalid("a resource binding needs a role"),
-            (None, Some(_)) if self.role.is_some() || self.id_field.is_some() => {
-                invalid("a data source binding has no role or id_field")
-            }
-            (Some(_), None)
-                if (self.role == Some(TerraformRole::Create)) != self.id_field.is_some() =>
-            {
-                invalid("only the create role names an id_field, and it must")
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
-}
-
-fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(match OneOrMany::<T>::deserialize(deserializer)? {
-        OneOrMany::One(one) => vec![one],
-        OneOrMany::Many(many) => many,
-    })
 }
 
 /// Where a resource's etag comes from when it is not a versioned durable record.
@@ -108,12 +72,18 @@ pub enum EtagSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EndpointPlane {
+    Device,
     Public,
     #[default]
     Console,
     Operator,
 }
 
+fn console_only() -> Vec<EndpointPlane> {
+    vec![EndpointPlane::Console]
+}
+
+// grdr:allow-s4 deserialized REST endpoint manifest schema flags
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointSpec {
@@ -121,8 +91,8 @@ pub struct EndpointSpec {
     pub method: EndpointMethod,
     pub path: String,
     pub summary: String,
-    #[serde(default)]
-    pub plane: EndpointPlane,
+    #[serde(default = "console_only")]
+    pub planes: Vec<EndpointPlane>,
     #[serde(default)]
     pub route: Option<String>,
     #[serde(default)]
@@ -153,6 +123,8 @@ struct EndpointManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointManifestError(pub String);
 
+type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
+
 impl std::fmt::Display for EndpointManifestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "GRDR-API-0099: endpoint manifest invalid: {}", self.0)
@@ -161,7 +133,41 @@ impl std::fmt::Display for EndpointManifestError {
 
 impl std::error::Error for EndpointManifestError {}
 
-type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
+impl TerraformBinding {
+    fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
+        let invalid = |why: &str| {
+            Err(EndpointManifestError(format!(
+                "terraform binding of `{operation_id}`: {why}"
+            )))
+        };
+        match (&self.resource, &self.data_source) {
+            (Some(_), Some(_)) | (None, None) => {
+                invalid("name exactly one of resource or data_source")
+            }
+            (Some(_), None) if self.role.is_none() => invalid("a resource binding needs a role"),
+            (None, Some(_)) if self.role.is_some() || self.id_field.is_some() => {
+                invalid("a data source binding has no role or id_field")
+            }
+            (Some(_), None)
+                if (self.role == Some(TerraformRole::Create)) != self.id_field.is_some() =>
+            {
+                invalid("only the create role names an id_field, and it must")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(match OneOrMany::<T>::deserialize(deserializer)? {
+        OneOrMany::One(one) => vec![one],
+        OneOrMany::Many(many) => many,
+    })
+}
 
 impl EndpointMethod {
     pub fn as_str(self) -> &'static str {
@@ -198,6 +204,50 @@ impl EndpointSpec {
         self.handler.as_deref().unwrap_or(&self.operation_id)
     }
 
+    pub fn has_plane(&self, plane: EndpointPlane) -> bool {
+        self.planes.contains(&plane)
+    }
+
+    /// The plane an endpoint is served on when it has exactly one.
+    pub fn sole_plane(&self) -> Option<EndpointPlane> {
+        match self.planes.as_slice() {
+            [plane] => Some(*plane),
+            _ => None,
+        }
+    }
+
+    fn validate_planes(&self) -> Result<(), EndpointManifestError> {
+        let invalid = |why: &str| {
+            Err(EndpointManifestError(format!(
+                "endpoint `{}` {why}",
+                self.operation_id
+            )))
+        };
+        if self.planes.is_empty() {
+            return invalid("declares an empty planes list");
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            if self
+                .planes
+                .iter()
+                .skip(i.saturating_add(1))
+                .any(|p| p == plane)
+            {
+                return invalid("lists a plane more than once");
+            }
+        }
+        let shared = self.planes.len() > 1;
+        if shared
+            && self
+                .planes
+                .iter()
+                .any(|p| matches!(p, EndpointPlane::Public | EndpointPlane::Device))
+        {
+            return invalid("shares a public or device route with another plane");
+        }
+        Ok(())
+    }
+
     fn literal_weight(&self) -> usize {
         self.path
             .split('/')
@@ -219,6 +269,7 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
         }
+        endpoint.validate_planes()?;
     }
     Ok(manifest.endpoints)
 }
@@ -399,5 +450,21 @@ mod tests {
     fn path_parameters_are_listed_in_order() {
         let spec = find_endpoint(&Method::POST, "/v1/webhook-endpoints/w1:rotate-key");
         assert_eq!(spec.map(|e| e.path_parameters()), Some(vec!["id"]));
+    }
+
+    #[test]
+    fn planes_default_to_console_and_must_be_distinct() {
+        let with = |planes: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s"{planes}}}]}}"#
+            )
+        };
+        let parsed = parse_manifest(&with("")).unwrap();
+        assert_eq!(parsed[0].planes, vec![EndpointPlane::Console]);
+        assert!(parse_manifest(&with(r#","planes":["console","operator"]"#)).is_ok());
+        assert!(parse_manifest(&with(r#","planes":[]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["operator","operator"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["public","console"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","plane":"operator""#)).is_err());
     }
 }

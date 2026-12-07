@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_strings::MessageKey;
 use rune::{
     Color, El, LineCap, Shadow, Shape, TextStyle, canvas, col, el, icon, row, spacer, text,
 };
 
 use crate::icons;
 use crate::kit::legend_dot;
-use crate::theme::{StudioTheme, space};
+use crate::theme::{StudioTheme, icon_size, radius, space};
+use crate::words::{tr, tr_with};
 
 fn arc_points(
     cx: f32,
@@ -132,18 +134,27 @@ pub fn coverage_visual(
     let center_label = if live_available {
         format!("{pct}%")
     } else if view == CoverageView::Unverified {
-        "Not verified".to_owned()
+        tr(MessageKey::DesktopVizNotVerified)
     } else {
         "\u{2014}".to_owned()
     };
     let sub_label = if live_available {
-        format!("{boundary_count} of {total} sandboxed")
+        tr_with(
+            MessageKey::DesktopVizSandboxedOf,
+            &[
+                ("count", &boundary_count.to_string()),
+                ("total", &total.to_string()),
+            ],
+        )
     } else if view == CoverageView::Checking {
-        "Checking".to_owned()
+        tr(MessageKey::UiTileChecking)
     } else if view == CoverageView::Unverified {
-        format!("{total} agents found")
+        tr_with(
+            MessageKey::DesktopVizAgentsFound,
+            &[("total", &total.to_string())],
+        )
     } else {
-        "Live status unavailable".to_owned()
+        tr(MessageKey::DesktopVizLiveUnavailable)
     };
 
     let dial_stage = el()
@@ -164,12 +175,16 @@ pub fn coverage_visual(
         .gap(space::sm())
         .items_center()
         .child(dial_stage)
-        .child(text("Assurance level").font(t.caption).color(t.c.ink_muted))
+        .child(
+            text(tr(MessageKey::DesktopVizAssuranceLevel))
+                .font(t.caption)
+                .color(t.c.ink_muted),
+        )
         .child(text(sub_label).font(t.caption).color(t.c.ink_secondary));
 
     el().key("coverage-dial-card")
         .continuous_corners()
-        .radius(16.0)
+        .radius(radius::lg())
         .fill(t.c.panel_top.alpha(0.92))
         .border(1.0, t.c.border_subtle)
         .shadow(8.0, 26.0, t.c.drop_shadow)
@@ -249,15 +264,25 @@ pub fn velocity_sparkline(
             stack = stack.child(
                 el().w(16.0)
                     .h(h_block)
-                    .radius(2.0)
+                    .radius(radius::sm())
                     .fill(t.c.viz_block_start),
             );
         }
         if h_ask > 0.0 {
-            stack = stack.child(el().w(16.0).h(h_ask).radius(2.0).fill(t.c.viz_ask_start));
+            stack = stack.child(
+                el().w(16.0)
+                    .h(h_ask)
+                    .radius(radius::sm())
+                    .fill(t.c.viz_ask_start),
+            );
         }
         if h_allow > 0.0 {
-            stack = stack.child(el().w(16.0).h(h_allow).radius(2.0).fill(t.c.viz_allow_end));
+            stack = stack.child(
+                el().w(16.0)
+                    .h(h_allow)
+                    .radius(radius::sm())
+                    .fill(t.c.viz_allow_end),
+            );
         }
 
         cols = cols.child(
@@ -272,7 +297,7 @@ pub fn velocity_sparkline(
 
     let plot = if live_available && total_all == 0 {
         el().w_full().padding(space::md()).child(
-            text("No actions to chart yet")
+            text(tr(MessageKey::DesktopVizNoActions))
                 .font(t.body)
                 .color(t.c.ink_secondary),
         )
@@ -288,56 +313,77 @@ pub fn velocity_sparkline(
     let header_row = if live_available {
         row()
             .w_full()
+            .flex_wrap()
             .center_y()
             .gap(space::sm())
-            .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
+            .child(icon(&icons::ACTIVITY, icon_size::md()).color(t.c.ink_muted))
             .child(
-                text(format!("7-day decision velocity ({total_all})"))
-                    .font(t.body_strong)
-                    .color(t.c.ink_primary),
+                text(tr_with(
+                    MessageKey::DesktopVizVelocityTitle,
+                    &[("total", &total_all.to_string())],
+                ))
+                .font(t.body_strong)
+                .color(t.c.ink_primary),
             )
             .child(
-                text(format!("avg {avg_day}/day"))
-                    .font(t.caption)
-                    .color(t.c.ink_muted),
+                text(tr_with(
+                    MessageKey::DesktopVizVelocityAverage,
+                    &[("count", &avg_day.to_string())],
+                ))
+                .font(t.caption)
+                .color(t.c.ink_muted),
             )
             .child(spacer())
             .child(legend_dot(
-                &format!("Allowed {total_allow}"),
+                &tr_with(
+                    MessageKey::DesktopVizLegendAllowed,
+                    &[("count", &total_allow.to_string())],
+                ),
                 t.c.viz_allow_end,
                 t,
             ))
             .child(legend_dot(
-                &format!("Ask {total_ask}"),
+                &tr_with(
+                    MessageKey::DesktopVizLegendAsk,
+                    &[("count", &total_ask.to_string())],
+                ),
                 t.c.viz_ask_start,
                 t,
             ))
             .child(legend_dot(
-                &format!("Blocked {total_block}"),
+                &tr_with(
+                    MessageKey::DesktopVizLegendBlocked,
+                    &[("count", &total_block.to_string())],
+                ),
                 t.c.viz_block_start,
                 t,
             ))
     } else {
         row()
             .w_full()
+            .flex_wrap()
             .center_y()
             .gap(space::sm())
-            .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
+            .child(icon(&icons::ACTIVITY, icon_size::md()).color(t.c.ink_muted))
             .child(
-                text("7-day decision velocity (\u{2014})")
-                    .font(t.body_strong)
-                    .color(t.c.ink_primary),
+                text(tr_with(
+                    MessageKey::DesktopVizVelocityTitle,
+                    &[("total", "\u{2014}")],
+                ))
+                .font(t.body_strong)
+                .color(t.c.ink_primary),
             )
             .child(
-                text("Counts unavailable")
+                text(tr(MessageKey::DesktopVizCountsUnavailable))
                     .font(t.caption)
                     .color(t.c.ink_muted),
             )
             .child(spacer())
             .child(
-                text("Not counted while the service is offline or its sensors are reduced")
+                text(tr(MessageKey::DesktopVizCountsReason))
                     .font(t.caption)
-                    .color(t.c.ink_muted),
+                    .color(t.c.ink_muted)
+                    .wrap(),
             )
     };
 
@@ -348,7 +394,7 @@ pub fn velocity_sparkline(
         .child(header_row)
         .child(plot);
 
-    elevated_card("velocity-panel", 12.0, t, inner).w_full()
+    elevated_card("velocity-panel", radius::lg(), t, inner).w_full()
 }
 
 #[must_use]
@@ -364,7 +410,7 @@ pub fn flow_stage_node(
         .h_full()
         .padding(space::md())
         .continuous_corners()
-        .radius(10.0)
+        .radius(radius::lg())
         .fill(t.c.canvas)
         .border(1.0, t.c.border_subtle)
         .gap(space::sm())
@@ -372,7 +418,7 @@ pub fn flow_stage_node(
             row()
                 .gap(space::sm())
                 .center_y()
-                .child(icon(glyph, 14.0).color(accent))
+                .child(icon(glyph, icon_size::md()).color(accent))
                 .child(text(title).font(t.body_strong).color(t.c.ink_primary)),
         )
         .child(text(sub).font(t.caption).color(t.c.ink_secondary))

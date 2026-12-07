@@ -10,9 +10,16 @@ privilege = "none"
 surface = "internal"
 renders = "none"
 
+[features]
+default = []
+fips = ["grdr-crypto/fips"]
+# Seeds sample devices, integrations and browser policies for local development; refused in release builds.
+demo-seed = []
+
 [dependencies]
-axum = { workspace = true }
+axum = { workspace = true, features = ["http2"] }
 base64 = { workspace = true }
+cedar-policy = { workspace = true }
 clap = { workspace = true }
 futures-util = { workspace = true }
 grdr-blob = { workspace = true }
@@ -37,28 +44,40 @@ grdr-rel-postgres = { workspace = true }
 grdr-rel-sqlite = { workspace = true }
 grdr-review = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-server-config = { workspace = true }
 grdr-strings = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
 prost = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+saml-rs = { version = "0.8.0", default-features = false, features = ["crypto-rustcrypto"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true }
+toml = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
+x509-parser = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-ports-testkit = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-uplink = { path = "../grdr-uplink" }
+rcgen = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { createContext, useContext } from "react";
 import type { ActionAttempt, GrantScope } from "@grdr/api";
 import type { ConsoleRouteId } from "@grdr/i18n";
@@ -15,6 +18,7 @@ export interface ConsoleWorkspaceContextValue {
   snapshot: ConsoleSnapshot;
   loadPhase: ConsoleLoadPhase;
   streamState: StreamState;
+  streamVersion: number;
   invalidateAll: () => Promise<void>;
   theme: GrdrThemeMode;
   onToggleTheme: () => void;
@@ -26,7 +30,7 @@ export interface ConsoleWorkspaceContextValue {
   onOpenEntity: (target: EntityTarget) => void;
   onOpenSessionTurn: (sessionId: string, turnIndex: number) => void;
   onExplainReceipt: (reference: string) => void;
-  onNavigateRoute: (route: ConsoleRouteId, childId?: string) => void;
+  onNavigateRoute: (route: ConsoleRouteId, search?: Partial<ConsoleSearchParams>) => void;
   onUpdateSearch: (patch: Partial<ConsoleSearchParams>) => void;
   onDecideApproval: (
     id: string,

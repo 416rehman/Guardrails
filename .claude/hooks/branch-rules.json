@@ -1,6 +1,23 @@
 {
   "work_branch": "^(?:(feat|fix|chore|docs|refactor)/([a-z0-9][a-z0-9._-]{1,78})|issue/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*))$",
   "work_branch_form": "feat/<slug> (or fix/, chore/, docs/, refactor/, issue/<n>-<slug>)",
+  "dev_meta_paths": [
+    ".agents/",
+    ".claude/",
+    ".codex/",
+    ".gemini/",
+    "scripts/dev/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "CODEX.md",
+    "**/AGENTS.md",
+    "**/CLAUDE.md"
+  ],
+  "dev_meta_trust_core_exclusions": {
+    "entries": ["**/AGENTS.md"],
+    "why": "A folder AGENTS.md under a security/trust-core.paths path is that code's contract, so it lands through a pull request. Folder CLAUDE.md files stay on the lane: the commit gate and the push check hold them to the single @AGENTS.md import."
+  },
   "exempt_from_name": [
     {
       "prefix": "dependabot/",

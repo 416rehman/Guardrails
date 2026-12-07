@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "server_preflight_boot.rs"]
+pub(crate) mod boot;
+#[path = "server_preflight_ca.rs"]
+mod ca_bundles;
 #[path = "server_preflight_cert.rs"]
 mod cert_probes;
 #[path = "server_preflight_der.rs"]
@@ -9,44 +13,126 @@ mod der_parse;
 mod disk_probes;
 #[path = "server_preflight_ha.rs"]
 mod ha_probes;
+#[path = "server_preflight_nats.rs"]
+mod nats_probes;
 #[path = "server_preflight_pg_scram.rs"]
 mod pg_scram;
 #[path = "server_preflight_pg_tls.rs"]
 mod pg_tls_probes;
+#[path = "server_preflight_pg_version.rs"]
+mod pg_version;
 #[path = "server_preflight_types.rs"]
 mod probe_types;
 #[path = "server_preflight_s3_auth.rs"]
 mod s3_auth;
+#[path = "server_preflight_s3_data.rs"]
+mod s3_data;
 #[path = "server_preflight_s3_http.rs"]
 mod s3_http;
 #[path = "server_preflight_s3.rs"]
 mod s3_probes;
+#[path = "server_preflight_schema.rs"]
+mod schema_probes;
 #[path = "server_preflight_ssl_env.rs"]
 mod ssl_env;
 #[path = "server_preflight_storage.rs"]
 mod storage_probes;
 #[path = "server_preflight_tls.rs"]
 mod tls_probes;
+#[cfg(test)]
+#[path = "server_preflight_transport_tests.rs"]
+mod transport_tests;
 
 use std::process::ExitCode;
 
+use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
+use grdr_ports::transport::BackendTransportPolicy;
 
 pub(crate) use ssl_env::env_ssl_cert_file;
+
+pub(crate) fn probe_https_endpoint_tls(
+    host: &str,
+    port: u16,
+    cert_files: &[std::path::PathBuf],
+    ssl_cert_file: Option<&std::path::Path>,
+) -> Result<(), String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let thresholds = load_preflight_thresholds()?;
+    let dial_target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let addrs: Vec<_> = dial_target
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for `{dial_target}`: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("No addresses resolved for `{dial_target}`."));
+    }
+    let timeout = Duration::from_millis(thresholds.tcp_probe_timeout_ms);
+    let trust = probe_types::TlsTrust {
+        cert_files,
+        ssl_cert_file,
+    };
+    let mut last_err = String::from("no reachable non-forbidden address");
+    for addr in addrs {
+        if crate::enrol_tls::is_forbidden_origin_ip(addr.ip()) {
+            return Err(format!(
+                "Resolved address `{}` for `{host}` is a forbidden loopback, link-local, or metadata IP.",
+                addr.ip()
+            ));
+        }
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(tcp) => match tls_probes::connect_tls_on_tcp(host, tcp, trust, &thresholds) {
+                Ok(()) => return Ok(()),
+                Err(err) => last_err = err,
+            },
+            Err(err) => last_err = format!("TCP connect failed: {err}"),
+        }
+    }
+    Err(last_err)
+}
 
 use probe_types::{
     CODE_STORAGE, current_unix_s, load_preflight_thresholds, mk_check, normalize_path_for_overlap,
     push_raw, raw_to_check,
 };
 pub use probe_types::{
-    CheckOutcome, DiskHeadroomProbe, PgClockProbe, PreflightOptions, PreflightReport,
-    S3AddressingStyle,
+    CheckOutcome, DiskHeadroomProbe, ObjectStoreDataProbe, PgClockProbe, PreflightOptions,
+    PreflightReport, S3AddressingStyle,
 };
 
 pub fn run_preflight(opts: &PreflightOptions<'_>, json: bool, strict: bool) -> ExitCode {
-    let report = build_preflight_report_with_probes(opts, true);
+    print_report(
+        &build_preflight_report_with_probes(opts, true),
+        json,
+        strict,
+    )
+}
+
+pub fn run_boot_config_failure(err: &CodedError, json: bool) -> ExitCode {
+    let report = PreflightReport {
+        profile: String::new(),
+        overall: CheckOutcome::Fail,
+        checks: vec![mk_check(
+            "PF-00",
+            "boot_configuration",
+            CheckOutcome::Fail,
+            err.message.clone(),
+            Some(err.code.clone()),
+            Some(err.next_step.as_str()),
+        )],
+    };
+    print_report(&report, json, true)
+}
+
+fn print_report(report: &PreflightReport, json: bool, strict: bool) -> ExitCode {
     if json {
-        match serde_json::to_string_pretty(&report) {
+        match serde_json::to_string_pretty(report) {
             Ok(out) => println!("{out}"),
             Err(err) => {
                 eprintln!("GRDR-CLI-0005: failed serializing preflight report: {err}");
@@ -150,39 +236,41 @@ pub fn build_preflight_report_with_probes(
         }
     };
 
-    if let Some(profile) = parsed_profile {
+    let profile_and_policy =
+        parsed_profile.and_then(
+            |profile| match BackendTransportPolicy::for_profile(profile) {
+                Ok(policy) => Some((profile, policy)),
+                Err(err) => {
+                    checks.push(mk_check(
+                        "PF-01",
+                        "backend_transport_policy",
+                        CheckOutcome::Fail,
+                        err.message,
+                        Some(err.code),
+                        Some(err.next_step.as_str()),
+                    ));
+                    None
+                }
+            },
+        );
+
+    if let Some((profile, policy)) = profile_and_policy {
+        let probe = ha_probes::BackendProbe {
+            opts,
+            policy,
+            probe_network,
+            thresholds: &thresholds,
+        };
         match profile {
             ProfileKind::Embedded => ha_probes::check_embedded(opts, &mut checks),
             ProfileKind::Ha => {
-                ha_probes::check_postgres(
-                    opts.postgres_dsn,
-                    opts.tls_trust(),
-                    probe_network,
-                    opts.pg_clock_probe,
-                    &thresholds,
-                    now_s,
-                    &mut checks,
-                );
-                ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
+                probe.check_postgres(&mut checks);
+                probe.check_object_store(now_s, &mut checks);
             }
             ProfileKind::Distributed => {
-                ha_probes::check_postgres(
-                    opts.postgres_dsn,
-                    opts.tls_trust(),
-                    probe_network,
-                    opts.pg_clock_probe,
-                    &thresholds,
-                    now_s,
-                    &mut checks,
-                );
-                ha_probes::check_nats(
-                    opts.nats_url,
-                    opts.tls_trust(),
-                    probe_network,
-                    &thresholds,
-                    &mut checks,
-                );
-                ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
+                probe.check_postgres(&mut checks);
+                probe.check_nats(&mut checks);
+                probe.check_object_store(now_s, &mut checks);
             }
         }
         if opts.backup_dir.is_some() || opts.restore_drill_marker.is_some() {
@@ -197,6 +285,11 @@ pub fn build_preflight_report_with_probes(
                 ),
                 &mut checks,
             );
+        }
+        if profile == ProfileKind::Embedded
+            && let Some(check) = schema_probes::check_embedded_schema(opts)
+        {
+            checks.push(check);
         }
         let trust = opts.tls_trust();
         if !trust.cert_files.is_empty() || trust.ssl_cert_file.is_some() {

@@ -13,9 +13,9 @@ use grdr_model::{
     PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
-use grdr_store_local::LocalStore;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::SegmentedSpool;
+use grdr_store_local::{LocalStore, StoredContainment, StoredPrincipal};
 use grdr_wire::floor_bin::FloorRuleRecord;
 use grdr_wire::peer_auth::VerifiedPeer;
 
@@ -24,13 +24,26 @@ use crate::sensor_health::SensorReport;
 use crate::supervisor::{RestartSpec, SupervisedChild};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionOrigin {
+    Interactive,
+    BuiltInSensor,
+    ExternalSensor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonLifecycle {
     Healthy,
     Degraded,
+    SafeRecovery {
+        code: &'static str,
+        snapshot_code: &'static str,
+        detail: String,
+    },
 }
 
-/// Whether this device was given a fleet server to check in with. Unlike [`UplinkState`], it never
-/// changes while the daemon runs, so a failing check-in cannot make an enrolled device look local.
+/// Whether the enrolment record gives this device a fleet server to check in with. Unlike
+/// [`UplinkState`], it changes only when the record does, so a failing check-in cannot make an
+/// enrolled device look local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetEnrollment {
     Unenrolled,
@@ -44,16 +57,35 @@ pub enum UplinkState {
     Degraded { reason: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The local account behind a connection. It has no `PartialEq` on purpose: every check names
+/// what it compares, [`CallerPrincipal::same_account`] or [`CallerPrincipal::may_use_grants_of`].
+#[derive(Debug, Clone)]
 pub struct CallerPrincipal {
     pub uid: Option<u32>,
     pub windows_sid: Option<String>,
+    pub containment: Containment,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Whether the caller runs contained (an AppContainer or Low integrity), which only a Protected
+/// `Decide` pipe admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Containment {
+    #[default]
+    Standard,
+    Contained,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalAccess {
+    ReadOnly,
+    StepUp,
+    Privileged,
+}
+
+#[derive(Debug, Clone)]
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
-    pub privileged_local: bool,
+    pub local_access: LocalAccess,
 }
 
 pub struct ChildSlot {
@@ -63,10 +95,17 @@ pub struct ChildSlot {
     pub last_ladder_rung: LadderRung,
 }
 
+pub(crate) struct ReceiptOwner {
+    pub(crate) receipt_id: String,
+    pub(crate) principal: CallerPrincipal,
+}
+
 pub struct DaemonData {
     pub device_id: String,
     pub hostname: String,
     pub install_profile: InstallProfile,
+    /// Who must own the daemon's private directories, fixed by the install profile.
+    pub(crate) dir_trust: crate::dir_guard::DirTrust,
     pub uplink: UplinkState,
     pub fleet: FleetEnrollment,
     pub lifecycle: DaemonLifecycle,
@@ -76,16 +115,29 @@ pub struct DaemonData {
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
+    pub approvals: Vec<grdr_store_local::StoredLocalApproval>,
+    pub(crate) approval_targets: std::collections::BTreeMap<String, String>,
+    pub approval_streaks:
+        std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
+    pub grant_signer: crate::grant_signer::LocalGrantSigner,
+    pub local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
+    pub approvers: Vec<grdr_wire::approval::EnrolledApprover>,
+    pub pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     pub revoked_grant_ids: VecDeque<String>,
     pub forced_deny_rule_ids: BTreeSet<String>,
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
+    pub device_keystore: grdr_identity::device_keystore::ResolvedDeviceKeyStore,
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,
+    /// Pins read from the enrolment record on each start, kept out of the snapshot.
+    pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
+    pub last_state_reset_id: Option<String>,
     pub last_refusal: Option<CheckinRefusal>,
+    pub server_pins: crate::server_pins::ServerPinState,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub local_store: LocalStore,
@@ -95,17 +147,156 @@ pub struct DaemonData {
     pub epoch: u64,
     pub receipts_total: u64,
     pub recent_receipts: Vec<DecisionReceipt>,
-    pub receipt_owners: Vec<(String, CallerPrincipal)>,
+    pub(crate) receipt_owners: Vec<ReceiptOwner>,
+    pub(crate) session_owners: crate::session_owners::SessionOwners,
     pub last_recorder_head_seq: u64,
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
+    pub endpoint_gaps: Vec<SensorReport>,
+}
+
+impl DaemonLifecycle {
+    #[must_use]
+    pub const fn is_recovery(&self) -> bool {
+        matches!(self, Self::SafeRecovery { .. })
+    }
+
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::SafeRecovery { .. } => "safe_recovery",
+        }
+    }
+
+    #[must_use]
+    pub const fn recovery_code(&self) -> Option<&'static str> {
+        match self {
+            Self::SafeRecovery { code, .. } => Some(code),
+            Self::Healthy | Self::Degraded => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn recovery_snapshot_code(&self) -> Option<&'static str> {
+        match self {
+            Self::SafeRecovery { snapshot_code, .. } => Some(snapshot_code),
+            Self::Healthy | Self::Degraded => None,
+        }
+    }
+
+    #[must_use]
+    pub fn recovery_reason_string(&self) -> Option<String> {
+        match self {
+            Self::SafeRecovery {
+                code,
+                snapshot_code,
+                detail,
+            } => Some(format!("{code}: safe-recovery ({snapshot_code}): {detail}")),
+            Self::Healthy | Self::Degraded => None,
+        }
+    }
 }
 
 impl CallerPrincipal {
     #[must_use]
     pub fn from_peer(peer: &VerifiedPeer) -> Self {
-        crate::dir_guard::caller_principal_from_peer(peer)
+        let contained = peer
+            .integrity_rid()
+            .is_some_and(|rid| rid < crate::peer_transport::MIN_STANDARD_INTEGRITY_RID);
+        Self {
+            uid: peer.uid(),
+            windows_sid: peer.windows_sid().map(ToOwned::to_owned),
+            containment: if contained {
+                Containment::Contained
+            } else {
+                Containment::Standard
+            },
+        }
+    }
+
+    /// Whether the OS named an account for this caller; an unnamed caller owns nothing.
+    #[must_use]
+    pub fn identified(&self) -> bool {
+        self.uid.is_some() || self.windows_sid.is_some()
+    }
+
+    /// The same OS account, in any login session and at any integrity level.
+    #[must_use]
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.is_account(other.uid, other.windows_sid.as_deref())
+    }
+
+    #[must_use]
+    pub fn is_account(&self, uid: Option<u32>, windows_sid: Option<&str>) -> bool {
+        self.identified() && self.uid == uid && self.windows_sid.as_deref() == windows_sid
+    }
+
+    /// Whether this caller may spend a Grant held by `owner`: the same account, and a contained
+    /// caller only when the owner was contained too.
+    #[must_use]
+    pub fn may_use_grants_of(&self, owner: &Self) -> bool {
+        self.same_account(owner) && self.containment.may_use_grants_of(owner.containment)
+    }
+
+    /// [`CallerPrincipal::may_use_grants_of`] for a persisted owner, without copying it.
+    #[must_use]
+    pub(crate) fn may_use_grants_of_stored(&self, owner: &StoredPrincipal) -> bool {
+        self.is_account(owner.uid, owner.windows_sid.as_deref())
+            && self
+                .containment
+                .may_use_grants_of(Containment::from(owner.containment))
+    }
+
+    /// The persisted owner itself: the same account at the same containment.
+    #[must_use]
+    pub(crate) fn is_stored_owner(&self, owner: &StoredPrincipal) -> bool {
+        self.is_account(owner.uid, owner.windows_sid.as_deref())
+            && self.containment == Containment::from(owner.containment)
+    }
+
+    pub(crate) fn to_stored(&self) -> StoredPrincipal {
+        StoredPrincipal {
+            uid: self.uid,
+            windows_sid: self.windows_sid.clone(),
+            containment: self.containment.into(),
+        }
+    }
+
+    pub(crate) fn from_stored(stored: StoredPrincipal) -> Self {
+        Self {
+            uid: stored.uid,
+            windows_sid: stored.windows_sid,
+            containment: stored.containment.into(),
+        }
+    }
+}
+
+impl Containment {
+    /// A standard caller may spend any Grant of its account; a contained one only contained ones.
+    #[must_use]
+    pub fn may_use_grants_of(self, owner: Self) -> bool {
+        self == Self::Standard || owner == Self::Contained
+    }
+}
+
+impl From<StoredContainment> for Containment {
+    fn from(stored: StoredContainment) -> Self {
+        match stored {
+            StoredContainment::Standard => Self::Standard,
+            StoredContainment::Contained => Self::Contained,
+        }
+    }
+}
+
+impl From<Containment> for StoredContainment {
+    fn from(containment: Containment) -> Self {
+        match containment {
+            Containment::Standard => Self::Standard,
+            Containment::Contained => Self::Contained,
+        }
     }
 }
 

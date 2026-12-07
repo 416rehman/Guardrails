@@ -10,19 +10,24 @@ pub mod rest;
 
 use std::path::PathBuf;
 
+use crate::auth::{
+    self, AuthLayerState, ServerSecurityConfig, require_console_auth,
+    require_dedicated_operator_auth,
+};
+use crate::device_auth::require_device_proof;
+use crate::rpc;
+use crate::startup::attach_static_dir;
+use crate::store::AppState;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router, middleware};
-use tower_http::services::{ServeDir, ServeFile};
-
-use crate::auth::{
-    self, AuthLayerState, ServerSecurityConfig, require_console_auth,
-    require_dedicated_operator_auth, require_device_or_console_auth,
+use grdr_wire::device_request::{
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
 };
-use crate::rpc;
-use crate::store::AppState;
+use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
 
 const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
+pub const CONSOLE_OVERVIEW_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetOverview";
 
 #[cfg(test)]
 pub fn build_router(state: AppState, web_dir: Option<PathBuf>) -> Router {
@@ -47,6 +52,7 @@ pub fn build_router_with_security(
     build_console_router_with_security(state, web_dir, security)
 }
 
+#[cfg(test)]
 pub fn build_console_router_with_security(
     state: AppState,
     web_dir: Option<PathBuf>,
@@ -63,10 +69,7 @@ pub fn build_console_router_with_federation(
     fed_state: crate::federation::FederationState,
 ) -> Router {
     let cors = auth::build_cors_layer(&security);
-    let auth_state = AuthLayerState {
-        security: security.clone(),
-        app: state.clone(),
-    };
+    let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -74,22 +77,50 @@ pub fn build_console_router_with_federation(
     );
 
     let device_routes = Router::new()
+        .route(ENROL_DEVICE_PATH, post(rpc::inventory::enrol_device))
         .route(
-            "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-            post(rpc::inventory::device_checkin),
+            ROTATE_DEVICE_KEY_PATH,
+            post(rpc::device_keys::rotate_device_key),
         )
-        .route(
-            "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-            post(rpc::verdict::ingest_batch),
-        )
+        .merge(rest::device_v1_router())
+        .route(CHECKIN_PATH, post(rpc::inventory::device_checkin))
+        .route(INGEST_PATH, post(rpc::verdict::ingest_batch))
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
-            require_device_or_console_auth,
+            require_device_proof,
         ));
+
+    let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
+        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+    );
+    let verify_limiter = rest::rate_limit::TenantRateLimiter::new(
+        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+    );
+    let verify_state = auth::EnrolmentVerifyState {
+        expected: security.enroll_token.clone(),
+        limiter: verify_limiter,
+        rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
+        window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
+            .unwrap_or(i64::MAX),
+    };
+    let enrolment_verify = Router::new()
+        .route(
+            ENROLMENT_VERIFY_PATH,
+            post(auth::verify_enrolment_credential),
+        )
+        .with_state(verify_state);
 
     let console_routes = Router::new()
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
+            "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+            post(rpc::device_keys::revoke_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+            post(rpc::device_keys::allow_device_reenrolment),
+        )
+        .route(
+            CONSOLE_OVERVIEW_PATH,
             get(rpc::overview::get_overview).post(rpc::overview::get_overview),
         )
         .route(
@@ -330,31 +361,35 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::operations::routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
         ));
 
-    let gitops_store = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
+    let gitops_store = gitops::GitopsStore::new(&state);
     let idempotency_cache =
         rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
-    let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
-        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
-    );
     let webhook_store = rest::WebhookStore::new(
         state.kv.clone(),
         state.limits.clone(),
         state.signing_key.derive_aead_key(WEBHOOK_SEAL_DOMAIN),
     );
     let mcp_proposals = mcp_server::McpProposalStore::new(state.kv.clone(), state.limits.clone());
+    let rpc_contract = rpc::RpcContract::new(&state);
+    let launch = security.console_launch.clone();
+    let bff = security.bff.clone();
     let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
         middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
     );
 
     let api = Router::new()
         .merge(public_routes)
+        .merge(enrolment_verify)
         .merge(device_routes)
         .merge(console_routes)
+        .merge(crate::vpa::routes())
+        .merge(crate::chat::routes())
         .merge(rest::public_v1_router())
         .merge(rest::v1_router(auth_state.clone()))
         .merge(mcp_server::mcp_public_router())
@@ -366,112 +401,117 @@ pub fn build_console_router_with_federation(
         .layer(Extension(gitops_store))
         .layer(Extension(idempotency_cache))
         .layer(Extension(rate_limiter))
+        .layer(Extension(rpc_contract))
         .layer(Extension(webhook_store))
         .layer(Extension(mcp_proposals))
         .layer(Extension(security.clone()))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);
 
+    let api = if let Some(launch) = launch {
+        api.merge(launch.router())
+    } else {
+        api
+    };
+    let api = if let Some(bff) = bff {
+        api.merge(bff.router(auth::AuthPlane::Console))
+    } else {
+        api
+    };
     attach_static_dir(api, web_dir)
 }
 
 pub fn build_operator_router_with_security(
     state: AppState,
     operator_web_dir: Option<PathBuf>,
-    security: ServerSecurityConfig,
+    mut security: ServerSecurityConfig,
 ) -> Router {
+    security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
-    let auth_state = AuthLayerState {
-        security: security.clone(),
-        app: state.clone(),
-    };
-
-    let public_routes = Router::new().route(
-        "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
-        get(rpc::overview::get_health).post(rpc::overview::get_health),
-    );
+    let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let operator_routes = Router::new()
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-            get(rpc::overview::get_overview).post(rpc::overview::get_overview),
+            "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+            get(rpc::operator::get_deployment_health).post(rpc::operator::get_deployment_health),
         )
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
-            get(rpc::overview::list_keys).post(rpc::overview::list_keys),
+            "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+            get(rpc::operator::list_deployment_keys).post(rpc::operator::list_deployment_keys),
         )
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
-            get(rpc::overview::export_ocsf).post(rpc::overview::export_ocsf),
-        )
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
-            get(rpc::overview::export_audit_jsonl).post(rpc::overview::export_audit_jsonl),
-        )
-        .route(
-            "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
-            get(rpc::response::list_audit_events).post(rpc::response::list_audit_events),
-        )
-        .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+            "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
             get(rpc::operator::get_operator_state).post(rpc::operator::get_operator_state),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
             post(rpc::operator::stage_config_revision),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
             post(rpc::operator::apply_config_revision),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
             post(rpc::operator::rollback_config_revision),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+            "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
             post(rpc::operator::run_upgrade_preflight),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+            "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
             post(rpc::operator::reset_target_breaker),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
+            "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
             post(rpc::operator::run_backup_drill),
+        )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+            get(rpc::operator_audit::list_operator_audit)
+                .post(rpc::operator_audit::list_operator_audit),
+        )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+            get(rpc::operator::get_server_certificate_rotation)
+                .post(rpc::operator::get_server_certificate_rotation),
+        )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+            post(rpc::operator::approve_server_certificate_switch),
         )
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
         ));
 
-    let op_gitops = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
+    let op_gitops = gitops::GitopsStore::new(&state);
     let op_idempotency =
-        rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
+        rest::idempotency::IdempotencyCache::new(state.operator_kv.clone(), state.limits.clone());
     let op_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
 
+    let op_rpc_contract = rpc::RpcContract::new(&state);
+
     let api = Router::new()
-        .merge(public_routes)
         .merge(operator_routes)
         .merge(rest::operator_v1_router(auth_state))
         .with_state(state)
+        .layer(Extension(op_rpc_contract))
         .layer(Extension(op_idempotency))
         .layer(Extension(op_limiter))
         .layer(Extension(op_gitops))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);
 
+    let api = if let Some(bff) = security.bff {
+        api.merge(bff.router(auth::AuthPlane::Operator))
+    } else {
+        api
+    };
     attach_static_dir(api, operator_web_dir)
 }
 
-fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
-    if let Some(dir) = web_dir
-        && dir.join("index.html").is_file()
-    {
-        let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-        return router.fallback_service(serve);
-    }
-    router
-}
+pub use crate::startup::has_web_index;

@@ -8,7 +8,18 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
-import { acquireSlot, buildSlotEnv, classifyCommandKind, releaseSlot, resolveBuildRoot } from "./build-pool.mjs";
+import {
+  acquireSlot,
+  buildSlotEnv,
+  classifyCommandKind,
+  normalizeSubprocessStatus,
+  releaseSlot,
+  resolveBuildRoot,
+  resolveKachePath,
+  resolveRustSlotCount,
+  withNoKacheCargoArgs,
+} from "./build-pool.mjs";
+import { buildRustVerifyBatches } from "./verify-plan.mjs";
 
 test("resolveBuildRoot prefers GRDR_BUILD_ROOT and never points at D:", () => {
   const custom = mkdtempSync(join(tmpdir(), "grdr-broot-"));
@@ -50,6 +61,65 @@ test("buildSlotEnv configures pool target dir and job limits", () => {
     assert.equal(classifyCommandKind(["cargo", "fmt", "--check"]), "light");
     assert.equal(classifyCommandKind(["cargo", "clippy", "--locked"]), "rust");
     assert.equal(classifyCommandKind(["pnpm", "run", "test"]), "pnpm");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildRustVerifyBatches cleans workspace crates before clippy and test and rejects unsafe inputs", () => {
+  assert.deepEqual(buildRustVerifyBatches(["grdr-schema", "grdr-server"]), [
+    ["cargo", "clean", "--locked", "--workspace"],
+    ["cargo", "clippy", "--locked", "-p", "grdr-schema", "-p", "grdr-server", "--all-targets", "--", "-D", "warnings"],
+    ["cargo", "test", "--locked", "-p", "grdr-schema", "-p", "grdr-server"],
+  ]);
+  assert.throws(() => buildRustVerifyBatches([]), /GRDR-DEV-0003/);
+  assert.throws(() => buildRustVerifyBatches(null), /GRDR-DEV-0003/);
+  assert.throws(() => buildRustVerifyBatches(["--manifest-path"]), /GRDR-DEV-0004/);
+  assert.throws(() => buildRustVerifyBatches(["grdr-core && echo pwn"]), /GRDR-DEV-0004/);
+
+  assert.equal(normalizeSubprocessStatus({ status: 0, error: undefined, signal: null }), 0);
+  assert.equal(normalizeSubprocessStatus({ status: null, error: undefined, signal: "SIGTERM" }), 1);
+  assert.equal(normalizeSubprocessStatus({ status: null, error: new Error("ENOENT"), signal: null }), 1);
+});
+
+test("resolveRustSlotCount scales on 16+ thread hosts and clamps GRDR_RUST_SLOTS", () => {
+  assert.equal(resolveRustSlotCount({}, 32), 5);
+  assert.equal(resolveRustSlotCount({}, 16), 5);
+  assert.equal(resolveRustSlotCount({}, 8), 3);
+  assert.equal(resolveRustSlotCount({ GRDR_RUST_SLOTS: "6" }, 8), 6);
+  assert.equal(resolveRustSlotCount({ GRDR_RUST_SLOTS: "99" }, 32), 8);
+  assert.equal(resolveRustSlotCount({ GRDR_RUST_SLOTS: "invalid" }, 32), 5);
+});
+
+test("GRDR_NO_KACHE=1 clears wrapper env and disables rustc-wrapper on cargo build subcommands", () => {
+  const root = mkdtempSync(join(tmpdir(), "grdr-nokache-"));
+  try {
+    assert.equal(resolveKachePath({ GRDR_NO_KACHE: "1", RUSTC_WRAPPER: "kache" }), "");
+    const env = buildSlotEnv({
+      buildRoot: root,
+      slotName: "pool-0",
+      env: { PATH: process.env.PATH, RUSTC_WRAPPER: "kache", CARGO_BUILD_RUSTC_WRAPPER: "kache", GRDR_NO_KACHE: "1" },
+    });
+    assert.equal("RUSTC_WRAPPER" in env, false);
+    assert.equal("CARGO_BUILD_RUSTC_WRAPPER" in env, false);
+    assert.deepEqual(withNoKacheCargoArgs(["cargo", "test", "-p", "grdr-server", "--", "--nocapture"], env), [
+      "cargo",
+      "test",
+      "--config",
+      'build.rustc-wrapper=""',
+      "-p",
+      "grdr-server",
+      "--",
+      "--nocapture",
+    ]);
+    assert.deepEqual(withNoKacheCargoArgs(["cargo", "fmt", "--check"], env), ["cargo", "fmt", "--check"]);
+    assert.deepEqual(withNoKacheCargoArgs(["node", "--version"], env), ["node", "--version"]);
+    assert.deepEqual(withNoKacheCargoArgs(["cargo", "test", "-p", "grdr-server"], {}), [
+      "cargo",
+      "test",
+      "-p",
+      "grdr-server",
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -84,7 +84,10 @@ public final class GrdrTransparentProxyProvider: NETransparentProxyProvider, @un
         guard isValidConnectHost(rawHost) else {
             return false
         }
-        let effectiveHost = resolveEffectiveHostName(rawHost: rawHost)
+        let effectiveHost = resolveEffectiveHostName(
+            rawHost: rawHost,
+            scope: GrdrDnsFlowScope.from(auditTokenData: flow.metaData.sourceAppAuditToken)
+        )
         guard isValidConnectHost(effectiveHost),
               shouldInterceptModelHost(effectiveHost, customSuffixes: snapshot.modelHostSuffixes)
         else {
@@ -285,8 +288,8 @@ public final class GrdrTransparentProxyProvider: NETransparentProxyProvider, @un
         }
     }
 
-    private func resolveEffectiveHostName(rawHost: String) -> String {
-        if isIpLiteral(rawHost), let cached = hub.lookupCachedDomain(ipAddress: rawHost) {
+    private func resolveEffectiveHostName(rawHost: String, scope: GrdrDnsFlowScope?) -> String {
+        if isIpLiteral(rawHost), let cached = hub.lookupCachedDomain(ipAddress: rawHost, scope: scope) {
             return cached
         }
         return rawHost

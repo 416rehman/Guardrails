@@ -3,7 +3,7 @@ name: eval-adversarial
 description: "Red-teams a build in the lab. Use for trust-core, policy, control-point and release-candidate changes."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Write, Skill, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Write, Skill, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate
@@ -75,6 +75,7 @@ changes:
    evaluator other than you (owner instruction 7).
 
 ## Rules
+- From round 2 review only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings. Flag similar bypasses or weaknesses together across the diff in scope with every matching `file:line` in one finding. After 3 failed rounds, stop incremental patching and require reconsidering the design (`--reconsider`).
 - A scenario you could not run, or a cell that needs hardware nobody has, is `cannot-evaluate`,
   never a pass. While the harness or lab does not exist, a change that needs them is
   `cannot-evaluate`, with that said; a change the section above covers never needs them.

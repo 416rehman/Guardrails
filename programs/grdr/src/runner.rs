@@ -11,15 +11,30 @@ use uuid::Uuid;
 use grdr_agents::detect_hostname;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, Verdict};
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
+use grdr_wire::messages::EndpointServiceKind;
+use grdr_wire::peer_auth::Profile;
 
+use crate::brand::{IpcCallError, resolve_endpoint_override};
+use crate::cli_term::ExitStatusCode;
 use crate::mcp_proxy::evaluate_via_daemon_or_offline;
 
-pub fn check_spawn_policy(
+struct ContainedCommand<'a> {
+    contain: bool,
+    workdir: Option<PathBuf>,
+    agent: &'a str,
+    session_id: &'a str,
+    endpoint_override: Option<&'a str>,
+    allow_env: &'a [String],
+    command: &'a [String],
+}
+
+pub(crate) fn check_spawn_policy(
     command: &[String],
     agent: &str,
     session_id: &str,
-    daemon_url: &str,
-) -> Result<DecisionReceipt, String> {
+    endpoint_override: Option<&str>,
+    profile: Profile,
+) -> Result<DecisionReceipt, IpcCallError> {
     let device_name = detect_hostname();
     let target = command.join(" ");
     let attempt = ActionAttempt {
@@ -35,7 +50,7 @@ pub fn check_spawn_policy(
         timestamp: Timestamp::now(),
         ..Default::default()
     };
-    evaluate_via_daemon_or_offline(&attempt, daemon_url).map(|(receipt, _)| receipt)
+    evaluate_via_daemon_or_offline(&attempt, profile, endpoint_override).map(|(receipt, _)| receipt)
 }
 
 pub fn run_contained_command(
@@ -43,20 +58,55 @@ pub fn run_contained_command(
     workdir: Option<PathBuf>,
     agent: &str,
     session_id: &str,
-    daemon_url: &str,
+    endpoint_override: Option<&str>,
     allow_env: &[String],
     command: &[String],
 ) -> ExitCode {
-    let Some((program, args)) = command.split_first() else {
+    run_contained_command_with_host_profile(
+        ContainedCommand {
+            contain,
+            workdir,
+            agent,
+            session_id,
+            endpoint_override,
+            allow_env,
+            command,
+        },
+        crate::check::active_default_profile(),
+    )
+}
+
+fn run_contained_command_with_host_profile(
+    req: ContainedCommand<'_>,
+    host_default: Profile,
+) -> ExitCode {
+    let Some((program, args)) = req.command.split_first() else {
         eprintln!("GRDR-CLI-0003: run requires a command after `--`.");
         return ExitCode::FAILURE;
     };
 
-    let receipt = match check_spawn_policy(command, agent, session_id, daemon_url) {
+    if let Err(err) = resolve_endpoint_override(
+        EndpointServiceKind::Decide,
+        host_default,
+        req.endpoint_override,
+    ) {
+        let code = err.exit_status().into_exit_code();
+        eprintln!("{}", err.into_message());
+        return code;
+    }
+
+    let receipt = match check_spawn_policy(
+        req.command,
+        req.agent,
+        req.session_id,
+        req.endpoint_override,
+        host_default,
+    ) {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
+            let code = err.exit_status().into_exit_code();
+            eprintln!("{}", err.into_message());
+            return code;
         }
     };
     if matches!(
@@ -68,11 +118,11 @@ pub fn run_contained_command(
             "Guardrails ADR {:?} [{rule}]: {}\nNext step: {}\nReceipt: {}",
             receipt.verdict, receipt.reason, receipt.next_step, receipt.receipt_id
         );
-        return ExitCode::from(2);
+        return ExitStatusCode::NegativeAnswer.into_exit_code();
     }
 
-    let mode = if contain {
-        if workdir.is_some() {
+    let mode = if req.contain {
+        if req.workdir.is_some() {
             ContainmentMode::WorkspaceContained
         } else {
             ContainmentMode::SanitizedEnv
@@ -82,12 +132,12 @@ pub fn run_contained_command(
     };
 
     let spec = SandboxSpec {
-        session_id: session_id.into(),
-        agent_name: agent.into(),
+        session_id: req.session_id.into(),
+        agent_name: req.agent.into(),
         mode,
-        workdir,
-        extra_allow_env: allow_env.to_vec(),
-        strip_secret_env: contain,
+        workdir: req.workdir,
+        extra_allow_env: req.allow_env.to_vec(),
+        strip_secret_env: req.contain,
     };
     let inherited: Vec<(String, String)> = std::env::vars().collect();
 
@@ -128,14 +178,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocked_command_returns_exit_2_without_spawning() {
+    fn blocked_command_returns_exit_1_without_spawning() {
         let cmd = vec![
             "claude".to_string(),
             "--dangerously-skip-permissions".to_string(),
         ];
         let code =
-            run_contained_command(true, None, "claude-code", "sess-run-block", "", &[], &cmd);
-        assert_eq!(code, ExitCode::from(2));
+            run_contained_command(true, None, "claude-code", "sess-run-block", None, &[], &cmd);
+        assert_eq!(code, ExitCode::from(1));
     }
 
     #[test]
@@ -146,7 +196,7 @@ mod tests {
             None,
             "claude-code",
             "sess-run-bad-ep",
-            "http://127.0.0.1:19999",
+            Some("http://127.0.0.1:19999"),
             &[],
             &cmd,
         );
@@ -189,5 +239,40 @@ mod tests {
         assert_eq!(report.stripped_env_vars, vec!["GITHUB_TOKEN"]);
         let status = cmd.status().unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn protected_profile_maps_override_to_4_and_unreachable_to_5() {
+        let cmd = vec!["echo".to_string(), "hello".to_string()];
+        assert_eq!(
+            run_contained_command_with_host_profile(
+                ContainedCommand {
+                    contain: true,
+                    workdir: None,
+                    agent: "claude-code",
+                    session_id: "sess-run-prot-override",
+                    endpoint_override: Some("custom-pipe"),
+                    allow_env: &[],
+                    command: &cmd,
+                },
+                Profile::Protected,
+            ),
+            ExitCode::from(4)
+        );
+        assert_eq!(
+            run_contained_command_with_host_profile(
+                ContainedCommand {
+                    contain: true,
+                    workdir: None,
+                    agent: "claude-code",
+                    session_id: "sess-run-prot-unreachable",
+                    endpoint_override: None,
+                    allow_env: &[],
+                    command: &cmd,
+                },
+                Profile::Protected,
+            ),
+            ExitCode::from(5)
+        );
     }
 }

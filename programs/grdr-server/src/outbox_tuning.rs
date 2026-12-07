@@ -8,7 +8,9 @@ use grdr_crypto::fill_random;
 use grdr_integrations::outbox::{CircuitBreakerConfig, OutboxLimits};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_schema::limits::{RetryPolicy, ServerOutboxLimits, load_embedded_limits};
+use grdr_schema::limits::{
+    RetryPolicy, ServerIntegrationsLimits, ServerOutboxLimits, load_embedded_limits,
+};
 
 const SECS_PER_DAY: i64 = 86_400;
 const MS_PER_SECOND_INT: u64 = 1_000;
@@ -18,6 +20,7 @@ const MS_PER_SECOND_INT: u64 = 1_000;
 pub(crate) struct OutboxTuning {
     pub(crate) retry: RetryPolicy,
     pub(crate) outbox: ServerOutboxLimits,
+    pub(crate) integrations: ServerIntegrationsLimits,
 }
 
 static TUNING: LazyLock<Result<OutboxTuning, String>> = LazyLock::new(|| {
@@ -25,6 +28,7 @@ static TUNING: LazyLock<Result<OutboxTuning, String>> = LazyLock::new(|| {
         .map(|limits| OutboxTuning {
             retry: limits.retry.webhook_deliver,
             outbox: limits.server.outbox,
+            integrations: limits.server.integrations,
         })
         .map_err(|e| e.to_string())
 });
@@ -43,6 +47,7 @@ impl OutboxTuning {
     pub(crate) fn queue_limits(&self) -> OutboxLimits {
         OutboxLimits {
             max_items: usize::try_from(self.outbox.queue_max_items).unwrap_or(usize::MAX),
+            dedup_ttl_ms: seconds_to_ms(self.outbox.dedup_retention_secs),
             max_cursors: usize::try_from(self.outbox.queue_max_cursors).unwrap_or(usize::MAX),
         }
     }

@@ -11,6 +11,11 @@ use grdr_wire::messages::WireVerdict;
 
 use crate::dialect_pack::{AUTO_AGENT, DialectRegistry, DialectSpec, ResponseEnvelope};
 
+/// Control point of an event the agent asks about before the action runs.
+pub const PRE_ACTION_POINT: u32 = 1;
+/// Control point of an event the agent reports after the action ran.
+pub const POST_ACTION_POINT: u32 = 2;
+
 #[derive(Clone, Copy, Debug)]
 pub struct HookDialect(&'static DialectSpec);
 
@@ -25,6 +30,9 @@ pub enum AgentSelection {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DecisionRenderExtras<'a> {
     pub retry_token: Option<&'a str>,
+    pub approval_request_id: Option<&'a str>,
+    pub required_grade: Option<&'a str>,
+    pub binding_code: Option<&'a str>,
     pub modified_target: Option<&'a str>,
 }
 
@@ -150,9 +158,28 @@ pub fn classify_control_point(event_name: &str) -> u32 {
         .iter()
         .any(|p| event_name.starts_with(*p))
     {
-        2
+        POST_ACTION_POINT
     } else {
-        1
+        PRE_ACTION_POINT
+    }
+}
+
+/// The control point of one invocation. The installed hook entry passes its event with `--event`,
+/// and that binding decides the phase: a pre-action binding stays pre-action whatever the payload
+/// says, and a post-action binding drops to pre-action when the payload names a pre-action event.
+#[must_use]
+pub fn bound_control_point(cli_event: Option<&str>, payload_event: &str) -> u32 {
+    let payload_point = classify_control_point(payload_event);
+    match cli_event.map(str::trim).filter(|ev| !ev.is_empty()) {
+        Some(bound) if classify_control_point(bound) == POST_ACTION_POINT => {
+            if payload_event.trim().is_empty() {
+                POST_ACTION_POINT
+            } else {
+                payload_point
+            }
+        }
+        Some(_) => PRE_ACTION_POINT,
+        None => payload_point,
     }
 }
 
@@ -190,14 +217,12 @@ pub fn format_dialect_decision_ext(
         .map(str::to_owned);
     let guided_reason = match verdict {
         WireVerdict::Ask => {
-            if let Some(tok) = &owned_token {
+            if let Some(id) = extras.approval_request_id {
                 format!(
-                    "Approval required (step-up): {base_reason} (approve via grdr approve --token {tok} before retrying)"
+                    "Approval required: {base_reason}. Ask the device user to run grdr approvals approve {id}."
                 )
             } else {
-                format!(
-                    "Approval required (step-up): {base_reason} (escalate or approve via grdr approve before retrying)"
-                )
+                format!("Approval required: {base_reason}. Check grdr approvals list.")
             }
         }
         WireVerdict::Allow | WireVerdict::Block | WireVerdict::Unspecified => {
@@ -215,10 +240,21 @@ pub fn format_dialect_decision_ext(
         WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => "deny",
     };
 
-    let token_prop = match (verdict, &owned_token) {
+    let mut approval_props = match (verdict, &owned_token) {
         (WireVerdict::Ask, Some(tok)) => format!(",\"retry_token\":\"{}\"", escape_json(tok)),
         _ => String::new(),
     };
+    if verdict == WireVerdict::Ask {
+        for (name, value) in [
+            ("approval_request_id", extras.approval_request_id),
+            ("required_grade", extras.required_grade),
+            ("binding_code", extras.binding_code),
+        ] {
+            if let Some(value) = value {
+                approval_props.push_str(&format!(",\"{name}\":\"{}\"", escape_json(value)));
+            }
+        }
+    }
     let modify_prop = match (verdict, extras.modified_target, dialect.modify_field()) {
         (WireVerdict::Allow, Some(rewritten), field)
             if !field.is_empty() && !rewritten.is_empty() =>
@@ -230,19 +266,19 @@ pub fn format_dialect_decision_ext(
 
     match dialect.0.response_format {
         ResponseEnvelope::HookSpecificOutput => format!(
-            "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}}}{token_prop}}}"
+            "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}}}{approval_props}}}"
         ),
         ResponseEnvelope::ContinuePermission => {
             let cont = matches!(verdict, WireVerdict::Allow);
             format!(
-                "{{\"continue\":{cont},\"permission\":\"{decision}\",\"user_message\":\"{esc_reason}\",\"agent_message\":\"{esc_reason}\"{modify_prop}{token_prop}}}"
+                "{{\"continue\":{cont},\"permission\":\"{decision}\",\"user_message\":\"{esc_reason}\",\"agent_message\":\"{esc_reason}\"{modify_prop}{approval_props}}}"
             )
         }
         ResponseEnvelope::DecisionReason => format!(
-            "{{\"decision\":\"{decision}\",\"reason\":\"{esc_reason}\"{modify_prop}{token_prop}}}"
+            "{{\"decision\":\"{decision}\",\"reason\":\"{esc_reason}\"{modify_prop}{approval_props}}}"
         ),
         ResponseEnvelope::PermissionDecision => format!(
-            "{{\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}{token_prop}}}"
+            "{{\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}{approval_props}}}"
         ),
     }
 }
@@ -264,4 +300,34 @@ pub fn escape_json(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_event_binds_the_phase_over_the_payload() {
+        for (cli, payload, expected) in [
+            (Some("pre"), "PostToolUse", PRE_ACTION_POINT),
+            (Some("PreToolUse"), "PostToolUse", PRE_ACTION_POINT),
+            (
+                Some("beforeShellExecution"),
+                "afterFileEdit",
+                PRE_ACTION_POINT,
+            ),
+            (Some("post"), "", POST_ACTION_POINT),
+            (Some("PostToolUse"), "PostToolUse", POST_ACTION_POINT),
+            (Some("PostToolUse"), "PreToolUse", PRE_ACTION_POINT),
+            (None, "PostToolUse", POST_ACTION_POINT),
+            (None, "PreToolUse", PRE_ACTION_POINT),
+            (Some("  "), "PostToolUse", POST_ACTION_POINT),
+        ] {
+            assert_eq!(
+                bound_control_point(cli, payload),
+                expected,
+                "--event {cli:?} with payload event {payload:?}"
+            );
+        }
+    }
 }

@@ -12,6 +12,7 @@ renders = "none"
 
 [dependencies]
 grdr-model = { workspace = true }
+grdr-schema = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
@@ -21,9 +22,12 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+grdr-sensor-macos = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 grdr-sensor-windows = { workspace = true }
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",

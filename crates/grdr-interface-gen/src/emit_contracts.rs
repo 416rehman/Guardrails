@@ -47,13 +47,16 @@ struct RuneThemeDocument<'a> {
 #[derive(Serialize)]
 struct RouteManifestEntry<'a> {
     id: &'a str,
+    realm: &'a str,
+    kind: &'a str,
+    path: &'a str,
     title_token: &'a str,
-    icon_key: &'a str,
-    area: &'a str,
+    purpose_token: &'a str,
+    icon_key: Option<&'a str>,
     scopes: &'a [String],
     requires: &'a str,
-    path: &'a str,
-    shell_nav: bool,
+    permission: &'a str,
+    renderers: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -93,6 +96,8 @@ struct CliCommandEntry<'a> {
     agent_callable: bool,
     effect: &'static str,
     read_verbs: &'a [String],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    json_responses: &'a BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -207,16 +212,20 @@ pub fn render_rune_theme_json(bundle: &InterfaceBundle) -> Result<String, GenErr
 pub fn render_routes_json(bundle: &InterfaceBundle) -> Result<String, GenError> {
     let list: Vec<RouteManifestEntry<'_>> = bundle
         .routes
+        .routes
         .iter()
         .map(|r| RouteManifestEntry {
-            id: &r.id,
-            title_token: &r.title,
-            icon_key: &r.icon,
-            area: &r.area,
+            id: &r.spec.id,
+            realm: &r.realm,
+            kind: r.spec.kind.as_str(),
+            path: &r.path,
+            title_token: &r.spec.title,
+            purpose_token: &r.spec.purpose,
+            icon_key: r.spec.icon.as_deref(),
             scopes: &r.scopes,
             requires: &r.requires,
-            path: &r.path,
-            shell_nav: r.shell_nav,
+            permission: &r.permission,
+            renderers: r.spec.renderers.iter().map(|x| x.as_str()).collect(),
         })
         .collect();
     serialize_pretty(&list, "contracts/interface/generated/routes.json")
@@ -283,6 +292,7 @@ pub fn render_cli_json(bundle: &InterfaceBundle) -> Result<String, GenError> {
                 agent_callable: c.agent_callable,
                 effect: c.effect.as_str(),
                 read_verbs: &c.read_verbs,
+                json_responses: &c.json_responses,
             })
             .collect(),
     };

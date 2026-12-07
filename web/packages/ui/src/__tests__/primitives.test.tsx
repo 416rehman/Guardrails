@@ -5,7 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { getLocale, setLocale } from "@grdr/i18n";
 import { AssuranceBadge, ModeControl, Quoted, VerdictBadge } from "../../../kit/src/index";
-import { GrdrThemeProvider, HarnessIcon, LocalePicker, OsIcon, UiSdkDrawer } from "../index";
+import { GrdrCoverageRing, GrdrThemeProvider, HarnessIcon, LocalePicker, OsIcon, UiSdkDrawer } from "../index";
 
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
@@ -76,11 +76,27 @@ describe("@grdr/ui & @grdr/kit theme, RTL, and P14 icons", () => {
     expect(badges[1]?.getAttribute("data-variant")).toBe("warning");
     const quotedBdis = container.querySelectorAll(".grdr-ui-quoted bdi");
     expect(quotedBdis[0]?.textContent).toBe("line1 line2 line3");
-    expect(quotedBdis[1]?.textContent).toBe("rm-rf ~/.ssh");
+    expect(quotedBdis[1]?.textContent).toBe("rm‹U+202E›-rf ~/.ssh");
     expect(quotedBdis[1]?.textContent).not.toContain("\u202E");
-    const bidiStatuses = screen.getAllByText("تمت إزالة محارف التحكم");
+    const bidiStatuses = screen.getAllByText(/hidden character/);
     expect(bidiStatuses).toHaveLength(1);
     expect(bidiStatuses[0]?.closest("[role='status']")).not.toBeNull();
     expect(screen.getByRole("button", { name: /إغلاق/ })).toBeTruthy();
+  });
+
+  it("updates GrdrCoverageRing cleanly across 0 to non-zero progress transitions", () => {
+    const { rerender } = render(
+      <GrdrThemeProvider mode="light">
+        <GrdrCoverageRing valuePct={0} label="Boundary" />
+      </GrdrThemeProvider>,
+    );
+    expect(screen.getByRole("img", { name: "0 percent Boundary" })).toBeTruthy();
+
+    rerender(
+      <GrdrThemeProvider mode="light">
+        <GrdrCoverageRing valuePct={75} label="Boundary" />
+      </GrdrThemeProvider>,
+    );
+    expect(screen.getByRole("img", { name: "75 percent Boundary" })).toBeTruthy();
   });
 });

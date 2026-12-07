@@ -18,9 +18,21 @@ use grdr_model::{
 use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchKind, HarnessMatchRule};
 use jiff::Timestamp;
 
-use crate::dir_guard::scrub_p8_text;
+use crate::p8_scrub::scrub_p8_text;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_catalogue.rs"));
+
+const CLI_CONTRACT_JSON: &str =
+    include_str!("../../../contracts/interface/generated/cli-contract.json");
+
+static PARSED_CATALOGUE: OnceLock<Vec<CatalogueAgentSpec>> = OnceLock::new();
+static SCRIPT_INTERPRETERS: OnceLock<Vec<String>> = OnceLock::new();
+
+#[derive(Debug, serde::Deserialize)]
+struct CliInterpreterContract {
+    #[serde(default)]
+    interpreters: Vec<String>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CatalogueAgentSpec {
@@ -50,10 +62,19 @@ enum YamlListField {
     ConfigPaths,
 }
 
-static PARSED_CATALOGUE: OnceLock<Vec<CatalogueAgentSpec>> = OnceLock::new();
-
 pub(crate) fn catalogue_specs() -> &'static [CatalogueAgentSpec] {
     PARSED_CATALOGUE.get_or_init(load_embedded_specs)
+}
+
+pub(crate) fn is_script_interpreter(stem_lower: &str) -> bool {
+    let candidate = stem_lower.trim();
+    if candidate.is_empty() {
+        return false;
+    }
+    SCRIPT_INTERPRETERS
+        .get_or_init(load_script_interpreters)
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(candidate))
 }
 
 pub(crate) fn is_agent_exe_stem(stem_lower: &str) -> bool {
@@ -250,6 +271,12 @@ fn load_embedded_specs() -> Vec<CatalogueAgentSpec> {
         .iter()
         .filter_map(|(_, body)| parse_agent_yaml(body))
         .collect()
+}
+
+fn load_script_interpreters() -> Vec<String> {
+    serde_json::from_str::<CliInterpreterContract>(CLI_CONTRACT_JSON)
+        .map(|contract| contract.interpreters)
+        .unwrap_or_default()
 }
 
 impl CatalogueAgentSpec {

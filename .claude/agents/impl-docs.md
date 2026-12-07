@@ -3,7 +3,7 @@ name: impl-docs
 description: "Implements exactly one work item, a GitHub issue, in docs/ outside docs/design/ and docs/decisions/, in crate READMEs or in docs/references/*-llms.txt. Use from grdr-work-issue with an issue number."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill, WebFetch, WebSearch
 disallowedTools: Agent, PowerShell
 skills:
   - grdr-start-item

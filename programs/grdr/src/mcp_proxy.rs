@@ -19,12 +19,12 @@ use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
     verify_open_dir_trust, verify_open_file_trust,
 };
-use grdr_wire::messages::{DecideVerdictFrame, WireActionClass, WireVerdict};
+use grdr_wire::messages::{DecideVerdictFrame, EndpointServiceKind, WireActionClass, WireVerdict};
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::status::sanitize_endpoint_override;
+use crate::brand::{IpcCallError, resolve_endpoint_override};
 
 const SAFE_PROXY_ENV_KEYS: &[&str] = &[
     "PATH",
@@ -42,13 +42,15 @@ const SAFE_PROXY_ENV_KEYS: &[&str] = &[
     "LANG",
     "TERM",
     "RUST_LOG",
+    "GRDR_DECIDE_ENDPOINT",
 ];
 
-pub fn evaluate_via_daemon_or_offline(
+pub(crate) fn evaluate_via_daemon_or_offline(
     attempt: &ActionAttempt,
-    daemon_override: &str,
-) -> Result<(DecisionReceipt, &'static str), String> {
-    crate::check::evaluate_via_daemon_or_offline(attempt, daemon_override)
+    profile: Profile,
+    endpoint_override: Option<&str>,
+) -> Result<(DecisionReceipt, &'static str), IpcCallError> {
+    crate::check::evaluate_via_daemon_or_offline(attempt, profile, endpoint_override)
 }
 
 pub fn run_mcp_proxy(
@@ -90,24 +92,22 @@ pub fn run_mcp_proxy_with_host_profile(
         eprintln!("GRDR-CLI-0002: mcp-proxy requires a child MCP server command.");
         return ExitCode::FAILURE;
     }
-    let sanitized = match sanitize_endpoint_override(endpoint_override) {
-        Ok(val) => val,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
-        }
-    };
-    if profile == Profile::Protected && sanitized.is_some() {
-        eprintln!("GRDR-CLI-0002: Protected profile prohibits MCP proxy daemon overrides.");
-        return ExitCode::from(4);
-    }
+    let sanitized =
+        match resolve_endpoint_override(EndpointServiceKind::Decide, profile, endpoint_override) {
+            Ok(val) => val,
+            Err(err) => {
+                let code = err.exit_status().into_exit_code();
+                eprintln!("{}", err.into_message());
+                return code;
+            }
+        };
 
     let Some(mcp_bin) = resolve_trusted_grdr_mcp_bin(profile == Profile::Protected) else {
         eprintln!("GRDR-CLI-0002: trusted `grdr-mcp` broker executable not found.");
         return ExitCode::FAILURE;
     };
 
-    let mut args = build_grdr_mcp_args(
+    let args = build_grdr_mcp_args(
         server_name,
         agent,
         session_id,
@@ -115,20 +115,7 @@ pub fn run_mcp_proxy_with_host_profile(
         sanitized.as_deref(),
         command,
     );
-    let _ = &args;
-    let mut cmd = Command::new(&mcp_bin);
-    cmd.env_clear();
-    for &key in SAFE_PROXY_ENV_KEYS {
-        if let Ok(val) = std::env::var(key)
-            && !val.is_empty()
-        {
-            cmd.env(key, val);
-        }
-    }
-    cmd.args(args.drain(..))
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+    let mut cmd = build_grdr_mcp_command(&mcp_bin, &args, profile, sanitized.as_deref());
     match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) => status
@@ -167,6 +154,53 @@ fn build_grdr_mcp_args(
     args.push("--".to_owned());
     args.extend(command.iter().cloned());
     args
+}
+
+fn build_grdr_mcp_command(
+    mcp_bin: &Path,
+    args: &[String],
+    profile: Profile,
+    endpoint_override: Option<&str>,
+) -> Command {
+    let env_vars = SAFE_PROXY_ENV_KEYS
+        .iter()
+        .filter_map(|&key| std::env::var(key).ok().map(|val| (key, val)));
+    build_grdr_mcp_command_from_env(mcp_bin, args, profile, endpoint_override, env_vars)
+}
+
+fn build_grdr_mcp_command_from_env<I>(
+    mcp_bin: &Path,
+    args: &[String],
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    env_vars: I,
+) -> Command
+where
+    I: IntoIterator<Item = (&'static str, String)>,
+{
+    let mut cmd = Command::new(mcp_bin);
+    cmd.env_clear();
+    for (key, val) in env_vars {
+        if !SAFE_PROXY_ENV_KEYS.contains(&key) {
+            continue;
+        }
+        if key == "GRDR_DECIDE_ENDPOINT" && profile == Profile::Protected {
+            continue;
+        }
+        if !val.trim().is_empty() {
+            cmd.env(key, val);
+        }
+    }
+    if profile != Profile::Protected
+        && let Some(ep) = endpoint_override
+    {
+        cmd.env("GRDR_DECIDE_ENDPOINT", ep);
+    }
+    cmd.args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    cmd
 }
 
 fn resolve_trusted_grdr_mcp_bin(protected: bool) -> Option<PathBuf> {
@@ -556,5 +590,58 @@ mod tests {
         assert_eq!(client_lines[2]["id"], 3);
         assert!(client_lines[2]["result"].is_object());
         assert!(!check_binary_trust(Path::new("relative-mcp"), false));
+    }
+
+    #[test]
+    fn mcp_proxy_forwards_decide_endpoint_only_outside_protected_profile() {
+        assert!(SAFE_PROXY_ENV_KEYS.contains(&"GRDR_DECIDE_ENDPOINT"));
+        let env_pairs = vec![
+            ("PATH", "/usr/bin".to_owned()),
+            (
+                "GRDR_DECIDE_ENDPOINT",
+                "/var/run/user-decide.sock".to_owned(),
+            ),
+        ];
+        let args = build_grdr_mcp_args(
+            "github",
+            "claude-code",
+            "sess-1",
+            Profile::User,
+            Some("/var/run/user-decide.sock"),
+            &["npx-srv".into()],
+        );
+        let user_cmd = build_grdr_mcp_command_from_env(
+            Path::new("grdr-mcp"),
+            &args,
+            Profile::User,
+            Some("/var/run/cli-override.sock"),
+            env_pairs.clone(),
+        );
+        let envs: Vec<(String, Option<String>)> = user_cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&(
+            "GRDR_DECIDE_ENDPOINT".to_owned(),
+            Some("/var/run/cli-override.sock".to_owned())
+        )));
+
+        let protected_cmd = build_grdr_mcp_command_from_env(
+            Path::new("grdr-mcp"),
+            &args,
+            Profile::Protected,
+            None,
+            env_pairs,
+        );
+        assert!(
+            !protected_cmd
+                .get_envs()
+                .any(|(k, _)| k == "GRDR_DECIDE_ENDPOINT")
+        );
     }
 }

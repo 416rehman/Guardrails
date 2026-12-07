@@ -3,12 +3,20 @@
 
 //! Strict zero-dependency TOML parser for `contracts/support.toml` (`P14`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::codes::CompatError;
 
-#[derive(Clone, Copy)]
-pub(crate) enum Section {
+#[path = "support_parse_values.rs"]
+mod values;
+
+use values::{
+    array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_toml_comment,
+};
+
+#[derive(Clone)]
+enum Section {
     Root,
     ReleasePolicy,
     OsLinux,
@@ -17,7 +25,10 @@ pub(crate) enum Section {
     PlatformK8s,
     PlatformDb,
     PlatformBus,
+    PlatformNats,
     PlatformObjectStores,
+    PlatformReplicaSafe,
+    Profile(String),
     Agents,
     DeviceKeys,
     CompatMatrix,
@@ -30,6 +41,7 @@ enum AuxKind {
     Str,
     U32,
     StrArray,
+    Bool,
 }
 
 #[derive(Default)]
@@ -61,9 +73,15 @@ pub(crate) struct SupportBuilder {
     pub(crate) max_upgrade_minor_hop: Option<u32>,
     pub(crate) rollback_window_minors: Option<u32>,
     pub(crate) postgresql_major: Option<u32>,
+    pub(crate) schema_migration_require_verified_tls: Option<bool>,
+    /// Every `[profiles.<name>]` section, with its `require_verified_tls` once set.
+    pub(crate) profiles: BTreeMap<String, Option<bool>>,
     pub(crate) kubernetes_supported: Option<Vec<String>>,
     pub(crate) helm_min_v3: Option<String>,
     pub(crate) helm_min_v4: Option<String>,
+    pub(crate) nats_distributed: Option<String>,
+    pub(crate) nats_unused_listener_ports: Option<Vec<String>>,
+    pub(crate) object_store_server_headers: Option<Vec<String>>,
     pub(crate) protocol_version: Option<String>,
     pub(crate) wire_major: Option<u32>,
     pub(crate) schema_rev: Option<u32>,
@@ -73,13 +91,14 @@ pub(crate) struct SupportBuilder {
     pub(crate) pack_format_max_exclusive: Option<String>,
     pub(crate) driver_interface_min: Option<String>,
     pub(crate) driver_interface_max_exclusive: Option<String>,
+    pub(crate) device_keys: crate::support::RawDeviceKeys,
     pub(crate) contracts: Vec<RawContract>,
     pub(crate) components: Vec<RawComponent>,
 }
 
 impl Section {
-    fn tag(self) -> &'static str {
-        match self {
+    fn tag(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Root => "",
             Self::ReleasePolicy => "release_policy",
             Self::OsLinux => "os.linux",
@@ -88,14 +107,24 @@ impl Section {
             Self::PlatformK8s => "platform.kubernetes",
             Self::PlatformDb => "platform.databases",
             Self::PlatformBus => "platform.bus",
+            Self::PlatformNats => "platform.nats",
             Self::PlatformObjectStores => "platform.object_stores",
+            Self::PlatformReplicaSafe => "platform.replica_safe",
+            Self::Profile(name) => return Cow::Owned(format!("profiles.{name}")),
             Self::Agents => "agents",
             Self::DeviceKeys => "device_keys",
             Self::CompatMatrix => "compatibility_matrix",
             Self::ContractItem(_) => "compatibility_matrix.contracts",
             Self::ComponentItem(_) => "compatibility_matrix.components",
-        }
+        })
     }
+}
+
+fn is_toml_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn parse_err(line_no: usize, detail: &str) -> CompatError {
@@ -105,7 +134,7 @@ fn parse_err(line_no: usize, detail: &str) -> CompatError {
 pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, CompatError> {
     let mut b = SupportBuilder::default();
     let mut section = Section::Root;
-    let mut seen_sections: BTreeSet<&'static str> = BTreeSet::new();
+    let mut seen_sections: BTreeSet<String> = BTreeSet::new();
     let mut section_keys: BTreeSet<String> = BTreeSet::new();
 
     let mut lines = raw.lines().enumerate().peekable();
@@ -124,11 +153,7 @@ pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, Compat
             return Err(parse_err(line_no, "expected key = value"));
         };
         let key = k_raw.trim();
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        if !is_toml_key(key) {
             return Err(parse_err(line_no, &format!("invalid TOML key `{key}`")));
         }
         if !section_keys.insert(key.to_owned()) {
@@ -157,7 +182,7 @@ pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, Compat
                 ));
             }
         }
-        apply_kv(&mut b, section, key, &val_buf, line_no)?;
+        apply_kv(&mut b, &section, key, &val_buf, line_no)?;
     }
 
     Ok(b)
@@ -167,7 +192,7 @@ fn parse_section_header(
     cleaned: &str,
     line_no: usize,
     b: &mut SupportBuilder,
-    seen_sections: &mut BTreeSet<&'static str>,
+    seen_sections: &mut BTreeSet<String>,
 ) -> Result<Section, CompatError> {
     if cleaned.starts_with("[[") {
         let Some(name) = cleaned
@@ -220,13 +245,21 @@ fn parse_section_header(
         "platform.kubernetes" => Section::PlatformK8s,
         "platform.databases" => Section::PlatformDb,
         "platform.bus" => Section::PlatformBus,
+        "platform.nats" => Section::PlatformNats,
         "platform.object_stores" => Section::PlatformObjectStores,
+        "platform.replica_safe" => Section::PlatformReplicaSafe,
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
         "compatibility_matrix" => Section::CompatMatrix,
-        _ => return Err(parse_err(line_no, &format!("unknown section `[{hdr}]`"))),
+        _ => match hdr.strip_prefix("profiles.") {
+            Some(name) if is_toml_key(name) => {
+                b.profiles.entry(name.to_owned()).or_default();
+                Section::Profile(name.to_owned())
+            }
+            _ => return Err(parse_err(line_no, &format!("unknown section `[{hdr}]`"))),
+        },
     };
-    if !seen_sections.insert(next.tag()) {
+    if !seen_sections.insert(next.tag().into_owned()) {
         return Err(parse_err(line_no, &format!("duplicate section `[{hdr}]`")));
     }
     Ok(next)
@@ -234,7 +267,7 @@ fn parse_section_header(
 
 fn apply_kv(
     b: &mut SupportBuilder,
-    section: Section,
+    section: &Section,
     key: &str,
     val: &str,
     line_no: usize,
@@ -265,15 +298,44 @@ fn apply_kv(
         },
         Section::PlatformDb => match key {
             "postgresql_major" => b.postgresql_major = Some(parse_u32(val, line_no)?),
+            "schema_migration_require_verified_tls" => {
+                b.schema_migration_require_verified_tls = Some(parse_bool(val, line_no)?)
+            }
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::PlatformBus => match key {
+            "distributed" => b.nats_distributed = Some(parse_str(val, line_no)?),
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::PlatformNats => match key {
+            "unused_listener_ports" => {
+                b.nats_unused_listener_ports = Some(parse_str_array(val, line_no)?)
+            }
+            _ => return Err(unknown_key_err(section, key, line_no)),
+        },
+        Section::PlatformObjectStores => match key {
+            "tier1_server_headers" => {
+                b.object_store_server_headers = Some(parse_str_array(val, line_no)?)
+            }
             _ => validate_aux_key(section, key, val, line_no)?,
         },
         Section::OsLinux
         | Section::OsWindows
         | Section::OsMacos
-        | Section::PlatformBus
-        | Section::PlatformObjectStores
-        | Section::Agents
-        | Section::DeviceKeys => validate_aux_key(section, key, val, line_no)?,
+        | Section::PlatformReplicaSafe
+        | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::Profile(name) => match key {
+            "require_verified_tls" => {
+                b.profiles
+                    .insert(name.clone(), Some(parse_bool(val, line_no)?));
+            }
+            _ => return Err(unknown_key_err(section, key, line_no)),
+        },
+        Section::DeviceKeys => {
+            if !b.device_keys.apply(key, parse_str(val, line_no)?) {
+                return Err(unknown_key_err(section, key, line_no));
+            }
+        }
         Section::CompatMatrix => match key {
             "protocol_version" => b.protocol_version = Some(parse_str(val, line_no)?),
             "wire_major" => b.wire_major = Some(parse_u32(val, line_no)?),
@@ -293,7 +355,7 @@ fn apply_kv(
         Section::ContractItem(idx) => {
             let item = b
                 .contracts
-                .get_mut(idx)
+                .get_mut(*idx)
                 .ok_or_else(|| parse_err(line_no, "contract index missing"))?;
             match key {
                 "name" => item.name = Some(parse_str(val, line_no)?),
@@ -307,7 +369,7 @@ fn apply_kv(
         Section::ComponentItem(idx) => {
             let item = b
                 .components
-                .get_mut(idx)
+                .get_mut(*idx)
                 .ok_or_else(|| parse_err(line_no, "component index missing"))?;
             match key {
                 "component" => item.component = Some(parse_str(val, line_no)?),
@@ -324,7 +386,7 @@ fn apply_kv(
 }
 
 fn validate_aux_key(
-    section: Section,
+    section: &Section,
     key: &str,
     val: &str,
     line_no: usize,
@@ -350,15 +412,8 @@ fn validate_aux_key(
         | (Section::OsMacos, "notarisation_status" | "endpoint_security_status")
         | (Section::PlatformK8s, "server_pod_security_standard")
         | (Section::PlatformDb, "sqlite_embedded_via" | "cnpg_reference_version")
-        | (Section::PlatformBus, "embedded" | "ha" | "distributed")
-        | (
-            Section::DeviceKeys,
-            "windows_tpm"
-            | "macos_secure_enclave"
-            | "linux_tpm"
-            | "container_ephemeral"
-            | "ci_oidc",
-        ) => AuxKind::Str,
+        | (Section::PlatformBus, "embedded" | "ha") => AuxKind::Str,
+        (Section::PlatformReplicaSafe, "embedded" | "ha" | "distributed") => AuxKind::Bool,
         _ => return Err(unknown_key_err(section, key, line_no)),
     };
     match kind {
@@ -371,153 +426,16 @@ fn validate_aux_key(
         AuxKind::StrArray => {
             let _ = parse_str_array(val, line_no)?;
         }
+        AuxKind::Bool => {
+            let _ = parse_bool(val, line_no)?;
+        }
     }
     Ok(())
 }
 
-fn unknown_key_err(section: Section, key: &str, line_no: usize) -> CompatError {
+fn unknown_key_err(section: &Section, key: &str, line_no: usize) -> CompatError {
     parse_err(
         line_no,
         &format!("unknown key `{key}` in section `{}`", section.tag()),
     )
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return line.get(..idx).unwrap_or(line),
-            _ => {}
-        }
-    }
-    line
-}
-
-fn array_brackets_balanced(val: &str) -> bool {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    let mut depth: usize = 0;
-    for ch in val.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '[' if !in_double && !in_single => depth = depth.saturating_add(1),
-            ']' if !in_double && !in_single => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    !in_double && !in_single && depth == 0
-}
-
-fn parse_str(raw: &str, line_no: usize) -> Result<String, CompatError> {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => {
-                        return Err(parse_err(
-                            line_no,
-                            &format!("unsupported escape `\\{other}`"),
-                        ));
-                    }
-                    None => return Err(parse_err(line_no, "trailing backslash in string")),
-                },
-                '"' => return Err(parse_err(line_no, "unescaped interior quote")),
-                other => out.push(other),
-            }
-        }
-        return Ok(out);
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        && !inner.contains('\'')
-    {
-        return Ok(inner.to_owned());
-    }
-    Err(parse_err(line_no, "expected quoted string"))
-}
-
-fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CompatError> {
-    let t = raw.trim();
-    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(parse_err(line_no, "expected unsigned u32 integer"));
-    }
-    t.parse::<u32>()
-        .map_err(|_| parse_err(line_no, "integer out of range"))
-}
-
-fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CompatError> {
-    match raw.trim() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(parse_err(line_no, "expected boolean")),
-    }
-}
-
-fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, CompatError> {
-    let trimmed = raw.trim();
-    let Some(inner) = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .map(str::trim)
-    else {
-        return Err(parse_err(line_no, "expected string array"));
-    };
-    if inner.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    let mut elem_start: usize = 0;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            ',' if !in_double && !in_single => {
-                let piece = inner.get(elem_start..idx).unwrap_or("").trim();
-                if piece.is_empty() {
-                    return Err(parse_err(line_no, "empty element in array"));
-                }
-                out.push(parse_str(piece, line_no)?);
-                elem_start = idx.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    let tail = inner.get(elem_start..).unwrap_or("").trim();
-    if !tail.is_empty() {
-        out.push(parse_str(tail, line_no)?);
-    }
-    Ok(out)
 }

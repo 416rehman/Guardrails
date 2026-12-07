@@ -1,0 +1,11 @@
+# expect: ok
+
+[[route]]
+id = "protect.rules.rule.clone"
+parent = "protect.rules.rule"
+kind = "flow"
+segment = "clone"
+template = "flow"
+title = "route.protect.rules.new"
+purpose = "route.protect.rules.rule.purpose"
+icon = "nav.rules"

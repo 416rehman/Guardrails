@@ -223,13 +223,23 @@ lucide = "home"
 mirror = false
 
 [[icon]]
-key = "nav.users"
-lucide = "users"
+key = "nav.setup"
+lucide = "check-circle"
 mirror = false
 
 [[icon]]
-key = "nav.inventory"
-lucide = "cpu"
+key = "nav.why"
+lucide = "info"
+mirror = false
+
+[[icon]]
+key = "nav.activity"
+lucide = "activity"
+mirror = false
+
+[[icon]]
+key = "nav.events"
+lucide = "list"
 mirror = false
 
 [[icon]]
@@ -238,8 +248,13 @@ lucide = "activity"
 mirror = false
 
 [[icon]]
-key = "nav.protect"
-lucide = "shield"
+key = "nav.patterns"
+lucide = "radar"
+mirror = false
+
+[[icon]]
+key = "nav.hunt"
+lucide = "binoculars"
 mirror = false
 
 [[icon]]
@@ -248,13 +263,153 @@ lucide = "shield-alert"
 mirror = false
 
 [[icon]]
+key = "nav.approvals"
+lucide = "hand"
+mirror = false
+
+[[icon]]
+key = "nav.review"
+lucide = "list"
+mirror = false
+
+[[icon]]
+key = "nav.findings"
+lucide = "alert-triangle"
+mirror = false
+
+[[icon]]
+key = "nav.incidents"
+lucide = "alert-octagon"
+mirror = false
+
+[[icon]]
+key = "nav.kill_switch"
+lucide = "ban"
+mirror = false
+
+[[icon]]
+key = "nav.protect"
+lucide = "shield"
+mirror = false
+
+[[icon]]
+key = "nav.rules"
+lucide = "shield"
+mirror = false
+
+[[icon]]
+key = "nav.packs"
+lucide = "box"
+mirror = false
+
+[[icon]]
+key = "nav.grants"
+lucide = "key-round"
+mirror = false
+
+[[icon]]
+key = "nav.rollouts"
+lucide = "git-merge"
+mirror = false
+
+[[icon]]
+key = "nav.browser"
+lucide = "globe"
+mirror = false
+
+[[icon]]
+key = "nav.test"
+lucide = "terminal"
+mirror = false
+
+[[icon]]
+key = "nav.inventory"
+lucide = "cpu"
+mirror = false
+
+[[icon]]
+key = "nav.devices"
+lucide = "hard-drive"
+mirror = false
+
+[[icon]]
+key = "nav.add_devices"
+lucide = "plus-circle"
+mirror = false
+
+[[icon]]
+key = "nav.agents"
+lucide = "cpu"
+mirror = false
+
+[[icon]]
+key = "nav.mcp_servers"
+lucide = "plug"
+mirror = false
+
+[[icon]]
+key = "nav.skills"
+lucide = "file-code"
+mirror = false
+
+[[icon]]
+key = "nav.model_endpoints"
+lucide = "server"
+mirror = false
+
+[[icon]]
+key = "nav.users"
+lucide = "users"
+mirror = false
+
+[[icon]]
 key = "nav.coverage"
 lucide = "shield-check"
 mirror = false
 
 [[icon]]
-key = "nav.tester"
-lucide = "terminal"
+key = "nav.matrix"
+lucide = "layout-grid"
+mirror = false
+
+[[icon]]
+key = "nav.blind_spots"
+lucide = "circle-question-mark"
+mirror = false
+
+[[icon]]
+key = "nav.deployment_health"
+lucide = "heart-pulse"
+mirror = false
+
+[[icon]]
+key = "nav.integrations"
+lucide = "plug"
+mirror = false
+
+[[icon]]
+key = "nav.settings"
+lucide = "sliders-horizontal"
+mirror = false
+
+[[icon]]
+key = "nav.workbench"
+lucide = "layers"
+mirror = false
+
+[[icon]]
+key = "nav.organisations"
+lucide = "building"
+mirror = false
+
+[[icon]]
+key = "nav.reports"
+lucide = "file-text"
+mirror = false
+
+[[icon]]
+key = "notification.digest"
+lucide = "file-text"
 mirror = false
 
 [[icon]]
@@ -268,58 +423,18 @@ lucide = "heart-pulse"
 mirror = false
 
 [[icon]]
-key = "nav.operator_settings"
-lucide = "settings"
-mirror = false
-
-[[icon]]
 key = "nav.operator_audit"
 lucide = "file-text"
 mirror = false
 
 [[icon]]
-key = "nav.first_run"
-lucide = "check-circle"
-mirror = false
-
-[[icon]]
-key = "nav.why"
-lucide = "info"
-mirror = false
-
-[[icon]]
-key = "nav.review"
-lucide = "list"
-mirror = false
-
-[[icon]]
-key = "nav.compliance"
-lucide = "file-text"
-mirror = false
-
-[[icon]]
-key = "nav.settings"
-lucide = "sliders-horizontal"
-mirror = false
-
-[[icon]]
-key = "nav.provider"
-lucide = "layers"
-mirror = false
-
-[[icon]]
-key = "nav.integrations"
-lucide = "plug"
+key = "nav.operator_orgs"
+lucide = "building"
 mirror = false
 
 [[icon]]
 key = "nav.operator_upgrades"
 lucide = "refresh"
-mirror = false
-
-[[icon]]
-key = "nav.operator_orgs"
-lucide = "building"
 mirror = false
 
 [[icon]]
@@ -330,6 +445,11 @@ mirror = false
 [[icon]]
 key = "nav.operator_backups"
 lucide = "hard-drive"
+mirror = false
+
+[[icon]]
+key = "nav.operator_settings"
+lucide = "settings"
 mirror = false
 
 # Dynamic P14 agent, provider, gateway, and platform catalogue icons.
@@ -690,3 +810,28 @@ aliases = ["win", "win32", "windows-x86_64"]
 simple_icon = "windows-grid"
 lucide = "layout-grid"
 tone = "accent"
+
+[[icon]]
+key = "provenance.unverified"
+lucide = "circle-question-mark"
+mirror = false
+
+[[icon]]
+key = "provenance.claimed"
+lucide = "quote"
+mirror = false
+
+[[icon]]
+key = "provenance.observed"
+lucide = "radar"
+mirror = false
+
+[[icon]]
+key = "provenance.mediated"
+lucide = "shield-check"
+mirror = false
+
+[[icon]]
+key = "provenance.reconciled"
+lucide = "git-merge"
+mirror = false

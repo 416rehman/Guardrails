@@ -119,20 +119,24 @@ impl AppVm {
                 health_conditions: Vec::new(),
                 pending_approvals: vec![PendingApprovalVm {
                     id: "apr-demo-01".to_owned(),
+                    receipt_id: "rcp-demo".to_string(),
                     rule_id: "essentials.cred-store.read".to_owned(),
                     rule_title: "Guard credential stores and private keys".to_owned(),
                     agent_name: "Claude Code".to_owned(),
                     device_name: "dev-workstation".to_owned(),
                     target_quoted: sanitize_untrusted_text("~/.ssh/id_ed25519"),
-                    approver_label: lookup(locale, MessageKey::ApproverSelf),
-                    required_grade: "User presence".to_owned(),
+                    expires_at: jiff::Timestamp::from_second(1_796_307_000).ok(),
+                    required_grade: crate::approval_grade_label(
+                        Locale::EnUs,
+                        grdr_model::ApprovalGrade::G1,
+                    ),
                 }],
                 agents: vec![
                     AgentStatusVm {
                         id: "claude-code".to_owned(),
                         harness_id: "claude-code".to_owned(),
                         name: "Claude Code".to_owned(),
-                        icon_key: "nav.tester".to_owned(),
+                        icon_key: "nav.test".to_owned(),
                         assurance_level: "AL3".to_owned(),
                         hook_health: "Hooks and sandbox active".to_owned(),
                         control_mode: ControlMode::Boundary,
@@ -314,6 +318,7 @@ impl AppVm {
                 }],
                 pending_widening: None,
                 pause_state: PauseState::Active,
+                pause_confirm_from: None,
                 last_sync_label: "demo fixture".to_owned(),
             },
         }

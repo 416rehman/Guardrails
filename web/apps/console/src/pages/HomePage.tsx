@@ -6,11 +6,10 @@ import type {
   Device,
   Finding,
   GrantScope,
-  NavRoute,
   OverviewResponse,
   PolicyPack,
 } from "@grdr/api";
-import { pluralize, presentFindingTitle } from "@grdr/i18n";
+import { pluralize, presentFindingTitle, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
 import {
   Banner,
@@ -43,7 +42,7 @@ export function HomePage({
   packs: PolicyPack[];
   approvals: ApprovalRequest[];
   findings: Finding[];
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: ConsoleRouteId) => void;
   onOpenEntity: (target: EntityTarget) => void;
   onDecideApproval: (id: string, approve: boolean, scope: GrantScope) => Promise<void>;
   onExplainReceipt?: (reference: string) => void;
@@ -85,7 +84,9 @@ export function HomePage({
       ? `${pluralize(pending.length, "action")} waiting for your decision`
       : openFindings.length > 0
         ? `${pluralize(openFindings.length, "finding")} to inspect`
-        : `${boundaryAgents} of ${allAgents.length} agents guarded at boundary`;
+        : devices.length === 0
+          ? "Ready to protect your first endpoint"
+          : `${boundaryAgents} of ${allAgents.length} agents guarded at boundary`;
 
   async function decide(id: string, approve: boolean, scope: GrantScope) {
     setBusyId(id);
@@ -119,13 +120,13 @@ export function HomePage({
       <section className="hero-stage" aria-label="Protection overview">
         <div>
           <h1 className="hero-headline">{headline}</h1>
-          <div className="hero-summary" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            <span>{`Watching ${pluralize(allAgents.length, "agent")} across`}</span>
+          <p className="hero-summary">
+            <span>{`Watching ${pluralize(allAgents.length, "agent")} across `}</span>
             {devices.length === 0 ? (
               <span>your enrolled endpoints</span>
             ) : (
               devices.map((dev, idx) => (
-                <span key={dev.id} style={{ display: "inline-flex", alignItems: "center" }}>
+                <span key={dev.id}>
                   <EntityLink
                     kind="device"
                     id={dev.id}
@@ -134,25 +135,25 @@ export function HomePage({
                     onSelect={onOpenEntity}
                   />
                   {idx < devices.length - 1 && (
-                    <span style={{ color: "var(--ink-muted)" }}>,</span>
+                    <span style={{ color: "var(--ink-muted)" }}>, </span>
                   )}
                 </span>
               ))
             )}
-            <span>{`with ${pluralize(packs.length, "active policy pack")}.`}</span>
-          </div>
+            <span>{` with ${pluralize(packs.length, "active policy pack")}.`}</span>
+          </p>
 
           <HStack gap={2} style={{ marginTop: 20 }}>
             <Button
               variant="primary"
               label={pending.length > 0 ? "Review waiting actions" : "Test a live call"}
               endContent={<GrdrIcon name="arrow-right" size={14} />}
-              onClick={() => onNavigate(pending.length > 0 ? "respond" : "tester")}
+              onClick={() => onNavigate(pending.length > 0 ? "respond" : "protect.test")}
             />
             <Button
               variant="secondary"
               label="Inspect sessions"
-              onClick={() => onNavigate("sessions")}
+              onClick={() => onNavigate("activity.sessions")}
             />
           </HStack>
 

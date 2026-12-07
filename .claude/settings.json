@@ -11,6 +11,9 @@
     "claude-fable-5-2"
   ],
   "disableAutoMode": "disable",
+  "enabledPlugins": {
+    "grdr-dev@skills-dir": true
+  },
   "env": {
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-5-5",
     "CARGO_TERM_COLOR": "never",
@@ -29,13 +32,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/docs-check.mjs\"",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/structure-check.mjs\"",
-            "timeout": 30
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.mjs\"",
+            "timeout": 60
           }
         ]
       },
@@ -46,6 +44,39 @@
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/structure-check.mjs\"",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/skill-gate.mjs\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/review-check.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/context-suggest.mjs\" --dialect claude",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/skill-gate.mjs\"",
+            "timeout": 10
           }
         ]
       }
@@ -119,7 +150,7 @@
       "Bash(gh api --method POST repos/416rehman/Guardrails/statuses/*)",
       "Write(./target/**)",
       "Edit(./target/**)",
-      "mcp__playwright__*",
+      "mcp__plugin_grdr-dev_playwright__*",
       "WebFetch(domain:www.1password.dev)",
       "WebFetch(domain:support.1password.com)",
       "WebFetch(domain:docs.beyondtrust.com)",

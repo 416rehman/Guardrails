@@ -11,7 +11,6 @@
     "upgrade",
     "serviceAccount",
     "preflight",
-    "pkcs11Sidecar",
     "security",
     "service",
     "probes",
@@ -34,35 +33,7 @@
         "properties": {
           "upgrade": {
             "properties": {
-              "strategy": { "const": "RollingUpdate" }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "pkcs11Sidecar": {
-            "properties": { "enabled": { "const": true } }
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "pkcs11Sidecar": {
-            "properties": {
-              "image": {
-                "properties": {
-                  "digest": {
-                    "type": "string",
-                    "pattern": "^sha256:[0-9a-f]{64}$",
-                    "not": {
-                      "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-                    }
-                  }
-                }
-              }
+              "strategy": { "enum": ["", "RollingUpdate"] }
             }
           }
         }
@@ -106,13 +77,14 @@
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
     "profile": { "type": "string", "enum": ["embedded", "ha", "distributed"] },
+    "publicUrl": { "type": "string", "pattern": "^(|https://[^/?#@\\s]+/?)$" },
     "replicaCount": { "type": "integer", "minimum": 1 },
     "upgrade": {
       "type": "object",
       "additionalProperties": false,
       "required": ["strategy", "maxSurge", "maxUnavailable"],
       "properties": {
-        "strategy": { "type": "string", "enum": ["RollingUpdate", "Recreate"] },
+        "strategy": { "type": "string", "enum": ["", "RollingUpdate", "Recreate"] },
         "maxSurge": { "type": ["integer", "string"] },
         "maxUnavailable": { "type": ["integer", "string"] }
       }
@@ -134,27 +106,6 @@
       "required": ["enabled", "resources"],
       "properties": {
         "enabled": { "type": "boolean" },
-        "resources": { "type": "object" }
-      }
-    },
-    "pkcs11Sidecar": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["enabled", "image", "modulePath", "moduleVolumeClaimName", "resources"],
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "image": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["repository", "digest", "pullPolicy"],
-          "properties": {
-            "repository": { "type": "string", "minLength": 1 },
-            "digest": { "type": "string" },
-            "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
-          }
-        },
-        "modulePath": { "type": "string", "minLength": 1 },
-        "moduleVolumeClaimName": { "type": "string" },
         "resources": { "type": "object" }
       }
     },
@@ -182,9 +133,9 @@
     "probes": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold"],
+      "required": ["port", "initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold"],
       "properties": {
-        "path": { "type": "string", "minLength": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "initialDelaySeconds": { "type": "integer", "minimum": 1 },
         "periodSeconds": { "type": "integer", "minimum": 1 },
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
@@ -199,6 +150,7 @@
         "enabled": { "type": "boolean" },
         "className": { "type": "string" },
         "host": { "type": "string" },
+        "proxyTlsExistingSecret": { "type": "string" },
         "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
         "tls": {
           "type": "object",
@@ -248,6 +200,7 @@
               }
             },
             "allowNamespaces": { "type": "array", "items": { "type": "string" } },
+            "proxyTlsExistingSecret": { "type": "string" },
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "tls": {
               "type": "object",
@@ -266,6 +219,7 @@
           "required": ["existingSecret"],
           "properties": { "existingSecret": { "type": "string" } }
         },
+        "tlsExistingSecret": { "type": "string" },
         "existingSecret": { "type": "string" }
       }
     },
@@ -315,19 +269,18 @@
         "database": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["existingSecret", "urlKey", "sslMode"],
+          "required": ["existingSecret", "urlKey"],
           "properties": {
             "existingSecret": { "type": "string" },
             "urlKey": { "type": "string", "minLength": 1 },
-            "sslMode": { "type": "string", "enum": ["verify-full"] }
+            "migrationUrlKey": { "type": "string" }
           }
         },
         "objectStore": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["provider", "dir", "endpoint", "bucket", "backupBucket", "region", "pathStyle", "existingSecret"],
+          "required": ["dir", "endpoint", "bucket", "backupBucket", "region", "pathStyle", "existingSecret"],
           "properties": {
-            "provider": { "type": "string", "enum": ["s3", "gcs", "azure", "filesystem"] },
             "dir": { "type": "string", "minLength": 1, "pattern": "^\\s*\\S" },
             "endpoint": { "type": "string" },
             "bucket": { "type": "string" },
@@ -355,7 +308,8 @@
       "properties": {
         "bootstrapExistingSecret": { "type": "string" },
         "tlsExistingSecret": { "type": "string" },
-        "privateCAConfigMap": { "type": "string" }
+        "privateCAConfigMap": { "type": "string" },
+        "outboxExistingSecret": { "type": "string" }
       }
     },
     "podDisruptionBudget": {

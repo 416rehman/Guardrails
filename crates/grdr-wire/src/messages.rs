@@ -14,7 +14,12 @@
 use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
+pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
 pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
+pub use crate::worker_frames::{
+    BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
+    UpdaterCommandFrame, UpdaterEventFrame,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
@@ -69,6 +74,7 @@ pub enum EndpointServiceKind {
     ProviderEngine = 3,
     ProviderUplink = 4,
     ProviderUpdater = 5,
+    SensorIngest = 6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
@@ -114,6 +120,12 @@ pub enum LocalCommandKind {
     QueryHistory = 9,
     QuerySpool = 10,
     SetRuleMode = 11,
+    PrepareApproval = 12,
+    // Tag 13 is reserved for the retired receipt target lookup.
+    ListApprovals = 14,
+    GetApproval = 15,
+    AnswerApproval = 16,
+    PrepareQueuedApproval = 17,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -245,6 +257,14 @@ pub struct DecideVerdictFrame {
     pub audit_fsynced: bool,
     #[prost(string, repeated, tag = "9")]
     pub labels: Vec<String>,
+    #[prost(string, optional, tag = "10")]
+    pub retry_token: Option<String>,
+    #[prost(string, optional, tag = "11")]
+    pub approval_request_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    pub required_grade: Option<String>,
+    #[prost(string, optional, tag = "13")]
+    pub binding_code: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -363,6 +383,9 @@ pub struct DaemonHealthSummary {
     pub rss_bytes: u64,
     #[prost(uint64, tag = "11")]
     pub receipts_total: u64,
+    /// True while the daemon's kill switch holds the device frozen or killed.
+    #[prost(bool, tag = "12")]
+    pub kill_switch_active: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -379,124 +402,6 @@ pub struct LocalResponseFrame {
     pub payload: Vec<u8>,
     #[prost(message, optional, tag = "6")]
     pub health: Option<DaemonHealthSummary>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct EngineForwardFrame {
-    #[prost(string, tag = "1")]
-    pub request_id: String,
-    #[prost(string, tag = "2")]
-    pub attempt_id: String,
-    #[prost(string, tag = "3")]
-    pub agent: String,
-    // grdr:allow-s4 prost enum wire representation backed by WireControlPoint
-    #[prost(enumeration = "WireControlPoint", tag = "4")]
-    pub control_point: i32,
-    // grdr:allow-s4 prost enum wire representation backed by WireActionClass
-    #[prost(enumeration = "WireActionClass", tag = "5")]
-    pub action_class: i32,
-    #[prost(string, tag = "6")]
-    pub session_id: String,
-    /// `Restricted`: untrusted target string.
-    #[prost(string, tag = "7")]
-    pub target: String,
-    #[prost(string, tag = "8")]
-    pub summary: String,
-    /// `Restricted`: untrusted command line.
-    #[prost(string, tag = "9")]
-    pub command_line: String,
-    #[prost(uint64, tag = "10")]
-    pub received_mono_ms: u64,
-    #[prost(uint64, tag = "11")]
-    pub epoch: u64,
-    #[prost(string, tag = "12")]
-    pub tool_name: String,
-    #[prost(string, tag = "13")]
-    pub device_id: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct EngineAuthoredRecord {
-    #[prost(string, tag = "1")]
-    pub lane: String,
-    #[prost(string, tag = "2")]
-    pub record_type: String,
-    #[prost(string, tag = "3")]
-    pub session_id: String,
-    /// `Confidential` / `Restricted`: serialized telemetry event.
-    #[prost(bytes = "vec", tag = "4")]
-    pub payload: Vec<u8>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct EngineResultFrame {
-    #[prost(string, tag = "1")]
-    pub request_id: String,
-    #[prost(string, tag = "2")]
-    pub attempt_id: String,
-    // grdr:allow-s4 prost enum wire representation backed by WireVerdict
-    #[prost(enumeration = "WireVerdict", tag = "3")]
-    pub verdict: i32,
-    #[prost(string, tag = "4")]
-    pub rule_id: String,
-    #[prost(string, tag = "5")]
-    pub reason: String,
-    #[prost(string, repeated, tag = "6")]
-    pub labels: Vec<String>,
-    #[prost(string, repeated, tag = "7")]
-    pub obligations: Vec<String>,
-    #[prost(message, repeated, tag = "8")]
-    pub authored_records: Vec<EngineAuthoredRecord>,
-    #[prost(uint64, tag = "9")]
-    pub session_step: u64,
-    #[prost(string, tag = "10")]
-    pub consumed_grant_id: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct BundleLoadFrame {
-    #[prost(uint64, tag = "1")]
-    pub epoch: u64,
-    #[prost(bytes = "vec", repeated, tag = "2")]
-    pub pack_blobs: Vec<Vec<u8>>,
-    #[prost(bytes = "vec", repeated, tag = "3")]
-    pub grant_blobs: Vec<Vec<u8>>,
-    #[prost(bool, tag = "4")]
-    pub kill_switch_active: bool,
-    #[prost(string, tag = "5")]
-    pub kill_switch_reason: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct UpdaterCommandFrame {
-    #[prost(string, tag = "1")]
-    pub command_id: String,
-    #[prost(string, tag = "2")]
-    pub action: String,
-    #[prost(uint64, tag = "3")]
-    pub security_floor: u64,
-    #[prost(bytes = "vec", tag = "4")]
-    pub payload: Vec<u8>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct UpdaterEventFrame {
-    #[prost(string, tag = "1")]
-    pub command_id: String,
-    #[prost(string, tag = "2")]
-    pub active_slot: String,
-    #[prost(string, tag = "3")]
-    pub active_version: String,
-    #[prost(uint64, tag = "4")]
-    pub security_floor: u64,
-    #[prost(bool, tag = "5")]
-    pub handover_active: bool,
-    #[prost(bool, tag = "6")]
-    pub ok: bool,
-    #[prost(string, tag = "7")]
-    pub error_code: String,
-    #[prost(string, tag = "8")]
-    pub detail: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -599,5 +504,27 @@ impl WireActionClass {
     #[must_use]
     pub fn from_wire_i32(raw: i32) -> Option<Self> {
         Self::try_from(raw).ok().filter(|v| *v != Self::Unspecified)
+    }
+}
+
+#[must_use]
+pub fn decision_target<'a>(
+    class: grdr_model::ActionClass,
+    target: &'a str,
+    command_line: &'a str,
+    summary: &'a str,
+) -> &'a str {
+    if matches!(
+        class,
+        grdr_model::ActionClass::Exec | grdr_model::ActionClass::Elevate
+    ) && !command_line.trim().is_empty()
+    {
+        command_line
+    } else if !target.trim().is_empty() {
+        target
+    } else if !command_line.trim().is_empty() {
+        command_line
+    } else {
+        summary
     }
 }

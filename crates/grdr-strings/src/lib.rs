@@ -26,6 +26,29 @@ impl Locale {
     }
 }
 
+/// True for zero-width, direction-changing and control characters that can make text look like something else.
+#[must_use]
+pub fn is_hidden_or_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    ) || (ch.is_control() && ch != ' ')
+}
+
+/// True when `raw` holds an escape sequence or a character [`is_hidden_or_control`] flags; tab and newline are not flagged.
+#[must_use]
+pub fn has_hidden_chars(raw: &str) -> bool {
+    raw.chars()
+        .any(|ch| ch == '\x1b' || (!matches!(ch, '\t' | '\n' | '\r') && is_hidden_or_control(ch)))
+}
+
 /// Strips ANSI escape sequences, directional overrides, and C0/C1 control characters.
 #[must_use]
 pub fn sanitize_untrusted_text(raw: &str) -> String {
@@ -59,15 +82,7 @@ pub fn sanitize_untrusted_text(raw: &str) -> String {
             out.push(' ');
             continue;
         }
-        let is_hidden_or_bidi = matches!(
-            ch,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        );
-        if is_hidden_or_bidi || (ch.is_control() && ch != ' ') {
+        if is_hidden_or_control(ch) {
             out.push(' ');
         } else {
             out.push(ch);
@@ -90,8 +105,17 @@ mod tests {
     }
 
     #[test]
+    fn flags_hidden_and_direction_changing_characters() {
+        assert!(has_hidden_chars("rm\u{202E}-rf"));
+        assert!(has_hidden_chars("a\u{200B}b"));
+        assert!(has_hidden_chars("\x1b[31mred"));
+        assert!(!has_hidden_chars("git status\n\tls ~/.ssh"));
+        assert!(!has_hidden_chars("\u{05E9}\u{05DC}\u{05D5}\u{05DD}"));
+    }
+
+    #[test]
     fn sanitizes_bidi_and_control_characters() {
-        let dirty = "\x1b[31mrm\x1b[0m\u{202E}-rf\u{061C}\u{200B}\u{200C}\u{200D}\u{FEFF}\x1b]0;title\x07\n~/.ssh";
+        let dirty = "\x1b[31mrm\x1b[0m\u{202E}-rf\u{061C}\u{200B}\u{200C}\u{200D}\u{2028}\u{2029}\u{2060}\u{2063}\u{FEFF}\x1b]0;title\x07\n~/.ssh";
         let clean = sanitize_untrusted_text(dirty);
         assert!(!clean.contains('\x1b'));
         assert!(!clean.contains("[31m"));
@@ -101,6 +125,10 @@ mod tests {
         assert!(!clean.contains('\u{200B}'));
         assert!(!clean.contains('\u{200C}'));
         assert!(!clean.contains('\u{200D}'));
+        assert!(!clean.contains('\u{2028}'));
+        assert!(!clean.contains('\u{2029}'));
+        assert!(!clean.contains('\u{2060}'));
+        assert!(!clean.contains('\u{2063}'));
         assert!(!clean.contains('\u{FEFF}'));
         assert!(!clean.contains('\n'));
         assert!(clean.contains("~/.ssh"));

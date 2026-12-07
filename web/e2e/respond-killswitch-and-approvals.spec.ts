@@ -8,6 +8,7 @@ import {
   expect,
   rpcPost,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE", () => {
@@ -16,6 +17,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
     request,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
+    const waitRpcsSettled = trackRpcSettling(page);
     const suffix = `${testInfo.project.name}-${Date.now()}`;
     const sshTarget = `~/.ssh/id_rsa_e2e_${suffix}`;
     const sessionId = `sess-e2e-ask-${suffix}`;
@@ -32,7 +34,8 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       });
 
       await page.goto("/respond");
-      await expect(page.getByRole("heading", { name: "Respond" })).toBeVisible();
+      await expect(page).toHaveURL(/\/respond\/approvals/);
+      await expect(page.getByRole("heading", { name: "Approvals", exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: /Pending approval queue/ })).toBeVisible();
       await expect(page.getByText("1s hold to confirm")).toBeVisible();
       await assertNoHorizontalOverflow(page, "Respond initial");
@@ -89,6 +92,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       const secondReceipt = secondUse.receipt as Record<string, unknown> | undefined;
       expect(secondReceipt?.verdict).toBe("VERDICT_STEP_UP");
 
+      await waitRpcsSettled();
       await page.reload();
       const requeuedCard = page
         .locator(".grdr-attention-card")
@@ -100,6 +104,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
         page.locator(".grdr-attention-card").filter({ hasText: sshTarget }),
       ).toHaveCount(0);
 
+      await page.getByRole("navigation", { name: "Respond" }).getByRole("button", { name: "Findings" }).click();
       const findingsCard = page
         .locator("div")
         .filter({ has: page.getByRole("heading", { name: /Findings \(\d+\)/ }) })
@@ -109,8 +114,10 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
         await acknowledgeBtn.click();
         await expect(findingsCard.locator("table").getByText("Acknowledged").first()).toBeVisible();
       }
+      await page.getByRole("navigation", { name: "Respond" }).getByRole("button", { name: "Incidents" }).click();
       await expect(page.getByRole("heading", { name: /Correlated incidents/ })).toBeVisible();
 
+      await page.getByRole("navigation", { name: "Respond" }).getByRole("button", { name: "Kill switch" }).click();
       await page.getByRole("button", { name: "Emergency controls" }).click();
       const modal = page.getByRole("dialog", { name: "Scoped Kill Switch Matrix" });
       await expect(modal).toBeVisible();
@@ -138,6 +145,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
 
       await releaseBtn.click();
       await expect(releaseBtn).toHaveCount(0);
+      await waitRpcsSettled();
 
       const suppressOrphanRejection = () => undefined;
       let homeNavCommitted = false;
@@ -211,6 +219,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       }).catch(() => {});
     }
 
+    await waitRpcsSettled();
     diagnostics.assertClean();
   });
 });

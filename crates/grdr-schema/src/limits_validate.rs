@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::validate_airgap;
 use crate::limits_checkin::validate_checkin;
 use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
+use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
-use crate::limits_validate_outbox::{validate_outbox, validate_retry};
+use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -22,8 +24,11 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_airgap(&cfg.airgap)?;
+    validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
+    crate::limits_model::validate_model(&cfg.model)?;
     Ok(())
 }
 
@@ -95,9 +100,35 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
 }
 
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
+    let federation = &s.federation;
+    if federation.default_oidc_scopes.is_empty()
+        || federation
+            .default_oidc_scopes
+            .iter()
+            .any(|scope| !federation.allowed_oidc_scopes.contains(scope))
+        || federation.max_snapshot_bytes == 0
+        || federation.device_poll_interval_secs == 0
+        || federation.device_poll_interval_secs >= federation.device_expires_secs
+        || federation.max_device_codes == 0
+        || federation.max_ssf_events == 0
+        || federation.max_leases == 0
+        || federation.max_workload_issuers == 0
+        || federation.jwks_cache_secs == 0
+    {
+        return Err(bound_err("server.federation", "invalid federation limits"));
+    }
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
+    crate::limits_rpc::validate_rpc(&s.rpc)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
+    crate::limits_tls::validate_tls(&s.tls)?;
+    crate::limits_keys::validate_keys(&s.keys)?;
+    if !(1..=60_000).contains(&s.enrolment.verify_rate_per_min_per_ip) {
+        return Err(bound_err(
+            "server.enrolment.verify_rate_per_min_per_ip",
+            "must be in 1..=60000",
+        ));
+    }
     for (k, v) in [
         (
             "server.relational.transaction_life_ms",
@@ -123,6 +154,10 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         (
             "server.enrolment.token_ttl_hours",
             u64::from(s.enrolment.token_ttl_hours),
+        ),
+        (
+            "server.enrolment.device_request_nonces",
+            u64::from(s.enrolment.device_request_nonces),
         ),
     ] {
         ensure_positive_u64(k, v)?;
@@ -212,24 +247,6 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             300_000,
         ),
         (
-            "server.preflight.tls_connect_timeout_ms",
-            s.preflight.tls_connect_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
-            "server.preflight.tls_read_timeout_ms",
-            s.preflight.tls_read_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
-            "server.preflight.nats_banner_read_timeout_ms",
-            s.preflight.nats_banner_read_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
             "server.preflight.pg_wire_timeout_ms",
             s.preflight.pg_wire_timeout_ms,
             1,
@@ -242,6 +259,12 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             300,
         ),
         (
+            "server.preflight.s3_data_probe_timeout_s",
+            s.preflight.s3_data_probe_timeout_s,
+            1,
+            600,
+        ),
+        (
             "server.preflight.max_pg_wire_frame_bytes",
             u64::try_from(s.preflight.max_pg_wire_frame_bytes).unwrap_or(u64::MAX),
             4,
@@ -252,6 +275,30 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::try_from(s.preflight.max_pg_frames).unwrap_or(u64::MAX),
             1,
             4_096,
+        ),
+        (
+            "server.preflight.max_pg_query_rows",
+            u64::try_from(s.preflight.max_pg_query_rows).unwrap_or(u64::MAX),
+            1,
+            65_536,
+        ),
+        (
+            "server.relational.sqlite_busy_timeout_ms",
+            s.relational.sqlite_busy_timeout_ms,
+            100,
+            300_000,
+        ),
+        (
+            "server.relational.migration_copy_chunk_bytes",
+            u64::try_from(s.relational.migration_copy_chunk_bytes).unwrap_or(u64::MAX),
+            4_096,
+            67_108_864,
+        ),
+        (
+            "server.relational.migration_bus_batch",
+            u64::try_from(s.relational.migration_bus_batch).unwrap_or(u64::MAX),
+            1,
+            65_536,
         ),
         (
             "server.preflight.max_ca_chain_depth",
@@ -277,9 +324,27 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             4_194_304,
         ),
+        (
+            "server.relational.writer_lease_ttl_ms",
+            s.relational.writer_lease_ttl_ms,
+            1_000,
+            300_000,
+        ),
+        (
+            "server.relational.writer_lease_renew_ms",
+            s.relational.writer_lease_renew_ms,
+            100,
+            100_000,
+        ),
     ] {
         ensure_range(k, v, min, max)?;
     }
+    // Renewing at most every third of the expiry leaves two attempts before the lease lapses.
+    ensure_le(
+        "server.relational.writer_lease_renew_ms",
+        s.relational.writer_lease_renew_ms.saturating_mul(3),
+        s.relational.writer_lease_ttl_ms,
+    )?;
     ensure_le(
         "server.preflight.restore_drill_warn_days",
         u64::from(s.preflight.restore_drill_warn_days),
@@ -291,11 +356,58 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.preflight.clock_skew_http_fail_s,
     )?;
     validate_outbox(&s.outbox)?;
+    validate_integrations(&s.integrations)?;
     ensure_le(
         "server.operator.rollback_circuit_breaker_pct",
         u64::from(s.operator.rollback_circuit_breaker_pct),
         100,
     )?;
+    ensure_range(
+        "server.operator.boot_file_max_bytes",
+        s.operator.boot_file_max_bytes,
+        1,
+        4_194_304,
+    )?;
+    ensure_range(
+        "server.operator.bootstrap_ttl_s",
+        s.operator.bootstrap_ttl_s,
+        60,
+        604_800,
+    )?;
+    ensure_range(
+        "server.operator.bootstrap_holder_lease_s",
+        s.operator.bootstrap_holder_lease_s,
+        15,
+        3_600,
+    )?;
+    for (k, v, min, max) in [
+        (
+            "server.operator.max_config_revisions",
+            u64::try_from(s.operator.max_config_revisions).unwrap_or(u64::MAX),
+            3,
+            4_096,
+        ),
+        (
+            "server.operator.max_backup_drills",
+            u64::try_from(s.operator.max_backup_drills).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.operator.max_operator_note_chars",
+            u64::try_from(s.operator.max_operator_note_chars).unwrap_or(u64::MAX),
+            32,
+            16_384,
+        ),
+        (
+            "server.operator.max_audit_entries",
+            u64::try_from(s.operator.max_audit_entries).unwrap_or(u64::MAX),
+            1,
+            100_000,
+        ),
+    ] {
+        ensure_range(k, v, min, max)?;
+    }
     Ok(())
 }
 

@@ -4,11 +4,13 @@
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use grdr_os_service::{
     NamedPipeAccessRight, NamedPipeDaclSpec, PipeMandatoryLabel, PipeSecurityProfile,
     build_named_pipe_dacl,
 };
+use grdr_windows_wire::amsi_frame::max_stream_chunks;
 use windows_sys::Win32::Foundation::{
     ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
@@ -26,11 +28,11 @@ use windows_sys::Win32::System::Pipes::{
 use crate::WindowsSensorError;
 use crate::brand_config::load_windows_brand_config;
 use crate::sensor_limits::windows_sensor_limits;
-use crate::win_amsi_bitmap::{encode_utf16_nul, parse_sddl_descriptor};
 use crate::win_amsi_host::{
     AMSI_HEADER_BYTES, AMSI_MAX_PAYLOAD_BYTES, AMSI_VERDICT_ALLOW, AMSI_VERDICT_DETECTED,
-    AmsiForwardRequest, AmsiFrameHeader, parse_amsi_header,
+    AmsiChunkPosition, AmsiForwardRequest, AmsiFrameHeader, parse_amsi_header,
 };
+use crate::win_amsi_lineage::{encode_utf16_nul, parse_sddl_descriptor};
 use crate::win_pipe_io::{
     create_overlapped_event, deadline_after_ms, read_exact_pipe_overlapped, wait_overlapped,
     write_all_pipe_overlapped,
@@ -45,6 +47,13 @@ pub struct AmsiPipeServer {
     pipe: OwnedHandle,
 }
 
+/// One connected client's pipe, overlapped event and shared deadline.
+struct PipeLink {
+    pipe: HANDLE,
+    event: HANDLE,
+    deadline: Instant,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmsiAccept {
     Connected,
@@ -53,8 +62,15 @@ pub enum AmsiAccept {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmsiClientOutcome {
-    Scanned { pid: u32, detected: bool },
-    FaultReported { pid: u32 },
+    Scanned {
+        pid: u32,
+        detected: bool,
+        chunks: usize,
+        truncated: bool,
+    },
+    FaultReported {
+        pid: u32,
+    },
     Malformed,
 }
 
@@ -66,6 +82,7 @@ impl AmsiPipeServer {
             &PipeSecurityProfile::ProtectedService {
                 service_sid: LOCAL_SYSTEM_SID.to_string(),
                 mandatory_label: PipeMandatoryLabel::Low,
+                app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
             },
             &[
                 NamedPipeAccessRight::FileReadData,
@@ -198,6 +215,10 @@ impl AmsiPipeServer {
     }
 
     /// Serves one connected client within `timeout_ms` in total, then disconnects it.
+    ///
+    /// Content larger than one frame arrives as a stream of overlapping chunks. Every chunk
+    /// is evaluated and answered with a verdict word; the stream ends at the first
+    /// detection, at the final chunk, or when the client exceeds the stream budget.
     pub fn exchange<E, F>(
         &self,
         timeout_ms: u32,
@@ -208,41 +229,31 @@ impl AmsiPipeServer {
         E: Fn(&AmsiForwardRequest) -> bool,
         F: Fn(u32),
     {
+        let limits = windows_sensor_limits()?;
+        let max_chunks = max_stream_chunks(
+            limits.amsi_max_stream_bytes,
+            limits.amsi_stream_overlap_bytes,
+        )
+        .map_err(|err| WindowsSensorError::Limits(err.to_string()))?;
         let h = self.pipe.as_raw_handle() as HANDLE;
         let ev = create_overlapped_event()?;
-        let deadline = deadline_after_ms(timeout_ms);
+        let link = PipeLink {
+            pipe: h,
+            event: ev.0,
+            deadline: deadline_after_ms(timeout_ms),
+        };
         let mut client_pid: u32 = 0;
         #[allow(unsafe_code, reason = "Authenticate AMSI pipe client PID via Win32.")]
         // SAFETY: h is connected pipe handle and client_pid points to stack u32.
         let pid_ok = unsafe { GetNamedPipeClientProcessId(h, &mut client_pid) };
 
-        let mut outcome = AmsiClientOutcome::Malformed;
-        let mut verdict = AMSI_VERDICT_ALLOW;
-        let mut header_buf = [0u8; AMSI_HEADER_BYTES];
-        if pid_ok != 0
-            && client_pid != 0
-            && read_exact_pipe_overlapped(h, &mut header_buf, ev.0, deadline)
-        {
-            match parse_amsi_header(&header_buf) {
-                Ok(AmsiFrameHeader::Scan { pid, content_bytes }) if pid == client_pid => {
-                    let mut payload = vec![0u8; content_bytes];
-                    if read_exact_pipe_overlapped(h, &mut payload, ev.0, deadline) {
-                        let detected = eval_fn(&AmsiForwardRequest { pid, payload });
-                        if detected {
-                            verdict = AMSI_VERDICT_DETECTED;
-                        }
-                        outcome = AmsiClientOutcome::Scanned { pid, detected };
-                    }
-                }
-                Ok(AmsiFrameHeader::Fault { pid }) if pid == client_pid => {
-                    fault_fn(pid);
-                    outcome = AmsiClientOutcome::FaultReported { pid };
-                }
-                _ => {}
-            }
-        }
+        let outcome = if pid_ok != 0 && client_pid != 0 {
+            serve_frames(&link, client_pid, max_chunks, &eval_fn, &fault_fn)
+        } else {
+            link.reply(AMSI_VERDICT_ALLOW);
+            AmsiClientOutcome::Malformed
+        };
 
-        let _written = write_all_pipe_overlapped(h, &verdict.to_le_bytes(), ev.0, deadline);
         #[allow(unsafe_code, reason = "Flush and disconnect AMSI pipe client.")]
         // SAFETY: h is connected pipe HANDLE owned by self.
         unsafe {
@@ -332,15 +343,88 @@ impl AmsiPipeServer {
     }
 }
 
+impl PipeLink {
+    fn read_exact(&self, buf: &mut [u8]) -> bool {
+        read_exact_pipe_overlapped(self.pipe, buf, self.event, self.deadline)
+    }
+
+    fn reply(&self, verdict: u32) -> bool {
+        write_all_pipe_overlapped(self.pipe, &verdict.to_le_bytes(), self.event, self.deadline)
+    }
+}
+
+/// Reads frames from one authenticated client until its stream ends. A frame naming a
+/// process other than the pipe client, a fault report inside a stream, or more chunks than
+/// the stream budget allows ends the exchange as malformed with an "allow" reply.
+fn serve_frames<E, F>(
+    link: &PipeLink,
+    client_pid: u32,
+    max_chunks: usize,
+    eval_fn: &E,
+    fault_fn: &F,
+) -> AmsiClientOutcome
+where
+    E: Fn(&AmsiForwardRequest) -> bool,
+    F: Fn(u32),
+{
+    let mut chunks = 0usize;
+    loop {
+        let mut header_buf = [0u8; AMSI_HEADER_BYTES];
+        if !link.read_exact(&mut header_buf) {
+            return AmsiClientOutcome::Malformed;
+        }
+        match parse_amsi_header(&header_buf) {
+            Ok(AmsiFrameHeader::Scan {
+                pid,
+                content_bytes,
+                position,
+            }) if pid == client_pid && chunks < max_chunks => {
+                chunks = chunks.saturating_add(1);
+                let mut payload = vec![0u8; content_bytes];
+                if !link.read_exact(&mut payload) {
+                    return AmsiClientOutcome::Malformed;
+                }
+                let detected = eval_fn(&AmsiForwardRequest { pid, payload });
+                let verdict = if detected {
+                    AMSI_VERDICT_DETECTED
+                } else {
+                    AMSI_VERDICT_ALLOW
+                };
+                if !link.reply(verdict) {
+                    return AmsiClientOutcome::Malformed;
+                }
+                if detected || position.is_final() {
+                    return AmsiClientOutcome::Scanned {
+                        pid,
+                        detected,
+                        chunks,
+                        truncated: position == AmsiChunkPosition::FinalTruncated,
+                    };
+                }
+            }
+            Ok(AmsiFrameHeader::Fault { pid }) if pid == client_pid && chunks == 0 => {
+                fault_fn(pid);
+                link.reply(AMSI_VERDICT_ALLOW);
+                return AmsiClientOutcome::FaultReported { pid };
+            }
+            _ => {
+                link.reply(AMSI_VERDICT_ALLOW);
+                return AmsiClientOutcome::Malformed;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::win_amsi_bitmap::current_process_owner_sid;
-    use grdr_windows_wire::amsi_frame::{encode_fault_header, encode_scan_header};
+    use crate::win_amsi_lineage::current_process_owner_sid;
+    use grdr_windows_wire::amsi_frame::{
+        chunk_position, encode_fault_header, encode_scan_header, plan_stream_chunks,
+    };
     use std::io::{Read, Write};
     use std::sync::Mutex;
     use std::time::Duration;
-    use std::time::Instant;
 
     fn open_client(pipe_name: &str) -> std::fs::File {
         for _ in 0..50 {
@@ -360,7 +444,11 @@ mod tests {
         let mut client = open_client(pipe_name);
         let len = u32::try_from(payload.len()).expect("payload len");
         client
-            .write_all(&encode_scan_header(std::process::id(), len))
+            .write_all(&encode_scan_header(
+                std::process::id(),
+                len,
+                AmsiChunkPosition::Final,
+            ))
             .expect("header");
         client.write_all(payload).expect("payload");
         let mut reply = [0u8; 4];
@@ -427,7 +515,7 @@ mod tests {
             let client = scope.spawn(|| {
                 let mut file = open_client(&pipe_name);
                 let other_pid = std::process::id().wrapping_add(1);
-                file.write_all(&encode_scan_header(other_pid, 4))
+                file.write_all(&encode_scan_header(other_pid, 4, AmsiChunkPosition::Final))
                     .expect("header");
                 file.write_all(b"evil").expect("payload");
                 let mut reply = [0u8; 4];
@@ -448,5 +536,138 @@ mod tests {
             assert_eq!(client.join().expect("client"), AMSI_VERDICT_ALLOW);
         });
         assert_eq!(seen.load(Ordering::Relaxed), 0);
+    }
+
+    /// Streams `content` the way the provider does and returns the verdicts read back.
+    fn scan_stream(pipe_name: &str, content: &[u8]) -> Vec<u32> {
+        let limits = windows_sensor_limits().expect("limits");
+        let plan = plan_stream_chunks(
+            content.len(),
+            limits.amsi_max_stream_bytes,
+            limits.amsi_stream_overlap_bytes,
+        )
+        .expect("plan");
+        let mut client = open_client(pipe_name);
+        let mut verdicts = Vec::new();
+        for (index, range) in plan.chunks.iter().enumerate() {
+            let chunk = &content[range.clone()];
+            let position = chunk_position(index, plan.chunks.len(), plan.truncated);
+            let len = u32::try_from(chunk.len()).expect("chunk len");
+            client
+                .write_all(&encode_scan_header(std::process::id(), len, position))
+                .expect("header");
+            client.write_all(chunk).expect("chunk");
+            let mut reply = [0u8; 4];
+            client.read_exact(&mut reply).expect("verdict");
+            let verdict = u32::from_le_bytes(reply);
+            verdicts.push(verdict);
+            if verdict == AMSI_VERDICT_DETECTED {
+                break;
+            }
+        }
+        verdicts
+    }
+
+    fn serve_one_stream(
+        pipe_name: &str,
+        content: Vec<u8>,
+    ) -> (Vec<u32>, Option<AmsiClientOutcome>) {
+        let owner = current_process_owner_sid().expect("owner sid");
+        let server = AmsiPipeServer::bind_user_pipe(pipe_name, &owner).expect("bind");
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| scan_stream(pipe_name, &content));
+            let outcome = server
+                .accept_and_eval_one(
+                    5_000,
+                    |req| req.payload.windows(4).any(|w| w == b"evil"),
+                    |_| {},
+                )
+                .expect("exchange");
+            (client.join().expect("client"), outcome)
+        })
+    }
+
+    #[test]
+    fn content_larger_than_one_frame_is_streamed_and_detected_past_256_kib() {
+        let pid = std::process::id();
+        let mut content = vec![b'a'; AMSI_MAX_PAYLOAD_BYTES * 2];
+        content[AMSI_MAX_PAYLOAD_BYTES + 10..AMSI_MAX_PAYLOAD_BYTES + 14].copy_from_slice(b"evil");
+        let name = format!(r"\\.\pipe\grdr-amsi-stream-{pid}");
+        let (verdicts, outcome) = serve_one_stream(&name, content);
+        assert_eq!(verdicts.last(), Some(&AMSI_VERDICT_DETECTED));
+        assert_eq!(
+            outcome,
+            Some(AmsiClientOutcome::Scanned {
+                pid,
+                detected: true,
+                chunks: 2,
+                truncated: false,
+            })
+        );
+
+        let mut straddle = vec![b'a'; AMSI_MAX_PAYLOAD_BYTES + 64];
+        straddle[AMSI_MAX_PAYLOAD_BYTES - 2..AMSI_MAX_PAYLOAD_BYTES + 2].copy_from_slice(b"evil");
+        let name = format!(r"\\.\pipe\grdr-amsi-straddle-{pid}");
+        let (verdicts, _) = serve_one_stream(&name, straddle);
+        assert_eq!(verdicts.last(), Some(&AMSI_VERDICT_DETECTED));
+
+        let benign = vec![b'a'; AMSI_MAX_PAYLOAD_BYTES * 3];
+        let name = format!(r"\\.\pipe\grdr-amsi-benign-{pid}");
+        let (verdicts, outcome) = serve_one_stream(&name, benign);
+        assert!(verdicts.iter().all(|v| *v == AMSI_VERDICT_ALLOW));
+        assert!(matches!(
+            outcome,
+            Some(AmsiClientOutcome::Scanned {
+                detected: false,
+                chunks: 4,
+                truncated: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_stream_longer_than_the_chunk_budget_is_cut_off() {
+        let limits = windows_sensor_limits().expect("limits");
+        let budget = max_stream_chunks(
+            limits.amsi_max_stream_bytes,
+            limits.amsi_stream_overlap_bytes,
+        )
+        .expect("budget");
+        let pipe_name = format!(r"\\.\pipe\grdr-amsi-budget-{}", std::process::id());
+        let owner = current_process_owner_sid().expect("owner sid");
+        let server = AmsiPipeServer::bind_user_pipe(&pipe_name, &owner).expect("bind");
+        let evaluated = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                let mut file = open_client(&pipe_name);
+                let mut last = AMSI_VERDICT_ALLOW;
+                for _ in 0..=budget {
+                    let header = encode_scan_header(std::process::id(), 1, AmsiChunkPosition::More);
+                    if file.write_all(&header).is_err() || file.write_all(b"x").is_err() {
+                        break;
+                    }
+                    let mut reply = [0u8; 4];
+                    if file.read_exact(&mut reply).is_err() {
+                        break;
+                    }
+                    last = u32::from_le_bytes(reply);
+                }
+                last
+            });
+            let outcome = server
+                .accept_and_eval_one(
+                    10_000,
+                    |_| {
+                        evaluated.fetch_add(1, Ordering::Relaxed);
+                        false
+                    },
+                    |_| {},
+                )
+                .expect("exchange");
+            assert_eq!(outcome, Some(AmsiClientOutcome::Malformed));
+            assert_eq!(client.join().expect("client"), AMSI_VERDICT_ALLOW);
+        });
+        assert_eq!(evaluated.load(Ordering::Relaxed), budget);
     }
 }

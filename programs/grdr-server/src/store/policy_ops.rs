@@ -1,28 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use jiff::Timestamp;
-use uuid::Uuid;
-
 use grdr_core::policy;
-use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
+use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::{
-    ApprovalGrade, AuditEntry, CodedError, CreateRuleInput, Finding, Mode, PolicyAuditChange,
-    PolicyAuditSource, PolicyPack, PolicyRule, ReplaySummary, SigningKeypairExt as _,
-    UpdateRuleInput, UpdateRuleModeInput, pack_revision_digest, slugify_id,
+    ApprovalGrade, CodedError, CreateRuleInput, Mode, PolicyAuditSource, PolicyRule, ReplaySummary,
+    UpdateRuleInput, UpdateRuleModeInput, slugify_id,
 };
-
-use grdr_proto::common::CollectionKind;
 
 use crate::auth::AuthContext;
 
-use super::{AppState, StoreData};
+use super::AppState;
+pub(crate) use super::policy_audit::pack_revision_error;
+pub(super) use super::policy_audit::sign_policy_pack;
+use super::policy_audit::{RuleChangeEvent, rule_pack};
 
-pub(crate) const CODE_POLICY_SUBJECT_REQUIRED: &str = "GRDR-POL-0011";
+pub(crate) const CODE_POLICY_SUBJECT_REQUIRED: &str = "GRDR-POL-0012";
 
 pub(crate) struct PolicyWriter<'a> {
-    principal: &'a str,
-    source: PolicyAuditSource,
+    pub(super) principal: &'a str,
+    pub(super) source: PolicyAuditSource,
 }
 
 impl<'a> PolicyWriter<'a> {
@@ -38,22 +35,14 @@ impl<'a> PolicyWriter<'a> {
             source,
         })
     }
-}
 
-pub(crate) fn policy_subject_required() -> CodedError {
-    CodedError::new(
-        CODE_POLICY_SUBJECT_REQUIRED,
-        "Policy changes require an authenticated subject.",
-        "Sign in with a principal authorized to change policy.",
-    )
-}
-
-pub(crate) fn pack_revision_error() -> CodedError {
-    CodedError::new(
-        CODE_STORE_IO,
-        "The server could not prepare the signed policy pack.",
-        "Check the server signing key and retry.",
-    )
+    #[cfg(test)]
+    pub(crate) fn for_test(principal: &'a str) -> Self {
+        Self {
+            principal,
+            source: PolicyAuditSource::Api,
+        }
+    }
 }
 
 impl AppState {
@@ -130,22 +119,27 @@ impl AppState {
                 ));
             }
             pack.rules.push(rule.clone());
-            let entry = self.rule_audit(
-                writer,
-                &mut pack,
-                "policy.rule.created",
-                format!(
-                    "Created rule `{}` in mode {}",
-                    rule.title,
-                    rule.mode.label()
-                ),
-                None,
-                Some(rule.clone()),
+            self.publish_rule_change(
+                &mut guard,
+                slot,
+                pack,
+                RuleChangeEvent {
+                    writer,
+                    kind: "policy.rule.created",
+                    summary: format!(
+                        "Created rule `{}` in mode {}",
+                        rule.title,
+                        rule.mode.label()
+                    ),
+                    before: None,
+                    after: Some(rule.clone()),
+                },
             )?;
-            self.publish_rule_change(&mut guard, slot, pack, entry)?;
         }
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
             None,
@@ -193,19 +187,24 @@ impl AppState {
                     ""
                 },
             );
-            let entry = self.rule_audit(
-                writer,
-                &mut pack,
-                "policy.rule.mode_updated",
-                summary,
-                Some(before),
-                Some(rule.clone()),
+            self.publish_rule_change(
+                &mut guard,
+                slot,
+                pack,
+                RuleChangeEvent {
+                    writer,
+                    kind: "policy.rule.mode_updated",
+                    summary,
+                    before: Some(before),
+                    after: Some(rule.clone()),
+                },
             )?;
-            self.publish_rule_change(&mut guard, slot, pack, entry)?;
             rule
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
             None,
@@ -286,19 +285,24 @@ impl AppState {
                 rule.cedar = Some(rendered);
             }
             let rule = rule.clone();
-            let entry = self.rule_audit(
-                writer,
-                &mut pack,
-                "policy.rule.updated",
-                format!("Updated rule `{}`", rule.title),
-                Some(before),
-                Some(rule.clone()),
+            self.publish_rule_change(
+                &mut guard,
+                slot,
+                pack,
+                RuleChangeEvent {
+                    writer,
+                    kind: "policy.rule.updated",
+                    summary: format!("Updated rule `{}`", rule.title),
+                    before: Some(before),
+                    after: Some(rule.clone()),
+                },
             )?;
-            self.publish_rule_change(&mut guard, slot, pack, entry)?;
             rule
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Updated rule {}", updated.title),
             None,
@@ -329,98 +333,29 @@ impl AppState {
                 ));
             }
             let rule = pack.rules.remove(position);
-            let entry = self.rule_audit(
-                writer,
-                &mut pack,
-                "policy.rule.deleted",
-                format!("Deleted rule `{}`", rule.title),
-                Some(rule.clone()),
-                None,
+            self.publish_rule_change(
+                &mut guard,
+                slot,
+                pack,
+                RuleChangeEvent {
+                    writer,
+                    kind: "policy.rule.deleted",
+                    summary: format!("Deleted rule `{}`", rule.title),
+                    before: Some(rule.clone()),
+                    after: None,
+                },
             )?;
-            self.publish_rule_change(&mut guard, slot, pack, entry)?;
             rule
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Deleted rule {}", removed.title),
             None,
         );
         Ok(removed)
-    }
-
-    fn rule_audit(
-        &self,
-        writer: PolicyWriter<'_>,
-        pack: &mut PolicyPack,
-        kind: &str,
-        summary: String,
-        before: Option<PolicyRule>,
-        after: Option<PolicyRule>,
-    ) -> Result<AuditEntry, CodedError> {
-        self.signing_key
-            .sign_pack(pack)
-            .map_err(|_| pack_revision_error())?;
-        let digest = pack_revision_digest(pack).map_err(|_| pack_revision_error())?;
-        let target = after
-            .as_ref()
-            .or(before.as_ref())
-            .ok_or_else(pack_revision_error)?
-            .id
-            .clone();
-        let id = format!("aud_{}", Uuid::now_v7().simple());
-        Ok(AuditEntry {
-            timestamp: Timestamp::now(),
-            kind: kind.into(),
-            actor: writer.principal.to_owned(),
-            summary,
-            target,
-            policy_change: Some(Box::new(PolicyAuditChange {
-                change_id: id.clone(),
-                source: writer.source,
-                source_ref: None,
-                approver: None,
-                pack_id: pack.id.clone(),
-                revision_digest: Some(digest),
-                before,
-                after,
-            })),
-            id,
-        })
-    }
-
-    pub(crate) fn persist_policy_audit(
-        &self,
-        packs: &[PolicyPack],
-        removed_pack_ids: &[&str],
-        audit: &[AuditEntry],
-        finding: Option<&Finding>,
-    ) -> Result<(), CodedError> {
-        if let Some(storage) = &self.storage {
-            storage.persist_policy_audit(packs, removed_pack_ids, audit, finding)?;
-        }
-        Ok(())
-    }
-
-    fn publish_rule_change(
-        &self,
-        data: &mut StoreData,
-        slot: usize,
-        pack: PolicyPack,
-        entry: AuditEntry,
-    ) -> Result<(), CodedError> {
-        let current = data.packs.get_mut(slot).ok_or_else(pack_revision_error)?;
-        data.audit.insert(0, entry);
-        if let Err(err) =
-            self.persist_policy_audit(std::slice::from_ref(&pack), &[], &data.audit, None)
-        {
-            data.audit.remove(0);
-            return Err(err);
-        }
-        *current = pack;
-        self.bump_revision(CollectionKind::Packs);
-        self.bump_revision(CollectionKind::AuditEvents);
-        Ok(())
     }
 
     pub async fn replay_rule(
@@ -446,17 +381,10 @@ impl AppState {
     }
 }
 
-fn rule_pack(data: &StoreData, id: &str) -> Result<(usize, PolicyPack), CodedError> {
-    data.packs
-        .iter()
-        .enumerate()
-        .find(|(_, pack)| pack.rules.iter().any(|rule| rule.id == id))
-        .map(|(slot, pack)| (slot, pack.clone()))
-        .ok_or_else(|| {
-            CodedError::new(
-                CODE_NOT_FOUND,
-                format!("Policy rule `{id}` does not exist."),
-                "Verify the rule id on Protect.",
-            )
-        })
+pub(crate) fn policy_subject_required() -> CodedError {
+    CodedError::new(
+        CODE_POLICY_SUBJECT_REQUIRED,
+        "Policy changes require an authenticated subject.",
+        "Sign in with a principal authorized to change policy.",
+    )
 }

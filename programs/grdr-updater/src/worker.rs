@@ -9,23 +9,28 @@
 
 use std::path::PathBuf;
 
-use grdr_compat::CompatMatrix;
-use grdr_crypto::load_or_create_keypair;
+use grdr_crypto::SigningKeypair;
+use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_update::{
-    DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootMetadata, SignedMetadata,
-    SnapshotMetadata, TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
+    DsseEnvelope, FreshnessStatement, PackKind, RootMetadata, SignedMetadata, SnapshotMetadata,
+    TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
 };
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
 use serde::Deserialize;
 
+use crate::cohort_fips::{worker_fips_self_test, worker_verify_handshake};
+use crate::compat_config::resolve_worker_compat_matrix;
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
-use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
+use crate::fs_safe::ensure_safe_dir;
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
+use crate::journal_key::{JournalKeyCreation, load_journal_signer};
 use crate::p7_delta::enforce_p7_json_purity;
+use crate::signed_state::{SLOT_JOURNAL_FILE, present_journals, slot_binary_exists};
 use crate::slots::{SlotActivationManager, UpdateAuthority};
-use crate::verify::{DualRootVerifier, StagedUpdateBundle};
+use crate::tuf_journal::TUF_JOURNAL_FILE;
+use crate::verify::{DualRootVerifier, StagedUpdateBundle, WorkerVerifierOpen};
 
 pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
 
@@ -35,60 +40,38 @@ const INITIAL_SLOT_A_IMAGE: &[u8] = b"grdr-initial-slot-a";
 #[derive(Clone, Debug)]
 pub struct UpdaterWorkerConfig {
     pub authority: UpdateAuthority,
+    pub install_profile: InstallProfile,
     pub project_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
+    pub deployment_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct HandoverDirective {
-    slot: String,
-    binary_path: PathBuf,
-    expected_sha256: String,
-    #[serde(default = "default_handover_ms")]
-    window_ms: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct RotateRootDirective {
-    root_kind: TufRootKind,
-    next_root: SignedMetadata<RootMetadata>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VerifyAndActivateDirective {
-    channel: String,
-    target_path: String,
-    component_name: String,
-    snapshot_published_unix_s: i64,
-    artifact_bytes: Vec<u8>,
-    timestamp: SignedMetadata<TimestampMetadata>,
-    snapshot: SignedMetadata<SnapshotMetadata>,
-    targets: SignedMetadata<TargetsMetadata>,
-    binaries_targets: Option<SignedMetadata<TargetsMetadata>>,
-    freshness: Option<SignedMetadata<FreshnessStatement>>,
-    dsse_envelope: DsseEnvelope,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct SignedBinaryStatement {
-    #[serde(default)]
-    security_floor: Option<u64>,
+enum WorkerVerifierState {
+    Unpinned,
+    Active(Box<DualRootVerifier>),
+    ExpiredProjectRecovery {
+        deployment_root: Option<SignedMetadata<RootMetadata>>,
+        deployment_id: Option<String>,
+    },
 }
 
 /// Stateful worker managing verified slot transitions, handover markers, and persistent TUF roots.
 pub struct UpdaterWorkerState {
     state_root: PathBuf,
+    journal_signer: SigningKeypair,
     slots: SlotActivationManager,
     handover: HandoverCoordinator,
-    verifier: Option<DualRootVerifier>,
+    verifier: WorkerVerifierState,
 }
 
 impl Default for UpdaterWorkerConfig {
     fn default() -> Self {
         Self {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: InstallProfile::User,
             project_root: None,
             deployment_root: None,
+            deployment_id: None,
         }
     }
 }
@@ -111,23 +94,28 @@ impl UpdaterWorkerState {
         clock: &dyn Clock,
     ) -> Result<Self, UpdaterError> {
         ensure_safe_dir(&state_root)?;
-        let signer = load_or_create_keypair(&state_root.join("slot-journal.key")).map_err(|e| {
-            UpdaterError::Io {
-                detail: format!("load updater slot journal key: {e}"),
-            }
-        })?;
-        let journal_path = state_root.join("slots.journal.json");
-        let slots = if path_exists_nofollow(&journal_path)? {
+        let signer = load_journal_signer(
+            config.install_profile,
+            &state_root,
+            JournalKeyCreation::FirstStart,
+        )?;
+        let journals = present_journals(&state_root)?;
+        let has_journal = |file: &str| journals.iter().any(|journal| journal.file == file);
+        let slots = if has_journal(SLOT_JOURNAL_FILE) {
             SlotActivationManager::open_existing(
                 state_root.clone(),
                 config.authority,
                 signer.clone(),
             )?
-        } else if path_exists_nofollow(&state_root.join("slot_a.bin"))?
-            || path_exists_nofollow(&state_root.join("slot_b.bin"))?
-        {
+        } else if !journals.is_empty() {
+            return Err(UpdaterError::JournalUntrusted {
+                detail: format!(
+                    "{SLOT_JOURNAL_FILE} is missing while other signed updater journals exist;                      refusing to start over"
+                ),
+            });
+        } else if slot_binary_exists(&state_root)? {
             return Err(UpdaterError::SlotTransitionInvalid {
-                detail: "slot binary exists without signed slots.journal.json".to_string(),
+                detail: format!("slot binary exists without signed {SLOT_JOURNAL_FILE}"),
             });
         } else {
             SlotActivationManager::init_new(
@@ -139,23 +127,45 @@ impl UpdaterWorkerState {
                 INITIAL_SLOT_A_IMAGE,
             )?
         };
-        let verifier = match config.project_root {
-            Some(proj) => Some(DualRootVerifier::open_or_init(
+        let tuf_journal_exists = has_journal(TUF_JOURNAL_FILE);
+        let verifier = if config.project_root.is_some() || tuf_journal_exists {
+            match DualRootVerifier::open_or_await_recovery(
                 &state_root,
                 &signer,
-                proj,
+                config.project_root,
                 config.deployment_root,
+                config.deployment_id.as_deref(),
                 clock,
-            )?),
-            None => None,
+            )? {
+                WorkerVerifierOpen::Active(v) => WorkerVerifierState::Active(v),
+                WorkerVerifierOpen::ExpiredProjectRoot {
+                    deployment_root,
+                    deployment_id,
+                } => WorkerVerifierState::ExpiredProjectRecovery {
+                    deployment_root,
+                    deployment_id,
+                },
+            }
+        } else {
+            WorkerVerifierState::Unpinned
         };
         let handover = HandoverCoordinator::new(&state_root);
         Ok(Self {
             state_root,
+            journal_signer: signer,
             slots,
             handover,
             verifier,
         })
+    }
+
+    fn trusted_project_root(&self) -> Option<&SignedMetadata<RootMetadata>> {
+        match &self.verifier {
+            WorkerVerifierState::Active(v) => v.project_root_signed(),
+            WorkerVerifierState::Unpinned | WorkerVerifierState::ExpiredProjectRecovery { .. } => {
+                None
+            }
+        }
     }
 
     #[must_use]
@@ -177,6 +187,28 @@ impl UpdaterWorkerState {
             "rotate_root" => self.handle_rotate_root(cmd, clock),
             "verify_and_activate" => self.handle_verify_and_activate(cmd, clock),
             "verify_pack_p7" => self.handle_verify_p7(cmd),
+            "fips_self_test" => {
+                let a = self.slots.active_slot();
+                worker_fips_self_test(
+                    cmd,
+                    slot_label(a.slot),
+                    &a.version,
+                    self.slots.security_floor(),
+                    clock,
+                )
+            }
+            "verify_handshake" => {
+                let a = self.slots.active_slot();
+                worker_verify_handshake(
+                    cmd,
+                    &self.state_root,
+                    self.trusted_project_root(),
+                    slot_label(a.slot),
+                    &a.version,
+                    self.slots.security_floor(),
+                    clock,
+                )
+            }
             other => Err(UpdaterError::SlotTransitionInvalid {
                 detail: format!("unsupported updater action `{other}`"),
             }),
@@ -216,49 +248,8 @@ impl UpdaterWorkerState {
             serde_json::from_slice(&cmd.payload).map_err(|e| UpdaterError::HandoverInvalid {
                 detail: format!("invalid handover directive JSON: {e}"),
             })?;
-        let slot = parse_slot(&dir.slot)?;
+        let expires_mono_ms = dir.prepare(&self.state_root, &self.slots, &self.handover, clock)?;
         let active = self.slots.active_slot();
-        if slot != active.slot {
-            return Err(UpdaterError::HandoverInvalid {
-                detail: format!(
-                    "handover target slot {:?} does not match active slot {:?}",
-                    slot, active.slot
-                ),
-            });
-        }
-        if dir.expected_sha256 != active.sha256 {
-            return Err(UpdaterError::HandoverInvalid {
-                detail: "handover expected_sha256 does not match active slot digest".to_string(),
-            });
-        }
-        let canonical_root =
-            std::fs::canonicalize(&self.state_root).map_err(|e| UpdaterError::Io {
-                detail: format!("failed to canonicalize state root: {e}"),
-            })?;
-        let requested_path = confine_path_under_root(&canonical_root, &dir.binary_path)?;
-        let expected_path =
-            std::fs::canonicalize(self.slots.slot_binary_path(slot)).map_err(|e| {
-                UpdaterError::HandoverInvalid {
-                    detail: format!("active slot binary unreadable: {e}"),
-                }
-            })?;
-        if requested_path != expected_path {
-            return Err(UpdaterError::HandoverInvalid {
-                detail: format!(
-                    "handover binary_path {} must match active slot binary {}",
-                    requested_path.display(),
-                    expected_path.display()
-                ),
-            });
-        }
-
-        let marker = self.handover.prepare_handover(
-            slot,
-            &requested_path,
-            &dir.expected_sha256,
-            dir.window_ms,
-            clock,
-        )?;
         Ok(UpdaterEventFrame {
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_string(),
@@ -267,7 +258,7 @@ impl UpdaterWorkerState {
             handover_active: true,
             ok: true,
             error_code: String::new(),
-            detail: format!("expires_mono_ms:{}", marker.expires_mono_ms),
+            detail: format!("expires_mono_ms:{expires_mono_ms}"),
         })
     }
 
@@ -333,12 +324,6 @@ impl UpdaterWorkerState {
         cmd: &UpdaterCommandFrame,
         clock: &dyn Clock,
     ) -> Result<UpdaterEventFrame, UpdaterError> {
-        let verifier = self
-            .verifier
-            .as_mut()
-            .ok_or_else(|| UpdaterError::TufVerification {
-                detail: "refusing root rotation without pinned initial TUF roots".to_string(),
-            })?;
         let dir: RotateRootDirective =
             serde_json::from_slice(&cmd.payload).map_err(|e| UpdaterError::TufVerification {
                 detail: format!("invalid rotate_root JSON: {e}"),
@@ -346,7 +331,45 @@ impl UpdaterWorkerState {
         let now = clock.now_wall().map_err(|e| UpdaterError::ClockFailed {
             detail: e.to_string(),
         })?;
-        verifier.rotate_root(dir.root_kind, dir.next_root, now)?;
+        let (root_kind, plan) = dir.into_plan()?;
+        match &mut self.verifier {
+            WorkerVerifierState::Unpinned => {
+                return Err(UpdaterError::TufVerification {
+                    detail: "refusing root rotation without pinned initial TUF roots".to_string(),
+                });
+            }
+            WorkerVerifierState::Active(verifier) => match plan {
+                RotateRootPlan::Single(next) => verifier.rotate_root(root_kind, next, now)?,
+                RotateRootPlan::Chain(chain) => {
+                    verifier.rotate_root_chain(root_kind, &chain, now)?;
+                }
+            },
+            WorkerVerifierState::ExpiredProjectRecovery {
+                deployment_root,
+                deployment_id,
+            } => {
+                if root_kind != TufRootKind::Project {
+                    return Err(UpdaterError::TufVerification {
+                        detail:
+                            "expired persisted project root requires TufRootKind::Project recovery"
+                                .to_string(),
+                    });
+                }
+                let chain = match plan {
+                    RotateRootPlan::Single(next) => vec![next],
+                    RotateRootPlan::Chain(chain) => chain,
+                };
+                let recovered = DualRootVerifier::recover_expired_project_root(
+                    &self.state_root,
+                    &self.journal_signer,
+                    &chain,
+                    deployment_root.clone(),
+                    deployment_id.as_deref(),
+                    clock,
+                )?;
+                self.verifier = WorkerVerifierState::Active(Box::new(recovered));
+            }
+        }
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
             command_id: cmd.command_id.clone(),
@@ -365,12 +388,20 @@ impl UpdaterWorkerState {
         cmd: &UpdaterCommandFrame,
         clock: &dyn Clock,
     ) -> Result<UpdaterEventFrame, UpdaterError> {
-        let verifier = self
-            .verifier
-            .as_mut()
-            .ok_or_else(|| UpdaterError::TufVerification {
-                detail: "refusing update verification without pinned TUF roots".to_string(),
-            })?;
+        match &self.verifier {
+            WorkerVerifierState::Active(_) => {}
+            WorkerVerifierState::Unpinned => {
+                return Err(UpdaterError::TufVerification {
+                    detail: "refusing update verification without pinned TUF roots".to_string(),
+                });
+            }
+            WorkerVerifierState::ExpiredProjectRecovery { .. } => {
+                return Err(UpdaterError::TufVerification {
+                    detail: "persisted project root expired; rotate_root recovery required"
+                        .to_string(),
+                });
+            }
+        }
         let directive: VerifyAndActivateDirective =
             serde_json::from_slice(&cmd.payload).map_err(|e| UpdaterError::TufVerification {
                 detail: format!("invalid verify_and_activate JSON: {e}"),
@@ -378,7 +409,17 @@ impl UpdaterWorkerState {
         let now = clock.now_wall().map_err(|e| UpdaterError::ClockFailed {
             detail: e.to_string(),
         })?;
-        let trusted_compat = CompatMatrix::default_v1();
+        let trusted_compat = resolve_worker_compat_matrix(
+            Some(&self.state_root),
+            self.trusted_project_root(),
+            directive.compat_matrix_dsse.as_ref(),
+            now,
+        )?;
+        let WorkerVerifierState::Active(verifier) = &mut self.verifier else {
+            return Err(UpdaterError::TufVerification {
+                detail: "refusing update verification without pinned TUF roots".to_string(),
+            });
+        };
         let verified = verifier.verify_bundle(
             &StagedUpdateBundle {
                 root_kind: TufRootKind::Project,
@@ -398,12 +439,11 @@ impl UpdaterWorkerState {
             },
             now,
         )?;
-        let decoded = directive
-            .dsse_envelope
-            .decode_payload_with_limits(&DsseLimits::default())
-            .map_err(|e| UpdaterError::TufVerification {
+        let decoded = directive.dsse_envelope.decode_payload().map_err(|e| {
+            UpdaterError::TufVerification {
                 detail: format!("failed to decode verified DSSE statement: {e}"),
-            })?;
+            }
+        })?;
         let signed_stmt: SignedBinaryStatement =
             serde_json::from_slice(&decoded).map_err(|e| UpdaterError::TufVerification {
                 detail: format!("invalid DSSE SignedBinaryStatement JSON: {e}"),
@@ -462,19 +502,16 @@ impl UpdaterWorkerState {
     }
 }
 
-fn parse_slot(raw: &str) -> Result<UpdateSlot, UpdaterError> {
-    match raw.to_ascii_lowercase().as_str() {
-        "a" | "slot_a" | "slota" => Ok(UpdateSlot::SlotA),
-        "b" | "slot_b" | "slotb" => Ok(UpdateSlot::SlotB),
-        _ => Err(UpdaterError::HandoverInvalid {
-            detail: format!("invalid slot `{raw}` (expected slot_a or slot_b)"),
-        }),
-    }
-}
-
 const fn slot_label(slot: UpdateSlot) -> &'static str {
     match slot {
         UpdateSlot::SlotA => "slot_a",
         UpdateSlot::SlotB => "slot_b",
     }
 }
+
+#[path = "worker_directives.rs"]
+mod directives;
+use directives::{
+    HandoverDirective, RotateRootDirective, RotateRootPlan, SignedBinaryStatement,
+    VerifyAndActivateDirective,
+};

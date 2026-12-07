@@ -10,6 +10,10 @@ privilege = "privileged"
 surface = "internal"
 renders = "none"
 
+[features]
+default = []
+fips = ["grdr-crypto/fips"]
+
 [dependencies]
 clap = { workspace = true }
 grdr-compat = { workspace = true }
@@ -20,6 +24,7 @@ grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-store-local = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-update = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }

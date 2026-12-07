@@ -26,6 +26,8 @@ terraform plan
 
 Read `variables.tf` in the module for the full list and defaults. Each module has a native test in `tests/module.tftest.hcl`; run it with `terraform test`.
 
+Create the Console and Operator TLS Secrets and their backend trust Secrets in the release namespace. Set `ingress_proxy_tls_secret_name` and `operator_proxy_tls_secret_name` to the backend trust Secrets. For Operator client authentication, include the ingress controller's client certificate and key in the Operator backend trust Secret. See the [Helm setup](../helm/README.md).
+
 ## Limits
 
 - The modules do not create the Kubernetes cluster.

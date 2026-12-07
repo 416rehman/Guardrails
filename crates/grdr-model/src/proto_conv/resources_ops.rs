@@ -10,7 +10,8 @@ use super::enums::{
     proto_to_finding_class, proto_to_finding_lifecycle, proto_to_finding_severity,
     proto_to_grant_scope, risk_tier_to_proto, session_label_to_proto, validate_other_label,
 };
-use super::resources::{parse_ts, rule_to_proto};
+use super::pack::rule_to_proto;
+use super::resources::parse_ts;
 use crate::{
     ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingClass,
     FindingLifecycle, Grant, GrantScope, Incident, KillSwitchState, OrgPrivacyConfig, UserProfile,

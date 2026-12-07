@@ -40,20 +40,15 @@ pub fn validate_cgroup_v2_dir_in(dir: &Path, allowed_root: &Path) -> Result<(), 
             dir.display()
         )));
     }
-    for anc in dir.ancestors() {
-        if anc.as_os_str().is_empty() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(anc)
-            && meta.file_type().is_symlink()
-        {
-            return Err(SandboxError::InvalidPolicy(format!(
-                "cgroup_dir `{}` contains symlink `{}`",
-                dir.display(),
-                anc.display()
-            )));
-        }
+    if let Ok(root_meta) = fs::symlink_metadata(allowed_root)
+        && root_meta.file_type().is_symlink()
+    {
+        return Err(SandboxError::InvalidPolicy(format!(
+            "cgroup allowed_root `{}` cannot be a symlink",
+            allowed_root.display()
+        )));
     }
+
     let norm_dir = normalize_lexical_or_canon(dir);
     let norm_root = normalize_lexical_or_canon(allowed_root);
     if !norm_dir.starts_with(&norm_root) || norm_dir == norm_root {
@@ -62,6 +57,35 @@ pub fn validate_cgroup_v2_dir_in(dir: &Path, allowed_root: &Path) -> Result<(), 
             dir.display(),
             allowed_root.display()
         )));
+    }
+
+    let suffix = norm_dir
+        .strip_prefix(&norm_root)
+        .or_else(|_| dir.strip_prefix(allowed_root))
+        .map_err(|_| {
+            SandboxError::InvalidPolicy(format!(
+                "cgroup_dir `{}` must stay strictly inside `{}`",
+                dir.display(),
+                allowed_root.display()
+            ))
+        })?;
+
+    let mut cur = if allowed_root.exists() {
+        norm_root
+    } else {
+        allowed_root.to_path_buf()
+    };
+    for comp in suffix.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(SandboxError::InvalidPolicy(format!(
+                "cgroup_dir `{}` contains symlink `{}`",
+                dir.display(),
+                cur.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -94,7 +118,103 @@ pub fn attach_pid_to_cgroup_v2(dir: &Path, pid: u32) -> Result<(), SandboxError>
         .map_err(|err| SandboxError::ContainmentSetup(format!("write cgroup.procs: {err}")))
 }
 
-fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxError> {
+pub fn find_safe_executable(names: &[&str]) -> Option<PathBuf> {
+    find_trusted_executable(names, false)
+}
+
+pub fn find_trusted_executable(names: &[&str], allow_path_fallback: bool) -> Option<PathBuf> {
+    for name in names {
+        for base in ["/usr/bin", "/bin", "/usr/local/bin"] {
+            let candidate = Path::new(base).join(name);
+            if is_verified_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if allow_path_fallback && let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(name);
+                if is_verified_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_verified_executable(candidate: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(candidate) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let euid = crate::linux_sys::current_euid();
+        if meta.uid() != 0 && meta.uid() != euid {
+            return false;
+        }
+        if (meta.permissions().mode() & 0o022) != 0 {
+            return false;
+        }
+        if let Some(parent) = candidate.parent()
+            && let Ok(pmeta) = fs::symlink_metadata(parent)
+            && ((pmeta.uid() != 0 && pmeta.uid() != euid)
+                || (pmeta.permissions().mode() & 0o022) != 0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn build_systemd_scope_args(
+    session_id: &str,
+    mem_bytes: u64,
+    pids_max: u32,
+    program: &str,
+    args: &[String],
+    use_user_bus: bool,
+) -> Vec<String> {
+    let clean_session: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let unit = if clean_session.is_empty() {
+        "grdr-run-session.scope".to_string()
+    } else {
+        format!("grdr-run-{clean_session}.scope")
+    };
+    let mut out = Vec::new();
+    if use_user_bus {
+        out.push("--user".into());
+    }
+    out.push("--scope".into());
+    out.push("--collect".into());
+    out.push("--quiet".into());
+    out.push(format!("--unit={unit}"));
+    if mem_bytes > 0 {
+        out.push(format!("-pMemoryMax={mem_bytes}"));
+    }
+    if pids_max > 0 {
+        out.push(format!("-pTasksMax={pids_max}"));
+    }
+    out.push("--".into());
+    out.push(program.to_string());
+    out.extend(args.iter().cloned());
+    out
+}
+
+pub(crate) fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(SandboxError::InvalidPolicy(format!(
             "bwrap: {context} `{}` cannot contain `..` traversal",
@@ -107,9 +227,18 @@ fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxErro
         if cur == Path::new("/") || cur.as_os_str().is_empty() {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(&cur)
-            && meta.file_type().is_symlink()
-        {
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(SandboxError::InvalidPolicy(format!(
+                    "bwrap: {context} `{}` failed stat at `{}`: {err}",
+                    path.display(),
+                    cur.display()
+                )));
+            }
+        };
+        if meta.file_type().is_symlink() {
             return Err(SandboxError::InvalidPolicy(format!(
                 "bwrap: {context} `{}` traverses symlink component `{}`",
                 path.display(),
@@ -132,6 +261,9 @@ pub fn build_bwrap_args(
     }
     let mut bwrap_args: Vec<String> = vec![
         "--die-with-parent".into(),
+        "--cap-drop".into(),
+        "ALL".into(),
+        "--new-session".into(),
         "--unshare-pid".into(),
         "--unshare-ipc".into(),
     ];

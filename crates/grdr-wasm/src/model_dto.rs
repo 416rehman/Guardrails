@@ -138,10 +138,12 @@ pub enum WasmSpanKind {
 #[serde(rename_all = "snake_case")]
 pub enum WasmProvenanceSource {
     Claimed,
-    #[default]
     Observed,
     Mediated,
     Reconciled,
+    #[default]
+    #[serde(other)]
+    Unverified,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

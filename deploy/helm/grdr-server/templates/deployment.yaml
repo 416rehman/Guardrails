@@ -10,9 +10,10 @@ spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
+  {{- $strategy := include "grdr-server.upgradeStrategy" . }}
   strategy:
-    type: {{ .Values.upgrade.strategy }}
-    {{- if eq .Values.upgrade.strategy "RollingUpdate" }}
+    type: {{ $strategy }}
+    {{- if eq $strategy "RollingUpdate" }}
     rollingUpdate:
       maxSurge: {{ .Values.upgrade.maxSurge }}
       maxUnavailable: {{ .Values.upgrade.maxUnavailable }}
@@ -24,6 +25,8 @@ spec:
     metadata:
       labels:
         {{- include "grdr-server.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/boot-config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       {{- include "grdr-server.podSpec" . | nindent 6 }}
 {{- end }}

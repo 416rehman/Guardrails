@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_ui_model::{Intent, Screen};
+use grdr_strings::MessageKey;
+use grdr_ui_model::{Intent, RouteId, Screen};
 use rune::{El, col, el, icon, row, spacer, text};
 
 use crate::icons;
 use crate::kit::{
-    ChipSurface, DesktopApp, agent_glyph_from_list, entity_link, ledger_header, locked_button,
-    os_glyph, primary_button, quoted_box, quoted_chip, secondary_button, status_pill,
-    status_pill_with_icon,
+    ChipSurface, DesktopApp, agent_glyph_from_list, count_text, device_label, entity_link,
+    ledger_header, locked_button, os_glyph, primary_button, quoted_box, quoted_chip,
+    secondary_button, status_pill, status_pill_with_icon,
 };
-use crate::theme::{StudioTheme, space};
+use crate::theme::{StudioTheme, control, icon_size, radius, space};
 use crate::viz::{attention_card, elevated_card};
+use crate::words::{tr, tr_with};
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
@@ -22,14 +24,14 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     let device_os = app.vm.home.device_os;
 
     let mut sessions_col = col().w_full().gap(space::sm()).child(ledger_header(
-        "Recorded sessions",
-        &format!("{} active", rows.len()),
+        &tr(MessageKey::DesktopActivityRecordedSessions),
+        &count_text(MessageKey::DesktopKitHeaderCountActive, rows.len()),
         t,
     ));
 
     if rows.is_empty() {
         sessions_col = sessions_col.child(
-            text("No agent sessions are recorded yet.")
+            text(tr(MessageKey::DesktopActivityNoSessions))
                 .font(t.body)
                 .color(t.c.ink_secondary),
         );
@@ -46,7 +48,10 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         let glyph = agent_glyph_from_list(&sess.agent_name, agents);
         let verdict_pill = if sess.blocked_count > 0 {
             status_pill_with_icon(
-                &format!("{} blocked", sess.blocked_count),
+                &count_text(
+                    MessageKey::DesktopActivityBlockedCount,
+                    sess.blocked_count as usize,
+                ),
                 Some(&icons::BAN),
                 t.c.block_bg,
                 t.c.block,
@@ -54,7 +59,10 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             )
         } else {
             status_pill_with_icon(
-                &format!("{} waiting", sess.ask_count),
+                &count_text(
+                    MessageKey::DesktopActivityAskedCount,
+                    sess.ask_count as usize,
+                ),
                 Some(&icons::HAND),
                 t.c.ask_bg,
                 t.c.ask,
@@ -69,17 +77,17 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pt(space::sm())
                 .pb(space::sm())
                 .px(space::md())
-                .radius(8.0)
+                .radius(radius::md())
                 .fill(bg)
                 .border(1.0, t.c.border_subtle)
                 .center_y()
                 .gap(space::md())
                 .child(
-                    el().size(28.0, 28.0)
-                        .radius(6.0)
+                    el().size(control::tile(), control::tile())
+                        .radius(radius::md())
                         .fill(t.c.recessed)
                         .center()
-                        .child(icon(glyph, 14.0).color(t.c.ink_primary)),
+                        .child(icon(glyph, icon_size::md()).color(t.c.ink_primary)),
                 )
                 .child(
                     col()
@@ -111,7 +119,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     let mut card_section = col().w_full().gap(space::sm());
     if let Some(ref_code) = &vm.inspected_receipt_ref {
         card_section = card_section
-            .child(ledger_header("Why explanation", ref_code, t))
+            .child(ledger_header(
+                &tr(MessageKey::DesktopActivityWhyExplanation),
+                ref_code,
+                t,
+            ))
             .child(super::why_card::render_why_panel(
                 ref_code,
                 vm,
@@ -129,7 +141,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .w_full()
                         .center_y()
                         .gap(space::sm())
-                        .child(icon(&icons::SHIELD_ALERT, 16.0).color(t.c.block))
+                        .child(icon(&icons::SHIELD_ALERT, icon_size::lg()).color(t.c.block))
                         .child(
                             text(&card.heading)
                                 .font(t.body_strong)
@@ -137,7 +149,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         )
                         .child(spacer())
                         .child(status_pill_with_icon(
-                            "Signed receipt",
+                            &tr(MessageKey::DesktopActivitySignedReceipt),
                             Some(&icons::KEY),
                             t.c.allow_bg,
                             t.c.allow,
@@ -155,11 +167,15 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Home)),
                         ))
-                        .child(text("on").font(t.caption).color(t.c.ink_muted))
+                        .child(
+                            text(tr(MessageKey::DesktopKitOn))
+                                .font(t.caption)
+                                .color(t.c.ink_muted),
+                        )
                         .child(entity_link(
                             "act-card-device",
                             os_glyph(device_os),
-                            &format!("{} ({})", sess.device_name, device_os.label()),
+                            &device_label(&sess.device_name, device_os),
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Settings)),
                         ))
@@ -185,7 +201,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .w_full()
                         .gap(space::xs())
                         .child(
-                            text("What the agent was told")
+                            text(tr(MessageKey::DesktopActivityAgentTold))
                                 .font(t.caption)
                                 .color(t.c.ink_secondary),
                         )
@@ -197,30 +213,42 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .center_y()
                         .gap(space::sm())
                         .child(
-                            text(format!(
-                                "{} · Pack {}",
-                                card.component,
-                                grdr_ui_model::pack_display_name(&card.pack_id)
+                            text(tr_with(
+                                MessageKey::DesktopActivityComponentPack,
+                                &[
+                                    ("component", &card.component),
+                                    ("pack", &grdr_ui_model::pack_display_name(&card.pack_id)),
+                                ],
                             ))
                             .font(t.caption)
                             .color(t.c.ink_muted),
                         )
                         .child(spacer())
                         .child(if vm.inspected_receipt_ref.is_some() {
-                            secondary_button("why-close-btn", "Close Why", t, |s| {
-                                s.dispatch(Intent::DismissWhyCard);
-                            })
+                            secondary_button(
+                                "why-close-btn",
+                                &tr(MessageKey::DesktopActionCloseWhy),
+                                t,
+                                |s| {
+                                    s.dispatch(Intent::DismissWhyCard);
+                                },
+                            )
                         } else {
                             let card_ref = vm
                                 .review_clusters
                                 .iter()
                                 .find(|c| c.rule_id == card.rule_id)
                                 .map_or_else(|| sess.id.clone(), |c| c.receipt_ref.clone());
-                            secondary_button("why-open-btn", "Why?", t, move |s| {
-                                s.dispatch(Intent::InspectReceipt {
-                                    reference: card_ref.clone(),
-                                });
-                            })
+                            secondary_button(
+                                "why-open-btn",
+                                &tr(MessageKey::DesktopActionWhy),
+                                t,
+                                move |s| {
+                                    s.dispatch(Intent::InspectReceipt {
+                                        reference: card_ref.clone(),
+                                    });
+                                },
+                            )
                         })
                         .child(primary_button(
                             "block-card-action",
@@ -228,16 +256,20 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             t,
                             |s| {
                                 s.dispatch(Intent::OpenWebConsole {
-                                    route: "sessions".to_owned(),
+                                    route: RouteId::ActivitySessions,
                                 });
                             },
                         )),
                 );
 
-            let card_el = attention_card("act-block-card", 12.0, t, card_body).w_full();
+            let card_el = attention_card("act-block-card", radius::lg(), t, card_body).w_full();
 
             card_section = card_section
-                .child(ledger_header("Latest blocked action", "", t))
+                .child(ledger_header(
+                    &tr(MessageKey::DesktopActivityLatestBlocked),
+                    "",
+                    t,
+                ))
                 .child(card_el);
         } else {
             let detail_body = col()
@@ -249,11 +281,14 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .w_full()
                         .center_y()
                         .gap(space::sm())
-                        .child(icon(&icons::HAND, 16.0).color(t.c.ask))
+                        .child(icon(&icons::HAND, icon_size::lg()).color(t.c.ask))
                         .child(
-                            text(format!("{} session active", sess.agent_name))
-                                .font(t.body_strong)
-                                .color(t.c.ink_primary),
+                            text(tr_with(
+                                MessageKey::DesktopActivitySessionActive,
+                                &[("agent", &sess.agent_name)],
+                            ))
+                            .font(t.body_strong)
+                            .color(t.c.ink_primary),
                         ),
                 )
                 .child(
@@ -267,11 +302,15 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Home)),
                         ))
-                        .child(text("on").font(t.caption).color(t.c.ink_muted))
+                        .child(
+                            text(tr(MessageKey::DesktopKitOn))
+                                .font(t.caption)
+                                .color(t.c.ink_muted),
+                        )
                         .child(entity_link(
                             "act-detail-device",
                             os_glyph(device_os),
-                            &format!("{} ({})", sess.device_name, device_os.label()),
+                            &device_label(&sess.device_name, device_os),
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Settings)),
                         ))
@@ -284,25 +323,29 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 )
                 .child(row().child(primary_button(
                     "session-detail-action",
-                    "Inspect session in web console",
+                    &tr(MessageKey::DesktopActionInspectSessionWeb),
                     t,
                     |s| {
                         s.dispatch(Intent::OpenWebConsole {
-                            route: "sessions".to_owned(),
+                            route: RouteId::ActivitySessions,
                         });
                     },
                 )));
 
             card_section = card_section
-                .child(ledger_header("Session details", &sess.agent_name, t))
-                .child(elevated_card("act-detail-card", 12.0, t, detail_body).w_full());
+                .child(ledger_header(
+                    &tr(MessageKey::DesktopActivitySessionDetails),
+                    &sess.agent_name,
+                    t,
+                ))
+                .child(elevated_card("act-detail-card", radius::lg(), t, detail_body).w_full());
         }
     }
 
     let open_clusters = vm.review_clusters.iter().filter(|c| !c.decided).count();
     let mut review_col = col().w_full().gap(space::sm()).child(ledger_header(
-        "Held and blocked actions",
-        &format!("{open_clusters} open"),
+        &tr(MessageKey::DesktopActivityHeldBlocked),
+        &count_text(MessageKey::DesktopKitHeaderCountOpen, open_clusters),
         t,
     ));
     if !vm.review_clusters.is_empty() {
@@ -318,7 +361,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     }
     if vm.review_clusters.is_empty() {
         review_col = review_col.child(
-            text("No held or blocked actions to review.")
+            text(tr(MessageKey::DesktopActivityNoHeld))
                 .font(t.body)
                 .color(t.c.ink_secondary),
         );
@@ -338,7 +381,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pt(space::sm())
                 .pb(space::sm())
                 .px(space::md())
-                .radius(8.0)
+                .radius(radius::md())
                 .fill(t.c.canvas)
                 .border(1.0, t.c.border_subtle)
                 .center_y()
@@ -364,24 +407,37 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                                 ))
                                 .child(
                                     text(if cluster.occurrence_count == 1 {
-                                        "1 hit".to_owned()
+                                        tr(MessageKey::DesktopActivityHitOne)
                                     } else {
-                                        format!("{} hits", cluster.occurrence_count)
+                                        tr_with(
+                                            MessageKey::DesktopActivityHitMany,
+                                            &[("count", &cluster.occurrence_count.to_string())],
+                                        )
                                     })
                                     .font(t.caption)
                                     .color(t.c.ink_secondary),
                                 ),
                         ),
                 )
-                .child(secondary_button(&why_key, "Why?", t, move |s| {
-                    s.dispatch(Intent::InspectReceipt {
-                        reference: why_ref.clone(),
-                    });
-                }))
+                .child(secondary_button(
+                    &why_key,
+                    &tr(MessageKey::DesktopActionWhy),
+                    t,
+                    move |s| {
+                        s.dispatch(Intent::InspectReceipt {
+                            reference: why_ref.clone(),
+                        });
+                    },
+                ))
                 .child(if cluster.decided {
-                    status_pill("Triaged", t.c.allow_bg, t.c.allow, t)
+                    status_pill(
+                        &tr(MessageKey::DesktopActivityTriaged),
+                        t.c.allow_bg,
+                        t.c.allow,
+                        t,
+                    )
                 } else {
-                    locked_button(&suppress_key, "Suppress", t)
+                    locked_button(&suppress_key, &tr(MessageKey::DesktopActionSuppress), t)
                 }),
         );
     }
@@ -391,12 +447,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .w_full()
         .gap(space::md())
         .child(
-            text("My activity")
+            text(tr(MessageKey::NavActivity))
                 .font(t.display_headline)
                 .color(t.c.ink_primary),
         )
         .child(
-            text("Recent agent sessions on this device and local enforcement receipts.")
+            text(tr(MessageKey::DesktopActivityTitleBlurb))
                 .font(t.body)
                 .color(t.c.ink_secondary),
         )

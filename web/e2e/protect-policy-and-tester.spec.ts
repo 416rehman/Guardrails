@@ -1,23 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import {
   assertNoHorizontalOverflow,
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () => {
-  test("creates, edits, replays, evaluates in Tester, persists across reload, and deletes a Cedar rule", async ({
+  test("publishes and evaluates a Cedar rule, and requires approval to delete it after promotion", async ({
     page,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
+    const waitRpcsSettled = trackRpcSettling(page);
     const uniqueSuffix = `${testInfo.project.name}-${Date.now()}`;
     const initialTitle = `E2E Secret Vault Guard ${uniqueSuffix}`;
     const updatedTitle = `E2E Secret Vault Guard Updated ${uniqueSuffix}`;
     const targetToken = `e2e-vault-${uniqueSuffix}`;
 
     await page.goto("/protect/rules");
-    await expect(page.getByRole("heading", { name: "Protect" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Rules", exact: true })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Protect rules initial");
 
     await page.getByRole("radio", { name: "Code" }).click();
@@ -43,6 +48,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.getByRole("button", { name: "Save rule" }).click();
     await expect(page.getByText(initialTitle)).toBeVisible();
     await assertNoHorizontalOverflow(page, "Protect rules after create");
+    await waitRpcsSettled();
 
     await page.reload();
     await expect(page.getByText(initialTitle)).toBeVisible();
@@ -52,6 +58,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.getByLabel("Rule title").fill(updatedTitle);
     await page.getByRole("button", { name: "Update rule" }).click();
     await expect(page.getByText(updatedTitle)).toBeVisible();
+    await waitRpcsSettled();
 
     await page.reload();
     await expect(page.getByText(updatedTitle)).toBeVisible();
@@ -64,6 +71,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
 
     await page.getByRole("button", { name: "Confirm promotion to block" }).click();
     await expect(page.getByRole("heading", { name: /Replay impact before promoting/ })).toHaveCount(0);
+    await waitRpcsSettled();
 
     await captureVerifiedScreenshot(page, testInfo.project.name, "02-protect-rules");
 
@@ -77,7 +85,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await captureVerifiedScreenshot(page, testInfo.project.name, "365-rule-history");
     await history.getByRole("button", { name: "Close", exact: true }).click();
 
-    await page.goto("/tester");
+    await page.goto("/protect/test");
     await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");
 
@@ -95,16 +103,23 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await expect(receiptCard).toContainText("git status --short");
     await expect(page.getByText(/SHA-256:/)).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester allow receipt");
+    await waitRpcsSettled();
 
     await page.goto("/protect/rules");
     await expect(page.getByText(updatedTitle)).toBeVisible();
     await page.getByRole("button", { name: `Delete rule ${updatedTitle}` }).click();
+    await waitRpcsSettled();
+    diagnostics.assertClean();
+
     await page.getByRole("button", { name: "Confirm delete" }).click();
-    await expect(page.getByText(updatedTitle)).toHaveCount(0);
+    await expect(page.getByText(/This policy edit requires approval/)).toBeVisible();
+    await expect(ruleRow).toBeVisible();
+    await assertNoHorizontalOverflow(page, "Protect rules approval required");
+    await captureVerifiedScreenshot(page, testInfo.project.name, "02-protect-rules");
+    await waitRpcsSettled();
 
     await page.reload();
-    await expect(page.getByText(updatedTitle)).toHaveCount(0);
-
-    diagnostics.assertClean();
+    await expect(ruleRow.getByRole("radio", { name: "Block" })).toBeChecked();
+    await waitRpcsSettled();
   });
 });

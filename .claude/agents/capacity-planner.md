@@ -3,7 +3,7 @@ name: capacity-planner
 description: "Capacity forecast per hosted cell; proposes cell provisioning two weeks ahead and bounds.toml changes as pull requests that land once their evaluators pass. Use about once a week while the hosted service runs."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill
 disallowedTools: NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

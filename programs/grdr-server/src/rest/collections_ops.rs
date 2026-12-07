@@ -22,7 +22,7 @@ use crate::rpc::{PageParams, page_collection_ctx};
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
-use super::authz::{RestPolicy, authorize_rest};
+use super::authz::{RestPolicy, authorize_org_rest, authorize_rest};
 use super::collections::CollectionQuery;
 use super::endpoints::EtagSource;
 use super::etag::{source_etag, with_tag};
@@ -148,10 +148,16 @@ pub async fn list_audit_events(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("audit:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("audit:read")) {
         return api_error_json_response(&err);
     }
-    let rows = state.inner.read().await.audit.clone();
+    let rows = {
+        let data = state.inner.read().await;
+        match state.audit_snapshot(&data) {
+            Ok(rows) => rows,
+            Err(err) => return api_error_json_response(&err.into()),
+        }
+    };
     match page_collection_ctx(
         &state,
         &auth,

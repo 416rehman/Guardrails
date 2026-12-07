@@ -18,3 +18,4 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: api
       protocol: TCP
+      appProtocol: https

@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_bus_nats::{NatsConfig, NatsTransportMode};
-use grdr_rel_postgres::{POSTGRES_MIGRATIONS, PostgresConfig, PostgresSslMode, PostgresTransport};
+use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
+use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
+use grdr_rel_postgres::{POSTGRES_MIGRATIONS, PostgresConfig, PostgresTransport};
 
+use crate::server_preflight::nats_probes;
 use crate::server_preflight::pg_tls_probes;
 use crate::server_preflight::probe_types::{
-    CODE_NATS_URL, CODE_OBJECT_STORE, CODE_PG_DSN, CODE_STORAGE, CheckOutcome, ErrCodeSlot,
-    PgClockProbe, PreflightCheck, PreflightOptions, PreflightThresholds, TlsTrust, mk_check,
+    CODE_NATS_TCP, CODE_NATS_URL, CODE_OBJECT_STORE, CODE_PG_DSN, CODE_STORAGE, CheckOutcome,
+    ErrCodeSlot, PreflightCheck, PreflightOptions, PreflightThresholds, mk_check,
     normalize_path_for_overlap, probe_tcp_reachability, push_raw, raw_to_check,
 };
 use crate::server_preflight::s3_auth;
+use crate::server_preflight::s3_data;
 use crate::server_preflight::s3_probes;
 use crate::server_preflight::storage_probes;
-use crate::server_preflight::tls_probes;
+
+const MISSING_OBJECT_STORE: &str =
+    "Missing --object-store-dir or --object-store-endpoint for HA/Distributed lake storage.";
 
 pub(super) fn check_embedded(opts: &PreflightOptions<'_>, checks: &mut Vec<PreflightCheck>) {
     match opts.data_dir {
@@ -62,223 +67,243 @@ pub(super) fn check_embedded(opts: &PreflightOptions<'_>, checks: &mut Vec<Prefl
     }
 }
 
-pub(super) fn check_postgres(
-    postgres_dsn: Option<&str>,
-    trust: TlsTrust<'_>,
-    probe_network: bool,
-    pg_clock_probe: PgClockProbe,
-    thresholds: &PreflightThresholds,
-    now_s: i64,
-    checks: &mut Vec<PreflightCheck>,
-) {
-    let Some(dsn) = postgres_dsn else {
-        checks.push(mk_check(
-            "PF-06",
-            "postgres_18_dsn",
-            CheckOutcome::Fail,
-            "Missing --postgres-dsn for HA/Distributed profile.".into(),
-            Some(CODE_PG_DSN.into()),
-            Some("Provide GRDR_POSTGRES_DSN."),
-        ));
-        return;
-    };
-    match PostgresConfig::parse_dsn(dsn).and_then(|cfg| cfg.validate().map(|()| cfg)) {
-        Ok(cfg) => {
-            if cfg.ssl_mode != PostgresSslMode::VerifyFull {
-                checks.push(mk_check(
-                    "PF-06",
-                    "postgres_18_dsn",
-                    CheckOutcome::Fail,
-                    format!(
-                        "PostgreSQL sslmode={} is non-compliant; docs/design/24 section 6 mandates sslmode=verify-full.",
-                        cfg.ssl_mode.as_str()
-                    ),
-                    Some(CODE_PG_DSN.into()),
-                    Some(
-                        "Set sslmode=verify-full on GRDR_POSTGRES_DSN and configure --cert / SSL_CERT_FILE.",
-                    ),
-                ));
-                return;
-            }
+/// Back-end checks for one preflight run under the profile's transport rule.
+#[derive(Clone, Copy)]
+pub(super) struct BackendProbe<'a> {
+    pub opts: &'a PreflightOptions<'a>,
+    pub policy: BackendTransportPolicy,
+    pub probe_network: bool,
+    pub thresholds: &'a PreflightThresholds,
+}
+
+impl BackendProbe<'_> {
+    pub(super) fn check_postgres(&self, checks: &mut Vec<PreflightCheck>) {
+        let Self {
+            opts,
+            policy,
+            probe_network,
+            thresholds,
+        } = *self;
+        let Some(dsn) = opts.postgres_dsn else {
             checks.push(mk_check(
                 "PF-06",
                 "postgres_18_dsn",
-                CheckOutcome::Pass,
-                format!(
-                    "Parsed PostgreSQL 18 DSN (sslmode=verify-full, migrations={}).",
-                    POSTGRES_MIGRATIONS.len()
-                ),
-                None,
-                None,
+                CheckOutcome::Fail,
+                "Missing --postgres-dsn for HA/Distributed profile.".into(),
+                Some(CODE_PG_DSN.into()),
+                Some("Provide GRDR_POSTGRES_DSN."),
             ));
-            if probe_network && let PostgresTransport::TcpWire { endpoint, .. } = &cfg.transport {
-                checks.push(raw_to_check(probe_tcp_reachability(
-                    "postgres_tcp_reachability",
-                    endpoint,
-                    ErrCodeSlot::PgTcp,
-                    thresholds,
-                )));
-                push_raw(
-                    pg_tls_probes::probe_postgres_wire_and_clock(
-                        &cfg,
-                        trust,
-                        pg_clock_probe,
-                        thresholds,
-                        now_s,
+            return;
+        };
+        match PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.boot_ca_pem) {
+            Ok(cfg) => {
+                checks.push(mk_check(
+                    "PF-06",
+                    "postgres_18_dsn",
+                    CheckOutcome::Pass,
+                    format!(
+                        "Parsed PostgreSQL 18 DSN (sslmode={}, migrations={}).",
+                        cfg.ssl_mode.as_str(),
+                        POSTGRES_MIGRATIONS.len()
                     ),
-                    checks,
-                );
-            }
-        }
-        Err(err) => checks.push(mk_check(
-            "PF-06",
-            "postgres_18_dsn",
-            CheckOutcome::Fail,
-            err.message,
-            Some(err.code),
-            None,
-        )),
-    }
-}
-
-pub(super) fn check_nats(
-    nats_url: Option<&str>,
-    trust: TlsTrust<'_>,
-    probe_network: bool,
-    thresholds: &PreflightThresholds,
-    checks: &mut Vec<PreflightCheck>,
-) {
-    let Some(url) = nats_url else {
-        checks.push(mk_check(
-            "PF-03",
-            "nats_jetstream_url",
-            CheckOutcome::Fail,
-            "Missing --nats-url for Distributed profile.".into(),
-            Some(CODE_NATS_URL.into()),
-            Some("Provide GRDR_NATS_URL."),
-        ));
-        return;
-    };
-    match NatsConfig::parse_url(url).and_then(|cfg| cfg.validate().map(|()| cfg)) {
-        Ok(cfg) => {
-            if let NatsTransportMode::JetStreamTcp { ref server_url } = cfg.transport {
-                if !server_url.starts_with("tls://") {
-                    checks.push(mk_check(
-                        "PF-03",
-                        "nats_jetstream_url",
-                        CheckOutcome::Fail,
-                        "NATS URL uses plaintext nats://; tls:// is required.".into(),
-                        Some(CODE_NATS_URL.into()),
-                        Some("Use tls://host:port for GRDR_NATS_URL."),
-                    ));
-                    return;
-                }
-                if probe_network {
-                    checks.push(raw_to_check(tls_probes::probe_nats_tls(
-                        server_url, trust, thresholds,
+                    None,
+                    None,
+                ));
+                if probe_network && let PostgresTransport::TcpWire { endpoint, .. } = &cfg.transport
+                {
+                    checks.push(raw_to_check(probe_tcp_reachability(
+                        "postgres_tcp_reachability",
+                        endpoint,
+                        ErrCodeSlot::PgTcp,
+                        thresholds,
                     )));
+                    pg_tls_probes::probe_postgres(&cfg, opts.pg_clock_probe, thresholds, checks);
                 }
             }
+            Err(err) => checks.push(mk_check(
+                "PF-06",
+                "postgres_18_dsn",
+                CheckOutcome::Fail,
+                err.message,
+                Some(err.code),
+                Some(err.next_step.as_str()),
+            )),
+        }
+    }
+
+    pub(super) fn check_nats(&self, checks: &mut Vec<PreflightCheck>) {
+        let Self {
+            opts,
+            policy,
+            probe_network,
+            thresholds,
+        } = *self;
+        let Some(url) = opts.nats_url else {
             checks.push(mk_check(
                 "PF-03",
                 "nats_jetstream_url",
-                CheckOutcome::Pass,
-                format!(
-                    "Validated NATS JetStream TLS URL (replicas={}).",
-                    cfg.replicas
-                ),
-                None,
-                None,
+                CheckOutcome::Fail,
+                "Missing --nats-url for Distributed profile.".into(),
+                Some(CODE_NATS_URL.into()),
+                Some("Provide GRDR_NATS_URL."),
             ));
+            return;
+        };
+        let config = NatsConfig::for_policy(url, opts.boot_ca_pem, opts.nats_credentials, policy);
+        match config {
+            Ok(cfg) => {
+                checks.push(mk_check(
+                    "PF-03",
+                    "nats_jetstream_url",
+                    CheckOutcome::Pass,
+                    format!("Validated NATS JetStream URL (replicas={}).", cfg.replicas),
+                    None,
+                    None,
+                ));
+                if probe_network {
+                    let probe = match NatsJetStreamBus::connect(cfg)
+                        .and_then(|bus| bus.check_connectivity())
+                    {
+                        Ok(account) => {
+                            checks.extend(nats_probes::release_and_listener_checks(
+                                url,
+                                account.server_version.as_deref(),
+                                thresholds,
+                            ));
+                            mk_check(
+                                "PF-03",
+                                "nats_tls_handshake",
+                                CheckOutcome::Pass,
+                                format!(
+                                    "Verified TLS and JetStream for this account (streams={}, consumers={}, max_storage={}).",
+                                    account.streams,
+                                    account.consumers,
+                                    account.max_file_storage_bytes
+                                ),
+                                None,
+                                None,
+                            )
+                        }
+                        Err(err) => mk_check(
+                            "PF-03",
+                            "nats_tls_handshake",
+                            CheckOutcome::Fail,
+                            format!(
+                                "Could not reach JetStream over verified TLS: {}",
+                                err.message
+                            ),
+                            Some(CODE_NATS_TCP.into()),
+                            Some(err.next_step.as_str()),
+                        ),
+                    };
+                    checks.push(probe);
+                }
+            }
+            Err(err) => checks.push(mk_check(
+                "PF-03",
+                "nats_jetstream_url",
+                CheckOutcome::Fail,
+                err.message,
+                Some(err.code),
+                None,
+            )),
         }
-        Err(err) => checks.push(mk_check(
-            "PF-03",
-            "nats_jetstream_url",
-            CheckOutcome::Fail,
-            err.message,
-            Some(err.code),
-            None,
-        )),
     }
-}
 
-pub(super) fn check_object_store(
-    opts: &PreflightOptions<'_>,
-    probe_network: bool,
-    thresholds: &PreflightThresholds,
-    now_s: i64,
-    checks: &mut Vec<PreflightCheck>,
-) {
-    let has_dir = opts
-        .object_store_dir
-        .is_some_and(|d| !d.as_os_str().is_empty());
-    let has_s3_endpoint = opts
-        .object_store_endpoint
-        .is_some_and(|e| !e.trim().is_empty());
+    pub(super) fn check_object_store(&self, now_s: i64, checks: &mut Vec<PreflightCheck>) {
+        let Self {
+            opts,
+            policy,
+            probe_network,
+            thresholds,
+        } = *self;
+        let has_dir = opts
+            .object_store_dir
+            .is_some_and(|d| !d.as_os_str().is_empty());
+        let has_s3_endpoint = opts
+            .object_store_endpoint
+            .is_some_and(|e| !e.trim().is_empty());
 
-    if let Some(dir) = opts.object_store_dir.filter(|d| !d.as_os_str().is_empty()) {
-        checks.push(raw_to_check(storage_probes::check_directory_writable(
-            "object_store_conformance",
-            dir,
-            true,
-        )));
-        if let Some(state) = opts.data_dir {
-            let norm_state = normalize_path_for_overlap(state);
-            let norm_dir = normalize_path_for_overlap(dir);
-            if norm_state == norm_dir
-                || norm_state.starts_with(&norm_dir)
-                || norm_dir.starts_with(&norm_state)
+        if let Some(dir) = opts.data_dir {
+            checks.push(raw_to_check(storage_probes::check_directory_writable(
+                "state_dir",
+                dir,
+                true,
+            )));
+        }
+        if let Some(dir) = opts.object_store_dir.filter(|d| !d.as_os_str().is_empty()) {
+            checks.push(raw_to_check(storage_probes::check_directory_writable(
+                "object_store_conformance",
+                dir,
+                true,
+            )));
+            if let Some(state) = opts.data_dir {
+                let norm_state = normalize_path_for_overlap(state);
+                let norm_dir = normalize_path_for_overlap(dir);
+                if norm_state == norm_dir
+                    || norm_state.starts_with(&norm_dir)
+                    || norm_dir.starts_with(&norm_state)
+                {
+                    checks.push(mk_check(
+                        "PF-04",
+                        "state_key_isolation",
+                        CheckOutcome::Fail,
+                        "State directory (--data-dir) must not overlap --object-store-dir.".into(),
+                        Some(CODE_STORAGE.into()),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        if let Some(endpoint) = opts
+            .object_store_endpoint
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            if let Err(err) =
+                policy.check(BackendConnection::S3, s3_endpoint_verification(endpoint))
             {
                 checks.push(mk_check(
                     "PF-04",
-                    "state_key_isolation",
+                    "object_store_endpoint_transport",
                     CheckOutcome::Fail,
-                    "State directory (--data-dir) must not overlap --object-store-dir.".into(),
-                    Some(CODE_STORAGE.into()),
+                    err.message,
+                    Some(err.code),
+                    Some(err.next_step.as_str()),
+                ));
+            } else if probe_network {
+                push_raw(
+                    s3_probes::probe_s3_object_store(endpoint, opts, thresholds, now_s),
+                    checks,
+                );
+                if s3_auth::validate_s3_endpoint_url(endpoint).is_ok() {
+                    push_raw(
+                        s3_data::data_plane_checks(endpoint, opts, thresholds),
+                        checks,
+                    );
+                }
+            } else if let Err(msg) = s3_auth::validate_s3_endpoint_url(endpoint) {
+                checks.push(mk_check(
+                    "PF-04",
+                    "object_store_endpoint_reachability",
+                    CheckOutcome::Fail,
+                    msg.into(),
+                    Some(CODE_OBJECT_STORE.into()),
                     None,
                 ));
             }
         }
-    }
 
-    if let Some(endpoint) = opts
-        .object_store_endpoint
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-    {
-        if probe_network {
-            push_raw(
-                s3_probes::probe_s3_object_store(
-                    endpoint,
-                    opts.object_store_bucket,
-                    opts.backup_bucket,
-                    opts.object_store_addressing,
-                    opts.tls_trust(),
-                    thresholds,
-                    now_s,
-                ),
-                checks,
-            );
-        } else if let Err(msg) = s3_auth::validate_s3_endpoint_url(endpoint) {
+        if !has_dir && !has_s3_endpoint && opts.data_dir.is_none() {
             checks.push(mk_check(
                 "PF-04",
-                "object_store_endpoint_reachability",
+                "object_store_conformance",
                 CheckOutcome::Fail,
-                msg.into(),
+                MISSING_OBJECT_STORE.into(),
                 Some(CODE_OBJECT_STORE.into()),
                 None,
             ));
         }
-    }
-
-    if !has_dir && !has_s3_endpoint {
-        checks.push(mk_check(
-            "PF-04",
-            "object_store_conformance",
-            CheckOutcome::Fail,
-            "Missing --object-store-dir or --object-store-endpoint for HA/Distributed lake storage.".into(),
-            Some(CODE_OBJECT_STORE.into()),
-            None,
-        ));
     }
 }

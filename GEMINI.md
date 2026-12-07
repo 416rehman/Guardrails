@@ -1,10 +1,10 @@
 # GEMINI.md
 
-@[AGENTS.md](AGENTS.md)
+Gemini CLI and Antigravity load the repository rules in `AGENTS.md` themselves: Antigravity natively, Gemini CLI through `context.fileName` in `.gemini/settings.json`. At start Gemini CLI loads the context files from the folder it started in up to the repository root (`context.discoveryMaxDirs` is 1, so older versions do not scan every folder below), and it loads a folder's `AGENTS.md` when a tool first reads a file in that folder. This file holds only what is specific to them.
 
 ## Gemini and Antigravity specifics
-- Follow the `<10 min` fast-ship workflow in `AGENTS.md`: use `node scripts/dev/worktree.mjs`, `node scripts/dev/build-pool.mjs verify`, `node scripts/dev/ship.mjs`, and `node scripts/dev/merge-queue.mjs --watch --include-open` so coding agents never stall on slow HDD builds, serial CI polling, or synchronous per-MR judge loops.
-- `.agents/hooks.json` runs `agy-pre-tool-use.mjs` for deterministic branch naming, no direct push to `main`, published-docs hygiene, engineering principles, structure checks (`S1`-`S6`), UI token rules, and banning committed PNG screenshots. Run LLM audits asynchronously across merged waves via `node scripts/dev/batch-audit.mjs`.
-- Always set `$env:GH_REPO = "416rehman/Guardrails"; $env:GH_PROMPT_DISABLED = "1"; $env:CARGO_TERM_COLOR = "never"` in PowerShell commands interacting with `gh` or `cargo`.
-- Model routing: use `flash` for routine fixes/lookups and `medium` wave reviews, `inherit` for normal implementation, and `pro` only for `trust-core-security` wave audits.
-- For UI-changing PRs (`web/`, `desktop/grdr-desktop/`, `crates/grdr-ui-model/`, `contracts/interface/brand/`), follow `ui-architect` and `signs-of-ai-design`, capture real desktop and `*-mobile.png` screenshots locally (never committed), and pass them to `scripts/dev/ship.mjs --screenshots ...`. Never attach synthetic screenshots to non-UI PRs.
+- Hooks: Antigravity runs `.agents/hooks.json` (`.agents/hooks/agy-pre-tool-use.mjs`); Gemini CLI runs the hooks in `.gemini/settings.json`: before `run_shell_command`, `write_file` and `replace` it runs `.agents/hooks/gemini-tool-gate.mjs`, the same branch, push, commit, structure, screenshot, 3-round review (`review-check.mjs`) and skill-gate checks Claude Code runs, and after each turn the context hook. `.agents/README.md` says what each one checks.
+- Skills: `.agents/skills`, a link to `.claude/skills` that `node scripts/dev/agent-context.mjs write` creates (the git hooks and `scripts/dev/worktree.mjs create` run it for you).
+- In PowerShell commands that call `gh` or `cargo`, always set `$env:GH_REPO = "416rehman/Guardrails"; $env:GH_PROMPT_DISABLED = "1"; $env:CARGO_TERM_COLOR = "never"`.
+- Model routing is `.agents/models.toml` `[providers.google]`: `flash` for routine fixes, lookups and `medium` wave reviews, `inherit` for normal implementation, `pro` for foundational pre-ship security and architecture reviews and `trust-core-security` wave audits.
+- Map before editing: in Gemini CLI start the read-only `@subsystem-mapper` subagent (`.gemini/agents/subsystem-mapper.md`, read and search tools only) before changing a subsystem you have not mapped; in Antigravity do the `grdr-map-subsystem` pass yourself with view and search tools before your first edit.

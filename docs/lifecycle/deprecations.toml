@@ -9,7 +9,7 @@ surface = "prototype-rest-api-v1"
 status = "removed"
 announced_in = "0.1.0"
 removed_in = "0.1.0"
-replacement = "Connect/Protobuf services under grdr.api.*.v1alpha1 (including grdr.api.operator.v1alpha1.OperatorService)"
+replacement = "Console Connect/Protobuf services under grdr.api.*.v1alpha1 and OperatorService under grdr.operator.v1alpha1"
 notes = "Pre-release REST JSON endpoints were replaced by typed Connect/Protobuf contracts prior to v0.1.0."
 
 [[items]]

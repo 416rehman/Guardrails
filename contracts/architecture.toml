@@ -31,6 +31,7 @@ schema = "grdr.architecture.v1"
   "grdr-integrations",
   "grdr-ipc-os",
   "grdr-jobs",
+  "grdr-keys",
   "grdr-lake",
   "grdr-os-clock",
   "grdr-os-service",
@@ -42,6 +43,7 @@ schema = "grdr.architecture.v1"
   "grdr-sensor-linux",
   "grdr-sensor-macos",
   "grdr-sensor-windows",
+  "grdr-server-config",
   "grdr-store-local",
   "grdr-ui-model",
   "grdr-update",
@@ -76,6 +78,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-fastpath-ffi" = ["grdr-fastpath"]
 "grdr-egress" = ["grdr-wire"]
 "grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]
+"grdr-integrations" = ["grdr-export"]
 "grdr-intel" = ["grdr-crypto", "grdr-model"]
 "grdr-llm-proto" = ["grdr-model"]
 "grdr-mcp-proto" = ["grdr-model"]
@@ -84,7 +87,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-peer-os" = ["grdr-os-service"]
 "grdr-ports-testkit" = ["grdr-ports"]
 "grdr-review" = ["grdr-crypto", "grdr-model"]
-"grdr-sandbox-engine" = ["grdr-sensor-windows"]
+"grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
 "grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 

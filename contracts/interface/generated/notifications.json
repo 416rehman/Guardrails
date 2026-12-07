@@ -36,7 +36,7 @@
     "quiet_hours": true,
     "tone": "danger",
     "icon": "nav.respond",
-    "title_token": "console.nav.respond"
+    "title_token": "route.respond"
   },
   {
     "class": "health",
@@ -49,7 +49,7 @@
     "quiet_hours": true,
     "tone": "warning",
     "icon": "nav.operator_health",
-    "title_token": "operator.nav.health"
+    "title_token": "operator.route.health"
   },
   {
     "class": "digest",
@@ -60,8 +60,8 @@
     "dedup_window_secs": 86400,
     "quiet_hours": true,
     "tone": "info",
-    "icon": "nav.compliance",
-    "title_token": "console.nav.compliance"
+    "icon": "notification.digest",
+    "title_token": "console.notification.digest"
   },
   {
     "class": "block",
@@ -85,6 +85,6 @@
     "quiet_hours": true,
     "tone": "info",
     "icon": "nav.protect",
-    "title_token": "console.nav.protect"
+    "title_token": "route.protect"
   }
 ]

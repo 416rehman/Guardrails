@@ -10,16 +10,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use grdr_crypto::load_or_create_keypair;
-use grdr_os_clock::SystemClock;
-use grdr_update::{RootMetadata, SignedMetadata, UpdateSlot};
+use grdr_model::InstallProfile;
+use grdr_os_clock::{Clock as _, SystemClock};
+use grdr_update::{FipsMode, RootMetadata, SignedMetadata, UpdateSlot};
 use tracing_subscriber::EnvFilter;
 
+use grdr_updater::cohort_fips::{detect_host_os_profile, enforce_fips_startup};
 use grdr_updater::confine::confine_path_under_root;
 use grdr_updater::fs_safe::{ensure_safe_dir, path_exists_nofollow, read_bounded_bytes};
 use grdr_updater::handover::{
     DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, run_updater_self_test,
 };
+use grdr_updater::journal_key::{JournalKeyCreation, load_journal_signer};
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
 use grdr_updater::worker::{UpdaterWorkerConfig, run_stdio_daemon_worker_with_config};
 
@@ -42,6 +44,9 @@ enum UpdaterCommand {
         state_root: PathBuf,
         #[arg(long, default_value = "self")]
         authority: String,
+        /// Install profile (`user` or `protected`); decides where the journal key lives.
+        #[arg(long)]
+        install_profile: InstallProfile,
         #[arg(long)]
         slot: String,
         #[arg(long)]
@@ -58,16 +63,26 @@ enum UpdaterCommand {
     },
     /// Verify clock, compatibility matrix defaults, and handover bounds locally.
     SelfTest,
+    /// Run FIPS 140-3 startup known-answer self-tests for the active host OS profile.
+    FipsSelfTest {
+        #[arg(long, default_value_t = false)]
+        required: bool,
+    },
     /// Run supervised inherited-IPC worker loop attached to `grdr-daemon`.
     DaemonWorker {
         #[arg(long)]
         state_root: PathBuf,
         #[arg(long, default_value = "self")]
         authority: String,
+        /// Install profile (`user` or `protected`); decides where the journal key lives.
+        #[arg(long)]
+        install_profile: InstallProfile,
         #[arg(long)]
         project_root_json: Option<PathBuf>,
         #[arg(long)]
         deployment_root_json: Option<PathBuf>,
+        #[arg(long)]
+        deployment_id: Option<String>,
     },
 }
 
@@ -81,6 +96,9 @@ fn main() -> ExitCode {
     {
         tracing::debug!("tracing subscriber already initialized");
     }
+    if let Err(error) = grdr_peer_os::process_name::adopt_launch_name() {
+        tracing::debug!(%error, "cannot set the process name");
+    }
 
     let cli = Cli::parse();
     match run_cli(cli) {
@@ -93,11 +111,13 @@ fn main() -> ExitCode {
 }
 
 fn run_cli(cli: Cli) -> Result<(), String> {
+    grdr_crypto::startup_crypto_self_test_from_env().map_err(|e| e.to_string())?;
     let clock = SystemClock::new();
     match cli.command {
         UpdaterCommand::PrepareHandover {
             state_root,
             authority,
+            install_profile,
             slot,
             binary,
             expected_sha256,
@@ -121,8 +141,12 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             if parsed_auth == UpdateAuthority::SelfManaged
                 || path_exists_nofollow(&journal_path).map_err(|e| e.to_string())?
             {
-                let signer = load_or_create_keypair(&state_root.join("slot-journal.key"))
-                    .map_err(|e| format!("failed to load slot journal signer: {e}"))?;
+                let signer = load_journal_signer(
+                    install_profile,
+                    &state_root,
+                    JournalKeyCreation::ExistingOnly,
+                )
+                .map_err(|e| e.to_string())?;
                 let mgr =
                     SlotActivationManager::open_existing(state_root.clone(), parsed_auth, signer)
                         .map_err(|e| e.to_string())?;
@@ -170,16 +194,38 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             tracing::info!("grdr-updater self-test passed");
             Ok(())
         }
+        UpdaterCommand::FipsSelfTest { required } => {
+            let now = clock.now_wall().map_err(|e| e.to_string())?;
+            let mode = if required {
+                FipsMode::Required
+            } else {
+                FipsMode::Disabled
+            };
+            let report = enforce_fips_startup(detect_host_os_profile(), mode, now)
+                .map_err(|e| e.to_string())?;
+            tracing::info!(fips_state = ?report.state, "grdr-updater FIPS self-test complete");
+            Ok(())
+        }
         UpdaterCommand::DaemonWorker {
             state_root,
             authority,
+            install_profile,
             project_root_json,
             deployment_root_json,
+            deployment_id,
         } => {
             let parsed_auth = parse_authority(&authority)?;
+            if let Some(ref dep_id) = deployment_id {
+                grdr_update::validate_deployment_id(dep_id).map_err(|e| e.to_string())?;
+            }
+            let max_root_bytes = grdr_schema::limits::load_embedded_limits()
+                .map_err(|e| e.to_string())?
+                .airgap
+                .max_root_metadata_bytes;
             let project_root = match project_root_json {
                 Some(path) => {
-                    let bytes = read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?;
+                    let bytes =
+                        read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?;
                     let meta: SignedMetadata<RootMetadata> =
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     Some(meta)
@@ -188,7 +234,8 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             };
             let deployment_root = match deployment_root_json {
                 Some(path) => {
-                    let bytes = read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?;
+                    let bytes =
+                        read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?;
                     let meta: SignedMetadata<RootMetadata> =
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     Some(meta)
@@ -199,8 +246,10 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 &state_root,
                 UpdaterWorkerConfig {
                     authority: parsed_auth,
+                    install_profile,
                     project_root,
                     deployment_root,
+                    deployment_id,
                 },
             )
         }

@@ -202,7 +202,68 @@ pub struct DeviceCheckinRequest {
     #[prost(message, optional, tag = "14")]
     #[serde(alias = "last_refusal")]
     pub last_refusal: Option<CheckinRefusal>,
+    #[prost(message, optional, tag = "15")]
+    #[serde(alias = "server_tls")]
+    pub server_tls: Option<ServerTlsReport>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerTlsReport {
+    #[prost(bool, tag = "1")]
+    pub pinning: bool,
+    #[prost(string, repeated, tag = "2")]
+    #[serde(alias = "accepted_pins")]
+    pub accepted_pins: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RotateDeviceKeyRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(message, optional, tag = "2")]
+    #[serde(alias = "new_key")]
+    pub new_key: Option<TrustedKeyInfo>,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "old_key_signature_b64")]
+    pub old_key_signature_b64: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "new_key_signature_b64")]
+    pub new_key_signature_b64: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RotateDeviceKeyResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RevokeDeviceRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RevokeDeviceResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AllowDeviceReenrolmentRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(message, optional, tag = "2")]
+    #[serde(alias = "replacement_key")]
+    pub replacement_key: Option<TrustedKeyInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AllowDeviceReenrolmentResponse {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -222,6 +283,9 @@ pub struct DeviceCheckinResponse {
     #[prost(message, repeated, tag = "6")]
     #[serde(alias = "trusted_keys")]
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "tls_pins")]
+    pub tls_pins: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

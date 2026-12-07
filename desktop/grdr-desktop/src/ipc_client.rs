@@ -6,23 +6,24 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::words::tr_with;
 use grdr_agents::{AgentCatalogue, discover_local_agents as discover_agents_fs};
-use grdr_model::{AssuranceLevel, DecisionReceipt, Verdict};
+use grdr_model::AssuranceLevel;
 use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
-    AgentScanState, AgentStatusVm, ControlMode, InstallProfile, LiveAgentInput, LiveConditionInput,
-    LiveReceiptInput, LiveSyncInput, OsKind, decision_code, degraded_text, detect_locale,
-    failure_text, kill_switch_approval_args, local_day, resolve_agent_icon_key, rule_title_in, say,
+    AgentScanState, AgentStatusVm, ControlMode, InstallProfile, LiveAgentInput, LiveSyncInput,
+    RouteId, detect_locale, failure_text, kill_switch_approval_args, resolve_agent_icon_key, say,
     with_code,
 };
-use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
+use grdr_wire::messages::LocalCommandKind;
 use grdr_wire::peer_auth::Profile;
 
 /// The variable programs started from here read to show their dialogs in the same language.
 const LOCALE_ENV: &str = "GRDR_LOCALE";
 
-use crate::ipc_decode::{parse_status_payload, validate_cli_identifier};
+use crate::ipc_decode::validate_cli_identifier;
+use crate::ipc_snapshot::query_live_snapshot;
 
 use crate::ipc_transport::{
     current_os_kind, detect_hostname, detect_profile, send_local_command, to_wire_profile,
@@ -127,7 +128,11 @@ fn publish(shared: &Mutex<Option<DaemonUpdate>>, waker: &rune::Waker, update: Da
     waker();
 }
 
-pub fn spawn_polling_thread(shared: Arc<Mutex<Option<DaemonUpdate>>>, waker: rune::Waker) {
+pub fn spawn_polling_thread(
+    shared: Arc<Mutex<Option<DaemonUpdate>>>,
+    waker: rune::Waker,
+    agent_caller: bool,
+) {
     let limits = match grdr_wire::limits::embedded_limits() {
         Ok(limits) => limits,
         Err(err) => {
@@ -152,7 +157,7 @@ pub fn spawn_polling_thread(shared: Arc<Mutex<Option<DaemonUpdate>>>, waker: run
             let mut delay_ms = connected_ms;
             let mut scan: Option<AgentScan> = None;
             loop {
-                let update = poll_once(profile, scan.as_ref());
+                let update = poll_once(profile, scan.as_ref(), agent_caller);
                 let connected = matches!(update, DaemonUpdate::Live(_));
                 publish(&shared, &waker, update);
                 let first_pass = scan.is_none();
@@ -175,12 +180,19 @@ pub fn spawn_polling_thread(shared: Arc<Mutex<Option<DaemonUpdate>>>, waker: run
 }
 
 #[must_use]
-fn poll_once(profile: Profile, scan: Option<&AgentScan>) -> DaemonUpdate {
+fn poll_once(profile: Profile, scan: Option<&AgentScan>, agent_caller: bool) -> DaemonUpdate {
     let device_os = current_os_kind();
     let device_name = detect_hostname();
     let live_agents = scan.map_or_else(Vec::new, |s| s.live.clone());
     let agent_scan = scan.map_or(AgentScanState::Scanning, |_| AgentScanState::Complete);
-    match query_live_snapshot(profile, device_os, &device_name, live_agents, agent_scan) {
+    match query_live_snapshot(
+        profile,
+        device_os,
+        &device_name,
+        live_agents,
+        agent_scan,
+        agent_caller,
+    ) {
         Ok(sync) => DaemonUpdate::Live(Box::new(sync)),
         Err(reason) => DaemonUpdate::Unreachable {
             reason,
@@ -221,13 +233,13 @@ impl EffectFailure {
 
 pub fn launch_approval_prompt(
     profile: InstallProfile,
-    receipt_id: &str,
+    request_id: &str,
 ) -> Result<String, EffectFailure> {
-    validate_cli_identifier("receipt", receipt_id)?;
+    validate_cli_identifier("approval request", request_id)?;
     let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
     let mut child = Command::new(bin)
         .env(LOCALE_ENV, detect_locale().code())
-        .args(["approvals", "approve", "--", receipt_id])
+        .args(["approvals", "approve", "--", request_id])
         .spawn()
         .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
     if let Some(status) = child
@@ -237,7 +249,10 @@ pub fn launch_approval_prompt(
     {
         return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
-    Ok(format!("Opened approval prompt for {receipt_id}"))
+    Ok(tr_with(
+        MessageKey::DesktopNoticeOpenedApproval,
+        &[("id", request_id)],
+    ))
 }
 
 /// The `grdr mode set` word for an approved target mode; a mode that is not one of the four is
@@ -280,8 +295,9 @@ pub fn launch_widening_confirmation(
     {
         return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
-    Ok(format!(
-        "Requested OS confirmation to change {target_id} -> {target_value}"
+    Ok(tr_with(
+        MessageKey::DesktopNoticeRequestedConfirmation,
+        &[("target", target_id), ("value", target_value)],
     ))
 }
 
@@ -311,17 +327,20 @@ pub fn apply_rule_mode_remote(
         };
         return Err(EffectFailure::Raw(reason));
     }
-    Ok(format!(
-        "Applied {} mode cleanly to {rule_id}",
-        mode.as_str()
+    Ok(tr_with(
+        MessageKey::DesktopNoticeAppliedMode,
+        &[
+            ("mode", &grdr_ui_model::mode_label(detect_locale(), mode)),
+            ("rule", rule_id),
+        ],
     ))
 }
 
-pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String, EffectFailure> {
-    let safe_route = match route {
-        "home" | "first-run" | "activity" | "rules" | "privacy" | "settings" | "sessions" => route,
-        _ => return Err(format!("Refused unrecognized console route `{route}`").into()),
-    };
+pub fn launch_web_console(
+    profile: InstallProfile,
+    route: RouteId,
+) -> Result<String, EffectFailure> {
+    let safe_route = route.as_id();
     let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
     let mut child = Command::new(bin)
         .args(["console", "open", "--route", safe_route])
@@ -334,34 +353,10 @@ pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String
     {
         return Err(EffectFailure::said(MessageKey::UiFailLaunch));
     }
-    Ok(format!("Opening local web console at /{safe_route}"))
-}
-
-pub fn revoke_grant_remote(
-    profile: InstallProfile,
-    grant_id: &str,
-) -> Result<String, EffectFailure> {
-    validate_cli_identifier("grant", grant_id)?;
-    let wire_profile = to_wire_profile(profile);
-    match send_local_command(
-        wire_profile,
-        LocalCommandKind::RevokeGrant,
-        grant_id.to_owned(),
-        Vec::new(),
-        0,
-    ) {
-        Ok(resp) if resp.ok => Ok(format!("Revoked grant {grant_id}")),
-        Ok(resp) => Err(EffectFailure::Said(with_code(
-            detect_locale(),
-            &say(detect_locale(), MessageKey::UiFailRevokeRejected, &[]),
-            &resp.error_code,
-        ))),
-        Err(err) => Err(EffectFailure::Said(with_code(
-            detect_locale(),
-            &say(detect_locale(), MessageKey::UiFailServiceOfflineGrant, &[]),
-            &err,
-        ))),
-    }
+    Ok(tr_with(
+        MessageKey::DesktopNoticeOpeningConsole,
+        &[("route", safe_route)],
+    ))
 }
 
 /// Opens the OS approval for freezing, or for resuming, every agent action on this device.
@@ -369,7 +364,7 @@ pub fn toggle_kill_switch_remote(
     profile: InstallProfile,
     pause: bool,
 ) -> Result<String, EffectFailure> {
-    let bin = crate::ipc_transport::resolve_sibling_binary("grdr-approve", profile)?;
+    let bin = crate::ipc_transport::resolve_approver_binary(profile)?;
     let args = kill_switch_approval_args(detect_locale(), !pause);
     let mut child = Command::new(bin)
         .args(args)
@@ -414,142 +409,6 @@ pub fn run_diagnostics_probe(profile: InstallProfile) -> String {
             &err,
         ),
     }
-}
-
-fn query_live_snapshot(
-    profile: Profile,
-    device_os: OsKind,
-    device_name: &str,
-    agents: Vec<LiveAgentInput>,
-    agent_scan: AgentScanState,
-) -> Result<LiveSyncInput, String> {
-    let status = send_local_command(
-        profile,
-        LocalCommandKind::Status,
-        String::new(),
-        Vec::new(),
-        1,
-    )?;
-    if !status.ok {
-        return Err(format!("{}: {}", status.error_code, status.message));
-    }
-    let health: DaemonHealthSummary = status
-        .health
-        .ok_or_else(|| "daemon status response omitted health summary".to_owned())?;
-    let install_profile = match profile {
-        Profile::Protected => InstallProfile::Protected,
-        Profile::User | Profile::Inherited => InstallProfile::User,
-    };
-    let limits = grdr_wire::limits::embedded_limits()
-        .map_err(|e| format!("GRDR-DESK-0002: embedded limits unavailable: {e}"))?;
-    let receipt_fetch_limit = u32::try_from(limits.desktop_receipt_fetch_limit).unwrap_or(u32::MAX);
-
-    let receipts_resp = send_local_command(
-        profile,
-        LocalCommandKind::ListReceipts,
-        String::new(),
-        Vec::new(),
-        receipt_fetch_limit,
-    )?;
-    let raw_receipts: Vec<DecisionReceipt> =
-        if receipts_resp.ok && !receipts_resp.payload.is_empty() {
-            serde_json::from_slice(&receipts_resp.payload)
-                .map_err(|e| format!("decode receipts: {e}"))?
-        } else {
-            Vec::new()
-        };
-
-    let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
-        r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
-    });
-    let (rules, grants) = parse_status_payload(&status.payload, install_profile);
-    let locale = detect_locale();
-    let receipts: Vec<LiveReceiptInput> = raw_receipts
-        .into_iter()
-        .map(|r| {
-            let verdict_kind = match r.verdict {
-                Verdict::Allow => "allow",
-                Verdict::Modify => "modify",
-                Verdict::StepUp => "step_up",
-                Verdict::Defer => "ask",
-                Verdict::Deny => "block",
-            };
-            let rule_id = r.rule_id.clone().unwrap_or_default();
-            let rule_title = rule_title_in(locale, &rules, &rule_id);
-            LiveReceiptInput {
-                receipt_id: r.receipt_id,
-                reference: r.attempt_id,
-                session_id: r.session_id,
-                agent_name: r.agent_name,
-                action_class: r.action_class,
-                verdict_kind: verdict_kind.to_owned(),
-                decision_code: decision_code(r.verdict).to_owned(),
-                rule_id,
-                rule_title,
-                target_preview: r.target,
-                day_label: local_day(r.decided_at),
-            }
-        })
-        .collect();
-
-    let mut conditions = Vec::new();
-    if !health.degraded_reason.trim().is_empty() {
-        conditions.push(LiveConditionInput {
-            code: "daemon-degraded".to_owned(),
-            severity: "warning".to_owned(),
-            summary: degraded_text(locale, &health.degraded_reason).detail,
-            remediation: say(locale, MessageKey::UiConditionFixDiagnostics, &[]),
-        });
-    }
-    if health.spool_bytes > 0 {
-        conditions.push(LiveConditionInput {
-            code: "spool-backlog".to_owned(),
-            severity: "info".to_owned(),
-            summary: say(
-                locale,
-                MessageKey::UiConditionSpool,
-                &[("bytes", &health.spool_bytes.to_string())],
-            ),
-            remediation: say(locale, MessageKey::UiConditionFixSpool, &[]),
-        });
-    }
-    let enforcement_off = health.enforcement_mode == WireEnforcementMode::Off as i32;
-    if enforcement_off {
-        conditions.push(LiveConditionInput {
-            code: "enforcement-off".to_owned(),
-            severity: "warning".to_owned(),
-            summary: say(detect_locale(), MessageKey::ConditionEnforcementOff, &[]),
-            remediation: say(locale, MessageKey::UiConditionFixEnforcement, &[]),
-        });
-    }
-    let degraded_reason = if health.degraded_reason.trim().is_empty() {
-        enforcement_off.then(|| say(detect_locale(), MessageKey::ConditionEnforcementOff, &[]))
-    } else {
-        Some(health.degraded_reason.clone())
-    };
-
-    Ok(LiveSyncInput {
-        install_profile,
-        device_os,
-        device_name: device_name.to_owned(),
-        daemon_version: None,
-        organization_name: health
-            .uplink_alive
-            .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
-        kill_switch_active: receipt_kill_active,
-        daemon_degraded_reason: degraded_reason,
-        stale_bundle: None,
-        spool_backlog: health.spool_bytes,
-        receipts_total: health.receipts_total,
-        cluster_cap: usize::try_from(limits.desktop_cluster_cap).unwrap_or(usize::MAX),
-        agents,
-        agent_scan,
-        receipts,
-        grants,
-        rules,
-        conditions,
-        last_sync_label: "live".to_owned(),
-    })
 }
 
 #[cfg(test)]

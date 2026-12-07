@@ -7,6 +7,8 @@ mod demo;
 mod message;
 mod present;
 mod reduce;
+mod route_id;
+mod screen_route;
 pub mod sync;
 mod sync_project;
 mod types;
@@ -17,11 +19,13 @@ pub use message::{
     say, set_active_locale, set_os_locale_tag,
 };
 pub use present::{
-    DegradedText, action_class_id, action_label, action_label_key, decision_code, degraded_text,
-    derive_preset, failure_text, grant_expiry_label, grant_scope_label, mode_label, offline_detail,
+    DegradedText, action_class_id, action_label, action_label_key, approval_expiry_label,
+    approval_grade_label, assurance_label, decision_code, degraded_text, derive_preset,
+    failure_text, grant_expiry_label, grant_scope_label, mode_label, offline_detail,
     rule_effective_note, rule_target_label, rule_title_in, with_code,
 };
 pub use reduce::{WATCH_ONLY_PRESET_ID, reduce, rollback_failed_effect};
+pub use route_id::{Renderer as RouteRenderer, RouteId};
 pub use sync::{
     LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveSyncInput, build_offline_vm,
     hydrate_from_live, resolve_agent_icon_key,
@@ -34,40 +38,42 @@ pub use types::*;
 use grdr_strings::{Locale, MessageKey, lookup};
 
 impl ViewState {
+    /// The short status word for this state, in the person's language.
     #[must_use]
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Ready => "Live",
-            Self::Loading => "Connecting",
-            Self::Empty => "No activity yet",
-            Self::Partial => "Partial view",
-            Self::Stale => "Stale bundle",
-            Self::Lagging => "Audit lagging",
-            Self::Unreachable => "Service offline",
-            Self::Unavailable => "Unavailable",
-            Self::Error => "Error",
-            Self::Degraded => "Degraded",
-            Self::ReadOnlyAgent => "Read-only",
-        }
+    pub fn short_label(self, locale: Locale) -> String {
+        let key = match self {
+            Self::Ready => MessageKey::UiModelStateReady,
+            Self::Loading => MessageKey::UiModelStateLoading,
+            Self::Empty => MessageKey::UiModelStateEmpty,
+            Self::Partial => MessageKey::UiModelStatePartial,
+            Self::Stale => MessageKey::UiModelStateStale,
+            Self::Lagging => MessageKey::UiModelStateLagging,
+            Self::Unreachable => MessageKey::UiModelStateUnreachable,
+            Self::Unavailable => MessageKey::UiModelStateUnavailable,
+            Self::Error => MessageKey::UiModelStateError,
+            Self::Degraded => MessageKey::UiModelStateDegraded,
+            Self::ReadOnlyAgent => MessageKey::UiModelStateReadOnly,
+        };
+        say(locale, key, &[])
     }
 
+    /// The banner sentence for this state, or `None` while everything is live.
     #[must_use]
-    pub fn banner_summary(self) -> Option<&'static str> {
-        match self {
-            Self::Ready => None,
-            Self::Loading => Some("Connecting to the local protection service."),
-            Self::Empty => Some("Connected. No agent actions recorded yet."),
-            Self::Partial => Some("Showing local discovery while live data catches up."),
-            Self::Stale => Some("Rules or update signatures are overdue for refresh."),
-            Self::Lagging => Some("Local audit spool has pending backlog items."),
-            Self::Unreachable => {
-                Some("The protection service is offline. Showing the last known local state.")
-            }
-            Self::Unavailable => Some("This diagnostic view is not available on this host."),
-            Self::Error => Some("Could not read the service status. Run diagnostics."),
-            Self::Degraded => Some("Protection is degraded. Check health conditions."),
-            Self::ReadOnlyAgent => Some("Viewing from an agent session. Changes are locked."),
-        }
+    pub fn banner_summary(self, locale: Locale) -> Option<String> {
+        let key = match self {
+            Self::Ready => return None,
+            Self::Loading => MessageKey::UiModelBannerLoading,
+            Self::Empty => MessageKey::UiModelBannerEmpty,
+            Self::Partial => MessageKey::UiModelBannerPartial,
+            Self::Stale => MessageKey::UiModelBannerStale,
+            Self::Lagging => MessageKey::UiModelBannerLagging,
+            Self::Unreachable => MessageKey::UiModelBannerUnreachable,
+            Self::Unavailable => MessageKey::UiModelBannerUnavailable,
+            Self::Error => MessageKey::UiModelBannerError,
+            Self::Degraded => MessageKey::UiModelBannerDegraded,
+            Self::ReadOnlyAgent => MessageKey::UiModelBannerReadOnly,
+        };
+        Some(say(locale, key, &[]))
     }
 
     #[must_use]
@@ -92,12 +98,12 @@ impl OsKind {
     }
 
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self, locale: Locale) -> String {
         match self {
-            Self::MacOs => "macOS",
-            Self::Windows => "Windows",
-            Self::Linux => "Linux",
-            Self::Unknown => "Host",
+            Self::MacOs => "macOS".to_owned(),
+            Self::Windows => "Windows".to_owned(),
+            Self::Linux => "Linux".to_owned(),
+            Self::Unknown => say(locale, MessageKey::UiModelOsHost, &[]),
         }
     }
 

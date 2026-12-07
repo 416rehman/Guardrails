@@ -3,7 +3,7 @@ name: lead-release
 description: "Plans the release squad. Use to decompose design 24 into work items, to write a missing spec into an issue, and to answer a blocked report for deploy/, contracts/interface/brand/, security/deny.toml, deploy/release/dist.toml and release.yml. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

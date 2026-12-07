@@ -9,24 +9,23 @@ use std::net::IpAddr;
 
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
+use grdr_wire::device_request::INGEST_PATH;
 use grdr_wire::messages::UplinkCommandFrame;
 
 use crate::auth::{
     EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, RequestKind, ResponseVerifier,
     SignedResponse,
 };
-use crate::dialer::{DialPurpose, NetworkMode};
+use crate::dialer::{DialPurpose, NetworkMode, ProxySelection};
 use crate::error::UplinkError;
 use crate::lanes::{Lane, PackedPushBatch, WatermarkAdvance};
-use crate::tls_pin::TlsPinPolicy;
+use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy};
 use crate::watermark::WatermarkTracker;
-use crate::worker_connect::{
-    apply_connect_ingest_ack, has_rfc9421_response_headers, validate_connect_checkin_response,
-};
+use crate::worker_connect::apply_connect_ingest_ack;
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_verify::{
-    CheckInDirective, SignedFlushAck, check_and_record_replay, prevalidate_checkin_directive,
-    verify_egress_and_directive, verify_flush_ack_and_advance,
+    CheckInDirective, check_and_record_replay, prevalidate_checkin_directive,
+    verify_egress_and_directive,
 };
 use crate::worker_wire::{
     anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers,
@@ -38,13 +37,16 @@ use crate::worker_wire::{
 #[derive(Clone, Copy)]
 pub(crate) struct LiveEnv<'a> {
     pub(crate) network_mode: &'a NetworkMode,
+    pub(crate) proxy: &'a ProxySelection,
     pub(crate) tls_pins: &'a TlsPinPolicy,
+    pub(crate) tls_options: &'a TlsTransportOptions,
     pub(crate) pinned_anchor: Option<&'a FleetTrustAnchor>,
     pub(crate) signer: Option<&'a EphemeralTransportSigner>,
     pub(crate) outbound_auth: &'a OutboundAuth,
     pub(crate) device_id: &'a str,
     pub(crate) now_wall_s: i64,
     pub(crate) now_mono_ms: u64,
+    pub(crate) protected: bool,
 }
 
 /// The lane, destination and records of one spool flush.
@@ -75,6 +77,84 @@ pub(crate) struct LiveCheckInOutcome {
     pub(crate) response_body: Vec<u8>,
 }
 
+pub(crate) fn validate_worker_config(
+    config: &crate::worker::UplinkWorkerConfig,
+    now_wall_s: i64,
+) -> Result<(), UplinkError> {
+    if config.device_id.trim().is_empty() {
+        return Err(UplinkError::InvalidEndpoint {
+            detail: "device_id must not be empty".to_string(),
+        });
+    }
+    config.tls_pins.validate()?;
+    config.tls_options.validate()?;
+    if config.protected
+        && matches!(
+            config.tls_options.version_policy,
+            TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
+        )
+    {
+        return Err(UplinkError::AckUnverified {
+            reason: "protected profile prohibits unpinned TLS 1.2 fallback".to_string(),
+        });
+    }
+    if config.protected
+        && config
+            .server_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        && (config.pinned_anchor.is_none() || config.tls_pins.pinned_spki_sha256.is_empty())
+    {
+        return Err(UplinkError::AckUnverified {
+            reason:
+                "protected profile with server_url requires pinned deployment anchor and SPKI pins"
+                    .to_string(),
+        });
+    }
+    if let Some(ref signer) = config.transport_signer {
+        signer
+            .cert()
+            .validate(Some(now_wall_s))
+            .map_err(|e| UplinkError::CertificateInvalid {
+                reason: e.to_string(),
+            })?;
+    }
+    Ok(())
+}
+
+fn ensure_live_egress_allowed(
+    env: &LiveEnv<'_>,
+    verifier: Option<&ResponseVerifier>,
+    missing_auth_msg: &str,
+) -> Result<(), UplinkError> {
+    if env.protected {
+        if matches!(
+            env.tls_options.version_policy,
+            TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
+        ) {
+            return Err(UplinkError::AckUnverified {
+                reason: "protected profile prohibits unpinned TLS 1.2 fallback".to_string(),
+            });
+        }
+        if env.pinned_anchor.is_none()
+            || verifier.is_none()
+            || env.tls_pins.pinned_spki_sha256.is_empty()
+        {
+            return Err(UplinkError::AckUnverified {
+                reason: "protected profile refuses live egress without pinned deployment anchor and SPKI pins".to_string(),
+            });
+        }
+        return Ok(());
+    }
+    let has_anchor = env.pinned_anchor.is_some() && verifier.is_some();
+    if !has_anchor && !env.outbound_auth.has_credentials() && env.signer.is_none() {
+        return Err(UplinkError::AckUnverified {
+            reason: missing_auth_msg.to_string(),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn process_checkin_command(
     pool: &mut WorkerHttpPool,
     cmd: &UplinkCommandFrame,
@@ -98,7 +178,10 @@ pub(crate) fn process_checkin_command(
     {
         directive.server_url = srv.to_string();
     }
-    let effective_pins = merge_directive_pins(tls_pins, &directive.spki_pins);
+    if env.protected {
+        ensure_live_egress_allowed(&env, verifier.as_deref(), "")?;
+    }
+    let effective_pins = merge_directive_pins(tls_pins, &directive.spki_pins, env.protected)?;
     effective_pins.validate()?;
 
     let has_prefetched_response =
@@ -156,6 +239,7 @@ pub(crate) fn process_checkin_command(
         verifier,
         seen_digests,
         &directive,
+        default_server_url,
     )?;
     Ok(LiveCheckInOutcome {
         server_url: reply.server_url,
@@ -164,7 +248,7 @@ pub(crate) fn process_checkin_command(
     })
 }
 
-fn checkin_unverified(err: WireError) -> UplinkError {
+pub(crate) fn checkin_unverified(err: WireError) -> UplinkError {
     UplinkError::AckUnverified {
         reason: err.to_string(),
     }
@@ -211,24 +295,28 @@ pub(crate) fn execute_live_checkin(
     verifier: Option<&mut ResponseVerifier>,
     seen_digests: &mut VecDeque<String>,
     directive: &CheckInDirective,
+    default_server_url: Option<&str>,
 ) -> Result<LiveCheckInReply, UplinkError> {
+    ensure_live_egress_allowed(
+        &env,
+        verifier.as_deref(),
+        "refusing live check_in without pinned fleet trust anchor or credentials",
+    )?;
     let LiveEnv {
         network_mode,
+        proxy,
         tls_pins,
+        tls_options,
         pinned_anchor,
-        signer,
-        outbound_auth,
-        device_id: expected_device_id,
         now_wall_s,
         now_mono_ms,
+        ..
     } = env;
-    let has_anchor = pinned_anchor.is_some() && verifier.is_some();
-    if !has_anchor && !outbound_auth.has_credentials() && signer.is_none() {
+    let (Some(anchor), Some(verifier)) = (pinned_anchor, verifier) else {
         return Err(UplinkError::AckUnverified {
-            reason: "refusing live check_in without pinned fleet trust anchor or credentials"
-                .to_string(),
+            reason: "live check_in requires a pinned fleet trust anchor".to_owned(),
         });
-    }
+    };
     if directive.server_url.trim().is_empty() {
         return Err(UplinkError::InvalidEndpoint {
             detail: "check_in server_url must not be empty".to_string(),
@@ -236,84 +324,57 @@ pub(crate) fn execute_live_checkin(
     }
     let client = pool.client_for_target(
         network_mode,
+        proxy,
         &directive.server_url,
         &directive.resolved_ips,
         DialPurpose::FleetControl,
         tls_pins,
+        tls_options,
         now_mono_ms,
     )?;
-    let target_url = append_rpc_path(
-        &directive.server_url,
-        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-    );
-    let req_headers = build_bound_request_headers(
-        directive.request_headers.as_ref(),
-        signer,
-        RequestKind::CheckIn,
-        expected_device_id,
-        &target_url,
-        &directive.request_json,
-        now_wall_s,
-    )?;
-
-    let (headers, body) = pool.post_bounded_json(
+    let (headers, body, req_headers) = crate::worker_connect::post_checkin(
+        pool,
         &client,
-        &target_url,
-        &directive.request_json,
-        &req_headers,
-        outbound_auth,
+        env,
+        directive,
+        verifier,
+        seen_digests,
+        default_server_url,
     )?;
-    let has_signed = has_rfc9421_response_headers(&headers);
     let checkin_sig_b64 = extract_checkin_sig_b64(&headers, &body);
-    if pinned_anchor.is_some() || verifier.is_some() || has_signed || !checkin_sig_b64.is_empty() {
-        let (Some(anchor), Some(verifier)) = (pinned_anchor, verifier) else {
-            return Err(UplinkError::AckUnverified {
-                reason: "refusing signed check_in verification without pinned fleet trust anchor"
-                    .to_string(),
-            });
-        };
-        let proof = extract_signed_response_headers(&headers)?;
-        let _meta = verifier.verify_response(
-            &req_headers,
-            &SignedResponse {
-                content_digest: &proof.content_digest,
-                signature_input: &proof.signature_input,
-                signature: &proof.signature,
-                response_cert: proof.response_cert.as_ref(),
-                server_time_unix_s: proof.server_time_unix_s,
-                body: &body,
-            },
-            now_wall_s,
-            now_mono_ms,
-        )?;
-        check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
-        if checkin_sig_b64.is_empty() {
-            return Err(UplinkError::AckUnverified {
-                reason: "live check_in response missing Ed25519 check-in signature".to_string(),
-            });
-        }
-        let cert = proof
-            .response_cert
-            .as_ref()
-            .ok_or_else(missing_response_cert)?;
-        let trusted = anchor_to_trusted_keys(anchor);
-        verify_checkin_reply(&trusted, &body, &checkin_sig_b64, cert)
-            .map_err(checkin_unverified)?;
-        return Ok(LiveCheckInReply {
-            server_url: directive.server_url.clone(),
-            body,
-            proof: CheckInProof {
-                signature_b64: checkin_sig_b64,
-                response_cert_b64: cert.to_header_b64().map_err(checkin_unverified)?,
-            },
+    let proof = extract_signed_response_headers(&headers)?;
+    verifier.verify_response(
+        &req_headers,
+        &SignedResponse {
+            content_digest: &proof.content_digest,
+            signature_input: &proof.signature_input,
+            signature: &proof.signature,
+            response_cert: proof.response_cert.as_ref(),
+            server_time_unix_s: proof.server_time_unix_s,
+            body: &body,
+        },
+        now_wall_s,
+        now_mono_ms,
+    )?;
+    check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
+    if checkin_sig_b64.is_empty() {
+        return Err(UplinkError::AckUnverified {
+            reason: "live check_in response missing Ed25519 check-in signature".to_string(),
         });
     }
-
-    validate_connect_checkin_response(&body, expected_device_id, now_wall_s)?;
+    let cert = proof
+        .response_cert
+        .as_ref()
+        .ok_or_else(missing_response_cert)?;
+    let trusted = anchor_to_trusted_keys(anchor);
+    verify_checkin_reply(&trusted, &body, &checkin_sig_b64, cert).map_err(checkin_unverified)?;
     Ok(LiveCheckInReply {
         server_url: directive.server_url.clone(),
         body,
-        proof: CheckInProof::default(),
+        proof: CheckInProof {
+            signature_b64: checkin_sig_b64,
+            response_cert_b64: cert.to_header_b64().map_err(checkin_unverified)?,
+        },
     })
 }
 
@@ -325,11 +386,17 @@ pub(crate) fn execute_live_flush_batch(
     seen_digests: &mut VecDeque<String>,
     request: &FlushRequest<'_>,
 ) -> Result<(WatermarkAdvance, String), UplinkError> {
+    ensure_live_egress_allowed(
+        &env,
+        verifier.as_deref(),
+        "offline-queued: awaiting pinned fleet trust anchor or credentials",
+    )?;
     let LiveEnv {
         network_mode,
+        proxy,
         tls_pins,
+        tls_options,
         signer,
-        outbound_auth,
         device_id,
         now_wall_s,
         now_mono_ms,
@@ -341,11 +408,9 @@ pub(crate) fn execute_live_flush_batch(
         resolved_ips,
         batch,
     } = *request;
-    if verifier.is_none() && !outbound_auth.has_credentials() && signer.is_none() {
-        return Err(UplinkError::AckUnverified {
-            reason: "offline-queued: awaiting pinned fleet trust anchor or credentials".to_string(),
-        });
-    }
+    let verifier = verifier.ok_or_else(|| UplinkError::AckUnverified {
+        reason: "offline-queued: awaiting pinned fleet trust anchor".to_owned(),
+    })?;
     let payload = build_ingest_batch_request(device_id, &batch.records)?;
     let expected_count = payload
         .receipts
@@ -356,21 +421,19 @@ pub(crate) fn execute_live_flush_batch(
     })?;
     let client = pool.client_for_target(
         network_mode,
+        proxy,
         server_url,
         resolved_ips,
         DialPurpose::FleetPush,
         tls_pins,
+        tls_options,
         now_mono_ms,
     )?;
-    let target_url = append_rpc_path(
-        server_url,
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-    );
+    let target_url = append_rpc_path(server_url, INGEST_PATH)?;
     let req_headers = build_bound_request_headers(
         None,
         signer,
         RequestKind::PushBatch,
-        device_id,
         &target_url,
         &req_bytes,
         now_wall_s,
@@ -380,44 +443,46 @@ pub(crate) fn execute_live_flush_batch(
         &target_url,
         &req_bytes,
         &req_headers,
-        outbound_auth,
+        &OutboundAuth::default(),
     )?;
-    if verifier.is_some() || has_rfc9421_response_headers(&headers) {
-        let proof = extract_signed_response_headers(&headers)?;
-        let ack = SignedFlushAck {
-            request_headers: req_headers,
-            content_digest: proof.content_digest,
-            signature_input: proof.signature_input,
-            signature: proof.signature,
-            response_cert: proof.response_cert,
+    let proof = extract_signed_response_headers(&headers)?;
+    verifier.verify_response(
+        &req_headers,
+        &SignedResponse {
+            content_digest: &proof.content_digest,
+            signature_input: &proof.signature_input,
+            signature: &proof.signature,
+            response_cert: proof.response_cert.as_ref(),
             server_time_unix_s: proof.server_time_unix_s,
-            response_body: body,
-        };
-        return verify_flush_ack_and_advance(
-            verifier,
-            watermarks,
-            seen_digests,
-            device_id,
-            lane,
-            &ack,
-            now_wall_s,
-            now_mono_ms,
-        );
-    }
+            body: &body,
+        },
+        now_wall_s,
+        now_mono_ms,
+    )?;
+    check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lanes::QueuedRecord;
     use grdr_crypto::SigningKeypair;
-    use grdr_model::DecisionReceipt;
-    use grdr_model::{ActionClass, ControlPoint, Verdict};
+    use grdr_model::{ActionClass, ControlPoint, DecisionReceipt, Verdict};
+    use grdr_wire::device_request::CHECKIN_PATH;
     use jiff::Timestamp;
     use reqwest::header::HeaderMap;
 
     use crate::auth::{RequestKind, TransportKeyCertificate};
+    use crate::lanes::QueuedRecord;
+
+    #[test]
+    fn fleet_target_matches_the_uri_sent_by_the_http_client() {
+        assert_eq!(
+            append_rpc_path("https://Fleet.Example:443/", CHECKIN_PATH).unwrap(),
+            format!("https://fleet.example{CHECKIN_PATH}")
+        );
+        assert!(append_rpc_path("https://fleet.example/?other=1", CHECKIN_PATH).is_err());
+    }
 
     #[test]
     fn builds_proto_ingest_batch_request_and_requires_server_time_header() {
@@ -487,12 +552,17 @@ mod tests {
             3_600,
         )
         .expect("cert");
-        let signer = EphemeralTransportSigner::new(transport_kp, cert).expect("signer");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            transport_kp,
+            cert,
+            &device_kp.public_key_b64(),
+            1_700_000_100,
+        )
+        .expect("signer");
         let hdrs = build_bound_request_headers(
             None,
             Some(&signer),
             RequestKind::PushBatch,
-            "dev-1",
             "https://cell.fleet.example/v1/push",
             b"{}",
             1_700_000_100,

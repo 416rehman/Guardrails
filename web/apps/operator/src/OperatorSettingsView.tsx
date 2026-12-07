@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { getApiToken } from "@grdr/api";
-import { capitalizeLabel } from "@grdr/i18n";
 import {
-  Badge,
   Banner,
   Button,
   Card,
@@ -20,7 +17,14 @@ import {
   UiSdkSegmentedControl,
   VStack,
 } from "@grdr/ui";
-import type { ExtendedOperatorRouteId } from "./operatorRoutes";
+import { OperatorRuntimeConfigPanel } from "./OperatorRuntimeConfigPanel";
+import {
+  formatCaptureLevel,
+  formatPrivacyProfile,
+  formatReleaseChannel,
+  formatRetentionPreset,
+} from "./operatorFormat";
+import type { OperatorRouteId } from "@grdr/i18n";
 import type { OperatorSnapshot } from "./queries";
 
 type IdpProtocol = "oidc" | "saml";
@@ -29,7 +33,8 @@ type ScimCadence = "30d" | "90d" | "180d";
 
 interface OperatorSettingsViewProps {
   snapshot: OperatorSnapshot;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
+  onMutated: () => Promise<void>;
 }
 
 type SettingsFeedback =
@@ -79,10 +84,9 @@ function shellQuote(raw: string): string {
   return `'${raw.replace(/'/g, "'\\''")}'`;
 }
 
-export function OperatorSettingsView({ snapshot, onNavigate }: OperatorSettingsViewProps) {
+export function OperatorSettingsView({ snapshot, onNavigate, onMutated }: OperatorSettingsViewProps) {
   const defaultDomain = useMemo(() => deriveSafeDomain(), []);
   const cfg = snapshot.operatorState.runtime_config;
-  const hasOperatorToken = Boolean(getApiToken());
 
   const [protocol, setProtocol] = useState<IdpProtocol>("oidc");
   const [issuerUrl, setIssuerUrl] = useState(`https://${defaultDomain}/oauth2/default`);
@@ -208,6 +212,8 @@ export function OperatorSettingsView({ snapshot, onNavigate }: OperatorSettingsV
 
   return (
     <VStack gap={4}>
+      <OperatorRuntimeConfigPanel snapshot={snapshot} onMutated={onMutated} />
+
       {feedback.kind === "error" && <Banner status="error" title={feedback.message} collapsible={false} />}
       {feedback.kind === "copied" && <Banner status="success" title={feedback.message} collapsible={false} />}
       {feedback.kind === "staged" && (
@@ -223,7 +229,7 @@ export function OperatorSettingsView({ snapshot, onNavigate }: OperatorSettingsV
                 Bind operator realm sign-in to enterprise SSO and schedule directory synchronization.
               </Text>
             </VStack>
-            <Badge variant="warning" label="Host CLI required" />
+            <StatusInline tone="neutral" icon={<GrdrIcon name="terminal" size={12} />} label="Host CLI workflow" />
           </HStack>
 
           <UiSdkSegmentedControl<IdpProtocol>
@@ -286,7 +292,7 @@ export function OperatorSettingsView({ snapshot, onNavigate }: OperatorSettingsV
                 Configure SMTP relay settings for approval digests, recovery notices, and lock alerts.
               </Text>
             </VStack>
-            <Badge variant="warning" label="Host CLI required" />
+            <StatusInline tone="neutral" icon={<GrdrIcon name="terminal" size={12} />} label="Host CLI workflow" />
           </HStack>
 
           <div className="op-form-grid">
@@ -320,33 +326,26 @@ export function OperatorSettingsView({ snapshot, onNavigate }: OperatorSettingsV
         <section className="ledger-section">
           <div className="ledger-header" style={{ flexWrap: "wrap", gap: 8 }}>
             <Heading level={2}>Active runtime profile summary</Heading>
-            <Button
-              size="sm"
-              variant="secondary"
-              label="Edit in Upgrades"
-              endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-upgrades")}
-            />
           </div>
           <div className="kv-row">
             <Text color="secondary">Privacy regime</Text>
-            <Text className="mono">{capitalizeLabel(cfg.privacy_profile.replace(/-/g, " "))}</Text>
+            <Text>{formatPrivacyProfile(cfg.privacy_profile)}</Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Capture ceiling</Text>
-            <Text className="mono">{cfg.capture_level}</Text>
+            <Text>{formatCaptureLevel(cfg.capture_level)}</Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Retention preset</Text>
-            <Text className="mono">{cfg.retention_preset}</Text>
+            <Text>{formatRetentionPreset(cfg.retention_preset)}</Text>
+          </div>
+          <div className="kv-row">
+            <Text color="secondary">Release channel</Text>
+            <Text>{formatReleaseChannel(cfg.release_channel)}</Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Operator realm auth</Text>
-            <StatusInline
-              tone={hasOperatorToken ? "allow" : "ask"}
-              dot
-              label={hasOperatorToken ? "Session token active" : "Host session active"}
-            />
+            <StatusInline tone="allow" dot label="Authenticated" />
           </div>
         </section>
 
@@ -358,7 +357,7 @@ export function OperatorSettingsView({ snapshot, onNavigate }: OperatorSettingsV
               variant="secondary"
               label="Open key ceremony"
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-keys")}
+              onClick={() => onNavigate("op.keys")}
             />
           </div>
           {snapshot.keys.length === 0 ? (

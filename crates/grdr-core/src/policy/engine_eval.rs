@@ -6,7 +6,9 @@ use grdr_model::eval::{CacheScope, ObligationKind, add_seconds};
 use grdr_model::{ActionAttempt, Grant, GrantScope, Mode, TimelockAllowance, Verdict};
 use jiff::Timestamp;
 
-use super::caps::{Entropy, Obligation, default_control_point_caps};
+use super::caps::{
+    Entropy, Obligation, control_point_caps, control_point_caps_without_hold, control_point_hold,
+};
 use super::engine::{CachedVerdictEntry, Engine, MAX_SPENT_TOMBSTONES};
 use super::engine_snapshot::{build_receipt, parse_note_epoch};
 use super::engine_types::{EngineOutput, verdict_cache_key};
@@ -26,6 +28,19 @@ impl Engine {
         entropy: &mut dyn Entropy,
         now: Timestamp,
     ) -> EngineOutput {
+        let hold = match control_point_hold(attempt.control_point, host_deadline_ms) {
+            Ok(hold) => hold,
+            Err(err) => {
+                return self.finish_fail_closed(
+                    attempt,
+                    "policy.limits-error",
+                    "system",
+                    &err.to_string(),
+                    "Install a build with valid policy limits.",
+                    now,
+                );
+            }
+        };
         let session_frozen = self.frozen_sessions.contains(&attempt.session_id);
         if session_frozen {
             options.session_freeze = SessionFreezeState::Frozen;
@@ -54,7 +69,12 @@ impl Engine {
         let ks_active =
             self.kill_switch
                 .is_active_for(&attempt.session_id, &attempt.device_id, now);
+        let has_local_grant = options
+            .eligible_grant_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty());
         if !ks_active
+            && !has_local_grant
             && !session_frozen
             && let Some(cached) = self.verdict_cache.get(&cache_key).cloned()
             && cached.expires_at > now
@@ -79,6 +99,7 @@ impl Engine {
             );
             return EngineOutput::Evaluated {
                 receipt: Box::new(receipt),
+                consumed_grant_ids: Vec::new(),
                 executed_verb: cached.executed_verb,
                 obligations: vec![Obligation {
                     kind: grdr_model::eval::ObligationKind::Receipt,
@@ -86,13 +107,15 @@ impl Engine {
                     detail: "Record signed DecisionReceipt.".into(),
                 }],
                 retry_token: None,
+                required_grade: None,
+                local_click_eligible: false,
                 modified_attempt: None,
                 cache_hit: true,
                 session_state_seq: self.session_state_seq,
             };
         }
 
-        let active_grants = self.collect_active_grants(&attempt, label_epoch, now);
+        let active_grants = self.collect_active_grants(&attempt, label_epoch, &options, now);
         let eval_bundle = if ks_active {
             match self.compile_for_state(&attempt.session_id, &attempt.device_id, now) {
                 Ok(b) => Some(b),
@@ -111,7 +134,7 @@ impl Engine {
             None
         };
         let bundle_ref = eval_bundle.as_ref().unwrap_or(&self.compiled);
-        let caps = default_control_point_caps(attempt.control_point, host_deadline_ms);
+        let caps = control_point_caps(attempt.control_point, hold);
 
         let mut working_attempt = attempt.clone();
         let mut modify_attempts: u8 = 0;
@@ -202,7 +225,10 @@ impl Engine {
                 now,
             );
         }
-        if resolved.verdict != Verdict::Modify && !resolved.consumed_grant_ids.is_empty() {
+        if options.eligible_grant_ids.is_none()
+            && resolved.verdict != Verdict::Modify
+            && !resolved.consumed_grant_ids.is_empty()
+        {
             self.spent_once_grants.retain(|_, exp| *exp > now);
             let pending_once_spends = resolved
                 .consumed_grant_ids
@@ -278,6 +304,7 @@ impl Engine {
             .iter()
             .any(|o| o.kind != ObligationKind::Receipt);
         let cacheable = resolved.verdict == Verdict::Allow
+            && !has_local_grant
             && receipt.grant_id.is_none()
             && resolved.consumed_grant_ids.is_empty()
             && !has_extra_obligations
@@ -289,9 +316,12 @@ impl Engine {
 
         EngineOutput::Evaluated {
             receipt: Box::new(receipt),
+            consumed_grant_ids: resolved.consumed_grant_ids,
             executed_verb: resolved.executed_verb,
             obligations: resolved.obligations,
             retry_token: resolved.retry_token,
+            required_grade: resolved.required_grade,
+            local_click_eligible: resolved.local_click_eligible,
             modified_attempt,
             cache_hit: false,
             session_state_seq: self.session_state_seq,
@@ -302,11 +332,25 @@ impl Engine {
         &self,
         attempt: &ActionAttempt,
         label_epoch: u64,
+        options: &RequestBuildOptions,
         now: Timestamp,
     ) -> Vec<Grant> {
+        let approval_context = (options
+            .eligible_grant_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty()))
+        .then(|| self.local_approval_context(&attempt.session_id));
         self.grants
             .iter()
             .filter(|g| {
+                if g.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
+                    && !g
+                        .note
+                        .split_once(':')
+                        .is_some_and(|(_, context)| Some(context) == approval_context.as_deref())
+                {
+                    return false;
+                }
                 if self.spent_once_grants.contains_key(&g.grant_id) {
                     return false;
                 }
@@ -397,7 +441,7 @@ impl Engine {
             .copied()
             .unwrap_or(0);
         self.record_session_outcome(&attempt, Verdict::Deny, label_epoch, now);
-        let caps = default_control_point_caps(attempt.control_point, None);
+        let caps = control_point_caps_without_hold(attempt.control_point);
         let executed_verb =
             degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
         let receipt = build_receipt(
@@ -414,6 +458,7 @@ impl Engine {
         );
         EngineOutput::Evaluated {
             receipt: Box::new(receipt),
+            consumed_grant_ids: Vec::new(),
             executed_verb,
             obligations: vec![Obligation {
                 kind: ObligationKind::Receipt,
@@ -421,6 +466,8 @@ impl Engine {
                 detail: "Record fail-closed DecisionReceipt.".into(),
             }],
             retry_token: None,
+            required_grade: None,
+            local_click_eligible: false,
             modified_attempt: None,
             cache_hit: false,
             session_state_seq: self.session_state_seq,

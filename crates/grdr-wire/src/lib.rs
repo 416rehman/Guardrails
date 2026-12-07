@@ -3,11 +3,21 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 #[cfg(feature = "json-envelope")]
+pub mod approval;
+pub mod approval_frames;
+#[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;
+mod credit_flow;
+pub mod data_dirs;
+#[cfg(feature = "json-envelope")]
+pub mod device_request;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;
+pub mod enrolment_file;
+pub mod hook_spool;
+pub mod socket_units;
 pub use codes::{
     CODE_WIRE_CODEC, CODE_WIRE_CRYPTO, CODE_WIRE_EGRESS_BLOCKED, CODE_WIRE_EXPIRED_TIMESTAMP,
     CODE_WIRE_FLOOR_EMPTY_KEYS, CODE_WIRE_FLOOR_EXPIRED, CODE_WIRE_FLOOR_INVALID_HEADER,
@@ -37,7 +47,15 @@ pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
+pub mod tls_fips {
+    pub use grdr_crypto::{
+        FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,
+        filter_tls_cipher_suites, filter_tls_kx_groups, startup_fips_mode_from_env,
+    };
+}
 mod uplink_frames;
+mod worker_frames;
+pub mod x509_ca;
 
 #[cfg(feature = "json-envelope")]
 use std::collections::HashMap;

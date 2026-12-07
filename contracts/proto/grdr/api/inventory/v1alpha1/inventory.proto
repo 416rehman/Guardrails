@@ -170,7 +170,45 @@ message DeviceCheckinRequest {
   optional grdr.common.v1alpha1.TrustedKeyInfo device_public_key = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Last check-in reply the device refused, sent until a later reply is accepted.
   optional grdr.common.v1alpha1.CheckinRefusal last_refusal = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether the endpoint pins the server certificate, and which published keys it accepts.
+  optional ServerTlsReport server_tls = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
+
+// The server certificate keys an endpoint accepts, reported in every check-in.
+message ServerTlsReport {
+  // True when the endpoint accepts only pinned server certificate keys.
+  bool pinning = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // The keys the server published (SHA-256 hex of each public key) that the endpoint accepts.
+  repeated string accepted_pins = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The old device key authorizes its successor, which also proves possession.
+message RotateDeviceKeyRequest {
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  grdr.common.v1alpha1.TrustedKeyInfo new_key = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string old_key_signature_b64 = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string new_key_signature_b64 = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+message RotateDeviceKeyResponse {}
+
+message RevokeDeviceRequest {
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+message RevokeDeviceResponse {}
+
+// Names the only replacement key allowed to re-enrol a device.
+message AllowDeviceReenrolmentRequest {
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  grdr.common.v1alpha1.TrustedKeyInfo replacement_key = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+message AllowDeviceReenrolmentResponse {}
 
 // Response for DeviceCheckin.
 message DeviceCheckinResponse {
@@ -186,6 +224,8 @@ message DeviceCheckinResponse {
   string server_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Trusted Ed25519 public keys for local signature verification.
   repeated grdr.common.v1alpha1.TrustedKeyInfo trusted_keys = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.
+  repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -408,12 +448,44 @@ service InventoryService {
     option (grdr.common.v1alpha1.mcp_exposed) = true;
   }
 
-  // Enrols or refreshes an endpoint device and returns signed policy packs and grants.
+  // Exchanges an enrol-only credential and proof of possession for device registration.
+  rpc EnrolDevice(DeviceCheckinRequest) returns (DeviceCheckinResponse) {
+    option (grdr.common.v1alpha1.scope) = "device:enrol";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Refreshes inventory from an authenticated endpoint and returns signed policy packs and grants.
   rpc DeviceCheckin(DeviceCheckinRequest) returns (DeviceCheckinResponse) {
     option (grdr.common.v1alpha1.scope) = "device:checkin";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_NONE;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Changes the key for an enrolled device after both keys authorize the transition.
+  rpc RotateDeviceKey(RotateDeviceKeyRequest) returns (RotateDeviceKeyResponse) {
+    option (grdr.common.v1alpha1.scope) = "device:rotate";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Revokes one device's access to check-in and ingest.
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse) {
+    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+  }
+
+  // Authorizes an explicitly named replacement key for a revoked device.
+  rpc AllowDeviceReenrolment(AllowDeviceReenrolmentRequest) returns (AllowDeviceReenrolmentResponse) {
+    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
   }
 
   // Lists discovered AI coding agents across the fleet with keyset pagination.

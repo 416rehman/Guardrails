@@ -3,25 +3,39 @@
 // OS-portable pooled NVMe build runner and fast touched-crate verifier.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
+import { formatPlan, planVerify } from "./verify-plan.mjs";
 
-const NUM_RUST_SLOTS = 3;
 const NUM_PRIO_SLOTS = 2;
 const NUM_PNPM_SLOTS = 3;
+const MAX_RUST_SLOTS = 8;
 const MIN_FREE_GB = 10;
+const STALE_LOCK_MS = 5000;
+const CARGO_WRAPPER_SUBCMDS = new Set(["build", "check", "clippy", "test", "bench", "run"]);
+
+export function resolveRustSlotCount(env = process.env, threads = availableParallelism()) {
+  const raw = env?.GRDR_RUST_SLOTS;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return Math.min(MAX_RUST_SLOTS, Math.max(1, parsed));
+    }
+  }
+  return threads >= 16 ? 5 : 3;
+}
 
 export function resolveBuildRoot(env = process.env) {
   if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
-  if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-build";
   return resolve(homedir(), ".cache", "guardrails-build");
 }
 
 export function resolveKachePath(env = process.env) {
+  if (env?.GRDR_NO_KACHE === "1") return "";
   if (env.RUSTC_WRAPPER && env.RUSTC_WRAPPER.trim()) return env.RUSTC_WRAPPER.trim();
   const exe = process.platform === "win32" ? "kache.exe" : "kache";
   const cargoBin = join(homedir(), ".cargo", "bin", exe);
@@ -57,6 +71,20 @@ function isPidAlive(pid) {
   }
 }
 
+export function normalizeSubprocessStatus(res) {
+  return res.status ?? (res.error || res.signal ? 1 : 0);
+}
+
+function readSlotPid(lockPath, ownerPath) {
+  for (const path of [lockPath, ownerPath]) {
+    try {
+      const first = readFileSync(path, "utf8").split(/\r?\n/)[0].trim();
+      if (/^\d+$/.test(first)) return Number.parseInt(first, 10);
+    } catch {}
+  }
+  return -1;
+}
+
 export function acquireSlot(slotsDir, prefix, count) {
   mkdirSync(slotsDir, { recursive: true });
   for (;;) {
@@ -76,13 +104,13 @@ export function acquireSlot(slotsDir, prefix, count) {
           if (err?.code !== "EEXIST") throw err;
           let reclaimed = false;
           try {
-            let ownerPid = -1;
-            try {
-              const first = readFileSync(ownerPath, "utf8").split(/\r?\n/)[0].trim();
-              if (/^\d+$/.test(first)) ownerPid = Number.parseInt(first, 10);
-            } catch {}
-            if (Date.now() - statSync(lockPath).mtimeMs > 5000 && !isPidAlive(ownerPid)) {
-              unlinkSync(lockPath);
+            const ownerPid = readSlotPid(lockPath, ownerPath);
+            if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS && !isPidAlive(ownerPid)) {
+              const stalePath = `${lockPath}.stale.${process.pid}.${Date.now()}`;
+              renameSync(lockPath, stalePath);
+              try {
+                unlinkSync(stalePath);
+              } catch {}
               reclaimed = true;
             }
           } catch {}
@@ -111,10 +139,22 @@ export function buildSlotEnv({ buildRoot, slotName, prio = false, env = process.
   next.CARGO_TERM_COLOR = "never";
   next.GH_PROMPT_DISABLED = "1";
   if (slotName) next.CARGO_TARGET_DIR = resolve(buildRoot, slotName);
-  next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "5");
+  next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "4");
   const kache = resolveKachePath(env);
-  if (kache) next.RUSTC_WRAPPER = kache;
+  if (kache) {
+    next.RUSTC_WRAPPER = kache;
+  } else if (env?.GRDR_NO_KACHE === "1") {
+    delete next.RUSTC_WRAPPER;
+    delete next.CARGO_BUILD_RUSTC_WRAPPER;
+  }
   return next;
+}
+
+export function withNoKacheCargoArgs(args, env = process.env) {
+  if (env?.GRDR_NO_KACHE !== "1" || !Array.isArray(args) || args.length < 2) return args;
+  const exe = basename(args[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (exe !== "cargo" || !CARGO_WRAPPER_SUBCMDS.has(args[1] || "")) return args;
+  return [args[0], args[1], "--config", 'build.rustc-wrapper=""', ...args.slice(2)];
 }
 
 export function classifyCommandKind(cmdArgs) {
@@ -144,9 +184,10 @@ function resolvePnpmArgs(restArgs) {
 }
 
 function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
-  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(args[0]))
-    ? resolvePnpmArgs(args.slice(1))
-    : args;
+  const cargoAdjusted = withNoKacheCargoArgs(args, env);
+  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(cargoAdjusted[0]))
+    ? resolvePnpmArgs(cargoAdjusted.slice(1))
+    : cargoAdjusted;
   const res = spawnSync(execArgs[0], execArgs.slice(1), {
     cwd,
     env,
@@ -154,7 +195,7 @@ function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
     timeout: timeoutMs,
     shell: false,
   });
-  return res.status ?? (res.error ? 1 : 0);
+  return normalizeSubprocessStatus(res);
 }
 
 export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = process.env } = {}) {
@@ -170,7 +211,7 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   }
   const slotsDir = join(buildRoot, ".slots");
   const prefix = kind === "pnpm" ? "pnpm" : prio ? "prio" : "slot";
-  const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : NUM_RUST_SLOTS;
+  const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : resolveRustSlotCount(env);
   const slot = acquireSlot(slotsDir, prefix, count);
   const slotDirName = kind === "pnpm" ? "" : prio ? `pool-p${slot.index}` : `pool-${slot.index}`;
   const slotEnv = buildSlotEnv({ buildRoot, slotName: slotDirName, prio, env });
@@ -185,70 +226,20 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   }
 }
 
-export function verifyWorktree({ cwd, base = "origin/latest-main", prio = false, env = process.env }) {
+export function verifyWorktree({ cwd = process.cwd(), base = "origin/latest-main", prio = false, env = process.env, planOnly = false } = {}) {
+  if (typeof cwd !== "string" || !cwd.trim()) {
+    throw new Error("GRDR-DEV-0005 verifyWorktree requires a non-empty cwd string");
+  }
   const root = resolve(cwd);
   const { files, diffLines } = discoverRepoChanges(root, base);
-  const plan = classifyLane(files, { cwd: root, diffLines });
-  if (plan.changedRustFiles.length > 0) {
-    const rc = runWithPool(
-      root,
-      [["rustfmt", "--edition", "2024", "--check", "--config", "skip_children=true", ...plan.changedRustFiles]],
-      { kind: "light", env },
-    );
-    if (rc !== 0) return rc;
+  const steps = planVerify(root, classifyLane(files, { cwd: root, diffLines }));
+  if (planOnly) {
+    console.log(formatPlan(steps));
+    return 0;
   }
-  if (plan.touchedCrates.length > 0) {
-    const pFlags = plan.touchedCrates.flatMap((c) => ["-p", c]);
-    const rc = runWithPool(
-      root,
-      [
-        ["cargo", "clippy", "--locked", ...pFlags, "--all-targets", "--", "-D", "warnings"],
-        ["cargo", "test", "--locked", ...pFlags],
-      ],
-      { prio, kind: "rust", env },
-    );
+  for (const step of steps) {
+    const rc = runWithPool(root, step.commands, { prio, kind: step.kind, env });
     if (rc !== 0) return rc;
-  }
-  if (plan.needsCargoDeny) {
-    const rc = runWithPool(root, [["cargo", "deny", "--config", "security/deny.toml", "check"]], { kind: "light", env });
-    if (rc !== 0) return rc;
-  }
-  if (plan.needsArchCheck) {
-    const rc = runWithPool(root, [["node", "scripts/check-architecture.mjs"]], { kind: "light", env });
-    if (rc !== 0) return rc;
-  }
-  if (plan.needsWeb) {
-    const rc = runWithPool(
-      root,
-      [
-        ["pnpm", "--dir", "web", "run", "typecheck"],
-        ["pnpm", "--dir", "web", "run", "test"],
-      ],
-      { kind: "pnpm", env },
-    );
-    if (rc !== 0) return rc;
-  }
-  if (plan.needsHookTests) {
-    const touchedSecurityTests = plan.changedFiles.some((f) =>
-      /(?:^\.claude\/hooks\/security-audit|^security\/trust-core\.paths$)/i.test(f.replace(/\\/g, "/")),
-    );
-    const testFiles = [
-      ".claude/hooks/branch-check.test.mjs",
-      ".claude/hooks/ci-stop.test.mjs",
-      ".claude/hooks/design-check.test.mjs",
-      ".claude/hooks/docs-check.test.mjs",
-      touchedSecurityTests ? ".claude/hooks/security-audit-check.test.mjs" : "",
-      ".claude/hooks/structure-check.test.mjs",
-      ".claude/hooks/visual-audit-check.test.mjs",
-      ".agents/hooks/agy-pre-tool-use.test.mjs",
-      ...plan.changedFiles.filter((f) => /^scripts\/.*\.test\.mjs$/i.test(f)),
-    ]
-      .filter(Boolean)
-      .filter((f) => existsSync(resolve(root, f)));
-    if (testFiles.length > 0) {
-      const rc = runWithPool(root, [["node", "--test", ...new Set(testFiles)]], { kind: "light", env });
-      if (rc !== 0) return rc;
-    }
   }
   return 0;
 }
@@ -265,7 +256,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
   const cwd = getFlag(rest, "--cwd", process.cwd());
   const prio = rest.includes("--prio");
   if (sub === "verify") {
-    process.exit(verifyWorktree({ cwd, base: getFlag(rest, "--base", "origin/latest-main"), prio }));
+    process.exit(verifyWorktree({ cwd, base: getFlag(rest, "--base", "origin/latest-main"), prio, planOnly: rest.includes("--plan") }));
   } else if (sub === "run") {
     const sepIdx = rest.indexOf("--");
     const cmd = sepIdx !== -1 ? rest.slice(sepIdx + 1) : rest.filter((a) => !a.startsWith("--") && a !== cwd);
@@ -283,7 +274,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     }
     process.exit(runWithPool(resolve(cwd), cmds, { prio, kind: "rust" }));
   } else {
-    console.error("Usage: build-pool.mjs <verify|run|batch> --cwd <wt> [options]");
+    console.error("Usage: build-pool.mjs <verify [--plan]|run|batch> --cwd <wt> [options]");
     process.exit(2);
   }
 }

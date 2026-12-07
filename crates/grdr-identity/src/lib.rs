@@ -9,9 +9,19 @@ pub mod broker_types;
 pub mod ceiling_ref;
 pub mod cred_bindings;
 pub mod cred_helpers;
+pub mod device_key_linux;
+mod device_key_linux_tpm2;
+mod device_key_macos;
+mod device_key_software;
+#[cfg(windows)]
+mod device_key_windows;
+#[cfg(windows)]
+mod device_key_windows_cng;
+pub mod device_keystore;
 pub mod http_security;
 pub mod issuer;
 pub mod issuer_helpers;
+mod jwt_external;
 pub mod jwt_keys;
 pub mod keystore;
 pub mod locator;
@@ -25,6 +35,7 @@ pub mod phantom;
 pub mod pseudonym;
 pub mod registry_correlation;
 pub mod secret_store;
+pub mod snapshot_sealing;
 pub mod spiffe;
 pub mod ssh_agent;
 pub mod standards_adapters;
@@ -36,6 +47,8 @@ pub mod vault_types;
 mod dpapi;
 #[cfg(windows)]
 mod dpapi_fs;
+#[cfg(windows)]
+mod dpapi_sid;
 #[cfg(target_os = "linux")]
 mod linux_keyring;
 
@@ -73,6 +86,11 @@ pub use pseudonym::{
 pub use secret_store::{
     BoxFuture, DpapiSecretStore, KeychainSecretStore, LinuxKernelKeyringStore, SecretBytes,
     SecretStore, SecretStoreKind,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use snapshot_sealing::delete_snapshot_sealing_key;
+pub use snapshot_sealing::{
+    SealingKeyCustody, SnapshotSealingKey, SnapshotSealingRequest, resolve_snapshot_sealing_key,
 };
 pub use spiffe::{
     AgentLifecycle, AttestationEvidence, ContainmentMode, IdentityProof, LocalAttestation,
@@ -130,4 +148,8 @@ pub enum IdentityError {
     CredentialHelper(String),
     #[error("GRDR-ID-0020: invalid or insecure endpoint URL: {0}")]
     InvalidHttpEndpoint(String),
+    #[error("GRDR-ID-0021: device key store unavailable or precondition unmet: {0}")]
+    DeviceKeyUnavailable(String),
+    #[error("GRDR-ID-0022: device key store operation failed: {0}")]
+    DeviceKeyFailed(String),
 }

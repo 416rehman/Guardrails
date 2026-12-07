@@ -5,6 +5,7 @@
 //! Unix domain peer credential readers (`SO_PEERCRED`/`SO_PEERPIDFD` on Linux,
 //! `LOCAL_PEERTOKEN`/`getpeereid` on macOS) and root-down `openat`/`fstatat` path checks.
 
+#[cfg(unix)]
 use grdr_wire::peer_auth::UnixPeerClaims;
 
 pub use crate::unix_path::{
@@ -13,18 +14,15 @@ pub use crate::unix_path::{
 };
 
 use crate::PeerError;
+pub use crate::unix_peer_hold::UnixPeerHold;
 
+/// When the peer connected. Linux compares the peer start against `boot_uptime_ms`; macOS
+/// measures the peer's age on the Mach continuous clock and expresses its start relative to
+/// `wall_unix_us`, so a wall-clock change between start and connect cannot reorder them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnixConnectStamp {
     pub boot_uptime_ms: u64,
     pub wall_unix_us: u64,
-}
-
-#[derive(Debug)]
-pub struct UnixPeerHold {
-    pub claims: UnixPeerClaims,
-    #[cfg(unix)]
-    _pidfd: Option<std::os::fd::OwnedFd>,
 }
 
 impl UnixConnectStamp {
@@ -149,6 +147,7 @@ fn read_platform_unix_peer(
         .map_err(|_| PeerError::PidReuse)?;
     let proc_status = std::fs::read_to_string(format!("/proc/{peer_pid}/status"))
         .map_err(|_| PeerError::PidReuse)?;
+    let logon_session = linux_audit_session(peer_pid);
     let obs = crate::parse_linux_proc_observation(peer_pid, &proc_status, &proc_stat, None)?;
     if let crate::PeerCredentials::Linux(linux_creds) = &obs.credentials
         && (linux_creds.uid != cred.uid || linux_creds.gid != cred.gid)
@@ -171,8 +170,40 @@ fn read_platform_unix_peer(
         return Err(PeerError::PidReuse);
     }
 
-    // Verify pidfd AFTER reading /proc/<pid> stat+status so PID reap/reuse between reads is caught.
-    let fdinfo_path = format!("/proc/self/fdinfo/{}", pfd.as_raw_fd());
+    // Verify pidfd AFTER reading /proc/<pid> stat, status and sessionid so PID reap/reuse between
+    // reads is caught.
+    verify_linux_pidfd_matches_pid(pfd.as_raw_fd(), peer_pid)?;
+
+    Ok(UnixPeerHold {
+        claims: UnixPeerClaims {
+            uid: cred.uid,
+            gid: cred.gid,
+            pid: Some(peer_pid),
+            has_pidfd: true,
+            peer_started_at_ticks: Some(started_ms),
+            local_peertoken_verified: false,
+            logon_session,
+        },
+        chain_started_at_ticks: Some(obs.started_at_ticks),
+        pidfd: owned_pidfd,
+    })
+}
+
+/// The audit login session of a Linux process; the kernel reports `u32::MAX` when none was set.
+#[cfg(target_os = "linux")]
+fn linux_audit_session(pid: u32) -> Option<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/sessionid"))
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|&session| session != u32::MAX)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_linux_pidfd_matches_pid(
+    raw_pidfd: libc::c_int,
+    peer_pid: u32,
+) -> Result<(), PeerError> {
+    let fdinfo_path = format!("/proc/self/fdinfo/{raw_pidfd}");
     let fdinfo = std::fs::read_to_string(&fdinfo_path)
         .map_err(|err| PeerError::Unverifiable(format!("failed reading {fdinfo_path}: {err}")))?;
     let pid_matches = fdinfo
@@ -183,18 +214,7 @@ fn read_platform_unix_peer(
     if !pid_matches {
         return Err(PeerError::PidReuse);
     }
-
-    Ok(UnixPeerHold {
-        claims: UnixPeerClaims {
-            uid: cred.uid,
-            gid: cred.gid,
-            pid: Some(peer_pid),
-            has_pidfd: true,
-            peer_started_at_ticks: Some(started_ms),
-            local_peertoken_verified: false,
-        },
-        _pidfd: owned_pidfd,
-    })
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -241,7 +261,7 @@ fn read_platform_unix_peer(
             std::io::Error::last_os_error()
         )));
     }
-    let [_, euid, egid, _, _, pid_raw, _, pidversion] = token;
+    let [_, euid, egid, _, _, pid_raw, audit_session_id, pidversion] = token;
     if euid != uid || egid != gid || pid_raw == 0 || pidversion == 0 {
         return Err(PeerError::Unverifiable(
             "LOCAL_PEERTOKEN identity tuple mismatch against getpeereid".to_string(),
@@ -250,41 +270,37 @@ fn read_platform_unix_peer(
     let pid_i32 = libc::c_int::try_from(pid_raw)
         .map_err(|_| PeerError::Unverifiable("invalid LOCAL_PEERTOKEN pid".to_string()))?;
 
-    // SAFETY: `proc_bsdinfo` is a C POD struct valid under zero-initialization before `proc_pidinfo`.
-    let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let bsd_sz = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).unwrap_or(0);
-    // SAFETY: `bsd` is stack storage sized to `proc_bsdinfo` for `PROC_PIDTBSDINFO`.
-    let got = unsafe {
-        libc::proc_pidinfo(
-            pid_i32,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&raw mut bsd).cast::<libc::c_void>(),
-            bsd_sz,
-        )
+    let (instance, chain_started_us) = match (
+        crate::macos_proc::read_process_instance(pid_i32),
+        read_macos_bsd_info(pid_i32),
+    ) {
+        (Ok(instance), Ok(bsd)) => {
+            if bsd.pbi_uid != uid || instance.pidversion != pidversion {
+                return Err(PeerError::PidReuse);
+            }
+            (Some(instance), Some(macos_process_started_us(&bsd)))
+        }
+        (Err(err), _) | (_, Err(err)) => {
+            if !(err.raw_os_error() == Some(libc::EPERM) && uid == 0) {
+                return Err(PeerError::Unverifiable(format!(
+                    "macOS process identity for the peer is unavailable: {err}"
+                )));
+            }
+            (None, None)
+        }
     };
-    let mut started_us: Option<u64> = None;
-    if got == bsd_sz {
-        if bsd.pbi_uid != uid {
-            return Err(PeerError::PidReuse);
+    let started_us = match instance {
+        Some(instance) => {
+            let age_us = crate::macos_proc::process_age_us(instance.start_abstime)?;
+            let started = stamp
+                .wall_unix_us
+                .checked_sub(age_us)
+                .filter(|&us| us != 0)
+                .ok_or(PeerError::PidReuse)?;
+            Some(started)
         }
-        let us = bsd
-            .pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(bsd.pbi_start_tvusec);
-        if us == 0 || stamp.wall_unix_us == 0 || us > stamp.wall_unix_us {
-            return Err(PeerError::PidReuse);
-        }
-        started_us = Some(us);
-    } else {
-        let os_err = std::io::Error::last_os_error().raw_os_error();
-        if !(os_err == Some(libc::EPERM) && uid == 0) {
-            return Err(PeerError::Unverifiable(format!(
-                "proc_pidinfo(PROC_PIDTBSDINFO) failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-    }
+        None => None,
+    };
 
     Ok(UnixPeerHold {
         claims: UnixPeerClaims {
@@ -294,16 +310,14 @@ fn read_platform_unix_peer(
             has_pidfd: false,
             peer_started_at_ticks: started_us,
             local_peertoken_verified: true,
+            logon_session: Some(audit_session_id),
         },
-        _pidfd: None,
+        chain_started_at_ticks: chain_started_us,
+        pidversion: instance.map(|instance| instance.pidversion),
     })
 }
 
 #[cfg(target_os = "macos")]
-#[allow(
-    unsafe_code,
-    reason = "macOS proc_pidinfo(PROC_PIDTBSDINFO) and proc_pidpath parent-chain lookup"
-)]
 pub(crate) fn read_macos_peer_observation(pid: u32) -> Result<crate::PeerObservation, PeerError> {
     use crate::{ExeIdentity, MacOsAuditToken, PeerCredentials, PeerObservation, ProcessHold};
 
@@ -349,12 +363,22 @@ pub(crate) fn read_macos_peer_observation(pid: u32) -> Result<crate::PeerObserva
         )));
     }
     let exe_path = query_macos_proc_path(pid_i32).ok();
+    let pidversion = crate::macos_proc::read_process_instance(pid_i32)
+        .map_err(|err| {
+            PeerError::Unverifiable(format!(
+                "macOS pid version for pid {pid} unavailable: {err}"
+            ))
+        })?
+        .pidversion;
     Ok(PeerObservation {
         credentials: PeerCredentials::MacOs(MacOsAuditToken {
             uid: bsd.pbi_uid,
             gid: bsd.pbi_gid,
             pid,
-            pidversion: 0,
+            pidversion,
+            // A pid alone does not name its audit session: macOS reports it only in an audit
+            // token (a socket peer's LOCAL_PEERTOKEN, read by `read_platform_unix_peer`, or a
+            // task port this process may not hold), so the observation records AU_DEFAUDITSID.
             audit_session_id: 0,
         }),
         hold: ProcessHold::Unheld,
@@ -464,7 +488,8 @@ fn read_platform_unix_peer(
             has_pidfd: false,
             peer_started_at_ticks: None,
             local_peertoken_verified: false,
+            logon_session: None,
         },
-        _pidfd: None,
+        chain_started_at_ticks: None,
     })
 }

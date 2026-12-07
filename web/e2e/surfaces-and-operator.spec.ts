@@ -1,44 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import type { Page, Request } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import {
   assertNoHorizontalOverflow,
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
   test,
+  trackRpcSettling,
 } from "./helpers";
-
-function trackRpcSettling(page: Page): () => Promise<void> {
-  const pending = new Set<Request>();
-  const isTracked = (req: Request) =>
-    req.url().includes("/grdr.api.") && !req.url().includes("OverviewService/LiveEvents");
-
-  page.on("request", (req) => {
-    if (isTracked(req)) {
-      pending.add(req);
-    }
-  });
-  page.on("requestfinished", (req) => pending.delete(req));
-  page.on("requestfailed", (req) => pending.delete(req));
-
-  return async () => {
-    await expect.poll(() => pending.size, { timeout: 10_000 }).toBe(0);
-  };
-}
 
 async function navigateConsoleSection(
   page: Page,
   isMobile: boolean,
-  label: string,
+  area: string,
+  subPage?: string,
 ): Promise<void> {
   if (isMobile) {
     await page.getByRole("button", { name: "Toggle navigation menu" }).click();
   }
   await page
     .getByRole("navigation", { name: "Console sections" })
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("button", { name: area, exact: true })
     .click();
+  if (subPage) {
+    await page
+      .getByRole("navigation", { name: area })
+      .getByRole("button", { name: subPage, exact: true })
+      .click();
+  }
 }
 
 async function navigateOperatorSection(
@@ -82,7 +72,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await captureVerifiedScreenshot(page, testInfo.project.name, "04-why-card-drawer");
     await closeWhyCardDrawer(page);
 
-    await navigateConsoleSection(page, isMobile, "First run");
+    await page.goto("/setup");
     await expect(page.getByRole("heading", { name: "First run setup" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Onboarding checklist", exact: true })).toBeVisible();
     await waitRpcsSettled();
@@ -92,7 +82,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText(/Protection profile .* activated/)).toBeVisible();
     await waitRpcsSettled();
 
-    await navigateConsoleSection(page, isMobile, "Review queue");
+    await navigateConsoleSection(page, isMobile, "Respond", "Review queue");
     await expect(page.getByRole("heading", { name: "Review queue" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Review queue page");
@@ -101,7 +91,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText("What the agent was told (max 600 chars)")).toBeVisible();
     await closeWhyCardDrawer(page);
 
-    await navigateConsoleSection(page, isMobile, "Compliance");
+    await navigateConsoleSection(page, isMobile, "Settings", "Frameworks");
     await expect(page.getByRole("heading", { name: "Compliance & integrations" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Framework crosswalk readiness", exact: true }),
@@ -117,7 +107,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText(/Staged legal hold .* on sess-qa-seed-ask/)).toBeVisible();
     await waitRpcsSettled();
 
-    await navigateConsoleSection(page, isMobile, "Settings & privacy");
+    await navigateConsoleSection(page, isMobile, "Settings", "Privacy");
     await expect(page.getByRole("heading", { name: "Settings, privacy & disclosure" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Quarterly disclosure ledger", exact: true }),
@@ -129,7 +119,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText(/Applied .* privacy regime/)).toBeVisible();
     await waitRpcsSettled();
 
-    await navigateConsoleSection(page, isMobile, "Provider");
+    await navigateConsoleSection(page, isMobile, "Workbench");
     await expect(page.getByRole("heading", { name: "Provider workbench" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Managed organizations", exact: true }),
@@ -158,18 +148,26 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     const isMobile = testInfo.project.name === "mobile";
 
     await page.goto(`${opBaseUrl}/`);
-    await expect(page.getByText("Deployment boundary")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+    await expect(page.getByText(/Deployment administration realm only/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Deployment readiness checklist" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator overview");
+    await captureVerifiedScreenshot(page, testInfo.project.name, "332-operator-overview");
+
+    await navigateOperatorSection(page, isMobile, "Settings");
+    await expect(page.getByRole("heading", { name: "Runtime configuration revisions" })).toBeVisible();
+    await waitRpcsSettled();
+    await assertNoHorizontalOverflow(page, "Operator settings");
+    await page.getByRole("button", { name: "Stage revision" }).click();
+    await expect(page.getByText(/Staged configuration revision v/)).toBeVisible();
+    await waitRpcsSettled();
 
     await navigateOperatorSection(page, isMobile, "Upgrades");
-    await expect(page.getByRole("heading", { name: "Runtime configuration revisions" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Upgrade compatibility preflight" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator upgrades");
     await captureVerifiedScreenshot(page, testInfo.project.name, "10-operator-upgrades");
-    await page.getByRole("button", { name: "Stage revision" }).click();
-    await expect(page.getByText(/Staged config revision/)).toBeVisible();
-    await waitRpcsSettled();
     await page.getByRole("button", { name: "Run preflight" }).click();
     await expect(page.getByText(/Preflight for v/)).toBeVisible();
     await waitRpcsSettled();

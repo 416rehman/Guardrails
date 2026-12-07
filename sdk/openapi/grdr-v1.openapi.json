@@ -131,6 +131,10 @@
       "post": {
         "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key",
         "operationId": "issue_step_up_challenge",
+        "x-grdr-planes": [
+          "console",
+          "operator"
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -196,8 +200,14 @@
     },
     "/ingest": {
       "post": {
-        "summary": "Ingest SDK or device attempt telemetry",
+        "summary": "Ingest authenticated device telemetry",
         "operationId": "ingest",
+        "x-grdr-plane": "device",
+        "security": [
+          {
+            "deviceSignature": []
+          }
+        ],
         "x-grdr-agent-runtime": true,
         "responses": {
           "200": {
@@ -2170,6 +2180,40 @@
         }
       }
     },
+    "/operator/gitops-binding": {
+      "get": {
+        "summary": "Get full operator GitOps repository binding, signers, and drift state",
+        "operationId": "get_operator_gitops_binding",
+        "x-grdr-plane": "operator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/gitops-bundle": {
       "get": {
         "summary": "Export the signed policy bundle for Git or Terraform",
@@ -3192,6 +3236,34 @@
     },
     {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "EnrolDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RotateDeviceKey",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RevokeDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "AllowDeviceReenrolment",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "DeviceCheckin",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
       "idempotency": "Unknown",
@@ -3490,15 +3562,56 @@
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
       "idempotency": "Unknown",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.operator.v1alpha1.OperatorPlaneService",
+      "method": "ListOperatorAudit",
+      "connectPath": "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "GetOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "ListOperations",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/ListOperations",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "CancelOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/CancelOperation",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "WaitOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/WaitOperation",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 39,
+  "x-grdr-descriptor-files": 40,
   "components": {
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT"
+      },
+      "deviceSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Signature",
+        "description": "RFC 9421 device signature with Signature-Input, Content-Digest, Grdr-Device and Grdr-Cert."
       }
     },
     "schemas": {

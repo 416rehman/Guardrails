@@ -1,17 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use jiff::Timestamp;
 
 use grdr_core::{detect, discover, session};
+use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
-    ApprovalState, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth, SetupStep,
-    summarize_sessions,
+    ApprovalState, CodedError, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth,
+    SetupStep, StorageMode, summarize_sessions,
 };
 
 use super::AppState;
 
 impl AppState {
+    pub async fn storage_mode(&self) -> Result<StorageMode, CodedError> {
+        let version = self.schema_health.read().await.clone()?;
+        Ok(self.backend.storage_mode(version))
+    }
+
+    pub fn monitor_storage_schema(&self) {
+        let Some(storage) = self.storage.clone() else {
+            return;
+        };
+        let health = Arc::clone(&self.schema_health);
+        let interval = Duration::from_millis(
+            self.limits
+                .server
+                .relational
+                .schema_health_interval_ms
+                .max(1),
+        );
+        // Both public health routes use one probe per replica.
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                let store = Arc::clone(&storage);
+                let status = tokio::task::spawn_blocking(move || store.check_schema_health()).await;
+                *health.write().await = match status {
+                    Ok(Ok(version)) => Ok(version),
+                    Ok(Err(err)) => {
+                        tracing::warn!(code = %err.code, "Relational schema health check failed");
+                        Err(err)
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Schema health check task failed");
+                        Err(CodedError::new(
+                            CODE_STORE_IO,
+                            format!("Failed running the schema health check: {err}"),
+                            "Check database availability and run server preflight.",
+                        ))
+                    }
+                };
+            }
+        }));
+    }
+
     pub async fn overview(&self) -> OverviewResponse {
         let guard = self.inner.read().await;
         let now = Timestamp::now();
@@ -119,9 +165,12 @@ impl AppState {
             },
         ];
 
-        let storage_label = match self.backend.storage_mode() {
-            grdr_model::StorageMode::Sqlite { .. } => "Encrypted local SQLite storage active",
-            grdr_model::StorageMode::Memory => "In-memory ephemeral store active",
+        let storage_label = match &self.backend {
+            super::StorageBackend::Disk(_) => "Encrypted local SQLite storage active",
+            super::StorageBackend::Ha { .. } | super::StorageBackend::Distributed { .. } => {
+                "PostgreSQL storage active"
+            }
+            super::StorageBackend::Memory => "In-memory ephemeral store active",
         };
         let setup_steps = vec![
             SetupStep {
@@ -159,8 +208,9 @@ impl AppState {
             SetupStep {
                 id: "step-promote".into(),
                 label: "Replay and promote one Watch rule".into(),
-                done: guard
-                    .audit
+                done: self
+                    .audit_snapshot(&guard)
+                    .unwrap_or_else(|_| guard.audit.clone())
                     .iter()
                     .any(|a| a.kind == "policy.rule.mode_updated"),
                 detail: "Simulate impact in Protect before enabling Ask or Block".into(),

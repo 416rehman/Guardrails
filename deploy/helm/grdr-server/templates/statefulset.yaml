@@ -10,7 +10,8 @@ spec:
   serviceName: {{ include "grdr-server.fullname" . }}
   replicas: 1
   updateStrategy:
-    type: {{ ternary "OnDelete" "RollingUpdate" (eq .Values.upgrade.strategy "Recreate") }}
+    # A StatefulSet replaces its one pod only after the old pod has stopped.
+    type: RollingUpdate
   selector:
     matchLabels:
       {{- include "grdr-server.selectorLabels" . | nindent 6 }}
@@ -18,6 +19,8 @@ spec:
     metadata:
       labels:
         {{- include "grdr-server.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/boot-config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       {{- include "grdr-server.podSpec" . | nindent 6 }}
   {{- if .Values.storage.embedded.persistence.enabled }}

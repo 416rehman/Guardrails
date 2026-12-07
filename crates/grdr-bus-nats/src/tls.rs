@@ -95,23 +95,22 @@ impl NatsTlsContext {
             server_name,
         })
     }
-}
 
-pub(crate) fn wrap_nats_tls(
-    tcp: TcpStream,
-    ctx: &NatsTlsContext,
-) -> Result<NatsStream, CodedError> {
-    let conn = ClientConnection::new(Arc::clone(&ctx.client_config), ctx.server_name.clone())
-        .map_err(|e| {
-            CodedError::new(
-                CODE_NATS_WIRE,
-                format!("Failed creating NATS TLS client session: {e}"),
-                "Verify NATS TLS server name and trust anchors.",
-            )
-        })?;
-    let mut tls_stream = StreamOwned::new(conn, tcp);
-    while tls_stream.conn.is_handshaking() {
-        tls_stream
+    fn handshake(
+        &self,
+        tcp: TcpStream,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        let conn = ClientConnection::new(Arc::clone(&self.client_config), self.server_name.clone())
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_NATS_WIRE,
+                    format!("Failed creating NATS TLS client session: {e}"),
+                    "Verify NATS TLS server name and trust anchors.",
+                )
+            })?;
+        let mut tls_stream = StreamOwned::new(conn, tcp);
+        while tls_stream.conn.is_handshaking() {
+            tls_stream
             .conn
             .complete_io(&mut tls_stream.sock)
             .map_err(|e| {
@@ -121,8 +120,16 @@ pub(crate) fn wrap_nats_tls(
                     "Verify NATS server certificate trust chain, SAN hostname, and TLS 1.2/1.3.",
                 )
             })?;
+        }
+        Ok(tls_stream)
     }
-    Ok(NatsStream::Tls(Box::new(tls_stream)))
+}
+
+pub(crate) fn wrap_nats_tls(
+    tcp: TcpStream,
+    ctx: &NatsTlsContext,
+) -> Result<NatsStream, CodedError> {
+    Ok(NatsStream::Tls(Box::new(ctx.handshake(tcp)?)))
 }
 
 pub(crate) fn validate_ca_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>, CodedError> {
@@ -198,4 +205,39 @@ fn extract_host(hostport: &str) -> Result<&str, CodedError> {
         ));
     }
     Ok(trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pem_of(der: &[u8]) -> String {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        format!(
+            "-----BEGIN CERTIFICATE-----
+{b64}
+-----END CERTIFICATE-----
+"
+        )
+    }
+
+    #[test]
+    fn pinned_ca_replaces_platform_roots() {
+        let mut platform = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+        let (Some(pinned_ca), Some(other_public_ca)) = (platform.next(), platform.next()) else {
+            panic!("bundled WebPKI roots are empty");
+        };
+        let pinned = load_root_store(Some(&pem_of(pinned_ca))).unwrap();
+        assert_eq!(pinned.len(), 1);
+        let other = load_root_store(Some(&pem_of(other_public_ca))).unwrap();
+        let other_subject = &other.roots.first().unwrap().subject;
+        assert!(
+            !pinned
+                .roots
+                .iter()
+                .any(|anchor| &anchor.subject == other_subject)
+        );
+        assert!(load_root_store(None).unwrap().len() > 1);
+    }
 }

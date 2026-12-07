@@ -1,173 +1,5 @@
 # Web console UI language tokens (D-69).
 
-["console.nav.home"]
-desc = "Console navigation item: Home"
-max = 24
-risk = "normal"
-msg = "Home"
-
-["console.nav.first_run"]
-desc = "Console navigation item: First run"
-max = 24
-risk = "normal"
-msg = "First run"
-
-["console.nav.users"]
-desc = "Console navigation item: Users"
-max = 24
-risk = "normal"
-msg = "Users"
-
-["console.nav.inventory"]
-desc = "Console navigation item: Inventory"
-max = 24
-risk = "normal"
-msg = "Inventory"
-
-["console.nav.inventory.endpoints"]
-desc = "Inventory sub-navigation: Endpoints"
-max = 28
-risk = "normal"
-msg = "Endpoints"
-
-["console.nav.inventory.agents"]
-desc = "Inventory sub-navigation: Agents"
-max = 28
-risk = "normal"
-msg = "Agents"
-
-["console.nav.inventory.mcps"]
-desc = "Inventory sub-navigation: MCP servers"
-max = 28
-risk = "normal"
-msg = "MCP servers"
-
-["console.nav.inventory.skills"]
-desc = "Inventory sub-navigation: Skills & rules"
-max = 28
-risk = "normal"
-msg = "Skills & rules"
-
-["console.nav.inventory.connect"]
-desc = "Inventory sub-navigation: Connect & MDM"
-max = 28
-risk = "normal"
-msg = "Connect & MDM"
-
-["console.nav.sessions"]
-desc = "Console navigation item: Sessions"
-max = 24
-risk = "normal"
-msg = "Sessions"
-
-["console.nav.sessions.graph"]
-desc = "Sessions sub-navigation: Sessions graph"
-max = 28
-risk = "normal"
-msg = "Sessions"
-
-["console.nav.sessions.trace"]
-desc = "Sessions sub-navigation: Trace waterfall"
-max = 28
-risk = "normal"
-msg = "Trace waterfall"
-
-["console.nav.sessions.timeline"]
-desc = "Sessions sub-navigation: Timeline"
-max = 28
-risk = "normal"
-msg = "Timeline"
-
-["console.nav.protect"]
-desc = "Console navigation item: Protect"
-max = 24
-risk = "normal"
-msg = "Protect"
-
-["console.nav.protect.rules"]
-desc = "Protect sub-navigation: Policy rules"
-max = 28
-risk = "normal"
-msg = "Policy rules"
-
-["console.nav.protect.browser"]
-desc = "Protect sub-navigation: Browser AI"
-max = 28
-risk = "normal"
-msg = "Browser AI"
-
-["console.nav.respond"]
-desc = "Console navigation item: Respond"
-max = 24
-risk = "normal"
-msg = "Respond"
-
-["console.nav.coverage"]
-desc = "Console navigation item: Coverage"
-max = 24
-risk = "normal"
-msg = "Coverage"
-
-["console.nav.tester"]
-desc = "Console navigation item: Live Tester"
-max = 24
-risk = "normal"
-msg = "Live Tester"
-
-["console.nav.why"]
-desc = "Console route heading: Decision explanation"
-max = 36
-risk = "normal"
-msg = "Decision explanation"
-
-["console.nav.review"]
-desc = "Console navigation item: Review queue"
-max = 24
-risk = "normal"
-msg = "Review queue"
-
-["console.nav.compliance"]
-desc = "Console navigation item: Compliance"
-max = 24
-risk = "normal"
-msg = "Compliance"
-
-["console.nav.settings"]
-desc = "Console navigation item: Settings & privacy"
-max = 32
-risk = "normal"
-msg = "Settings & privacy"
-
-["console.nav.provider"]
-desc = "Console navigation item: Provider"
-max = 24
-risk = "normal"
-msg = "Provider"
-
-["console.nav.integrations"]
-desc = "Console navigation item: Integrations"
-max = 24
-risk = "normal"
-msg = "Integrations"
-
-["console.nav.group.overview"]
-desc = "Sidebar group heading: Overview"
-max = 28
-risk = "normal"
-msg = "Overview"
-
-["console.nav.group.fleet"]
-desc = "Sidebar group heading: Fleet & Activity"
-max = 32
-risk = "normal"
-msg = "Fleet & Activity"
-
-["console.nav.group.protection"]
-desc = "Sidebar group heading: Protection & Response"
-max = 36
-risk = "normal"
-msg = "Protection & Response"
-
 ["console.verdict.allow"]
 desc = "Console table verdict label: Allow"
 max = 20
@@ -384,11 +216,34 @@ max = 72
 risk = "normal"
 msg = "Close {$title}"
 
-["kit.quoted.bidi_badge"]
-desc = "Short visible indicator when untrusted text had bidi or control characters stripped"
-max = 32
+["kit.quoted.flag_badge"]
+desc = "Visible badge beside untrusted text counting the hidden or direction-changing characters shown as code points"
+max = 40
 risk = "safety"
-msg = "Bidi stripped"
+msg = '''
+.input {$count :number}
+.match $count
+one {{{$count} hidden character shown}}
+* {{{$count} hidden characters shown}}
+'''
+
+["kit.quoted.hidden_char"]
+desc = "Accessible name of one marker standing for a hidden character inside untrusted text; code is its Unicode code point"
+max = 40
+risk = "safety"
+msg = "Hidden character {$code}"
+
+["kit.quoted.show_full"]
+desc = "Button expanding untrusted text that was cut to a safe length, with its full length"
+max = 40
+risk = "normal"
+msg = "Show full ({$count} characters)"
+
+["kit.quoted.show_less"]
+desc = "Button cutting expanded untrusted text back to its safe length"
+max = 24
+risk = "normal"
+msg = "Show less"
 
 ["kit.why.receipt_id"]
 desc = "Receipt identifier label inside Why explanation drawer"
@@ -743,3 +598,9 @@ desc = "Rule history revision label"
 max = 128
 risk = "normal"
 msg = "Pack revision {$value}"
+
+["console.notification.digest"]
+desc = "Notification title for the periodic compliance digest"
+max = 32
+risk = "normal"
+msg = "Compliance digest"

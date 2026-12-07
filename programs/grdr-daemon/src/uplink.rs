@@ -77,6 +77,7 @@ pub fn apply_checkin_reply(
     signature_b64: &str,
     response_cert_b64: &str,
 ) -> Result<(), String> {
+    let order = state.bundle_order();
     let now = now_wall_checked()?;
     let outcome = {
         let mut guard = state
@@ -84,6 +85,7 @@ pub fn apply_checkin_reply(
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
         let pinned = guard.trusted_keys.clone();
+        let backup = crate::state::RuleStateBackup::capture(&guard);
         let res = apply_verified_checkin(
             &mut guard,
             response_json,
@@ -94,11 +96,19 @@ pub fn apply_checkin_reply(
         );
         match res {
             Ok(()) => {
-                guard.last_refusal = None;
-                guard.uplink = UplinkState::Connected {
-                    server_url: server_url.to_string(),
-                };
-                Ok(state.prepare_engine_bundle_from_data(&mut guard)?)
+                if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
+                    backup.restore(&mut guard);
+                    guard.uplink = UplinkState::Degraded {
+                        reason: err.clone(),
+                    };
+                    Err(err)
+                } else {
+                    guard.last_refusal = None;
+                    guard.uplink = UplinkState::Connected {
+                        server_url: server_url.to_string(),
+                    };
+                    Ok(())
+                }
             }
             Err(rejected) => {
                 guard.last_refusal = Some(CheckinRefusal {
@@ -113,11 +123,35 @@ pub fn apply_checkin_reply(
         }
     };
     match outcome {
-        Ok(bundle) => {
-            crate::engine_snapshot::sync_engine_trust_keys(state)?;
-            state.push_bundle_to_engine_slot(bundle)
+        Ok(()) => {
+            store_published_server_pins(state);
+            state.push_checkin_bundle_in_order(&order)
         }
         Err(reason) => Err(reason),
+    }
+}
+
+/// Keeps the server certificate pins of the reply for the next uplink start, which follows the
+/// change on the next supervision tick.
+fn store_published_server_pins(state: &DaemonState) {
+    let (state_dir, dir_trust, basis, published) = {
+        let Ok(mut guard) = state.inner.lock() else {
+            return;
+        };
+        let published = guard.server_pins.published.take();
+        (
+            guard.state_dir.clone(),
+            guard.dir_trust,
+            guard.server_pins.basis.clone(),
+            published,
+        )
+    };
+    let (Some(basis), Some(pins)) = (basis, published) else {
+        return;
+    };
+    if let Err(err) = crate::server_pins::store_published_pins(&state_dir, dir_trust, &basis, &pins)
+    {
+        tracing::warn!(error = %err, "could not keep the server certificate pins of the reply");
     }
 }
 
@@ -165,6 +199,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
                 .public_info_for(&KeyPurpose::DEVICE_REPORTED),
         ),
         last_refusal: data.last_refusal.clone(),
+        server_tls: data.server_pins.report.clone(),
     }
 }
 
@@ -289,11 +324,9 @@ fn apply_validated_checkin_response(
     }
 
     let adopted = (!resp.trusted_keys.is_empty()).then(|| {
-        adopted_keys(
-            &data.operator_pinned_keys,
-            resp.trusted_keys.clone(),
-            fleet_key_purposes,
-        )
+        let mut pins = data.operator_pinned_keys.clone();
+        pins.extend_from_slice(&data.fleet_pinned_keys);
+        adopted_keys(&pins, resp.trusted_keys.clone(), fleet_key_purposes)
     });
     let verification_keys: &[TrustedKeyInfo] = adopted.as_deref().unwrap_or(pinned_keys);
     for pack in &resp.packs {
@@ -308,6 +341,23 @@ fn apply_validated_checkin_response(
             ));
         }
     }
+    let retained_local_grants = data
+        .grants
+        .iter()
+        .filter(|grant| {
+            data.local_grant_owners.contains_key(&grant.grant_id)
+                || grant
+                    .grant_id
+                    .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+        })
+        .count();
+    if resp.grants.len() > crate::grant_ops::MAX_ACTIVE_GRANTS.saturating_sub(retained_local_grants)
+    {
+        return Err(CheckinRejected::local(
+            "check-in exceeds the active grant limit",
+        ));
+    }
+    let mut grant_ids = std::collections::BTreeSet::new();
     for grant in &resp.grants {
         if verify_grant(grant, verification_keys) != SignatureStatus::Verified {
             return Err(signature_refusal(
@@ -319,11 +369,13 @@ fn apply_validated_checkin_response(
                 key_id_max_chars,
             ));
         }
-        if grant.device_id != "*" && grant.device_id != data.device_id {
-            return Err(CheckinRejected::local(format!(
-                "check-in grant `{}` device_id mismatch",
-                grant.grant_id
-            )));
+        if !crate::grant_ops::server_grant_admissible(data, grant) {
+            return Err(CheckinRejected::local(
+                "check-in grant is invalid for this device",
+            ));
+        }
+        if !grant_ids.insert(&grant.grant_id) {
+            return Err(CheckinRejected::local("duplicate grant in check-in"));
         }
         if data.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
             return Err(CheckinRejected::local(format!(
@@ -331,17 +383,37 @@ fn apply_validated_checkin_response(
                 grant.grant_id
             )));
         }
+        if data.local_grant_owners.contains_key(&grant.grant_id) {
+            return Err(CheckinRejected::local(
+                "check-in grant conflicts with a local approval",
+            ));
+        }
     }
 
     data.last_checkin_server_s = Some(server_s);
+    data.server_pins.published = Some(resp.tls_pins);
     if let Some(adopted) = adopted {
         data.trusted_keys = adopted;
     }
     if !resp.packs.is_empty() {
-        data.packs = resp.packs;
+        let previous_packs = std::mem::replace(&mut data.packs, resp.packs);
+        crate::approval_mutations::invalidate_approvals_for_rule_changes(
+            data,
+            &previous_packs,
+            now,
+        );
     }
-    data.grants = resp.grants;
-    data.kill_switch = resp.kill_switch;
+    data.grants.retain(|grant| {
+        data.local_grant_owners.contains_key(&grant.grant_id)
+            || grant
+                .grant_id
+                .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+    });
+    data.grants.extend(resp.grants);
+    if data.kill_switch != resp.kill_switch {
+        crate::approval_ops::invalidate_kill_switch_approvals(data);
+        data.kill_switch = resp.kill_switch;
+    }
     Ok(())
 }
 
@@ -532,6 +604,7 @@ mod tests {
             kill_switch: KillSwitchState::Inactive,
             server_time: at,
             trusted_keys: Vec::new(),
+            tls_pins: Vec::new(),
         }
     }
 
@@ -646,6 +719,66 @@ mod tests {
         let bytes = reply_json(&resp);
         let sig = chain.sign(&bytes);
         (bytes, sig)
+    }
+
+    #[test]
+    fn a_signed_checkin_admits_only_unambiguous_grants_for_its_device() {
+        let (state, base) = private_state("grant-device");
+        let mut data = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let trusted = chain.pinned();
+        let local = signed_grant(&chain.fleet, &data.device_id, now);
+        let foreign = signed_grant(&chain.fleet, "other-device", now);
+        let wildcard = signed_grant(&chain.fleet, "*", now);
+        let mut role_claim = local.clone();
+        role_claim.note = "approver:admin".to_owned();
+        chain.fleet.sign_grant(&mut role_claim).expect("sign grant");
+        let mut invalid_scope = local.clone();
+        invalid_scope.remaining_uses = Some(2);
+        chain
+            .fleet
+            .sign_grant(&mut invalid_scope)
+            .expect("sign grant");
+
+        for grants in [
+            vec![foreign],
+            vec![wildcard],
+            vec![role_claim],
+            vec![invalid_scope],
+            vec![local.clone(), local.clone()],
+        ] {
+            let mut reply = reply_for(&data, now);
+            reply.grants = grants;
+            let bytes = reply_json(&reply);
+            let signature = chain.sign(&bytes);
+            assert!(
+                apply_verified_checkin(
+                    &mut data,
+                    &bytes,
+                    &trusted,
+                    &signature,
+                    &chain.cert_b64,
+                    now
+                )
+                .is_err()
+            );
+            assert!(data.grants.is_empty());
+        }
+        let (bytes, signature) = signed_reply_with_fleet_artefacts(&data, &chain, now, true, false);
+        apply_verified_checkin(
+            &mut data,
+            &bytes,
+            &trusted,
+            &signature,
+            &chain.cert_b64,
+            now,
+        )
+        .expect("signed device grant");
+        assert_eq!(data.grants, [local]);
+        drop(data);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -818,6 +951,49 @@ mod tests {
     }
 
     #[test]
+    fn the_server_pins_of_a_signed_reply_are_kept_for_the_uplink_and_a_rejected_reply_keeps_none() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("server-pins", &chain);
+        let server = "https://fleet.example.test";
+        let link =
+            crate::enrolment_record::FleetLink::Enrolled(crate::enrolment_record::EnrolledLink {
+                server_url: server.to_owned(),
+                trust: grdr_model::enrolment::FleetTrust {
+                    spki_pins: vec!["a".repeat(64)],
+                    ..Default::default()
+                },
+            });
+        let state_dir = state.inner.lock().expect("lock").state_dir.clone();
+        let (_, pin_state) = crate::server_pins::with_published_pins(&state_dir, link.clone(), &[]);
+        state.inner.lock().expect("lock").server_pins = pin_state;
+        let pins = vec!["a".repeat(64), "b".repeat(64)];
+        let mut reply = full_reply(&state, &chain, now);
+        reply.tls_pins = pins.clone();
+        let bytes = reply_json(&reply);
+
+        assert!(
+            apply_checkin_reply(&state, server, &bytes, "AAAA", &chain.cert_b64).is_err(),
+            "a reply with a bad signature is refused"
+        );
+        assert!(
+            !state_dir
+                .join(crate::server_pins::SERVER_PINS_FILE)
+                .exists()
+        );
+
+        apply_checkin_reply(&state, server, &bytes, &chain.sign(&bytes), &chain.cert_b64)
+            .expect("signed reply accepted");
+        match crate::server_pins::with_published_pins(&state_dir, link, &[]).0 {
+            crate::enrolment_record::FleetLink::Enrolled(fleet) => {
+                assert_eq!(fleet.trust.spki_pins, pins);
+            }
+            other => panic!("expected an enrolled link, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn signed_reply_is_applied_and_state_matches_the_reply() {
         let now = Timestamp::now();
         let chain = Chain::new(now);
@@ -970,6 +1146,47 @@ mod tests {
             matches!(&guard.uplink, UplinkState::Degraded { reason } if !reason.contains("<b>"))
         );
         drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_checkin_reply_reads_the_clock_after_waiting_for_bundle_order() {
+        let (state, base) = private_state("clock-order");
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (bytes, sig) = {
+            let guard = state.inner.lock().expect("lock");
+            let resp = reply_for(&guard, now);
+            let bytes = reply_json(&resp);
+            let sig = chain.sign(&bytes);
+            (bytes, sig)
+        };
+
+        let order = state.bundle_order();
+        let worker = {
+            let state = state.clone();
+            let cert = chain.cert_b64.clone();
+            std::thread::spawn(move || {
+                apply_checkin_reply(&state, "https://fleet.example.test", &bytes, &sig, &cert)
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let released_at = now_wall_checked().expect("clock");
+        drop(order);
+
+        assert!(worker.join().expect("worker").is_err());
+        let refused_at = state
+            .inner
+            .lock()
+            .expect("lock")
+            .last_refusal
+            .as_ref()
+            .expect("refusal recorded")
+            .refused_at;
+        assert!(
+            refused_at >= released_at,
+            "refused_at {refused_at} must be read after bundle_order released at {released_at}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

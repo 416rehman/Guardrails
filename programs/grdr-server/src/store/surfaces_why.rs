@@ -3,7 +3,9 @@
 
 use grdr_messages::{AgentNoticeInput, AgentVerb, NextStepKind, build_block_card};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_model::{ActionClass, ApprovalState, CodedError, Verdict};
+use grdr_model::{
+    ActionClass, ApprovalState, CodedError, SignatureStatus, Verdict, verify_receipt,
+};
 use grdr_proto::api::surfaces::WhyExplanation;
 use grdr_strings::{Locale, MessageKey, lookup, sanitize_untrusted_text as sanitize_inert_text};
 
@@ -141,6 +143,19 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| "essentials.baseline".to_owned());
         let (pack_id, rule_title) = resolve_rule_meta(&guard, &rule_id, receipt.verdict);
+        drop(guard);
+
+        let sig_status = match verify_receipt(&receipt, &self.trusted_keys()) {
+            SignatureStatus::Verified => "verified",
+            SignatureStatus::Unsigned => "unsigned",
+            SignatureStatus::Invalid => {
+                if self.verify_ingested_receipt(&receipt)? {
+                    "verified"
+                } else {
+                    "invalid"
+                }
+            }
+        };
 
         let target = attempt
             .as_ref()
@@ -190,14 +205,20 @@ impl AppState {
                     summary: receipt.reason.clone(),
                 },
                 None,
-                format!("/sessions/trace?sessionId={}", receipt.session_id),
+                format!(
+                    "/activity/sessions?view=trace&sessionId={}",
+                    receipt.session_id
+                ),
             ),
             Verdict::Defer => (
                 AgentVerb::Delayed,
                 "GRDR-DEC-DEFER",
                 NextStepKind::RetryLater { seconds: 30 },
                 None,
-                format!("/sessions/trace?sessionId={}", receipt.session_id),
+                format!(
+                    "/activity/sessions?view=trace&sessionId={}",
+                    receipt.session_id
+                ),
             ),
             Verdict::Allow => (
                 AgentVerb::Changed,
@@ -206,7 +227,10 @@ impl AppState {
                     steer: "This action matched current policy and proceeded cleanly.".to_owned(),
                 },
                 None,
-                format!("/sessions/trace?sessionId={}", receipt.session_id),
+                format!(
+                    "/activity/sessions?view=trace&sessionId={}",
+                    receipt.session_id
+                ),
             ),
         };
 
@@ -225,11 +249,6 @@ impl AppState {
         let heading = match receipt.verdict {
             Verdict::Allow => "Why this was allowed".to_owned(),
             Verdict::Deny | Verdict::StepUp | Verdict::Modify | Verdict::Defer => card.heading,
-        };
-        let sig_status = if receipt.signature.is_some() && receipt.key_id.is_some() {
-            "verified".to_owned()
-        } else {
-            "unsigned".to_owned()
         };
         let primary_action_label = match (&receipt.verdict, &approval) {
             (Verdict::StepUp, Some(a)) if matches!(a.state, ApprovalState::Pending { .. }) => {
@@ -260,7 +279,7 @@ impl AppState {
             agent_told: card.agent_told,
             timestamp: receipt.decided_at.to_string(),
             key_id: receipt.key_id,
-            signature_status: sig_status,
+            signature_status: sig_status.to_owned(),
             primary_action_label,
             primary_action_route: action_route,
             approval_id: approval.map(|a| a.id),

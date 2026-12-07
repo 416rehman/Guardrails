@@ -5,6 +5,7 @@ use grdr_messages::BlockCard;
 use grdr_strings::Locale;
 use serde::{Deserialize, Serialize};
 
+use crate::route_id::RouteId;
 use crate::sync::LiveSyncInput;
 
 pub const PAGING_MOUNT_CAP: usize = 500;
@@ -217,13 +218,14 @@ pub struct FirstRunVm {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingApprovalVm {
     pub id: String,
+    pub receipt_id: String,
     pub rule_id: String,
     pub rule_title: String,
     pub agent_name: String,
     pub device_name: String,
     pub target_quoted: String,
-    pub approver_label: String,
     pub required_grade: String,
+    pub expires_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +419,9 @@ pub struct SettingsVm {
     pub active_grants: Vec<ActiveGrantVm>,
     pub pending_widening: Option<WideningProposalVm>,
     pub pause_state: PauseState,
+    /// Daemon-reported state that held when the confirmation began; a background refresh keeps
+    /// `PendingConfirm` until the daemon reports something else.
+    pub pause_confirm_from: Option<PauseState>,
     pub last_sync_label: String,
 }
 
@@ -493,7 +498,7 @@ pub enum Intent {
         text: String,
     },
     OpenWebConsole {
-        route: String,
+        route: RouteId,
     },
     InspectReceipt {
         reference: String,
@@ -543,7 +548,7 @@ pub enum Effect {
         text: String,
     },
     OpenWebConsole {
-        route: String,
+        route: RouteId,
     },
     InspectWhyCard {
         reference: String,

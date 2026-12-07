@@ -1,0 +1,11 @@
+# expect: 4 routed levels deep, more than 3
+
+[[route]]
+id = "protect.rules.rule.edit.confirm"
+parent = "protect.rules.rule.edit"
+kind = "flow"
+segment = "confirm"
+template = "flow"
+title = "route.protect.rules.new"
+purpose = "route.protect.rules.rule.purpose"
+icon = "nav.rules"

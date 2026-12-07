@@ -24,21 +24,67 @@ cargo run -p grdr-daemon -- --profile user --data-dir ./grdr-daemon-data \
   --uplink-bin target/debug/grdr-uplink --server http://127.0.0.1:8787
 ```
 
-Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>` (each key names what it may verify; `checkin-reply` keys need `--deployment-id`; pin the fleet key for `policy-bundle,grant,receipt,org-intel,checkin-reply`, which `grdr-server` prints at start).
+Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--sensor-ingest-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>` (each key names what it may verify; `checkin-reply` keys need `--deployment-id`; pin the fleet key for `policy-bundle,grant,receipt,org-intel,checkin-reply`, which `grdr-server` prints at start).
 
 ## What it does
 
 - Listens only on local sockets or named pipes, checks who each caller is, and has no HTTP or TCP listener.
+- Seals its persisted daemon snapshot (`snapshot-store/state.json`) with a local sealing key (OS key store where persistent, ACL-protected key file otherwise) and enforces a separate signed generation high-water mark (`daemon-snapshot-hwm.sig`), entering a fail-closed safe recovery state (`GRDR-DAEM-0012`) without stale trust if tampering, a missing seal, or rollback is detected. With the service stopped, `grdr-daemon --reset-state` (plus the service's `--profile` and `--data-dir`) records a signed reset request, and the next service start moves the refused state aside and seals an empty one; the [`grdr-store-local` README](../../crates/grdr-store-local/README.md#recover-a-daemon-in-safe-recovery) has the full procedure.
 - Starts and supervises [`grdr-engine`](../grdr-engine/) (decisions), [`grdr-uplink`](../grdr-uplink/) (sending to the server) and [`grdr-updater`](../grdr-updater/) (updates) when you give their paths with `--engine-bin`, `--uplink-bin` and `--updater-bin`. `--server` is passed on to the uplink program.
 - Signs Receipts, owns the event spool and the local flight recorder ([`grdr-store-local`](../../crates/grdr-store-local/)).
+- Keeps each Receipt and agent session with the local account that made it. A standard user can list their own Receipts. A fleet Grant for a session applies only to the account that first decided in it, in any later login, and a sandboxed (AppContainer or Low integrity) process cannot spend Grants its account's normal processes own, including a local approval the user gave to one of them, nor see or replace their waiting approval requests. Session ownership is bounded per account and in total (`[endpoint.local_identity]`); a full table refuses new sessions and shows `session-owners-full` in health. Sensitive values in the free-text fields of recorded actions (command line, target, summary, arguments) are redacted before they reach the spool; IDs are kept as they are.
+- On Windows, administrators for privileged local commands are `SYSTEM`, the daemon's own account, elevated members of Administrators, and the machine's and joined domain's built-in Administrator (RID 500) accounts as LSA reports them. If LSA cannot answer, the lookup is retried and health shows `administrator-accounts-unavailable`.
 - Compiles and signs the floor file that the hook falls back to.
+- Seals the decisions [`grdr-hook`](../grdr-hook/) recorded while it was unreachable (`hook-offline-spool.jsonl` in the state directory) into the audit spool when it starts and every `endpoint.hook.offline_ingest_cadence_s` after, then clears the file. Each batch is sealed exactly once, even after a crash or a failed clean-up: a `hook_offline_batch` record carries its digest and the hook's drop count, each line becomes a `hook_offline_decision` marked as an unverified claim, and `hook_offline_ingest` closes it with the counts. A large backlog is sealed a bounded number of records per pass and per hold of the state lock (`[endpoint.hook]`), so decisions never wait behind it. A spool that is a link, a directory, or not private to its owner is set aside and recorded as rejected. A Protected-profile hook keeps its offline records in each user's own state directory, which this pass does not read yet (#887).
 - Restarts crashed helpers with back-off, and quarantines one that keeps failing.
+- Starts each helper from the file it checked: on Linux through the open file itself, on Windows while holding the file locked against changes, and on macOS only if the file at the path is still the one it checked. On Linux and macOS it also confirms the started process runs that file. On Linux this needs `/proc` mounted; without it the helper is not started (`GRDR-DAEM-0015`). Helpers keep their own name in `ps`, `pgrep` and the journal.
+- Checks every helper once a second, even while requests to that helper are waiting or the built-in OS sensor is working through a burst of events: the check goes ahead of queued requests, so a busy helper that still answers is never restarted. A helper that stops answering is restarted within a few seconds with the condition `child-unresponsive`, and decisions queued behind it fall back to the floor instead of waiting (`GRDR-DAEM-0013` busy, `GRDR-DAEM-0014` channel failed). A request a helper leaves unanswered fails with the cause: `child-unresponsive` when the helper stopped answering, `engine-reply-timeout-or-eof` when it closed its pipe or ran past the read budget before the daemon saw it end, or `engine-exited:<exit status>` once the daemon has seen it end. A helper that ended on its own always shows `<helper>-exited:<exit status>` (`engine-exited`, `uplink-exited` or `updater-exited`) as its health condition.
+- Follows a change of the server's certificate key on an enrolled device that pins its server: it adds the key hashes a signed check-in reply publishes to the pins of its enrolment record (`server-tls-pins.json` in the state directory), restarts the uplink with them and reports which published keys it accepts in each check-in, so the server switches only once the device accepts the new key. A record pin that the server published earlier and no longer publishes is the server's old key, and the device stops accepting it; record pins the server never published, such as a proxy's, and local `--spki-pin` overrides stay. A reply never turns pinning on for a device whose record has no pins, and enrolling again discards what the earlier enrolment learned.
+- Sends policy changes to the engine in order and never drops one, however long it waited, so the engine always runs the newest policy. Decisions waiting for the engine never crowd out a policy change: a policy change, or a Grant added or removed outside a decision, reports success only once the engine has it. A change the engine has not confirmed (trust keys were not synced, the bundle was refused as busy, the engine stopped while receiving it, or the engine's state after loading the change was not exported and saved) fails with `GRDR-DAEM-0017`: the daemon keeps the change, sends the bundle again (with trusted keys if a check-in updated them) in the background with bounded back-off, restarts the engine if repeated attempts fail, and reports the health condition `engine-policy-behind` until the engine has it and its state is saved. A change made while no engine runs (between a crash and its restart, or after the engine was stopped for failing) succeeds: the next engine loads the current policy while it starts, before it decides anything. Decisions the engine answers under an older policy are refused (`GRDR-DAEM-0004`) and logged with both epochs. A decision that spends a Grant is answered once its verdict and Receipt are saved, even when the engine has not yet confirmed the spend; the daemon offers the engine only Grants it still holds and sends the spend again until the engine has it. Queue size and time budgets come from `[endpoint.ipc]` in [`contracts/limits.toml`](../../contracts/limits.toml).
+
+## Connect a separate sensor
+
+A native sensor process can connect to the daemon's `sensor-ingest` Unix socket or Windows named pipe. Use [`grdr-wire`](../../crates/grdr-wire/) to resolve the address and verify the daemon, then open the channel with `EndpointServiceKind::SensorIngest`. Submit one `DecideRequestFrame` per observation. The daemon records it as a sensor observation and responds with a `DecideAckFrame` followed by a `DecideVerdictFrame` that identifies the signed Receipt.
+
+The daemon verifies the process identity and full ancestry supplied by the operating system before completing channel setup, and refuses processes in an agent tree or with unverified ancestry. In the Protected profile, only system or administrator sensor processes may connect. In the User profile you can choose a local address with `--sensor-ingest-endpoint` or `GRDR_SENSOR_INGEST_ENDPOINT`.
+
+## Enrol a Windows Hello approver
+
+As the device owner, export the public credential to a JSON file:
+
+```powershell
+grdr-approve --enrol-authenticator | Set-Content -LiteralPath .\approver.json -Encoding Ascii
+```
+
+Verify that the credential came from the intended owner. Copy the device ID from the daemon status. From an elevated terminal, register the credential for the device's current profile:
+
+```powershell
+grdr-daemon --profile user --approval-device-id '<device-id>' --enrol-approver .\approver.json
+```
+
+Use `--profile protected` for a Protected device. The daemon reads enrolment from the Windows machine registry at startup. Restart it to pick up the credential.
+
+Windows Hello supports G1 on Protected devices. On User devices, a verified Windows Hello approval still records as G0 because the daemon runs under the user's account. Rules that require a higher grade stay blocked until an eligible approval channel is available. The native approval prompt shows the target held for that caller. The daemon stores a fingerprint of the target in the receipt. The Windows daemon keeps its local grant key in Credential Manager and seals it to the daemon process. Local grants expire when that process exits. The daemon can also accept grants signed by a trusted Guardrails server for this device.
+
+The device owner must confirm local grant revocation and policy reload with the enrolled credential. Use `grdr-approve --kind confirm-revoke-grant --target-pattern <grant-id>` for revocation or `grdr-approve --kind confirm-reload` to refresh policy. Policy reload also requires local administrative access.
+
+For a device managed by a team, use fleet controls to release a freeze or widen policy.
 
 ## Limits
 
 - The `protected` profile refuses helper, server, and endpoint overrides.
 - Installing it as a system service uses the files in [`deploy/packaging`](../../deploy/packaging/).
 
+## Device credentials
+
+For managed devices, the daemon keeps the device signing key in its data directory. It certifies short-lived transport keys for the uplink and refreshes those keys before they expire. Preserve the device signing key when upgrading or restarting the daemon.
+
 ## Related
 
 - [`grdr-hook`](../grdr-hook/), [`grdr`](../grdr/): its callers.
+
+## Local approvals
+
+When an action requires approval, the service records a waiting request with its expiry and minimum approval grade. Repeating the same action in the same session joins the existing request. The CLI, tray, and desktop app read this queue. The service records each answer and binds a single-use Grant to the approved action. The queue and approval history used to freeze a session survive service restarts. Three consecutive denied or unanswered requests freeze the requesting session.
+
+An enrolled authenticator supplies the proof for an approval. Restarting the service preserves the request and answer history and ends the authority of the previous service instance's local Grants. If the waiting request's target was redacted or shortened before storage, ask the agent to retry the same action so the prompt can show the full target.

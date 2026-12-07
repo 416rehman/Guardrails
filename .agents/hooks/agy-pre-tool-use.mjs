@@ -2,19 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Antigravity (Gemini) PreToolUse hook enforcing deterministic branch/PR hygiene (docs-check.mjs),
 // Guardrails Studio UI rules (design-check.mjs), structure rules (structure-check.mjs),
-// and banning committed screenshots; judge reviews run asynchronously in batches via scripts/dev/batch-audit.mjs.
-import { execFileSync } from "node:child_process";
+// 3-round reconsider rules (review-check.mjs), unbounded wait loops (wait-loop-check.mjs), and banning committed screenshots.
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveCommandPlan } from "../../.claude/hooks/command-cwd.mjs";
 import { evaluateDesignToolPayload } from "../../.claude/hooks/design-check.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
+import { evaluateReviewCommand, evaluateReviewEditPayload } from "../../.claude/hooks/review-check.mjs";
+import { checkCommandPlanScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
 import { printableText } from "../../.claude/hooks/security-audit-git.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
+import { evaluateWaitLoop } from "../../.claude/hooks/wait-loop-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
-const COMMITTED_SCREENSHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
 
 function resolvePayloadCwd(payload) {
   if (typeof payload?.cwd === "string" && payload.cwd.trim()) {
@@ -37,27 +39,6 @@ function canonicalPath(targetPath) {
   return process.platform === "win32" ? out.toLowerCase() : out;
 }
 
-function checkNoCommittedScreenshots(command, cwd) {
-  if (!/\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) return [];
-  let lines = [];
-  try {
-    lines = execFileSync("git", ["diff", "--cached", "--name-only", "--diff-filter=d"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .split(/\r?\n/)
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-  const bad = lines.filter((f) => COMMITTED_SCREENSHOT_RE.test(f.replace(/\\/g, "/")));
-  if (bad.length === 0) return [];
-  return [
-    `visual-audit: screenshots must not be committed to the repository (${bad.join(", ")}). Keep them gitignored and attach them to PRs instead.`,
-  ];
-}
-
 export function handleHookPayload(rawText) {
   const payload = JSON.parse(rawText);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -75,6 +56,7 @@ export function handleHookPayload(rawText) {
       ...evaluateEngineeringPayload(payload, cwd),
       ...evaluateDesignToolPayload(payload, cwd),
       ...evaluateStructurePayload(payload, cwd),
+      ...evaluateReviewEditPayload(payload, cwd),
     ];
     if (findings.length > 0) {
       return { decision: "deny", reason: findings.join("\n") };
@@ -92,12 +74,16 @@ export function handleHookPayload(rawText) {
   if (!command) {
     return { decision: "allow" };
   }
+  const commandPlan = resolveCommandPlan(command, cwd, payload);
   const found = [
-    ...evaluateHookCommand(command, cwd),
-    ...evaluateEngineeringPayload(payload, cwd),
-    ...evaluateDesignToolPayload(payload, cwd),
-    ...checkNoCommittedScreenshots(command, cwd),
+    ...commandPlan.errors,
+    ...evaluateHookCommand(command, cwd, { commandPlan, payload }),
+    ...evaluateEngineeringPayload(payload, cwd, { commandPlan }),
+    ...evaluateDesignToolPayload(payload, cwd, { commandPlan }),
+    ...checkCommandPlanScreenshots(commandPlan),
     ...evaluateStructurePayload(payload, cwd),
+    ...evaluateWaitLoop(command),
+    ...evaluateReviewCommand(command, cwd, { commandPlan }),
   ];
   if (found.length > 0) {
     return { decision: "deny", reason: found.join("\n") };

@@ -6,14 +6,14 @@
       "method": "get",
       "path": "/openapi.json",
       "summary": "OpenAPI 3.1 specification document",
-      "plane": "public"
+      "planes": ["public"]
     },
     {
       "operation_id": "get_health",
       "method": "get",
       "path": "/health",
       "summary": "Service health status",
-      "plane": "public"
+      "planes": ["public"]
     },
     {
       "operation_id": "get_overview",
@@ -25,6 +25,7 @@
       "operation_id": "issue_step_up_challenge",
       "method": "post",
       "path": "/step-up:challenge",
+      "planes": ["console", "operator"],
       "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key"
     },
     {
@@ -38,7 +39,8 @@
       "operation_id": "ingest",
       "method": "post",
       "path": "/ingest",
-      "summary": "Ingest SDK or device attempt telemetry",
+      "summary": "Ingest authenticated device telemetry",
+      "planes": ["device"],
       "agent_runtime": true,
       "traffic_class": "ingest"
     },
@@ -351,7 +353,7 @@
       "path": "/gitops-binding",
       "summary": "Bind tenant policy writes to Git or Terraform",
       "idempotent": true,
-      "plane": "operator",
+      "planes": ["operator"],
       "terraform": {
         "resource": "grdr_gitops_binding",
         "role": "create",
@@ -364,7 +366,7 @@
       "path": "/gitops-binding:edit-anyway",
       "summary": "Request a policy edit that bypasses the GitOps lock; two operators must prove it",
       "idempotent": true,
-      "plane": "operator"
+      "planes": ["operator"]
     },
     {
       "operation_id": "reconcile_gitops_binding",
@@ -372,7 +374,14 @@
       "path": "/gitops-binding:reconcile",
       "summary": "Reconcile GitOps bundle commit hash",
       "idempotent": true,
-      "plane": "operator"
+      "planes": ["operator"]
+    },
+    {
+      "operation_id": "get_operator_gitops_binding",
+      "method": "get",
+      "path": "/operator/gitops-binding",
+      "summary": "Get full operator GitOps repository binding, signers, and drift state",
+      "planes": ["operator"]
     },
     {
       "operation_id": "get_gitops_bundle",
@@ -528,7 +537,7 @@
       }
     },
     {
-      "plane": "operator",
+      "planes": ["operator"],
       "idempotent": true,
       "method": "post",
       "operation_id": "request_binding_change",
@@ -536,7 +545,7 @@
       "summary": "Request replacing or removing the GitOps lock; two operators must prove it"
     },
     {
-      "plane": "operator",
+      "planes": ["operator"],
       "idempotent": true,
       "method": "post",
       "operation_id": "challenge_gitops_operation",
@@ -546,7 +555,7 @@
       "summary": "Issue the calling operator a one-time challenge for a GitOps operation"
     },
     {
-      "plane": "operator",
+      "planes": ["operator"],
       "idempotent": true,
       "method": "post",
       "operation_id": "attest_gitops_operation",

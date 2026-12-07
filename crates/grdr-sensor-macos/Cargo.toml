@@ -21,6 +21,7 @@ grdr-schema = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 grdr-ports-testkit = { workspace = true }

@@ -35,13 +35,19 @@ pub enum ErrCodeSlot {
     ObjectStore,
     Storage,
     PgTcp,
-    NatsTcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PgClockProbe {
     Skip,
     Enforce,
+}
+
+/// Whether preflight writes, reads and deletes scratch objects in the lake bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectStoreDataProbe {
+    Skip,
+    Run,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,13 +69,12 @@ pub struct PreflightThresholds {
     pub clock_skew_http_fail_s: u64,
     pub disk_headroom_min_pct: u64,
     pub tcp_probe_timeout_ms: u64,
-    pub tls_connect_timeout_ms: u64,
-    pub tls_read_timeout_ms: u64,
-    pub nats_banner_read_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
+    pub s3_data_probe_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
+    pub max_pg_query_rows: usize,
     pub max_ca_chain_depth: usize,
     pub max_s3_response_bytes: usize,
     pub max_cert_pem_bytes: u64,
@@ -124,16 +129,20 @@ pub struct PreflightOptions<'a> {
     pub data_dir: Option<&'a Path>,
     pub backup_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
+    pub boot_ca_pem: Option<&'a str>,
     pub nats_url: Option<&'a str>,
+    pub nats_credentials: Option<&'a str>,
     pub object_store_dir: Option<&'a Path>,
     pub object_store_endpoint: Option<&'a str>,
     pub object_store_bucket: Option<&'a str>,
     pub backup_bucket: Option<&'a str>,
+    pub object_store_region: Option<&'a str>,
     pub object_store_addressing: S3AddressingStyle,
     pub cert_files: &'a [PathBuf],
     pub ssl_cert_file: Option<&'a Path>,
     pub pg_clock_probe: PgClockProbe,
     pub disk_headroom_probe: DiskHeadroomProbe,
+    pub object_store_data_probe: ObjectStoreDataProbe,
     pub restore_drill_marker: Option<&'a Path>,
 }
 
@@ -144,16 +153,20 @@ impl<'a> PreflightOptions<'a> {
             data_dir: None,
             backup_dir: None,
             postgres_dsn: None,
+            boot_ca_pem: None,
             nats_url: None,
+            nats_credentials: None,
             object_store_dir: None,
             object_store_endpoint: None,
             object_store_bucket: None,
             backup_bucket: None,
+            object_store_region: None,
             object_store_addressing: S3AddressingStyle::VirtualHosted,
             cert_files: &[],
             ssl_cert_file: None,
             pg_clock_probe: PgClockProbe::Skip,
             disk_headroom_probe: DiskHeadroomProbe::Skip,
+            object_store_data_probe: ObjectStoreDataProbe::Skip,
             restore_drill_marker: None,
         }
     }
@@ -187,13 +200,12 @@ fn thresholds_from_limits(cfg: &LimitsConfig) -> Result<PreflightThresholds, Str
         clock_skew_http_fail_s: pf.clock_skew_http_fail_s,
         disk_headroom_min_pct: u64::from(pf.disk_headroom_min_pct),
         tcp_probe_timeout_ms: pf.tcp_probe_timeout_ms,
-        tls_connect_timeout_ms: pf.tls_connect_timeout_ms,
-        tls_read_timeout_ms: pf.tls_read_timeout_ms,
-        nats_banner_read_timeout_ms: pf.nats_banner_read_timeout_ms,
         pg_wire_timeout_ms: pf.pg_wire_timeout_ms,
         probe_http_timeout_s: pf.probe_http_timeout_s,
+        s3_data_probe_timeout_s: pf.s3_data_probe_timeout_s,
         max_pg_wire_frame_bytes: pf.max_pg_wire_frame_bytes,
         max_pg_frames: pf.max_pg_frames,
+        max_pg_query_rows: pf.max_pg_query_rows,
         max_ca_chain_depth: pf.max_ca_chain_depth,
         max_s3_response_bytes: pf.max_s3_response_bytes,
         max_cert_pem_bytes: u64::try_from(pf.max_cert_pem_bytes)
@@ -330,7 +342,6 @@ fn slot_to_code(slot: ErrCodeSlot) -> Option<&'static str> {
         ErrCodeSlot::ObjectStore => Some(CODE_OBJECT_STORE),
         ErrCodeSlot::Storage => Some(CODE_STORAGE),
         ErrCodeSlot::PgTcp => Some(CODE_PG_TCP),
-        ErrCodeSlot::NatsTcp => Some(CODE_NATS_TCP),
     }
 }
 

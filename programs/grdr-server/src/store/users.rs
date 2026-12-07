@@ -192,7 +192,7 @@ pub(crate) fn build_user_profiles(data: &StoreData) -> Vec<UserProfile> {
                 last_active,
             };
 
-            apply_privacy_mask(&mut profile, &data.privacy);
+            apply_privacy_mask(&mut profile, &data.effective_privacy());
             profile
         })
         .collect();
@@ -221,7 +221,7 @@ pub(crate) fn apply_privacy_mask(profile: &mut UserProfile, privacy: &OrgPrivacy
 }
 
 pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData) {
-    if data.privacy.identity_mode != IdentityMode::Pseudonymous {
+    if data.effective_privacy().identity_mode != IdentityMode::Pseudonymous {
         return;
     }
     let pseudo_by_id: BTreeMap<&str, &str> = data
@@ -241,7 +241,7 @@ pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData) {
 }
 
 pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData) {
-    if data.privacy.identity_mode != IdentityMode::Pseudonymous {
+    if data.effective_privacy().identity_mode != IdentityMode::Pseudonymous {
         return;
     }
     let pseudo_by_id: BTreeMap<&str, &str> = data
@@ -335,7 +335,7 @@ impl AppState {
             receipts,
             findings,
             artifacts,
-            identity_mode: guard.privacy.identity_mode,
+            identity_mode: guard.effective_privacy().identity_mode,
             recent_session_details: Vec::new(),
         })
     }
@@ -359,14 +359,14 @@ impl AppState {
 
     pub async fn privacy_config(&self) -> OrgPrivacyConfig {
         let guard = self.inner.read().await;
-        guard.privacy.clone()
+        guard.effective_privacy()
     }
 
     pub async fn update_privacy_config_with_auth(
         &self,
         input: UpdatePrivacyConfigInput,
-        step_up_confirmed: bool,
-    ) -> Result<OrgPrivacyConfig, CodedError> {
+        auth: &crate::auth::AuthContext,
+    ) -> Result<OrgPrivacyConfig, crate::connect_error::ApiError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let actor = input
@@ -374,36 +374,29 @@ impl AppState {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("console-admin")
+            .unwrap_or(crate::auth::CONSOLE_ADMIN_ID)
             .to_string();
 
-        if let Some(mode) = input.identity_mode {
-            if guard.privacy.identity_mode == IdentityMode::Pseudonymous
-                && mode == IdentityMode::Named
-                && !step_up_confirmed
-            {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    "Downgrading privacy mode from works-council pseudonymous to named requires step-up authorization.",
-                    "Send a step-up proof signed with your registered approval key before switching to named mode.",
-                ));
-            }
-            guard.privacy.identity_mode = mode;
-            if mode == IdentityMode::Pseudonymous {
-                guard.privacy.user_risk_scoring = false;
-            }
+        let identity_mode = input.identity_mode.unwrap_or(guard.privacy.identity_mode);
+        if identity_mode == IdentityMode::Pseudonymous && input.user_risk_scoring == Some(true) {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Per-user risk scoring cannot be enabled in works-council pseudonymous mode.",
+                "Switch identity_mode to named first.",
+            )
+            .into());
         }
-        if let Some(scoring) = input.user_risk_scoring {
-            if scoring && guard.privacy.identity_mode == IdentityMode::Pseudonymous {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    "Per-user risk scoring cannot be enabled in works-council pseudonymous mode.",
-                    "Switch identity_mode to named first.",
-                ));
-            }
-            guard.privacy.user_risk_scoring = scoring;
+        if guard.privacy.identity_mode == IdentityMode::Pseudonymous
+            && identity_mode == IdentityMode::Named
+        {
+            crate::step_up::require_step_up(auth)?;
         }
 
+        guard.privacy.identity_mode = identity_mode;
+        guard.privacy.user_risk_scoring = identity_mode == IdentityMode::Named
+            && input
+                .user_risk_scoring
+                .unwrap_or(guard.privacy.user_risk_scoring);
         let updated = guard.privacy.clone();
         guard.audit.insert(
             0,
@@ -421,13 +414,16 @@ impl AppState {
             },
         );
         self.persist_store(&guard)?;
+        let effective = guard.effective_privacy();
         drop(guard);
         self.emit_live(
+            &auth.tenant_id,
+            "privacy:read",
             "privacy.updated",
             format!("Privacy mode changed to {:?}", updated.identity_mode),
             None,
         );
-        Ok(updated)
+        Ok(effective)
     }
 }
 

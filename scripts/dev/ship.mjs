@@ -9,6 +9,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkPrBodyAlignment } from "../../.claude/hooks/docs-check.mjs";
+import { isDevMetaOnlyFiles, loadRules } from "../../.claude/hooks/branch-findings.mjs";
+import { findCommittedScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
+import { globSpecToMatcher } from "../../.claude/hooks/security-audit-glob.mjs";
 import { classifyLane } from "./risk-lane.mjs";
 import { fetchLatestMain, rescueWorktree } from "./worktree.mjs";
 
@@ -17,7 +20,6 @@ const D62_FORBIDDEN_RE =
 const CONVENTIONAL_SUBJECT_RE =
   /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
 const AI_TRAILER_RE = /(?:^|\n)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
-const COMMITTED_SHOT_RE = /^(?:(?:web|desktop)\/screenshots\/|.*\/__screenshots__\/)/i;
 const WORK_PREFIXES = new Set(["feat", "fix", "chore", "docs", "refactor"]);
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,78}$/;
 const ISSUE_NUM_RE = /^[1-9][0-9]*$/;
@@ -42,7 +44,6 @@ function isValidWorkBranch(branch) {
 
 export function resolveShipStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
-  if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-state";
   return resolve(homedir(), ".cache", "guardrails-state");
 }
 
@@ -54,6 +55,14 @@ function hasIssueLink(bodyText, issue) {
   return false;
 }
 
+// The dev-meta push check in docs-check.mjs is the authority; this only spares a wasted PR body.
+function trustCorePredicate(repoRoot) {
+  const path = resolve(repoRoot, "security/trust-core.paths");
+  const lines = existsSync(path) ? readFileSync(path, "utf8").split(/\r?\n/) : [];
+  const matchers = lines.filter((line) => line.trim() && !line.trim().startsWith("#")).map(globSpecToMatcher).filter(Boolean);
+  return (file) => matchers.some((matcher) => matcher.test(file));
+}
+
 export function validateShipInputs({
   issue,
   branch,
@@ -63,10 +72,13 @@ export function validateShipInputs({
   repoRoot = process.cwd(),
 }) {
   const errors = [];
+  let rules;
   if (!branch || branch === "main" || branch === "master" || branch === "HEAD") {
     errors.push(`ship: invalid target branch "${String(branch)}"`);
   } else {
-    readFileSync(resolve(repoRoot, ".claude/hooks/branch-rules.json"), "utf8");
+    rules = loadRules(readFileSync(resolve(repoRoot, ".claude/hooks/branch-rules.json"), "utf8"), {
+      isTrustCore: trustCorePredicate(repoRoot),
+    });
     if (!isValidWorkBranch(branch)) {
       errors.push(`ship: branch "${branch}" does not match .claude/hooks/branch-rules.json`);
     }
@@ -82,13 +94,16 @@ export function validateShipInputs({
   if (D62_FORBIDDEN_RE.test(subject) || D62_FORBIDDEN_RE.test(bodyText || "")) {
     errors.push("ship: forbidden D-62 security disclosure phrasing found in commit or PR body");
   }
-  if (issue && !hasIssueLink(bodyText, issue)) {
-    errors.push(`ship: PR body must link issue #${issue} (for example, Closes #${issue})`);
+  const devMetaOnly = Boolean(rules && isDevMetaOnlyFiles(changedFiles, rules));
+  if (!devMetaOnly) {
+    if (issue && !hasIssueLink(bodyText, issue)) {
+      errors.push(`ship: PR body must link issue #${issue} (for example, Closes #${issue})`);
+    }
+    for (const finding of checkPrBodyAlignment(bodyText)) {
+      errors.push(`ship: ${finding}`);
+    }
   }
-  for (const finding of checkPrBodyAlignment(bodyText)) {
-    errors.push(`ship: ${finding}`);
-  }
-  const badShots = changedFiles.filter((f) => COMMITTED_SHOT_RE.test(f.replace(/\\/g, "/")));
+  const badShots = findCommittedScreenshots(changedFiles);
   if (badShots.length > 0) {
     errors.push(`ship: refusing committed screenshot files: ${badShots.join(", ")}`);
   }

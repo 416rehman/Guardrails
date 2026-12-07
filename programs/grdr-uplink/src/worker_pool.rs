@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use grdr_crypto::sha256_hex;
+use grdr_wire::device_request::{DEVICE_JSON_CONTENT_TYPE, ENROL_TOKEN_HEADER};
 use grdr_wire::fleet_response::{
     HEADER_CONTENT_DIGEST, HEADER_REQUEST_BINDING, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
@@ -15,9 +17,12 @@ use reqwest::header::HeaderMap;
 
 use crate::allowlist::parse_https_target;
 use crate::auth::{OutboundAuth, Rfc9421RequestHeaders};
-use crate::dialer::{DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection};
+use crate::dialer::{
+    DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection, ValidatedDialPlan,
+};
 use crate::error::UplinkError;
-use crate::tls_pin::{TlsPinPolicy, bounded_async_dns_resolve};
+use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions, bounded_async_dns_resolve};
+use crate::zstd_codec::decode_http_response_body;
 
 const DEFAULT_MAX_HTTP_BODY_BYTES: usize = 1_048_576;
 const MAX_POOLED_CLIENTS: usize = 16;
@@ -65,13 +70,16 @@ impl WorkerHttpPool {
     }
 
     /// Authorize egress against `Dialer`, run bounded async DNS if needed, and return a pooled pinned client.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn client_for_target(
         &mut self,
         network_mode: &NetworkMode,
+        proxy: &ProxySelection,
         server_url: &str,
         explicit_ips: &[IpAddr],
         purpose: DialPurpose,
         tls_pins: &TlsPinPolicy,
+        tls_options: &TlsTransportOptions,
         now_mono_ms: u64,
     ) -> Result<reqwest::Client, UplinkError> {
         #[cfg(test)]
@@ -86,8 +94,9 @@ impl WorkerHttpPool {
             return Ok(built);
         }
         let parsed = parse_https_target(server_url)?;
-        let dialer = Dialer::new(network_mode.clone(), ProxySelection::Direct)
-            .with_tls_pins(tls_pins.clone());
+        let dialer = Dialer::new(network_mode.clone(), proxy.clone())
+            .with_tls_pins(tls_pins.clone())
+            .with_tls_options(tls_options.clone());
         // Enforce Isolated allowlist BEFORE any DNS resolution leaks hostnames (P16).
         dialer.check_host_allowed(
             &parsed.host,
@@ -111,13 +120,7 @@ impl WorkerHttpPool {
             None,
             now_mono_ms,
         )?;
-        let cache_key = format!(
-            "{}:{}->{}|{}",
-            plan.host,
-            plan.port,
-            plan.selected_ip,
-            tls_pins.cache_key()
-        );
+        let cache_key = client_pool_cache_key(network_mode, &plan, tls_pins, tls_options);
         if let Some(existing) = self.clients.get(&cache_key) {
             return Ok(existing.clone());
         }
@@ -140,6 +143,24 @@ impl WorkerHttpPool {
         req_headers: &Rfc9421RequestHeaders,
         outbound_auth: &OutboundAuth,
     ) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
+        let (status, headers, body) =
+            self.post_bounded_json_response(client, url, body, req_headers, outbound_auth)?;
+        if !status.is_success() {
+            return Err(UplinkError::Transport {
+                detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
+            });
+        }
+        Ok((headers, body))
+    }
+
+    pub(crate) fn post_bounded_json_response(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        body: &[u8],
+        req_headers: &Rfc9421RequestHeaders,
+        outbound_auth: &OutboundAuth,
+    ) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
         let max_bytes =
             embedded_limits().map_or(DEFAULT_MAX_HTTP_BODY_BYTES, |l| l.max_frame_bytes);
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -187,10 +208,10 @@ pub(crate) async fn execute_bounded_post(
     req_headers: &Rfc9421RequestHeaders,
     outbound_auth: &OutboundAuth,
     max_bytes: usize,
-) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
+) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
     let mut req = client
         .post(url)
-        .header("content-type", "application/json")
+        .header("content-type", DEVICE_JSON_CONTENT_TYPE)
         .header(HEADER_CONTENT_DIGEST, &req_headers.content_digest)
         .header("grdr-device", &req_headers.grdr_device)
         .header(HEADER_REQUEST_BINDING, &req_headers.request_sig_digest_b64);
@@ -216,7 +237,7 @@ pub(crate) async fn execute_bounded_post(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        req = req.header("x-guardrails-enroll-token", enroll);
+        req = req.header(ENROL_TOKEN_HEADER, enroll);
     }
     let mut resp = req
         .body(body)
@@ -236,13 +257,59 @@ pub(crate) async fn execute_bounded_post(
         });
     }
 
-    let buf = read_bounded_chunks(&mut resp, max_bytes).await?;
-    if !status.is_success() {
-        return Err(UplinkError::Transport {
-            detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
+    let raw_buf = read_bounded_chunks(&mut resp, max_bytes).await?;
+    let content_encoding = extract_single_content_encoding(&headers)?;
+    let decoded = decode_http_response_body(content_encoding.as_deref(), &raw_buf, max_bytes)?;
+    Ok((status, headers, decoded))
+}
+
+fn client_pool_cache_key(
+    network_mode: &NetworkMode,
+    plan: &ValidatedDialPlan,
+    tls_pins: &TlsPinPolicy,
+    tls_options: &TlsTransportOptions,
+) -> String {
+    let mode_hash = sha256_hex(&serde_json::to_vec(network_mode).unwrap_or_default());
+    let proxy_hash = sha256_hex(&serde_json::to_vec(&plan.proxy).unwrap_or_default());
+    format!(
+        "mode={mode_hash}|proxy={proxy_hash}|{:?}|target={}:{}->{}|{:?}|{}|{}",
+        plan.selected_proxy_ip,
+        plan.host,
+        plan.port,
+        plan.selected_ip,
+        plan.resolved_proxy.as_ref().map(|p| (p.scheme, p.port)),
+        tls_pins.cache_key(),
+        tls_options.cache_key(),
+    )
+}
+
+fn extract_single_content_encoding(headers: &HeaderMap) -> Result<Option<String>, UplinkError> {
+    let values: Vec<&reqwest::header::HeaderValue> = headers
+        .get_all(reqwest::header::CONTENT_ENCODING)
+        .iter()
+        .collect();
+    if values.len() > 1 {
+        return Err(UplinkError::AckUnverified {
+            reason: "multiple Content-Encoding response headers rejected".to_string(),
         });
     }
-    Ok((headers, buf))
+    let Some(first) = values.first() else {
+        return Ok(None);
+    };
+    let text = first.to_str().map_err(|_| UplinkError::AckUnverified {
+        reason: "non-ASCII HTTP response Content-Encoding header".to_string(),
+    })?;
+    let tokens: Vec<&str> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|tok| !tok.is_empty())
+        .collect();
+    if tokens.len() > 1 {
+        return Err(UplinkError::AckUnverified {
+            reason: format!("chained Content-Encoding values rejected: '{text}'"),
+        });
+    }
+    Ok(tokens.first().map(|s| (*s).to_string()))
 }
 
 async fn read_bounded_chunks(
@@ -312,5 +379,69 @@ mod tests {
             .expect_err("must abort oversized chunked stream");
         assert!(matches!(err, UplinkError::AckUnverified { .. }));
         let _ = server.await;
+    }
+
+    #[test]
+    fn duplicate_and_chained_content_encoding_headers_are_rejected_and_pool_key_is_mode_scoped() {
+        let mut hdrs = HeaderMap::new();
+        hdrs.append(
+            reqwest::header::CONTENT_ENCODING,
+            reqwest::header::HeaderValue::from_static("identity"),
+        );
+        hdrs.append(
+            reqwest::header::CONTENT_ENCODING,
+            reqwest::header::HeaderValue::from_static("zstd"),
+        );
+        assert!(extract_single_content_encoding(&hdrs).is_err());
+
+        let mut chained = HeaderMap::new();
+        chained.insert(
+            reqwest::header::CONTENT_ENCODING,
+            reqwest::header::HeaderValue::from_static("gzip, zstd"),
+        );
+        assert!(extract_single_content_encoding(&chained).is_err());
+
+        let mut single = HeaderMap::new();
+        single.insert(
+            reqwest::header::CONTENT_ENCODING,
+            reqwest::header::HeaderValue::from_static("zstd"),
+        );
+        assert_eq!(
+            extract_single_content_encoding(&single).expect("single ok"),
+            Some("zstd".to_string())
+        );
+
+        let plan = ValidatedDialPlan {
+            host: "fleet.example.com".to_string(),
+            port: 443,
+            selected_ip: "93.184.216.34".parse().expect("ip"),
+            selected_proxy_ip: None,
+            proxy: ProxySelection::Direct,
+            rung: crate::dialer_ladder::TransportRung::Http2Direct,
+            health: crate::error::UplinkHealthCondition::Healthy,
+            resolved_proxy: None,
+        };
+        let pins = TlsPinPolicy::default();
+        let k_std = client_pool_cache_key(
+            &NetworkMode::Standard,
+            &plan,
+            &pins,
+            &TlsTransportOptions::default(),
+        );
+        let k_iso = client_pool_cache_key(
+            &NetworkMode::Isolated {
+                allow_list: Vec::new(),
+            },
+            &plan,
+            &pins,
+            &TlsTransportOptions::default(),
+        );
+        let opts_fb = TlsTransportOptions {
+            version_policy: crate::tls_pin::TlsVersionPolicy::AllowTls12FallbackWhenUnpinned,
+            ..Default::default()
+        };
+        let k_fb = client_pool_cache_key(&NetworkMode::Standard, &plan, &pins, &opts_fb);
+        assert_ne!(k_std, k_iso);
+        assert_ne!(k_std, k_fb);
     }
 }

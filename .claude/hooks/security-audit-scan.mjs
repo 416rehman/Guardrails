@@ -27,14 +27,16 @@ import {
   SENSITIVE_GIT_ENV_RE,
   SENSITIVE_GIT_TEXT_RE,
   commandBaseName,
+  extractGitAddArgPaths,
   isDynamicPath,
   isDynamicShellExpr,
   isReadOnlyGitConfig,
   parseCommandEnvelope,
+  parseGhPrCommandArgs,
   parseGhPrCreateArgs,
-  parseGitCommitArgs,
   parseGitGlobalFlags,
   quoteTokensForDialect,
+  resolveCommitScanOutcome,
 } from "./security-audit-flags.mjs";
 import { printableText } from "./security-audit-git.mjs";
 import {
@@ -48,13 +50,13 @@ import { extractShellSegments, tokenizeDialect, tokenizeSegmentMeta } from "./se
 const MAX_SHELL_DEPTH = 6;
 const PS_ONLY_DIR_CMDS = new Set(["push-location", "set-location", "sl", "pop-location"]);
 
-function analyzeDialect(command, initialCwd, dialect) {
+function analyzeDialect(command, initialCwd, dialect, options = {}) {
   const state = {
     cwdStack: [resolve(initialCwd)], dirStackByDepth: [[]], condDirByDepth: new Map(),
     gitDirStack: [undefined], workTreeStack: [undefined], condEnvByDepth: new Map(),
     envTickByDepth: new Map(), psEnvDriveStack: [false], psVirtualDrive: false,
     bashCtrlStack: [], nextBashCtrlId: 1, braceScopes: [], nextEvalCondOffset: 100000,
-    sawMutation: false, sawGitAdd: false, dynamicDir: false, sawBashVarAssign: false,
+    sawMutation: false, sawGitAdd: false, addedPaths: [], dynamicDir: false, sawBashVarAssign: false,
     sensitiveGitEnv: false, sawPsCondBlock: false, sawOutsidePsCond: false, sawNestedBash: false,
     actions: [], errors: [],
   };
@@ -63,7 +65,7 @@ function analyzeDialect(command, initialCwd, dialect) {
   const topGitDir = () => state.gitDirStack[state.gitDirStack.length - 1];
   const topWorkTree = () => state.workTreeStack[state.workTreeStack.length - 1];
 
-  function visit(cmdText, depth = 0, { childInitialCwd, fromCmd = false, scopeOffset, inheritedEnv } = {}) {
+  function visit(cmdText, depth = 0, { childInitialCwd, fromCmd = false, scopeOffset, inheritedEnv, activeDialect = dialect } = {}) {
     if (depth > MAX_SHELL_DEPTH) { state.errors.push("security-audit: command nesting exceeded safety limit."); return; }
     const saved = childInitialCwd !== undefined ? {
       cwdStack: [...state.cwdStack], dirStack: state.dirStackByDepth.map((s) => [...s]),
@@ -92,11 +94,11 @@ function analyzeDialect(command, initialCwd, dialect) {
     }
     const evalCondOffset = scopeOffset ? (state.nextEvalCondOffset += 100000) : 0;
     try {
-      for (const rawItem of extractShellSegments(cmdText, dialect, depth)) {
+      for (const rawItem of extractShellSegments(cmdText, activeDialect, depth)) {
         const item = applyScopeOffset(rawItem, scopeOffset, evalCondOffset);
         if (item.unclosedConstruct) { state.errors.push(`security-audit: ${item.unclosedConstruct}; failing closed.`); return; }
         if (item.hasRedirection) state.sawMutation = true;
-        if (dialect === "powershell") {
+        if (activeDialect === "powershell") {
           if (item.inPsCond) state.sawPsCondBlock = true;
           else if (item.condBlockTag === 0) state.sawOutsidePsCond = true;
         }
@@ -123,13 +125,13 @@ function analyzeDialect(command, initialCwd, dialect) {
           state.psEnvDriveStack.push(state.psEnvDriveStack[state.psEnvDriveStack.length - 1]);
         }
 
-        const { tokens, braceExpandFlags, parenExprFlags, dynamicSubstFlags, dynamicVarFlags, quotedOrEscapedFlags, commaSplits } = tokenizeSegmentMeta(item.segment, dialect);
+        const { tokens, braceExpandFlags, parenExprFlags, dynamicSubstFlags, dynamicVarFlags, quotedOrEscapedFlags, commaSplits } = tokenizeSegmentMeta(item.segment, activeDialect);
         if (tokens.length === 0) continue;
-        if (dialect === "bash") updateBashCtrlStack(tokens, item, state, quotedOrEscapedFlags);
+        if (activeDialect === "bash") updateBashCtrlStack(tokens, item, state, quotedOrEscapedFlags);
         if (hasLeftConditionalScope(state.condDirByDepth, state, item)) state.dynamicDir = true;
         if (hasLeftConditionalScope(state.condEnvByDepth, state, item)) state.sensitiveGitEnv = true;
 
-        const env = parseCommandEnvelope(tokens, topCwd(), dialect);
+        const env = parseCommandEnvelope(tokens, topCwd(), activeDialect);
         const { cmdIndex, envStartIdx, envVars, envCleared, unsetEnvVars, wrapperCwd, dynamicWrapperDir, viaXargs, psReplacedIndices, envSplitCmds, inlineSubCmd } = env;
         if (cmdIndex < tokens.length) {
           const slashParts = splitCmdSlashToken(tokens[cmdIndex]);
@@ -144,8 +146,8 @@ function analyzeDialect(command, initialCwd, dialect) {
             commaSplits.splice(cmdIndex + 1, 0, ...Array(slashParts.length - 1).fill({ sawUnquotedComma: false, endsUnquotedComma: false, startsUnquotedComma: false, parts: [] }));
           }
         }
-        const hasCoprocPrefix = dialect === "bash" && tokens.slice(0, cmdIndex).some((t) => t.toLowerCase() === "coproc");
-        const activeBash = dialect === "bash" ? state.bashCtrlStack[state.bashCtrlStack.length - 1] : undefined;
+        const hasCoprocPrefix = activeDialect === "bash" && tokens.slice(0, cmdIndex).some((t) => t.toLowerCase() === "coproc");
+        const activeBash = activeDialect === "bash" ? state.bashCtrlStack[state.bashCtrlStack.length - 1] : undefined;
         for (const rIdx of psReplacedIndices) {
           if (rIdx < tokens.length) dynamicVarFlags[rIdx] = isDynamicShellExpr(tokens[rIdx]);
         }
@@ -176,20 +178,29 @@ function analyzeDialect(command, initialCwd, dialect) {
             parenExprFlags.slice(cmdIndex + 1).some(Boolean) ||
             dynamicSubstFlags.slice(cmdIndex + 1).some(Boolean) ||
             dynamicVarFlags.slice(cmdIndex + 1).some(Boolean));
+        const psPipeVarHead =
+          options.ignoreMutationOnCwdOnly &&
+          activeDialect === "powershell" &&
+          !state.sawBashVarAssign &&
+          envStartIdx === cmdIndex &&
+          item.braceDepth > 0 &&
+          !quotedOrEscapedFlags[cmdIndex] &&
+          tokens.length === cmdIndex + 1 &&
+          /^\$(?:_|PSItem)(?:\.[A-Za-z_][\w.]*)?$/i.test(tokens[cmdIndex]);
         const badHead =
           braceExpandFlags.slice(0, headLimit).some(Boolean) ||
           parenExprFlags.slice(0, headLimit).some(Boolean) ||
           dynamicSubstFlags.slice(0, headLimit).some(Boolean) ||
           rhsDyn ||
-          (varHeadSlice.some(Boolean) && !isBenignPsVarSegment(tokens, envStartIdx, cmdIndex, state, item));
+          (varHeadSlice.some(Boolean) && !psPipeVarHead && !isBenignPsVarSegment(tokens, envStartIdx, cmdIndex, state, item));
         if (badHead) {
           state.errors.push("security-audit: cannot verify command with unquoted brace expansion or dynamic expression.");
           continue;
         }
-        if (dialect === "powershell" && /SetEnvironmentVariable/i.test(item.segment)) {
+        if (activeDialect === "powershell" && /SetEnvironmentVariable/i.test(item.segment)) {
           state.sensitiveGitEnv = true;
         }
-        if (dialect === "powershell" && /\[(?:[\w.]*\.)?ScriptBlock\]::Create\b/i.test(item.segment)) {
+        if (activeDialect === "powershell" && /\[(?:[\w.]*\.)?ScriptBlock\]::Create\b/i.test(item.segment)) {
           state.errors.push("security-audit: cannot verify dynamic PowerShell ScriptBlock::Create invocation.");
           continue;
         }
@@ -202,23 +213,23 @@ function analyzeDialect(command, initialCwd, dialect) {
             state.errors.push("security-audit: cannot verify dynamic env -S command.");
             continue;
           }
-          const splitTokens = envSplitCmds.flatMap((sc) => tokenizeDialect(sc, dialect));
+          const splitTokens = envSplitCmds.flatMap((sc) => tokenizeDialect(sc, activeDialect));
           if (splitTokens.some((t) => t === "-S" || t.startsWith("--split-string") || /^-S./.test(t))) {
             state.errors.push("security-audit: nested env -S cannot be verified.");
             continue;
           }
           const envAssigns = Object.entries(envVars).map(([k, v]) => `${k}=${v}`);
-          visit(quoteTokensForDialect(["env", ...envAssigns, ...splitTokens, ...tokens.slice(cmdIndex)], dialect === "powershell"), depth + 1, { childInitialCwd: wrapperCwd, fromCmd, inheritedEnv: effectiveEnv });
+          visit(quoteTokensForDialect(["env", ...envAssigns, ...splitTokens, ...tokens.slice(cmdIndex)], activeDialect === "powershell"), depth + 1, { childInitialCwd: wrapperCwd, fromCmd, inheritedEnv: effectiveEnv, activeDialect });
           continue;
         }
         if (inlineSubCmd !== undefined) {
           if (isDynamicShellExpr(inlineSubCmd)) state.errors.push("security-audit: cannot verify dynamic wrapped -c command.");
-          else visit(inlineSubCmd, depth + 1, { childInitialCwd: wrapperCwd, fromCmd, inheritedEnv: effectiveEnv });
+          else visit(inlineSubCmd, depth + 1, { childInitialCwd: wrapperCwd, fromCmd, inheritedEnv: effectiveEnv, activeDialect });
           continue;
         }
         if (cmdIndex >= tokens.length) continue;
 
-        const base = commandBaseName(tokens[cmdIndex].replace(dialect === "powershell" ? /^[&.]+/ : /^&+/, ""));
+        const base = commandBaseName(tokens[cmdIndex].replace(activeDialect === "powershell" ? /^[&.]+/ : /^&+/, ""));
         if (viaXargs && (base === "git" || base === "gh" || NESTED_SHELL_NAMES.has(base) || ["eval", "iex", "invoke-expression"].includes(base))) {
           state.errors.push("security-audit: cannot verify xargs-invoked command with stdin-controlled arguments.");
           continue;
@@ -235,8 +246,8 @@ function analyzeDialect(command, initialCwd, dialect) {
         }
 
         if (BASH_ASSIGN_BUILTINS.has(base)) state.sawBashVarAssign = true;
-        const isPsDialect = dialect === "powershell";
-        const isBashDialect = dialect === "bash";
+        const isPsDialect = activeDialect === "powershell";
+        const isBashDialect = activeDialect === "bash";
         const psParsed = isPsDialect && PS_ENV_COMMANDS.has(base) ? parsePsEnvCommandArgs(tokens, cmdIndex) : null;
         const inEnvNs = state.psEnvDriveStack[state.psEnvDriveStack.length - 1];
         const isPsEnvWrite = isPsDialect && isPsEnvWriteSegment(base, tokens, psParsed, inEnvNs);
@@ -259,7 +270,7 @@ function analyzeDialect(command, initialCwd, dialect) {
         }
         if (["cd", "chdir", "pushd", "push-location", "set-location", "sl"].includes(base)) {
           if (!isPsDialect && PS_ONLY_DIR_CMDS.has(base)) continue;
-          const { dest, usedNamedStack, unknownFlag } = parseDirChangeArgs(tokens, cmdIndex, dialect, fromCmd);
+          const { dest, usedNamedStack, unknownFlag } = parseDirChangeArgs(tokens, cmdIndex, activeDialect, fromCmd);
           markConditionalScope(state.condDirByDepth, item, activeBash, hasCoprocPrefix);
           const curInEnv = state.psEnvDriveStack[state.psEnvDriveStack.length - 1];
           if ((base === "pushd" || base === "push-location") && !usedNamedStack && !unknownFlag) {
@@ -284,7 +295,7 @@ function analyzeDialect(command, initialCwd, dialect) {
         }
         if (base === "popd" || base === "pop-location") {
           if (!isPsDialect && PS_ONLY_DIR_CMDS.has(base)) continue;
-          const { dest, usedNamedStack, unknownFlag } = parseDirChangeArgs(tokens, cmdIndex, dialect, fromCmd);
+          const { dest, usedNamedStack, unknownFlag } = parseDirChangeArgs(tokens, cmdIndex, activeDialect, fromCmd);
           markConditionalScope(state.condDirByDepth, item, activeBash, hasCoprocPrefix);
           if (dest !== undefined || unknownFlag || usedNamedStack || topDirStack().length === 0) state.dynamicDir = true;
           else {
@@ -304,7 +315,7 @@ function analyzeDialect(command, initialCwd, dialect) {
           if (parsedSp.unparseable) state.errors.push("security-audit: cannot verify dynamic or unparseable Start-Process invocation.");
           else if (parsedSp.isMutation) state.sawMutation = true;
           else if (parsedSp.text) {
-            visit(parsedSp.text, depth + 1, { childInitialCwd: parsedSp.nestedCwd ?? wrapperCwd, inheritedEnv: parsedSp.useNewEnv ? {} : effectiveEnv });
+            visit(parsedSp.text, depth + 1, { childInitialCwd: parsedSp.nestedCwd ?? wrapperCwd, inheritedEnv: parsedSp.useNewEnv ? {} : effectiveEnv, activeDialect });
           }
           continue;
         }
@@ -318,6 +329,7 @@ function analyzeDialect(command, initialCwd, dialect) {
             visit(parsedEval.text, depth + 1, {
               fromCmd,
               inheritedEnv: effectiveEnv,
+              activeDialect,
               scopeOffset: {
                 baseSubshellDepth: item.subshellDepth,
                 baseBraceDepth: item.braceDepth,
@@ -333,9 +345,10 @@ function analyzeDialect(command, initialCwd, dialect) {
         }
         if (NESTED_SHELL_NAMES.has(base)) {
           if (!["pwsh", "powershell", "cmd"].includes(base)) state.sawNestedBash = true;
+          const nextDialect = ["pwsh", "powershell"].includes(base) ? "powershell" : base === "cmd" ? activeDialect : "bash";
           const nested = extractNestedShellCommand(base, tokens, cmdIndex, { baseCwd: wrapperCwd, pipedIn: item.pipedIn, hasInputRedir: item.hasInputRedir });
           if (nested?.unparseable) state.errors.push("security-audit: unparseable or dynamic nested shell command cannot be verified.");
-          else if (nested?.text) visit(nested.text, depth + 1, { childInitialCwd: nested.nestedCwd ?? wrapperCwd, fromCmd: Boolean(nested.fromCmd), inheritedEnv: effectiveEnv });
+          else if (nested?.text) visit(nested.text, depth + 1, { childInitialCwd: nested.nestedCwd ?? wrapperCwd, fromCmd: Boolean(nested.fromCmd), inheritedEnv: effectiveEnv, activeDialect: nextDialect });
           else if (nested?.pendingBraceCwd) {
             if (item.opensBrace) {
               state.braceScopes.push({
@@ -385,36 +398,53 @@ function analyzeDialect(command, initialCwd, dialect) {
             }
             continue;
           }
-          if (MUTATING_GIT_SUBCOMMANDS.has(sub)) state.sawMutation = true;
-          else if (sub === "add" || sub === "stage") state.sawGitAdd = true;
-          else if (sub === "commit") {
-            const commitArgs = parseGitCommitArgs(tokens.slice(parsedGit.subIdx + 1));
-            if (commitArgs.unknownOption) {
-              state.errors.push(`security-audit: cannot verify git commit with unrecognized option "${printableText(commitArgs.unknownOption, 64)}".`);
-            } else if (state.dynamicDir || state.psVirtualDrive || dynamicWrapperDir || parsedGit.dynamicGitPath || state.sensitiveGitEnv || parsedGit.suspiciousConfig) {
-              state.errors.push("security-audit: cannot verify git commit with dynamic directory, alias, or custom GIT_* override.");
-            } else if (state.sawMutation) {
-              state.errors.push("security-audit: cannot chain file-mutating commands or redirections with git commit in one invocation.");
-            } else {
+          if (sub === "add" || sub === "stage") {
+            state.sawGitAdd = true;
+            for (const addArg of extractGitAddArgPaths(tokens.slice(parsedGit.subIdx + 1))) {
+              state.addedPaths.push({ path: addArg, targetCwd: parsedGit.targetCwd });
+            }
+            continue;
+          }
+          const restTokens = tokens.slice(parsedGit.subIdx + 1);
+          const hasCwdDanger = state.dynamicDir || state.psVirtualDrive || dynamicWrapperDir || parsedGit.dynamicGitPath || state.sensitiveGitEnv || parsedGit.suspiciousConfig;
+          if (options.includePushMerge && sub === "push") {
+            if (hasCwdDanger) state.errors.push("security-audit: cannot verify git push with dynamic directory, alias, or custom GIT_* override.");
+            else {
               state.actions.push({
-                type: "commit", targetCwd: parsedGit.targetCwd, gitDiscoveryCwd: parsedGit.gitDiscoveryCwd,
-                gitDir: parsedGit.gitDir, hasExplicitWorkTree: parsedGit.hasExplicitWorkTree,
-                chainedAdd: state.sawGitAdd, ...commitArgs,
+                type: "push", targetCwd: parsedGit.targetCwd, gitDiscoveryCwd: parsedGit.gitDiscoveryCwd,
+                gitDir: parsedGit.gitDir, hasExplicitWorkTree: parsedGit.hasExplicitWorkTree, restTokens,
               });
             }
+            continue;
           }
+          const commitOutcome = resolveCommitScanOutcome({
+            sub, restTokens, parsedGit, hasCwdDanger,
+            sawMutation: state.sawMutation, ignoreMutationOnCwdOnly: options.ignoreMutationOnCwdOnly,
+            sawGitAdd: state.sawGitAdd, addedPaths: state.addedPaths,
+            pipedIn: item.pipedIn, hasInputRedir: item.hasInputRedir,
+          });
+          if (commitOutcome) {
+            if (commitOutcome.error) state.errors.push(commitOutcome.error);
+            if (commitOutcome.action) state.actions.push(commitOutcome.action);
+            if (commitOutcome.sawMutation) state.sawMutation = true;
+            continue;
+          }
+          if (MUTATING_GIT_SUBCOMMANDS.has(sub)) state.sawMutation = true;
           continue;
         }
         if (base === "gh") {
-          const prArgs = parseGhPrCreateArgs(tokens, cmdIndex);
+          const prArgs = options.includePushMerge
+            ? parseGhPrCommandArgs(tokens, cmdIndex, new Set(["create", "merge"]))
+            : parseGhPrCreateArgs(tokens, cmdIndex);
           if (prArgs) {
             const hasGitOverride =
               state.sensitiveGitEnv || effectiveEnv.gitDir || effectiveEnv.workTree ||
               Object.keys(envVars).some((k) => SENSITIVE_GIT_ENV_RE.test(k) || /^GIT_(?:DIR|WORK_TREE)$/i.test(k));
-            if (hasGitOverride) state.errors.push("security-audit: cannot verify gh pr create with custom GIT_* environment override.");
-            else if (state.dynamicDir || state.psVirtualDrive || dynamicWrapperDir) state.errors.push("security-audit: cannot verify gh pr create after dynamic directory change; run from repository root.");
-            else if (state.sawMutation) state.errors.push("security-audit: cannot chain file-mutating commands or redirections with gh pr create in one invocation.");
-            else state.actions.push({ type: "pr_create", targetCwd: wrapperCwd, ...prArgs });
+            const cmdLabel = prArgs.subcommand === "merge" ? "gh pr merge" : "gh pr create";
+            if (hasGitOverride) state.errors.push(`security-audit: cannot verify ${cmdLabel} with custom GIT_* environment override.`);
+            else if (state.dynamicDir || state.psVirtualDrive || dynamicWrapperDir) state.errors.push(`security-audit: cannot verify ${cmdLabel} after dynamic directory change; run from repository root.`);
+            else if (state.sawMutation && !options.ignoreMutationOnCwdOnly) state.errors.push(`security-audit: cannot chain file-mutating commands or redirections with ${cmdLabel} in one invocation.`);
+            else state.actions.push({ type: prArgs.subcommand === "merge" ? "pr_merge" : "pr_create", targetCwd: wrapperCwd, ...prArgs, cmdTokens: options.includePushMerge ? tokens.slice(cmdIndex) : undefined });
           }
         }
       }
@@ -439,15 +469,23 @@ function analyzeDialect(command, initialCwd, dialect) {
   };
 }
 
-export function parseToolCommandPlan(command, initialCwd) {
-  const bashPlan = analyzeDialect(command, initialCwd, "bash");
-  const psPlan = analyzeDialect(command, initialCwd, "powershell");
+export function parseToolCommandPlan(command, initialCwd, options = {}) {
+  const dialects = options.dialect ? [options.dialect] : ["bash", "powershell"];
+  const plans = dialects.map((d) => ({ dialect: d, plan: analyzeDialect(command, initialCwd, d, options) }));
   const actions = [];
   const seenAction = new Set();
-  for (const act of [...bashPlan.actions, ...psPlan.actions]) {
-    const key = JSON.stringify(act);
-    if (!seenAction.has(key)) { seenAction.add(key); actions.push(act); }
+  for (const { plan } of plans) {
+    for (const act of plan.actions) {
+      const key = JSON.stringify(act);
+      if (!seenAction.has(key)) { seenAction.add(key); actions.push(act); }
+    }
   }
+  if (plans.length === 1) {
+    const only = plans[0].plan;
+    return { actions, errors: [...new Set(only.errors)] };
+  }
+  const bashPlan = plans[0].plan;
+  const psPlan = plans[1].plan;
   const psBacktickOnly =
     psPlan.sawPsCondBlock &&
     !psPlan.sawOutsidePsCond &&

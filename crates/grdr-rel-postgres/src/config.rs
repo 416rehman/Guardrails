@@ -5,10 +5,13 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
+
+use crate::transport_policy::PostgresCaSource;
 
 pub const CODE_PG_IO: &str = "GRDR-PG-0001";
 pub const CODE_PG_MIGRATION: &str = "GRDR-PG-0002";
@@ -19,7 +22,7 @@ pub const CODE_PG_RLS: &str = "GRDR-PG-0006";
 const DEFAULT_POOL_SIZE: u16 = 8;
 pub(crate) const MAX_CA_PEM_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostgresSslMode {
     Disable,
@@ -29,7 +32,7 @@ pub enum PostgresSslMode {
     VerifyFull,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PostgresTransport {
     OfflineEmbedded,
@@ -37,12 +40,12 @@ pub enum PostgresTransport {
         endpoint: String,
         database: String,
         user: String,
-        #[serde(default, with = "opt_zeroizing_serde")]
+        #[serde(default, deserialize_with = "deserialize_opt_zeroizing")]
         password: Option<Zeroizing<String>>,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PostgresConfig {
     pub transport: PostgresTransport,
     pub ssl_mode: PostgresSslMode,
@@ -51,8 +54,13 @@ pub struct PostgresConfig {
     pub connect_timeout_ms: u32,
     #[serde(default)]
     pub ca_cert_pem: Option<String>,
+    #[serde(default)]
+    pub ca_source: PostgresCaSource,
     #[serde(default = "default_pool_size")]
     pub max_pool_size: u16,
+    /// Checked by `validate`, so every connection is held to it.
+    #[serde(default)]
+    pub transport_policy: BackendTransportPolicy,
 }
 
 impl fmt::Debug for PostgresTransport {
@@ -93,9 +101,9 @@ impl PostgresSslMode {
             "require" => Ok(Self::Require),
             "verify-ca" => Ok(Self::VerifyCa),
             "verify-full" => Ok(Self::VerifyFull),
-            other => Err(CodedError::new(
+            _ => Err(CodedError::new(
                 CODE_PG_CONFIG,
-                format!("Unsupported PostgreSQL sslmode `{other}`."),
+                "Unsupported PostgreSQL sslmode.",
                 "Set sslmode to disable, prefer, require, verify-ca, or verify-full.",
             )),
         }
@@ -111,12 +119,26 @@ impl PostgresConfig {
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
             ca_cert_pem: None,
+            ca_source: PostgresCaSource::Platform,
             max_pool_size: DEFAULT_POOL_SIZE,
+            transport_policy: BackendTransportPolicy::default(),
         }
     }
 
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.ca_cert_pem = Some(pem.into());
+        self.ca_source = PostgresCaSource::SslRootCert;
+        self
+    }
+
+    /// Applies deployment trust when the DSN does not specify its own roots.
+    pub fn with_default_ca_cert_pem(mut self, pem: Option<&str>) -> Self {
+        if self.ca_cert_pem.is_none()
+            && let Some(pem) = pem
+        {
+            self.ca_cert_pem = Some(pem.to_owned());
+            self.ca_source = PostgresCaSource::Deployment;
+        }
         self
     }
 
@@ -197,7 +219,7 @@ impl PostgresConfig {
                         let parsed = v.trim().parse::<u16>().map_err(|_| {
                             CodedError::new(
                                 CODE_PG_CONFIG,
-                                format!("Invalid PostgreSQL pool_size `{v}`."),
+                                "Invalid PostgreSQL pool_size.",
                                 "Specify a numeric pool_size between 1 and 64.",
                             )
                         })?;
@@ -225,12 +247,15 @@ impl PostgresConfig {
             application_name: "grdr-server".into(),
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            ca_source: PostgresCaSource::of_dsn_roots(ca_cert_pem.as_deref()),
             ca_cert_pem,
             max_pool_size,
+            transport_policy: BackendTransportPolicy::default(),
         })
     }
 
     pub fn validate(&self) -> Result<(), CodedError> {
+        self.check_transport_policy()?;
         validate_dsn_token("application_name", &self.application_name, true)?;
         if self.max_pool_size == 0 || self.max_pool_size > 64 {
             return Err(CodedError::new(
@@ -463,24 +488,9 @@ fn validate_port(raw: &str) -> Result<u16, CodedError> {
     Ok(port)
 }
 
-mod opt_zeroizing_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use zeroize::Zeroizing;
-
-    pub fn serialize<S>(value: &Option<Zeroizing<String>>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match value {
-            Some(secret) => serializer.serialize_some(secret.as_str()),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<String>::deserialize(deserializer).map(|opt| opt.map(Zeroizing::new))
-    }
+fn deserialize_opt_zeroizing<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(|opt| opt.map(Zeroizing::new))
 }

@@ -65,6 +65,7 @@ pub struct LiveSyncInput {
     pub agents: Vec<LiveAgentInput>,
     pub agent_scan: AgentScanState,
     pub receipts: Vec<LiveReceiptInput>,
+    pub approvals: Vec<grdr_model::LocalApproval>,
     pub grants: Vec<LiveGrantInput>,
     pub rules: Vec<RuleRowVm>,
     pub conditions: Vec<LiveConditionInput>,
@@ -97,7 +98,7 @@ pub fn resolve_agent_icon_key(catalogue_kind: &str, surfaces: &[String]) -> Stri
         .any(|s| s.eq_ignore_ascii_case("terminal") || s.eq_ignore_ascii_case("cli"))
         || kind == "cli"
     {
-        return "nav.tester".to_owned();
+        return "nav.test".to_owned();
     }
     "nav.inventory".to_owned()
 }
@@ -133,9 +134,8 @@ pub fn build_offline_vm(
             &[("count", &count.to_string())],
         ),
         _ => view_state
-            .banner_summary()
-            .unwrap_or("Local telemetry unavailable.")
-            .to_owned(),
+            .banner_summary(locale)
+            .unwrap_or_else(|| say(locale, MessageKey::UiModelTelemetryUnavailable, &[])),
     };
     let connection_state = match view_state {
         ViewState::Loading => DaemonConnectionState::Connecting,
@@ -149,7 +149,7 @@ pub fn build_offline_vm(
                 code: "daemon-unreachable".to_owned(),
                 severity: "warning".to_owned(),
                 summary: sanitize_untrusted_text(detail),
-                remediation: "Start the protection service or run diagnostics.".to_owned(),
+                remediation: say(locale, MessageKey::UiModelRemediationOffline, &[]),
             }]
         })
         .unwrap_or_default();
@@ -240,7 +240,8 @@ pub fn build_offline_vm(
             active_grants: Vec::new(),
             pending_widening: None,
             pause_state: PauseState::Active,
-            last_sync_label: "not yet synced".to_owned(),
+            pause_confirm_from: None,
+            last_sync_label: say(locale, MessageKey::UiModelSyncNever, &[]),
         },
     }
 }
@@ -277,32 +278,56 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
             } else {
                 ControlMode::Observe
             };
-            let hook_health = match control_mode {
-                ControlMode::Boundary => "Hooks and sandbox active",
-                ControlMode::Request => "Hooks active (requests checked)",
-                ControlMode::Observe => "Hooks not yet verified",
-            };
+            let hook_health = say(
+                locale,
+                match control_mode {
+                    ControlMode::Boundary => MessageKey::UiModelHooksBoundary,
+                    ControlMode::Request => MessageKey::UiModelHooksRequest,
+                    ControlMode::Observe => MessageKey::UiModelHooksObserve,
+                },
+                &[],
+            );
             AgentStatusVm {
                 id: a.id.clone(),
                 harness_id: a.harness_id.clone(),
                 name: sanitize_untrusted_text(&a.display_name),
                 icon_key: resolve_agent_icon_key(&a.catalogue_kind, &a.surfaces),
                 assurance_level: a.assurance_level.clone(),
-                hook_health: hook_health.to_owned(),
+                hook_health,
                 control_mode,
                 active_sessions: a.active_sessions,
             }
         })
         .collect();
 
-    let (sessions, review_clusters, pending_approvals, velocity_days, ask_total, blocked_total) =
-        project_receipts(
-            locale,
-            &input.device_name,
-            &input.receipts,
-            input.cluster_cap,
-            &input.rules,
-        );
+    let (sessions, review_clusters, velocity_days, ask_total, blocked_total) = project_receipts(
+        locale,
+        &input.device_name,
+        &input.receipts,
+        input.cluster_cap,
+        &input.rules,
+    );
+    let pending_approvals = input
+        .approvals
+        .into_iter()
+        .filter_map(|approval| {
+            let request = approval.request;
+            let grdr_model::ApprovalState::Pending { expires_at } = request.state else {
+                return None;
+            };
+            Some(crate::PendingApprovalVm {
+                id: sanitize_untrusted_text(&request.id),
+                receipt_id: sanitize_untrusted_text(&request.receipt_id),
+                rule_id: sanitize_untrusted_text(&request.rule_id),
+                rule_title: sanitize_untrusted_text(&request.rule_title),
+                agent_name: sanitize_untrusted_text(&request.agent_name),
+                device_name: sanitize_untrusted_text(&request.device_name),
+                target_quoted: sanitize_untrusted_text(&request.target),
+                required_grade: crate::approval_grade_label(locale, request.required_grade),
+                expires_at: Some(expires_at),
+            })
+        })
+        .collect();
     let window = u64::try_from(input.receipts.len()).unwrap_or(u64::MAX);
     let calls_total = input.receipts_total.max(window);
     let boundary_pct = compute_boundary_pct(&agents);
@@ -477,11 +502,17 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
     app.settings.status_detail = sanitized_detail;
     app.settings.install_profile = input.install_profile;
     app.settings.organization_name = sanitized_org;
-    app.settings.pause_state = if input.kill_switch_active {
+    let reported_pause = if input.kill_switch_active {
         PauseState::Paused
     } else {
         PauseState::Active
     };
+    let confirming = app.settings.pause_state == PauseState::PendingConfirm
+        && app.settings.pause_confirm_from == Some(reported_pause);
+    if !confirming {
+        app.settings.pause_state = reported_pause;
+        app.settings.pause_confirm_from = None;
+    }
     app.settings.active_grants = input
         .grants
         .into_iter()

@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::sha256_hex;
-use grdr_proto::common::{ALL_METHODS, SURFACES_AND_OPERATOR_METHODS};
+use grdr_proto::common::all_methods;
 use grdr_proto::descriptor::load_embedded_descriptor_set;
 use grdr_schema::{brand_identity, load_embedded_brand_display};
 use serde_json::{Map, Value, json};
@@ -59,6 +59,15 @@ fn operation_parameters(endpoint: &EndpointSpec, page: PageBounds) -> Vec<Value>
     params
 }
 
+fn plane_name(plane: EndpointPlane) -> &'static str {
+    match plane {
+        EndpointPlane::Device => "device",
+        EndpointPlane::Public => "public",
+        EndpointPlane::Console => "console",
+        EndpointPlane::Operator => "operator",
+    }
+}
+
 fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     let mut op = Map::new();
     op.insert("summary".into(), json!(endpoint.summary));
@@ -73,11 +82,18 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     if endpoint.paginated {
         op.insert("x-grdr-paginated".into(), json!(true));
     }
-    if endpoint.plane != EndpointPlane::Console {
-        op.insert(
-            "x-grdr-plane".into(),
-            json!(format!("{:?}", endpoint.plane).to_lowercase()),
-        );
+    match endpoint.sole_plane() {
+        Some(EndpointPlane::Console) => {}
+        Some(plane) => {
+            op.insert("x-grdr-plane".into(), json!(plane_name(plane)));
+        }
+        None => {
+            let planes: Vec<&str> = endpoint.planes.iter().copied().map(plane_name).collect();
+            op.insert("x-grdr-planes".into(), json!(planes));
+        }
+    }
+    if endpoint.has_plane(EndpointPlane::Device) {
+        op.insert("security".into(), json!([{ "deviceSignature": [] }]));
     }
     if !endpoint.terraform.is_empty()
         && let Ok(value) = serde_json::to_value(&endpoint.terraform)
@@ -117,10 +133,7 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
     }
 
     let mut rpc_methods = Vec::new();
-    for spec in ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-    {
+    for spec in all_methods() {
         if spec.service.contains("OperatorService") {
             continue;
         }
@@ -168,6 +181,12 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
                     "type": "http",
                     "scheme": "bearer",
                     "bearerFormat": "JWT"
+                },
+                "deviceSignature": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "Signature",
+                    "description": "RFC 9421 device signature with Signature-Input, Content-Digest, Grdr-Device and Grdr-Cert."
                 }
             },
             "schemas": {

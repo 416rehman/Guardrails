@@ -569,6 +569,34 @@ max = 36
 risk = "normal"
 msg = "Customer PII"
 
+["email.finding.subject"]
+rust_variant = "EmailFindingSubject"
+desc = "Email subject for a new finding"
+max = 160
+risk = "normal"
+msg = "{$brand}: {$severity} finding: {$title}"
+
+["email.finding.body"]
+rust_variant = "EmailFindingBody"
+desc = "Email body for a new finding"
+max = 400
+risk = "normal"
+msg = "Rule {$rule}: {$summary} Open {$url}"
+
+["email.approval.subject"]
+rust_variant = "EmailApprovalSubject"
+desc = "Email subject for an Ask escalation waiting for a decision"
+max = 160
+risk = "normal"
+msg = "{$brand}: approval needed: {$title}"
+
+["email.approval.body"]
+rust_variant = "EmailApprovalBody"
+desc = "Email body for an Ask escalation waiting for a decision"
+max = 400
+risk = "normal"
+msg = "Decision needed, rule {$rule}: {$summary} {$url}"
+
 ["common.mode.user"]
 rust_variant = "CommonModeUser"
 desc = "The User install profile, the one name for it on every surface"
@@ -625,3 +653,37 @@ max = 48
 risk = "normal"
 msg = "Protection profile"
 
+["common.provenance.unverified"]
+rust_variant = "CommonProvenanceUnverified"
+desc = "Origin of a trace step could not be verified"
+max = 32
+risk = "normal"
+msg = "Unverified"
+
+["common.provenance.claimed"]
+rust_variant = "CommonProvenanceClaimed"
+desc = "Origin of a trace step reported by an agent"
+max = 32
+risk = "normal"
+msg = "Claimed only"
+
+["common.provenance.observed"]
+rust_variant = "CommonProvenanceObserved"
+desc = "Origin of a trace step recorded by an OS sensor"
+max = 32
+risk = "normal"
+msg = "Observed OS"
+
+["common.provenance.mediated"]
+rust_variant = "CommonProvenanceMediated"
+desc = "Origin of a trace step handled by a control point"
+max = 32
+risk = "normal"
+msg = "Mediated boundary"
+
+["common.provenance.reconciled"]
+rust_variant = "CommonProvenanceReconciled"
+desc = "Origin of a trace step corroborated across sources"
+max = 32
+risk = "normal"
+msg = "Reconciled"

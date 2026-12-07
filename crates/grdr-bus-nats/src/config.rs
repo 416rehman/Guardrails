@@ -9,6 +9,7 @@ use zeroize::Zeroize;
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
+use grdr_ports::transport::BackendTransportPolicy;
 
 use crate::nkey::{parse_nats_creds, validate_nkey_seed};
 use crate::tls::validate_ca_pem;
@@ -91,6 +92,8 @@ pub struct NatsConfig {
     pub tls_handshake: NatsTlsHandshake,
     #[serde(default)]
     pub auth: Option<NatsAuthConfig>,
+    #[serde(default)]
+    pub transport_policy: BackendTransportPolicy,
 }
 
 impl Drop for NatsAuthConfig {
@@ -153,6 +156,7 @@ impl NatsConfig {
             tls_ca_pem: None,
             tls_handshake: NatsTlsHandshake::TlsFirst,
             auth: None,
+            transport_policy: BackendTransportPolicy::default(),
         }
     }
 
@@ -200,6 +204,7 @@ impl NatsConfig {
     }
 
     pub fn validate(&self) -> Result<(), CodedError> {
+        self.check_transport_policy()?;
         self.listener_guard.validate()?;
         if self.client_name.trim().is_empty()
             || self
@@ -433,7 +438,7 @@ fn validate_port(raw: &str) -> Result<u16, CodedError> {
     let port: u16 = raw.parse().map_err(|_| {
         CodedError::new(
             CODE_NATS_CONFIG,
-            format!("Invalid NATS port `{raw}`."),
+            "Invalid NATS port.",
             "Specify a numeric TCP port between 1 and 65535.",
         )
     })?;

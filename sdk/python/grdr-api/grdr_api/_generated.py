@@ -68,12 +68,13 @@ OPERATIONS: dict[str, Operation] = {
     "get_kill_switch": Operation("get_kill_switch", "GET", "/kill-switch", "Get kill switch state", False, False, None),
     "get_openapi": Operation("get_openapi", "GET", "/openapi.json", "OpenAPI 3.1 specification document", False, False, None),
     "get_operation": Operation("get_operation", "GET", "/operations/{id}", "Get async operation job status", False, False, None),
+    "get_operator_gitops_binding": Operation("get_operator_gitops_binding", "GET", "/operator/gitops-binding", "Get full operator GitOps repository binding, signers, and drift state", False, False, None),
     "get_overview": Operation("get_overview", "GET", "/overview", "Control plane overview metrics", False, False, None),
     "get_policy_change": Operation("get_policy_change", "GET", "/policy-changes/{id}", "Get PolicyChange details and diff", False, False, None),
     "get_session": Operation("get_session", "GET", "/sessions/{id}", "Get single session timeline and receipts", False, False, None),
     "get_webhook_endpoint": Operation("get_webhook_endpoint", "GET", "/webhook-endpoints/{id}", "Get webhook endpoint details", False, False, None),
     "guard": Operation("guard", "POST", "/guard", "Gateway Guardrail decision evaluation", False, False, None),
-    "ingest": Operation("ingest", "POST", "/ingest", "Ingest SDK or device attempt telemetry", False, False, None),
+    "ingest": Operation("ingest", "POST", "/ingest", "Ingest authenticated device telemetry", False, False, None),
     "issue_step_up_challenge": Operation("issue_step_up_challenge", "POST", "/step-up:challenge", "Issue the calling principal a single-use step-up challenge to sign with its approval key", False, False, None),
     "list_agents": Operation("list_agents", "GET", "/agents", "List discovered agents", False, True, "items"),
     "list_approvals": Operation("list_approvals", "GET", "/approvals", "List pending and decided approval requests", False, True, "approvals"),
@@ -214,6 +215,10 @@ class GeneratedOperations:
         """Get async operation job status"""
         return self._invoke(OPERATIONS["get_operation"], (operation_id,))
 
+    def get_operator_gitops_binding(self) -> JsonObject:
+        """Get full operator GitOps repository binding, signers, and drift state"""
+        return self._invoke(OPERATIONS["get_operator_gitops_binding"], ())
+
     def get_overview(self) -> JsonObject:
         """Control plane overview metrics"""
         return self._invoke(OPERATIONS["get_overview"], ())
@@ -235,7 +240,7 @@ class GeneratedOperations:
         return self._invoke(OPERATIONS["guard"], (), body=body)
 
     def ingest(self, body: JsonObject | None = None) -> JsonObject:
-        """Ingest SDK or device attempt telemetry"""
+        """Ingest authenticated device telemetry"""
         return self._invoke(OPERATIONS["ingest"], (), body=body)
 
     def issue_step_up_challenge(self, body: JsonObject | None = None) -> JsonObject:

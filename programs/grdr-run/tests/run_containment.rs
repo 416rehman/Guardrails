@@ -21,14 +21,17 @@ use grdr_run::RunError;
 use grdr_run::executor::execute_prepared_launch;
 use grdr_run::gate::{
     GateDecisionSource, GateFuture, GateVerdict, IpcGateClient, LaunchGateClient, authorize_launch,
-    authorize_launch_with_state_dir, redacted_command_and_cwd,
+    authorize_launch_with_state_dir, decide_request_bytes, launch_attempt, launch_command_and_cwd,
 };
 use grdr_run::planner::{
     ContainmentStrategy, HostOsKind, LaunchRequestSpec, PlatformContainmentPlan, build_launch_plan,
 };
+#[cfg(unix)]
 use grdr_run::planner_macos::{MacOsSuperviseConfig, MacOsSuperviseMissMode};
 use grdr_sandbox_engine::policy::EnforcedMechanism;
+#[cfg(unix)]
 use grdr_sensor_macos::{DeadlineMissPolicy, MacOsContainmentMode};
+#[cfg(unix)]
 use grdr_sensor_windows::LaunchRoute;
 use grdr_wire::floor_bin::{
     FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
@@ -162,6 +165,8 @@ fn sample_req(
     )
 }
 
+// A macOS Seatbelt plan reads the home folder from the Unix account database.
+#[cfg(unix)]
 #[test]
 fn plans_delegate_wrap_tools_wrap_agent_and_scrubs_secrets() {
     let mut env = BTreeMap::new();
@@ -281,8 +286,69 @@ fn wrap_tools_without_tool_call_id_fails_validation() {
     ));
 }
 
-#[test]
-fn decides_include_redacted_command_line_and_cwd() {
+struct CapturingGateClient {
+    inner: StubGateClient,
+    reason: String,
+    seen: std::sync::Mutex<Option<(String, String)>>,
+}
+
+impl LaunchGateClient for CapturingGateClient {
+    fn authorize<'a>(&'a self, attempt: &'a ActionAttempt) -> GateFuture<'a> {
+        self.authorize_request(attempt, &attempt.target, "")
+    }
+
+    fn authorize_request<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+        command_line: &'a str,
+        cwd: &'a str,
+    ) -> GateFuture<'a> {
+        Box::pin(async move {
+            if let Ok(mut seen) = self.seen.lock() {
+                *seen = Some((command_line.to_owned(), cwd.to_owned()));
+            }
+            let mut receipt = self.inner.authorize(attempt).await?;
+            receipt.reason = self.reason.clone();
+            Ok(receipt)
+        })
+    }
+}
+
+fn exec_floor_pack(marker: &str) -> PolicyPack {
+    PolicyPack {
+        id: "p-args".into(),
+        name: "floor".into(),
+        description: "argument floor".into(),
+        version: "1.0.0".into(),
+        channel: "test".into(),
+        rules: vec![PolicyRule {
+            id: "deny-tail-argument".into(),
+            title: "Deny tail argument".into(),
+            description: "deny a marker at the end of a long command".into(),
+            enabled: true,
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::Exec],
+                agents: Vec::new(),
+                target_prefixes: Vec::new(),
+                target_contains: vec![marker.into()],
+            },
+            locked: true,
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked by compiled floor".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    }
+}
+
+#[tokio::test]
+async fn full_inputs_reach_evaluation_and_only_the_reported_reason_is_redacted() {
+    let now = Timestamp::now();
     let (mut req, _g) = sample_req(
         ContainmentStrategy::WrapTools,
         HostOsKind::Linux,
@@ -290,12 +356,204 @@ fn decides_include_redacted_command_line_and_cwd() {
         false,
     );
     let synthetic_secret = format!("{}-test1234567890abcdefghijkl", "sk");
+    let marker = "tail-marker-past-2k";
     req.program = "curl".into();
-    req.args = vec![format!("Authorization: Bearer {synthetic_secret}")];
-    let (cmdline, cwd) = redacted_command_and_cwd(&req);
-    assert!(cmdline.starts_with("curl "));
-    assert!(!cmdline.contains(&synthetic_secret));
+    req.args = vec![
+        "-H".into(),
+        format!("Authorization: Bearer {synthetic_secret}"),
+        format!("{}{marker}", "a".repeat(2048)),
+    ];
+    let expected = format!("curl {}", req.args.join(" "));
+    let (cmdline, cwd) = launch_command_and_cwd(&req, &launch_attempt(&req, now)).unwrap();
+    assert_eq!(cmdline, expected);
     assert_eq!(cwd, req.workspace_root);
+
+    let daemon = CapturingGateClient {
+        inner: StubGateClient {
+            verdict: Some(Verdict::Deny),
+        },
+        reason: format!("matched Authorization: Bearer {synthetic_secret}"),
+        seen: std::sync::Mutex::new(None),
+    };
+    let verdict = authorize_launch(&daemon, &req, None, now).await.unwrap();
+    let seen = daemon.seen.lock().unwrap().clone();
+    assert_eq!(seen, Some((expected.clone(), req.workspace_root.clone())));
+    let GateVerdict::Deny { source, reason } = verdict else {
+        panic!("daemon deny expected");
+    };
+    assert_eq!(source, GateDecisionSource::Daemon);
+    assert!(!reason.contains(&synthetic_secret), "{reason}");
+
+    let key = SigningKeypair::generate().unwrap();
+    let mut table = compile_floor_table(&[exec_floor_pack(marker)], now);
+    key.sign_floor_table(&mut table).unwrap();
+    let offline = StubGateClient { verdict: None };
+    let floor_deny = authorize_launch(&offline, &req, Some((&table, &[key.public_info()])), now)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            floor_deny,
+            GateVerdict::Deny {
+                source: GateDecisionSource::SignedCompiledFloor { degraded: true },
+                ..
+            }
+        ),
+        "offline floor must see the argument past 2 KiB: {floor_deny:?}"
+    );
+
+    let max = grdr_wire::limits::embedded_limits()
+        .unwrap()
+        .max_frame_bytes;
+    let mut oversized = req.clone();
+    oversized.args = vec!["b".repeat(max)];
+    let untouched = CapturingGateClient {
+        inner: StubGateClient {
+            verdict: Some(Verdict::Allow),
+        },
+        reason: String::new(),
+        seen: std::sync::Mutex::new(None),
+    };
+    let err = authorize_launch(&untouched, &oversized, None, now)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RunError::InputTooLarge { .. }), "{err:?}");
+    assert!(err.to_string().starts_with("GRDR-RUN-0007"));
+    assert!(untouched.seen.lock().unwrap().is_none());
+}
+
+/// The argument length that makes the launch's `Decide` request exactly `max` bytes.
+fn arg_len_filling(req: &LaunchRequestSpec, max: usize, now: Timestamp) -> Option<usize> {
+    let mut probe = req.clone();
+    let mut len = max / 2;
+    for _ in 0..8 {
+        probe.args = vec!["b".repeat(len)];
+        let attempt = launch_attempt(&probe, now);
+        let command_line = format!("{} {}", probe.program, probe.args.join(" "));
+        let bytes = decide_request_bytes(&attempt, &command_line, &probe.workspace_root);
+        if bytes == max {
+            return Some(len);
+        }
+        len = if bytes > max {
+            len.saturating_sub(bytes - max)
+        } else {
+            len.saturating_add(max - bytes)
+        };
+    }
+    None
+}
+
+#[tokio::test]
+async fn a_launch_at_the_frame_limit_is_evaluated_and_one_byte_more_is_refused() {
+    let now = Timestamp::now();
+    let (req, _g) = sample_req(
+        ContainmentStrategy::WrapTools,
+        HostOsKind::Linux,
+        "agent-x",
+        false,
+    );
+    let max = grdr_wire::limits::embedded_limits()
+        .unwrap()
+        .max_frame_bytes;
+    let fits = arg_len_filling(&req, max, now).expect("an argument length fills the request");
+
+    let mut at_limit = req.clone();
+    at_limit.args = vec!["b".repeat(fits)];
+    let daemon = CapturingGateClient {
+        inner: StubGateClient {
+            verdict: Some(Verdict::Allow),
+        },
+        reason: String::new(),
+        seen: std::sync::Mutex::new(None),
+    };
+    let verdict = authorize_launch(&daemon, &at_limit, None, now)
+        .await
+        .unwrap();
+    assert!(matches!(verdict, GateVerdict::Allow { .. }), "{verdict:?}");
+    assert!(daemon.seen.lock().unwrap().is_some());
+
+    let mut over = req.clone();
+    over.args = vec!["b".repeat(fits + 1)];
+    let refused = CapturingGateClient {
+        inner: StubGateClient {
+            verdict: Some(Verdict::Allow),
+        },
+        reason: String::new(),
+        seen: std::sync::Mutex::new(None),
+    };
+    let err = authorize_launch(&refused, &over, None, now)
+        .await
+        .unwrap_err();
+    assert_eq!(err, RunError::InputTooLarge { len: max + 1, max });
+    assert!(refused.seen.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_signed_floor_file_sees_an_argument_past_2_kib() {
+    let state_dir = private_test_root("grdr-run-tail-floor");
+    let _ = create_private_dir_all(&state_dir).unwrap();
+    let marker = "tail-marker-past-2k";
+    let kp = SigningKeypair::generate().unwrap();
+    let pub_info = kp.public_info();
+    let doc = FloorTableDocument {
+        epoch: 1,
+        expires_at_unix_s: Timestamp::now().as_second() + 3_600,
+        signer_key_id: pub_info.key_id.clone(),
+        rules: vec![FloorRuleRecord {
+            action_class: FastActionClass::Exec,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "floor-deny-tail".into(),
+            pattern: marker.into(),
+            agents: Vec::new(),
+        }],
+    };
+    let signed_bytes = encode_signed_floor_table(&doc, &kp).unwrap();
+    for (name, bytes) in [
+        ("floor.bin", signed_bytes),
+        (
+            "floor.pub",
+            format!("{}:{}\n", pub_info.key_id, pub_info.public_key_b64).into_bytes(),
+        ),
+    ] {
+        let mut f = open_nofollow_file(
+            &state_dir.join(name),
+            OpenNofollowAccess::TruncateCreate,
+            0o600,
+        )
+        .unwrap();
+        f.write_all(&bytes).unwrap();
+    }
+
+    let (mut req, _g) = sample_req(
+        ContainmentStrategy::WrapTools,
+        HostOsKind::current(),
+        "agent-x",
+        false,
+    );
+    req.program = "tool".into();
+    req.args = vec![format!("{}{marker}", "a".repeat(2048))];
+    let verdict = authorize_launch_with_state_dir(
+        &StubGateClient { verdict: None },
+        &req,
+        None,
+        Some(&state_dir),
+        Profile::User,
+        Timestamp::now(),
+    )
+    .await
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&state_dir);
+    assert!(
+        matches!(
+            verdict,
+            GateVerdict::Deny {
+                source: GateDecisionSource::SignedCompiledFloor { degraded: true },
+                ..
+            }
+        ),
+        "the floor file must match on the whole command line: {verdict:?}"
+    );
 }
 
 #[tokio::test]
@@ -672,7 +930,7 @@ fn execute_prepared_launch_enforces_real_os_containment_and_clears_secrets() {
     let (_cmd, plan) = build_launch_plan(&req, &env).unwrap();
     let env_vec: Vec<(String, String)> = env.into_iter().collect();
     let report = execute_prepared_launch(&req, &plan, &env_vec).unwrap();
-    assert!(report.success);
+    assert!(report.success, "contained launch failed: {report:?}");
     assert_eq!(report.exit_code, 0);
     assert!(
         report
@@ -802,6 +1060,10 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                 1,
                 2,
                 WirePayload::DecideVerdict(DecideVerdictFrame {
+                    retry_token: None,
+                    approval_request_id: None,
+                    required_grade: None,
+                    binding_code: None,
                     request_id: req_id,
                     verdict: WireVerdict::Allow as i32,
                     rule_id: "R-IPC-ALLOW".into(),
@@ -915,6 +1177,10 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                 1,
                 2,
                 WirePayload::DecideVerdict(DecideVerdictFrame {
+                    retry_token: None,
+                    approval_request_id: None,
+                    required_grade: None,
+                    binding_code: None,
                     request_id: req_id,
                     verdict: WireVerdict::Allow as i32,
                     rule_id: "R-IPC-ALLOW".into(),
@@ -1070,6 +1336,183 @@ async fn active_peer_auth_failure_fails_closed_even_when_floor_exists() {
     assert!(matches!(res, Err(RunError::PolicyDenied(_))));
 }
 
+#[test]
+fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
+    use grdr_run::linux_probe::AgentCataloguePolicy;
+
+    let embedded = AgentCataloguePolicy::embedded();
+    assert!(embedded.supports_delegation("codex", true));
+    assert!(embedded.supports_delegation("claude", true));
+    assert!(embedded.supports_delegation("cursor", true));
+    assert!(!embedded.supports_delegation("generic", true));
+    assert!(!embedded.supports_delegation("codex", false));
+
+    let custom_yaml = "\
+agents:\n  - id: custom-sandbox-agent\n    aliases: [csa]\n    catalogue_tier: A\n    containment_default: guided\n    hook:\n      supported: true\n";
+    let custom = AgentCataloguePolicy::from_yaml_str(custom_yaml);
+    assert!(custom.supports_delegation("csa", true));
+    assert!(!custom.supports_delegation("codex", true));
+
+    let env = BTreeMap::new();
+    let (cursor_req, _g1) = sample_req(
+        ContainmentStrategy::Delegate,
+        HostOsKind::Linux,
+        "cursor",
+        true,
+    );
+    let (_, cursor_plan) = build_launch_plan(&cursor_req, &env).unwrap();
+    assert_eq!(cursor_plan.strategy, ContainmentStrategy::Delegate);
+
+    let (generic_req, _g2) = sample_req(
+        ContainmentStrategy::Delegate,
+        HostOsKind::Linux,
+        "generic",
+        true,
+    );
+    let (_, generic_plan) = build_launch_plan(&generic_req, &env).unwrap();
+    assert_eq!(generic_plan.strategy, ContainmentStrategy::WrapTools);
+}
+
+#[test]
+fn linux_plan_wires_sensor_probe_tier_execution_options_and_proxy_port() {
+    use grdr_run::executor::build_linux_execution_options;
+    use grdr_run::linux_probe::{LinuxProbeSnapshot, resolve_runtime_proxy_port};
+    use grdr_run::planner::build_launch_plan_with_linux_snapshot;
+    use grdr_sandbox_engine::policy::{CgroupScopePolicy, LandlockScopePolicy, NetworkFencePolicy};
+    use grdr_sensor_linux::probe::{
+        BpfLsmSupport, BtfSupport, CgroupMode, CiEnvironment, ExtendedProbeSignals,
+        FanotifySupport, HostProfile, HostTier, KernelSysctls, LandlockSupport, LockdownState,
+        ProbeAttempt, RuntimeEnvironment, SeccompKernelState, UsernsSupport,
+    };
+    use grdr_sensor_linux::slot_broker::SlotRung;
+
+    let t1 = HostProfile {
+        active_lsms: vec!["capability".into(), "bpf".into(), "landlock".into()],
+        bpf_lsm: BpfLsmSupport::Active,
+        bpf_lsm_load_probe: ProbeAttempt::Executed,
+        lockdown: LockdownState::None,
+        btf: BtfSupport::Present { size_bytes: 2_048 },
+        landlock: LandlockSupport::Supported { abi: 6 },
+        fanotify: FanotifySupport::PreContent,
+        cgroup: CgroupMode::UnifiedV2,
+        seccomp: SeccompKernelState::Disabled,
+        sysctls: KernelSysctls::default(),
+        runtime: RuntimeEnvironment::BareMetalOrVm,
+        ci: CiEnvironment::None,
+        tier: HostTier::T1FullEnforce,
+        extended: ExtendedProbeSignals {
+            userns: UsernsSupport::Available {
+                bwrap_path: Some("/usr/bin/bwrap".into()),
+                net_bridge_path: None,
+                live_unshare_ok: true,
+            },
+            ..ExtendedProbeSignals::default()
+        },
+    };
+    let snap_t1 = LinuxProbeSnapshot::from_host_profile(t1);
+    let env = BTreeMap::new();
+    let (lin_req, _g1) = sample_req(
+        ContainmentStrategy::WrapAgent,
+        HostOsKind::Linux,
+        "generic",
+        false,
+    );
+    let (_, plan_t1) =
+        build_launch_plan_with_linux_snapshot(&lin_req, &env, Some(&snap_t1)).unwrap();
+    assert_eq!(plan_t1.runtime_enforced_level, AssuranceLevel::Al3Contained);
+    match &plan_t1.platform {
+        PlatformContainmentPlan::Linux { plan } => {
+            assert_eq!(plan.host_tier, HostTier::T1FullEnforce);
+            assert_eq!(plan.primary_rung, SlotRung::BpfLsmEnforce);
+            assert_eq!(plan.landlock_abi, Some(6));
+            assert!(plan.enforcement_possible);
+        }
+        other => panic!("expected Linux plan, got {other:?}"),
+    }
+    let opts = build_linux_execution_options(&lin_req, &plan_t1);
+    assert_eq!(opts.network_fence, NetworkFencePolicy::Strict);
+    assert_eq!(opts.cgroup_scope, CgroupScopePolicy::AllowSystemdTransient);
+    assert_eq!(opts.landlock_scope, LandlockScopePolicy::FullAbi6Scope);
+    assert_eq!(opts.allowed_tcp_ports, vec![18080]);
+
+    let t5 = HostProfile {
+        active_lsms: Vec::new(),
+        bpf_lsm: BpfLsmSupport::Unavailable,
+        bpf_lsm_load_probe: ProbeAttempt::Skipped,
+        lockdown: LockdownState::Confidentiality,
+        btf: BtfSupport::Missing,
+        landlock: LandlockSupport::Unavailable,
+        fanotify: FanotifySupport::Unsupported { errno: 1 },
+        cgroup: CgroupMode::Unavailable,
+        seccomp: SeccompKernelState::Unavailable,
+        sysctls: KernelSysctls::default(),
+        runtime: RuntimeEnvironment::BareMetalOrVm,
+        ci: CiEnvironment::None,
+        tier: HostTier::T5RestrictedHost,
+        extended: ExtendedProbeSignals::default(),
+    };
+    let snap_t5 = LinuxProbeSnapshot::from_host_profile(t5);
+    let (_, plan_t5) =
+        build_launch_plan_with_linux_snapshot(&lin_req, &env, Some(&snap_t5)).unwrap();
+    assert_eq!(plan_t5.runtime_enforced_level, AssuranceLevel::Al1Observed);
+    match &plan_t5.platform {
+        PlatformContainmentPlan::Linux { plan } => {
+            assert_eq!(plan.host_tier, HostTier::T5RestrictedHost);
+            assert_eq!(plan.primary_rung, SlotRung::ProcfsObserveOnly);
+            assert!(!plan.enforcement_possible);
+            assert!(plan.seccomp_denied_syscalls.is_empty());
+        }
+        other => panic!("expected Linux plan, got {other:?}"),
+    }
+
+    let state_dir = private_test_root("grpp");
+    let _ = create_private_dir_all(&state_dir).unwrap();
+    {
+        let mut f = open_nofollow_file(
+            &state_dir.join("proxy.port"),
+            OpenNofollowAccess::TruncateCreate,
+            0o600,
+        )
+        .unwrap();
+        f.write_all(b"19091\n").unwrap();
+    }
+    assert_eq!(
+        resolve_runtime_proxy_port(21000, Some(&state_dir)).unwrap(),
+        21000
+    );
+    if std::env::var_os("GRDR_PROXY_PORT").is_none() {
+        assert_eq!(
+            resolve_runtime_proxy_port(0, Some(&state_dir)).unwrap(),
+            19091
+        );
+    }
+    let zero_dir = private_test_root("grpp-zero");
+    let _ = create_private_dir_all(&zero_dir).unwrap();
+    {
+        let mut f = open_nofollow_file(
+            &zero_dir.join("proxy.port"),
+            OpenNofollowAccess::TruncateCreate,
+            0o600,
+        )
+        .unwrap();
+        f.write_all(b"0\n").unwrap();
+    }
+    assert!(resolve_runtime_proxy_port(0, Some(&zero_dir)).is_err());
+    assert_eq!(
+        grdr_run::linux_probe::resolve_runtime_proxy_port_for_profile(
+            0,
+            Some(&state_dir),
+            InstallProfile::Protected,
+        )
+        .unwrap(),
+        0
+    );
+    let _ = std::fs::remove_dir_all(&zero_dir);
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+// A macOS Seatbelt plan reads the home folder from the Unix account database.
+#[cfg(unix)]
 #[test]
 fn plans_macos_supervise_descendants_budget_and_scoped_tmpdir() {
     let env = BTreeMap::new();

@@ -15,7 +15,9 @@
     "platform_signed",
     "wire_major",
     "schema_rev",
+    "fips_status",
     "trusted_root",
+    "oidc",
     "compat",
     "components",
     "artefacts"
@@ -77,6 +79,10 @@
         }
       }
     },
+    "fips_status": {
+      "type": "string",
+      "enum": ["validated", "unvalidated-pending-sp-24-2"]
+    },
     "trusted_root": {
       "type": "object",
       "additionalProperties": false,
@@ -85,6 +91,17 @@
         "tuf_root_version": { "type": "integer", "minimum": 1 },
         "tuf_root_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "sigstore_trusted_root_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "oidc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issuer", "repository", "workflow_path", "source_ref"],
+      "properties": {
+        "issuer": { "type": "string", "pattern": "^https://.+" },
+        "repository": { "type": "string", "minLength": 1 },
+        "workflow_path": { "type": "string", "minLength": 1 },
+        "source_ref": { "type": "string", "minLength": 1 }
       }
     },
     "compat": {
@@ -160,7 +177,10 @@
               "pack-bundle",
               "airgap-bundle",
               "sbom",
-              "provenance"
+              "provenance",
+              "checksums",
+              "kernel-object",
+              "kernel-object-manifest"
             ]
           },
           "os": { "type": "string", "enum": ["linux", "macos", "windows", "any"] },

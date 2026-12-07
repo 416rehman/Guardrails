@@ -19,16 +19,21 @@ use crate::store::kv::etag_mismatch;
 
 /// The etag of a collection-backed resource, as the matching GET returns it.
 pub fn source_etag(state: &AppState, auth: &AuthContext, source: EtagSource) -> String {
-    let (kind, seed) = match source {
+    let (kind, seed) = source_collection(source);
+    let rev = revision_for_ctx(state, auth, kind, seed);
+    format!("\"{}\"", rev.etag.trim_matches('"'))
+}
+
+/// The collection a REST resource belongs to, and the seed of its etag.
+pub fn source_collection(source: EtagSource) -> (CollectionKind, &'static str) {
+    match source {
         EtagSource::Packs => (CollectionKind::Packs, "packs"),
         EtagSource::KillSwitch => (CollectionKind::KillSwitch, "kill-switch"),
         EtagSource::BrowserPolicies => (CollectionKind::BrowserPolicies, "browser-policies"),
         EtagSource::Findings => (CollectionKind::Findings, "findings"),
         EtagSource::Approvals => (CollectionKind::Approvals, "approvals"),
         EtagSource::Keys => (CollectionKind::Keys, "keys"),
-    };
-    let rev = revision_for_ctx(state, auth, kind, seed);
-    format!("\"{}\"", rev.etag.trim_matches('"'))
+    }
 }
 
 pub fn with_tag(mut response: Response, tag: &str) -> Response {
@@ -77,7 +82,17 @@ pub fn expected_version(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
 }
 
 pub fn check_if_match_tag(headers: &HeaderMap, current: &str) -> Result<(), ApiError> {
-    let Some(raw) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) else {
+    let Some(raw_val) = headers.get(header::IF_MATCH) else {
+        return Ok(());
+    };
+    let raw = raw_val
+        .to_str()
+        .map_err(|_| etag_mismatch("If-Match does not match the resource's current etag."))?;
+    check_if_match_raw(Some(raw), current)
+}
+
+pub fn check_if_match_raw(raw: Option<&str>, current: &str) -> Result<(), ApiError> {
+    let Some(raw) = raw else {
         return Ok(());
     };
     let matches = raw.split(',').map(str::trim).any(|candidate| {

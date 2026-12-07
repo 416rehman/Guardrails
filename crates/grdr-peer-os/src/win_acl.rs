@@ -24,18 +24,52 @@ use crate::win_peer::current_process_sid;
 use crate::win_token::{LocalAllocGuard, psid_to_string};
 
 const MAX_SDDL_CODE_UNITS: usize = 65_536;
+/// type;flags;rights;object;inherited-object;trustee;condition
+const SDDL_ACE_FIELDS: usize = 7;
 const SDDL_REVISION_1: u32 = 1;
 // Generic/standard/file-specific write, append, delete, DAC, owner, and take-control bits.
 const WIN_WRITE_ACCESS_MASK: u32 = 0x500D_0156;
+
+enum PathTrust {
+    UserWrites,
+    AdminWrites,
+    PrivateFile,
+    ProtectedPrivateFile,
+}
+
+pub fn verify_windows_path_security(
+    handle: BorrowedHandle<'_>,
+    protected: bool,
+) -> Result<(), PeerError> {
+    let trust = if protected {
+        PathTrust::AdminWrites
+    } else {
+        PathTrust::UserWrites
+    };
+    verify_windows_access(handle, trust)
+}
+
+pub(crate) fn verify_windows_private_file(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+    verify_windows_access(handle, PathTrust::PrivateFile)
+}
+
+pub(crate) fn verify_windows_private_file_with_owner(
+    handle: BorrowedHandle<'_>,
+    protected: bool,
+) -> Result<(), PeerError> {
+    let trust = if protected {
+        PathTrust::ProtectedPrivateFile
+    } else {
+        PathTrust::PrivateFile
+    };
+    verify_windows_access(handle, trust)
+}
 
 #[allow(
     unsafe_code,
     reason = "Win32 GetSecurityInfo and ConvertSecurityDescriptorToStringSecurityDescriptorW on open file handle"
 )]
-pub fn verify_windows_path_security(
-    handle: BorrowedHandle<'_>,
-    protected: bool,
-) -> Result<(), PeerError> {
+fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result<(), PeerError> {
     let raw = handle.as_raw_handle() as HANDLE;
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(PeerError::PathUnsafe(
@@ -76,14 +110,29 @@ pub fn verify_windows_path_security(
     let owner_sid = psid_to_string(owner_psid)?;
     let owner_sddl = dacl_to_sddl(sec_desc, OWNER_SECURITY_INFORMATION)?;
     let owner_token = parse_owner_sddl_token(&owner_sddl);
+    let protected = matches!(
+        trust,
+        PathTrust::AdminWrites | PathTrust::ProtectedPrivateFile
+    );
     let caller_sid = if protected {
         None
     } else {
         Some(current_process_sid()?)
     };
-    validate_owner_sid(&owner_sid, owner_token, caller_sid.as_deref(), protected)?;
-
     let sddl = dacl_to_sddl(sec_desc, DACL_SECURITY_INFORMATION)?;
+    if matches!(
+        trust,
+        PathTrust::PrivateFile | PathTrust::ProtectedPrivateFile
+    ) {
+        if !private_file_principal(&owner_sid, caller_sid.as_deref())
+            && !owner_token
+                .is_some_and(|owner| private_file_principal(owner, caller_sid.as_deref()))
+        {
+            return Err(PeerError::PathForeign);
+        }
+        return validate_private_file_dacl(&sddl, caller_sid.as_deref());
+    }
+    validate_owner_sid(&owner_sid, owner_token, caller_sid.as_deref(), protected)?;
     validate_dacl_sddl(
         &sddl,
         &owner_sid,
@@ -93,21 +142,66 @@ pub fn verify_windows_path_security(
     )
 }
 
+fn validate_private_file_dacl(sddl: &str, caller_sid: Option<&str>) -> Result<(), PeerError> {
+    let Some(header) = sddl
+        .strip_prefix("D:")
+        .map(|rest| rest.split('(').next().unwrap_or_default())
+    else {
+        return Err(PeerError::PathUnsafe(
+            "Private file requires a DACL.".into(),
+        ));
+    };
+    if sddl.contains("NO_ACCESS_CONTROL") || !header.contains('P') {
+        return Err(PeerError::PathUnsafe(
+            "Private file requires a protected DACL (SE_DACL_PROTECTED).".into(),
+        ));
+    }
+    for body in sddl_ace_bodies(sddl)? {
+        let mut fields = body.splitn(SDDL_ACE_FIELDS, ';');
+        let kind = fields.next().unwrap_or_default();
+        let flags = fields.next().unwrap_or_default();
+        let trustee = fields.nth(3).unwrap_or_default();
+        if matches!(kind, "D" | "OD" | "XD" | "ZD") || ace_has_flag(flags, b"IO") {
+            continue;
+        }
+        if !matches!(trustee, "OW" | "S-1-3-4") && !private_file_principal(trustee, caller_sid) {
+            return Err(PeerError::PathForeign);
+        }
+    }
+    Ok(())
+}
+
+fn private_file_principal(sid: &str, caller_sid: Option<&str>) -> bool {
+    matches!(sid, "SY" | "BA" | "LA" | "S-1-5-18" | "S-1-5-32-544") || caller_sid == Some(sid)
+}
+
+pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+    restrict_windows_handle_dacl(handle, "OICI", "directory")
+}
+
+pub fn restrict_windows_file_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+    restrict_windows_handle_dacl(handle, "", "file")
+}
+
 #[allow(
     unsafe_code,
     reason = "Win32 GetSecurityInfo owner verify + ConvertStringSecurityDescriptorToSecurityDescriptorW + SetSecurityInfo protected DACL on open handle"
 )]
-pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+fn restrict_windows_handle_dacl(
+    handle: BorrowedHandle<'_>,
+    ace_flags: &str,
+    kind_label: &str,
+) -> Result<(), PeerError> {
     let raw = handle.as_raw_handle() as HANDLE;
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(PeerError::PathUnsafe(
-            "invalid Windows directory handle for DACL restriction".to_string(),
-        ));
+        return Err(PeerError::PathUnsafe(format!(
+            "invalid Windows {kind_label} handle for DACL restriction"
+        )));
     }
     let mut owner_psid: PSID = null_mut();
     let mut cur_sd: PSECURITY_DESCRIPTOR = null_mut();
     let owner_err = {
-        // SAFETY: `raw` is a valid open directory handle; stack pointers receive owner PSID and SD freed via `LocalAllocGuard`.
+        // SAFETY: `raw` is a valid open handle; stack pointers receive owner PSID and SD freed via `LocalAllocGuard`.
         unsafe {
             GetSecurityInfo(
                 raw,
@@ -142,7 +236,9 @@ pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<()
         ));
     }
 
-    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{caller_sid})");
+    let sddl = format!(
+        "D:P(A;{ace_flags};FA;;;SY)(A;{ace_flags};FA;;;BA)(A;{ace_flags};FA;;;{caller_sid})"
+    );
     let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut new_sd: PSECURITY_DESCRIPTOR = null_mut();
     let conv_ok = {
@@ -289,11 +385,8 @@ fn validate_dacl_sddl(
             "DACL missing or grants unrestricted access".to_string(),
         ));
     }
-    for segment in sddl.split('(').skip(1) {
-        let Some((ace_body, _)) = segment.split_once(')') else {
-            return Err(PeerError::PathUnsafe("malformed SDDL ACE".to_string()));
-        };
-        let mut fields = ace_body.split(';');
+    for ace_body in sddl_ace_bodies(sddl)? {
+        let mut fields = ace_body.splitn(SDDL_ACE_FIELDS, ';');
         let ace_type = fields.next().unwrap_or("");
         let ace_flags = fields.next().unwrap_or("");
         let rights = fields.next().unwrap_or("");
@@ -301,7 +394,7 @@ fn validate_dacl_sddl(
         let _inherit_guid = fields.next();
         let trustee = fields.next().unwrap_or("");
 
-        if !matches!(ace_type, "A" | "OA") {
+        if !matches!(ace_type, "A" | "OA" | "XA" | "ZA") {
             continue;
         }
         if !ace_grants_write(rights) {
@@ -326,6 +419,40 @@ fn validate_dacl_sddl(
         return Err(PeerError::PathForeign);
     }
     Ok(())
+}
+
+/// The body of every top-level ACE in an SDDL string. Conditional ACEs (`XA`, `ZA`, `XD`, ...)
+/// carry a parenthesised, possibly quoted expression, so ACEs are delimited by depth rather than
+/// by the next `(`.
+fn sddl_ace_bodies(sddl: &str) -> Result<Vec<&str>, PeerError> {
+    let malformed = || PeerError::PathUnsafe("malformed SDDL ACE".to_string());
+    let mut bodies = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut quoted = false;
+    for (index, byte) in sddl.bytes().enumerate() {
+        match byte {
+            b'"' if depth > 0 => quoted = !quoted,
+            _ if quoted => {}
+            b'(' => {
+                if depth == 0 {
+                    start = index.checked_add(1).ok_or_else(malformed)?;
+                }
+                depth = depth.checked_add(1).ok_or_else(malformed)?;
+            }
+            b')' => {
+                depth = depth.checked_sub(1).ok_or_else(malformed)?;
+                if depth == 0 {
+                    bodies.push(sddl.get(start..index).ok_or_else(malformed)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 || quoted {
+        return Err(malformed());
+    }
+    Ok(bodies)
 }
 
 fn is_privileged_windows_sid(sid: &str) -> bool {
@@ -416,6 +543,78 @@ fn ace_grants_write(rights: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_file_refuses_read_access_for_other_accounts() {
+        let service = "S-1-5-21-100-200-300-1001";
+        assert!(
+            validate_private_file_dacl(
+                &format!("D:P(A;;FA;;;SY)(A;;FR;;;{service})"),
+                Some(service)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_private_file_dacl(
+                &format!("D:PAI(A;;FA;;;SY)(A;;FR;;;{service})"),
+                Some(service)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_private_file_dacl(
+                &format!("D:AI(A;ID;FA;;;SY)(A;ID;FR;;;{service})"),
+                Some(service)
+            )
+            .is_err()
+        );
+        assert!(validate_private_file_dacl("D:(A;;FA;;;SY)", Some(service)).is_err());
+        assert!(validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;AU)", Some(service)).is_err());
+        assert!(validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;NS)", Some(service)).is_err());
+        assert!(validate_private_file_dacl("D:NO_ACCESS_CONTROL", Some(service)).is_err());
+    }
+
+    #[test]
+    fn conditional_allow_aces_with_broad_write_fail_closed() {
+        for sddl in [
+            r#"D:P(A;;FA;;;SY)(XA;;FA;;;WD;(@User.department == "eng"))"#,
+            "D:P(A;;FA;;;SY)(ZA;;GW;;;AU;(Member_of {SID(BA)}))",
+            r#"D:P(A;;FA;;;SY)(XA;;FA;;;S-1-5-21-7-8-9-1001;(@User.tag == ")("))"#,
+        ] {
+            assert!(
+                validate_dacl_sddl(sddl, "S-1-5-18", Some("SY"), None, true).is_err(),
+                "{sddl}"
+            );
+        }
+        assert!(
+            validate_dacl_sddl(
+                "D:P(A;;FA;;;SY)(XA;;FA;;;BA;(Member_of {SID(BA)}))(XA;;0x1200a9;;;AU;(Exists x))",
+                "S-1-5-18",
+                Some("SY"),
+                None,
+                true,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            sddl_ace_bodies(r#"D:(XA;;FR;;;AU;(@User.a == ")"))(A;;FA;;;SY)"#).expect("aces"),
+            [r#"XA;;FR;;;AU;(@User.a == ")")"#, "A;;FA;;;SY"]
+        );
+        for malformed in [
+            "D:(A;;FA;;;SY",
+            "D:(A;;FA;;;SY))",
+            r#"D:(XA;;FA;;;SY;(@User.a == "x))"#,
+        ] {
+            assert!(sddl_ace_bodies(malformed).is_err(), "{malformed}");
+        }
+        assert!(
+            validate_private_file_dacl(
+                "D:P(A;;FA;;;SY)(XA;;FR;;;WD;(Exists x))",
+                Some("S-1-5-21-7-8-9-1001")
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn sddl_write_classification_distinguishes_read_from_write_and_broad_principals() {

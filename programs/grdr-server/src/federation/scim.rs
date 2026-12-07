@@ -69,7 +69,7 @@ pub async fn list_scim_users(
 ) -> Result<Json<ScimListResponse<ScimUserWire>>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
-    let identity_mode = st.app.inner.read().await.privacy.identity_mode;
+    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -116,7 +116,7 @@ pub async fn create_scim_user(
         active: req.active.unwrap_or(true),
         updated_at: Timestamp::now(),
     };
-    let identity_mode = st.app.inner.read().await.privacy.identity_mode;
+    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let mut rt = st.runtime.write().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -147,7 +147,7 @@ pub async fn get_scim_user(
 ) -> Result<Json<ScimUserWire>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
-    let identity_mode = st.app.inner.read().await.privacy.identity_mode;
+    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -176,7 +176,7 @@ pub async fn patch_scim_user(
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.max_ssf_events;
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
     let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
 
     let (user_name, existing_id) = {
@@ -224,6 +224,8 @@ pub async fn patch_scim_user(
     .await?;
     if !orphaned.is_empty() || !revoked.is_empty() {
         st.app.emit_live(
+            &ctx.tenant_id,
+            "identity:read",
             "scim.sponsor.deprovisioned",
             format!(
                 "Deprovisioned `{id}`; orphaned {} instances",
@@ -251,7 +253,7 @@ pub async fn delete_scim_user(
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.max_ssf_events;
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
     let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
     let removed = tenant
         .scim_users
@@ -322,7 +324,7 @@ fn cascade_sponsor_deprovision(
         };
         let event = build_security_event_token(
             issuer_url,
-            &tenant.ssf_stream.audience,
+            tenant.ssf_stream.audience(issuer_url),
             &format!("set_{}", Uuid::now_v7().simple()),
             SecurityEventKind::CaepSessionRevoked,
             &subject,

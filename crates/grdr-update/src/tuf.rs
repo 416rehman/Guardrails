@@ -7,22 +7,27 @@ use grdr_model::TrustedKeyInfo;
 use jiff::Timestamp;
 
 use crate::UpdateError;
-use crate::dsse::{DsseEnvelope, DsseTargetStatement, verify_dsse_envelope};
+use crate::rollout_admission::SignedRolloutPlan;
+use crate::tuf_helpers::{
+    ProjectFreshnessInput, evaluate_deployment_vouch, evaluate_project_freshness,
+    verify_timestamp_snapshot_pair,
+};
+use crate::tuf_rotation::roles_to_reset;
 use crate::tuf_types::{
     FreshnessEvaluation, FreshnessStatement, RootMetadata, SignedMetadata, SnapshotMetadata,
-    TargetDescriptor, TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole,
-    TufRootKind, UpdateFreshness, canonical_json, canonical_sha256, check_monotonic,
-    collect_role_keys, enforce_root_separation, verify_role_signatures, verify_root_self,
-    verify_snapshot_link,
+    TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole, TufRootKind,
+    UpdateFreshness, check_monotonic, collect_role_keys, validate_deployment_id,
+    verify_role_signatures, verify_root_self, verify_snapshot_link,
 };
 
 #[derive(Debug, Clone)]
 pub struct UpdateTrust {
-    project_root: RootMetadata,
-    deployment_root: Option<RootMetadata>,
-    trusted_timestamps: BTreeMap<TufRootKind, u64>,
-    trusted_snapshots: BTreeMap<TufRootKind, u64>,
-    trusted_targets: BTreeMap<(TufRootKind, TufRole), u64>,
+    pub(crate) project_root: RootMetadata,
+    pub(crate) deployment_root: Option<RootMetadata>,
+    pub(crate) deployment_id: Option<String>,
+    pub(crate) trusted_timestamps: BTreeMap<TufRootKind, u64>,
+    pub(crate) trusted_snapshots: BTreeMap<TufRootKind, u64>,
+    pub(crate) trusted_targets: BTreeMap<(TufRootKind, TufRole), u64>,
 }
 
 impl UpdateTrust {
@@ -39,6 +44,7 @@ impl UpdateTrust {
         Ok(Self {
             project_root: project_root.signed,
             deployment_root: None,
+            deployment_id: None,
             trusted_timestamps: BTreeMap::new(),
             trusted_snapshots: BTreeMap::new(),
             trusted_targets: BTreeMap::new(),
@@ -65,6 +71,46 @@ impl UpdateTrust {
         Ok(self)
     }
 
+    pub fn with_deployment_id(
+        mut self,
+        deployment_id: impl Into<String>,
+    ) -> Result<Self, UpdateError> {
+        let id = deployment_id.into();
+        validate_deployment_id(&id)?;
+        self.deployment_id = Some(id);
+        Ok(self)
+    }
+
+    /// Recovers from an expired pinned project root by verifying its self-signatures and
+    /// stepping through `chain` to a non-expired successor root.
+    pub fn recover_expired_project_root(
+        old_root: SignedMetadata<RootMetadata>,
+        chain: &[SignedMetadata<RootMetadata>],
+        now: Timestamp,
+    ) -> Result<Self, UpdateError> {
+        if old_root.signed.root_kind != TufRootKind::Project || old_root.signed.version < 1 {
+            return Err(UpdateError::UnauthorizedRoot(
+                "expired pin recovery requires valid TufRootKind::Project root".into(),
+            ));
+        }
+        verify_role_signatures(&old_root.signed, TufRole::Root, &old_root)?;
+        let mut trust = Self {
+            project_root: old_root.signed,
+            deployment_root: None,
+            deployment_id: None,
+            trusted_timestamps: BTreeMap::new(),
+            trusted_snapshots: BTreeMap::new(),
+            trusted_targets: BTreeMap::new(),
+        };
+        trust.rotate_root_chain(TufRootKind::Project, chain, now)?;
+        Ok(trust)
+    }
+
+    #[must_use]
+    pub fn project_root(&self) -> &RootMetadata {
+        &self.project_root
+    }
+
     #[must_use]
     pub fn project_root_expires(&self) -> Timestamp {
         self.project_root.expires
@@ -79,24 +125,67 @@ impl UpdateTrust {
         collect_role_keys(&self.project_root, TufRole::Content)
     }
 
+    pub fn project_binaries_role_keys(&self) -> Result<(Vec<TrustedKeyInfo>, u32), UpdateError> {
+        collect_role_keys(&self.project_root, TufRole::Binaries)
+    }
+
     pub fn rotate_root(
         &mut self,
         kind: TufRootKind,
         next_root: SignedMetadata<RootMetadata>,
         now: Timestamp,
     ) -> Result<(), UpdateError> {
+        self.step_root(kind, next_root, now, false)
+    }
+
+    pub fn rotate_root_chain(
+        &mut self,
+        kind: TufRootKind,
+        roots: &[SignedMetadata<RootMetadata>],
+        now: Timestamp,
+    ) -> Result<(), UpdateError> {
+        if roots.is_empty() {
+            return Err(UpdateError::MalformedMetadata(
+                "root rotation chain must contain at least one root".into(),
+            ));
+        }
+        let mut staged = self.clone();
+        for next in roots {
+            staged.step_root(kind, next.clone(), now, true)?;
+        }
+        let final_root = staged.root_for_kind(kind)?;
+        if final_root.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: format!("{kind:?}::root"),
+                expired_at: final_root.expires.to_string(),
+            });
+        }
+        *self = staged;
+        Ok(())
+    }
+
+    fn step_root(
+        &mut self,
+        kind: TufRootKind,
+        next_root: SignedMetadata<RootMetadata>,
+        now: Timestamp,
+        allow_expired_intermediate: bool,
+    ) -> Result<(), UpdateError> {
         if next_root.signed.root_kind != kind {
             return Err(UpdateError::UnauthorizedRoot(
                 "root rotation kind mismatch".into(),
             ));
         }
-        if next_root.signed.expires <= now {
+        if !allow_expired_intermediate && next_root.signed.expires <= now {
             return Err(UpdateError::MetadataExpired {
                 role: format!("{kind:?}::root"),
                 expired_at: next_root.signed.expires.to_string(),
             });
         }
         let current = self.root_for_kind(kind)?;
+        let expected_next = current.version.checked_add(1).ok_or_else(|| {
+            UpdateError::MalformedMetadata(format!("{kind:?}::root version overflow"))
+        })?;
         if next_root.signed.version <= current.version {
             return Err(UpdateError::RollbackDetected {
                 role: format!("{kind:?}::root"),
@@ -104,12 +193,90 @@ impl UpdateTrust {
                 trusted: current.version,
             });
         }
+        if next_root.signed.version != expected_next {
+            return Err(UpdateError::MalformedMetadata(format!(
+                "{kind:?}::root rotation must advance sequentially from {} to {}, got {}",
+                current.version, expected_next, next_root.signed.version
+            )));
+        }
         verify_role_signatures(current, TufRole::Root, &next_root)?;
         verify_role_signatures(&next_root.signed, TufRole::Root, &next_root)?;
 
+        let previous = current.clone();
         match kind {
-            TufRootKind::Project => self.project_root = next_root.signed,
-            TufRootKind::Deployment => self.deployment_root = Some(next_root.signed),
+            TufRootKind::Project => self.project_root = next_root.signed.clone(),
+            TufRootKind::Deployment => self.deployment_root = Some(next_root.signed.clone()),
+        }
+        self.recover_from_rotated_keys(kind, &previous, &next_root.signed);
+        Ok(())
+    }
+
+    /// TUF 5.3.11: when the keys of the timestamp, snapshot or targets role change, the trusted
+    /// version counters of the roles they sign are dropped so a recovered signer can publish
+    /// lower version numbers than the compromised key did.
+    fn recover_from_rotated_keys(
+        &mut self,
+        kind: TufRootKind,
+        previous: &RootMetadata,
+        next: &RootMetadata,
+    ) {
+        let reset = roles_to_reset(&previous.roles, &next.roles);
+        if reset.contains(&TufRole::Timestamp) {
+            self.trusted_timestamps.remove(&kind);
+        }
+        if reset.contains(&TufRole::Snapshot) {
+            self.trusted_snapshots.remove(&kind);
+        }
+        self.trusted_targets
+            .retain(|(root_kind, role), _| *root_kind != kind || !reset.contains(role));
+    }
+
+    /// Verifies that `snapshot` is non-expired and signed by the project root's `Snapshot` role.
+    pub fn verify_snapshot_signed(
+        &self,
+        snapshot: &SignedMetadata<SnapshotMetadata>,
+        now: Timestamp,
+    ) -> Result<(), UpdateError> {
+        if self.project_root.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: "Project::root".into(),
+                expired_at: self.project_root.expires.to_string(),
+            });
+        }
+        if snapshot.signed.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: "Project::snapshot".into(),
+                expired_at: snapshot.signed.expires.to_string(),
+            });
+        }
+        verify_role_signatures(&self.project_root, TufRole::Snapshot, snapshot)
+    }
+
+    /// Checks `rollout.json`: signed by the project root's `Rollout` role threshold, and listed in
+    /// a non-expired snapshot signed by the `Snapshot` role with matching version and digest, so an
+    /// older or expired plan cannot be substituted for the current one.
+    pub fn verify_rollout_plan(
+        &self,
+        plan: &SignedMetadata<SignedRolloutPlan>,
+        snapshot: &SignedMetadata<SnapshotMetadata>,
+        now: Timestamp,
+    ) -> Result<(), UpdateError> {
+        self.verify_snapshot_signed(snapshot, now)?;
+        verify_role_signatures(&self.project_root, TufRole::Rollout, plan)?;
+        let listed = snapshot.signed.meta.get(&TufRole::Rollout).ok_or_else(|| {
+            UpdateError::MixAndMatchDetected("snapshot does not list rollout.json".into())
+        })?;
+        if listed.version != plan.signed.generation {
+            return Err(UpdateError::MixAndMatchDetected(format!(
+                "rollout.json generation {} does not match snapshot version {}",
+                plan.signed.generation, listed.version
+            )));
+        }
+        let (sha256, length) = plan.signed.snapshot_reference()?;
+        if listed.sha256 != sha256 || listed.length != length {
+            return Err(UpdateError::MixAndMatchDetected(
+                "rollout.json does not match its snapshot entry".into(),
+            ));
         }
         Ok(())
     }
@@ -129,6 +296,11 @@ impl UpdateTrust {
             if bin_meta.signed.role != TufRole::Binaries {
                 return Err(UpdateError::UnauthorizedRoot(
                     "binaries metadata role must be TufRole::Binaries".into(),
+                ));
+            }
+            if bin_meta.signed.version < 1 {
+                return Err(UpdateError::MalformedMetadata(
+                    "binaries metadata version must be >= 1".into(),
                 ));
             }
             verify_role_signatures(&self.project_root, TufRole::Binaries, bin_meta)?;
@@ -183,6 +355,63 @@ impl UpdateTrust {
         })
     }
 
+    pub fn verify_project_timestamp_snapshot(
+        &mut self,
+        timestamp: &SignedMetadata<TimestampMetadata>,
+        snapshot: &SignedMetadata<SnapshotMetadata>,
+        freshness: Option<&SignedMetadata<FreshnessStatement>>,
+        now: Timestamp,
+    ) -> Result<(), UpdateError> {
+        let trusted_ts = self
+            .trusted_timestamps
+            .get(&TufRootKind::Project)
+            .copied()
+            .unwrap_or(0);
+        let trusted_snap = self
+            .trusted_snapshots
+            .get(&TufRootKind::Project)
+            .copied()
+            .unwrap_or(0);
+        verify_timestamp_snapshot_pair(
+            TufRootKind::Project,
+            &self.project_root,
+            timestamp,
+            snapshot,
+            trusted_ts,
+            trusted_snap,
+            now,
+        )?;
+        if (timestamp.signed.expires <= now || snapshot.signed.expires <= now)
+            && !freshness
+                .zip(self.deployment_root.as_ref())
+                .is_some_and(|(stmt, dep)| {
+                    evaluate_deployment_vouch(
+                        dep,
+                        self.deployment_id.as_deref(),
+                        self.project_root.version,
+                        &snapshot.signed,
+                        stmt,
+                        now,
+                    )
+                    .is_ok_and(|ev| ev.install_permitted)
+                })
+        {
+            return Err(UpdateError::MetadataExpired {
+                role: "Project::timestamp".into(),
+                expired_at: timestamp
+                    .signed
+                    .expires
+                    .min(snapshot.signed.expires)
+                    .to_string(),
+            });
+        }
+        self.trusted_timestamps
+            .insert(TufRootKind::Project, timestamp.signed.version);
+        self.trusted_snapshots
+            .insert(TufRootKind::Project, snapshot.signed.version);
+        Ok(())
+    }
+
     pub fn verify_deployment_chain(
         &mut self,
         timestamp: &SignedMetadata<TimestampMetadata>,
@@ -227,125 +456,20 @@ impl UpdateTrust {
         freshness: Option<&SignedMetadata<FreshnessStatement>>,
         now: Timestamp,
     ) -> Result<FreshnessEvaluation, UpdateError> {
-        if self.project_root.expires <= now {
-            return Ok(FreshnessEvaluation {
-                freshness: UpdateFreshness::Expired,
-                enforcement_active: true,
-                install_permitted: false,
-                reason: Some("project root expired; freshness statement cannot revive root".into()),
-            });
-        }
-
-        let any_role_expired = timestamp.expires <= now
-            || snapshot.expires <= now
-            || targets.expires <= now
-            || binaries.is_some_and(|b| b.expires <= now);
-
-        if !any_role_expired {
-            return Ok(FreshnessEvaluation {
-                freshness: UpdateFreshness::Current,
-                enforcement_active: true,
-                install_permitted: true,
-                reason: None,
-            });
-        }
-
-        if let Some(stmt) = freshness
-            && let Some(dep_root) = &self.deployment_root
-        {
-            if dep_root.expires <= now {
-                return Ok(FreshnessEvaluation {
-                    freshness: UpdateFreshness::Expired,
-                    enforcement_active: true,
-                    install_permitted: false,
-                    reason: Some(
-                        "deployment root expired; cannot vouch for snapshot freshness".into(),
-                    ),
-                });
-            }
-            if verify_role_signatures(dep_root, TufRole::Fleet, stmt).is_ok() {
-                let snapshot_bytes = canonical_json(snapshot)?;
-                let snapshot_sha = canonical_sha256(&snapshot_bytes);
-                let stmt_matches = stmt.signed.expires > now
-                    && stmt.signed.project_root_version == self.project_root.version
-                    && stmt.signed.project_snapshot_version == snapshot.version
-                    && stmt.signed.project_snapshot_sha256 == snapshot_sha;
-                if stmt_matches {
-                    return Ok(FreshnessEvaluation {
-                        freshness: UpdateFreshness::Current,
-                        enforcement_active: true,
-                        install_permitted: true,
-                        reason: None,
-                    });
-                }
-                return Ok(FreshnessEvaluation {
-                    freshness: UpdateFreshness::Expired,
-                    enforcement_active: true,
-                    install_permitted: false,
-                    reason: Some("freshness statement expired or snapshot mismatch".into()),
-                });
-            }
-        }
-
-        Ok(FreshnessEvaluation {
-            freshness: UpdateFreshness::Stale,
-            enforcement_active: true,
-            install_permitted: false,
-            reason: Some(
-                "TUF metadata expired without valid freshness statement; enforcement stays active"
-                    .into(),
-            ),
+        evaluate_project_freshness(&ProjectFreshnessInput {
+            project_root: &self.project_root,
+            deployment_root: self.deployment_root.as_ref(),
+            expected_deployment_id: self.deployment_id.as_deref(),
+            timestamp,
+            snapshot,
+            targets,
+            binaries,
+            freshness,
+            now,
         })
     }
 
-    pub fn verify_target_artifact(
-        &self,
-        root_kind: TufRootKind,
-        targets_meta: &SignedMetadata<TargetsMetadata>,
-        target_path: &str,
-        artifact_bytes: &[u8],
-        dsse: Option<&DsseEnvelope>,
-    ) -> Result<TargetDescriptor, UpdateError> {
-        let root = self.root_for_kind(root_kind)?;
-        let signing_role = match targets_meta.signed.role {
-            TufRole::Binaries | TufRole::Targets => targets_meta.signed.role,
-            other => {
-                return Err(UpdateError::UnauthorizedRoot(format!(
-                    "targets metadata role {other:?} cannot carry target descriptors"
-                )));
-            }
-        };
-        verify_role_signatures(root, signing_role, targets_meta)?;
-
-        let Some(descriptor) = targets_meta.signed.targets.get(target_path) else {
-            return Err(UpdateError::TargetNotFound(target_path.to_owned()));
-        };
-        enforce_root_separation(root_kind, targets_meta.signed.role, descriptor)?;
-
-        let actual_len = u64::try_from(artifact_bytes.len()).unwrap_or(u64::MAX);
-        if actual_len != descriptor.length {
-            return Err(UpdateError::ArtifactIntegrity {
-                target: target_path.to_owned(),
-                detail: format!("length {actual_len} != expected {}", descriptor.length),
-            });
-        }
-        let actual_sha = canonical_sha256(artifact_bytes);
-        if actual_sha != descriptor.sha256 {
-            return Err(UpdateError::ArtifactIntegrity {
-                target: target_path.to_owned(),
-                detail: format!("sha256 {actual_sha} != expected {}", descriptor.sha256),
-            });
-        }
-
-        if let Some(env) = dsse {
-            let (keys, threshold) = collect_role_keys(root, descriptor.role)?;
-            let payload_bytes = verify_dsse_envelope(env, &keys, threshold)?;
-            verify_dsse_binding(&payload_bytes, target_path, descriptor, artifact_bytes)?;
-        }
-        Ok(descriptor.clone())
-    }
-
-    fn root_for_kind(&self, kind: TufRootKind) -> Result<&RootMetadata, UpdateError> {
+    pub(crate) fn root_for_kind(&self, kind: TufRootKind) -> Result<&RootMetadata, UpdateError> {
         match kind {
             TufRootKind::Project => Ok(&self.project_root),
             TufRootKind::Deployment => self
@@ -363,58 +487,39 @@ impl UpdateTrust {
         targets: &SignedMetadata<TargetsMetadata>,
         now: Timestamp,
     ) -> Result<(), UpdateError> {
-        let root = self.root_for_kind(kind)?;
-        if root.expires <= now {
-            return Err(UpdateError::MetadataExpired {
-                role: format!("{kind:?}::root"),
-                expired_at: root.expires.to_string(),
-            });
+        if targets.signed.version < 1 {
+            return Err(UpdateError::MalformedMetadata(
+                "TUF targets version must be >= 1".into(),
+            ));
         }
         if targets.signed.role != TufRole::Targets {
             return Err(UpdateError::UnauthorizedRoot(
                 "top-level targets metadata must carry TufRole::Targets".into(),
             ));
         }
-
-        verify_role_signatures(root, TufRole::Timestamp, timestamp)?;
-        verify_role_signatures(root, TufRole::Snapshot, snapshot)?;
-        verify_role_signatures(root, TufRole::Targets, targets)?;
-
+        let root = self.root_for_kind(kind)?;
         let trusted_ts = self.trusted_timestamps.get(&kind).copied().unwrap_or(0);
         let trusted_snap = self.trusted_snapshots.get(&kind).copied().unwrap_or(0);
+        verify_timestamp_snapshot_pair(
+            kind,
+            root,
+            timestamp,
+            snapshot,
+            trusted_ts,
+            trusted_snap,
+            now,
+        )?;
+        verify_role_signatures(root, TufRole::Targets, targets)?;
         let trusted_tgt = self
             .trusted_targets
             .get(&(kind, TufRole::Targets))
             .copied()
             .unwrap_or(0);
-
-        check_monotonic(
-            &format!("{kind:?}::timestamp"),
-            timestamp.signed.version,
-            trusted_ts,
-        )?;
-        check_monotonic(
-            &format!("{kind:?}::snapshot"),
-            snapshot.signed.version,
-            trusted_snap,
-        )?;
         check_monotonic(
             &format!("{kind:?}::targets"),
             targets.signed.version,
             trusted_tgt,
         )?;
-
-        let snapshot_bytes = canonical_json(&snapshot.signed)?;
-        let snapshot_len = u64::try_from(snapshot_bytes.len()).unwrap_or(u64::MAX);
-        let snapshot_sha = canonical_sha256(&snapshot_bytes);
-        if timestamp.signed.snapshot.version != snapshot.signed.version
-            || timestamp.signed.snapshot.length != snapshot_len
-            || timestamp.signed.snapshot.sha256 != snapshot_sha
-        {
-            return Err(UpdateError::MixAndMatchDetected(
-                "timestamp snapshot reference does not match snapshot metadata".into(),
-            ));
-        }
         verify_snapshot_link(
             &snapshot.signed,
             TufRole::Targets,
@@ -429,29 +534,4 @@ impl UpdateTrust {
         self.trusted_targets
             .insert((kind, TufRole::Targets), targets_ver);
     }
-}
-
-fn verify_dsse_binding(
-    payload_bytes: &[u8],
-    target_path: &str,
-    descriptor: &TargetDescriptor,
-    artifact_bytes: &[u8],
-) -> Result<(), UpdateError> {
-    if let Ok(stmt) = serde_json::from_slice::<DsseTargetStatement>(payload_bytes) {
-        if stmt.target_path != target_path
-            || stmt.sha256 != descriptor.sha256
-            || stmt.length != descriptor.length
-        {
-            return Err(UpdateError::MixAndMatchDetected(
-                "DSSE target statement does not match target descriptor".into(),
-            ));
-        }
-        return Ok(());
-    }
-    if payload_bytes != artifact_bytes {
-        return Err(UpdateError::MixAndMatchDetected(
-            "DSSE payload bytes do not match target artifact".into(),
-        ));
-    }
-    Ok(())
 }

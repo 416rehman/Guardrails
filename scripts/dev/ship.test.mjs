@@ -53,4 +53,62 @@ test("validateShipInputs rejects D-62 leaks, committed screenshots, and bad comm
   assert.ok(errs.some((e) => e.includes("D-62")));
   assert.ok(errs.some((e) => e.includes("Closes #692")));
   assert.ok(errs.some((e) => e.includes("committed screenshot")));
+
+  for (const shot of ["desktop/screenshots/home.png", "__screenshots__/root.png", "web/apps/console/__screenshots__/snap.png"]) {
+    const shotErrs = validateShipInputs({
+      issue: 692,
+      branch: "feat/692-fast-agent-ship-pipeline",
+      commitSubject: "chore(ui): add shot",
+      bodyText: "Closes #692\n\nDocs: docs/design/00-decisions.md, P17.\n",
+      changedFiles: [shot],
+      repoRoot: dir,
+    });
+    assert.ok(shotErrs.some((e) => e.includes("committed screenshot") && e.includes(shot)), shot);
+  }
+});
+
+test("validateShipInputs waives issue and design-doc requirements for dev-meta-only changes", (t) => {
+  const dir = makeRuleRepo(t);
+  const devMetaErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/dev-meta-tweak",
+    commitSubject: "chore(dev-meta): update agent workflow rules",
+    bodyText: "Pure dev-meta update without issue or design ref.",
+    changedFiles: [".claude/skills/foo/SKILL.md", "scripts/dev/worktree.mjs", "AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.deepEqual(devMetaErrs, []);
+
+  const folderContextErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/folder-context",
+    commitSubject: "docs(agents): move web rules into web/AGENTS.md",
+    bodyText: "Pure dev-meta update without issue or design ref.",
+    changedFiles: ["web/AGENTS.md", "web/CLAUDE.md", "crates/grdr-core/CLAUDE.md", "AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.deepEqual(folderContextErrs, []);
+
+  mkdirSync(join(dir, "security"), { recursive: true });
+  writeFileSync(join(dir, "security/trust-core.paths"), "# trust core\ncrates/grdr-core/**\n", "utf8");
+  const contractErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/core-contract",
+    commitSubject: "docs(core): change the crate contract",
+    bodyText: "No issue.",
+    changedFiles: ["crates/grdr-core/AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.ok(contractErrs.some((e) => e.includes("accompanying GitHub issue")), "a trust-core contract needs an issue");
+
+  const mixedErrs = validateShipInputs({
+    issue: 700,
+    branch: "feat/mixed-prod",
+    commitSubject: "feat(core): mixed change",
+    bodyText: "Missing issue and design ref",
+    changedFiles: ["scripts/dev/worktree.mjs", "crates/grdr-core/src/lib.rs"],
+    repoRoot: dir,
+  });
+  assert.ok(mixedErrs.some((e) => e.includes("Closes #700")));
+  assert.ok(mixedErrs.some((e) => e.includes("governing docs/design/")));
 });

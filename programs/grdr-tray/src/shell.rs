@@ -8,8 +8,8 @@ use std::process::Command;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::{Locale, MessageKey};
 use grdr_ui_model::{
-    MessageRef, NotificationKind, NotificationVm, PauseState, RenderTier, TrayVm, detect_locale,
-    kill_switch_approval_args, say,
+    MessageRef, NotificationKind, NotificationVm, PauseState, RenderTier, RouteId, TrayVm,
+    detect_locale, kill_switch_approval_args, say,
 };
 use grdr_wire::limits::{EmbeddedLimits, embedded_limits};
 use grdr_wire::messages::LocalCommandKind;
@@ -30,8 +30,8 @@ pub use crate::shell_os::{
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum TrayAction {
     StatusBanner,
-    OpenApprovalPrompt { receipt_id: String },
-    OpenMainUi { route: String },
+    OpenApprovalPrompt { request_id: String },
+    OpenMainUi { route: RouteId },
     OpenActivity,
     OpenPrivacy,
     SnoozeApprovals { minutes: u16 },
@@ -242,17 +242,15 @@ impl TrayShell for NativeOsTrayShell {
 
     fn launch_action(&mut self, action: &TrayAction, tier: RenderTier) -> Result<(), TrayError> {
         match action {
-            TrayAction::OpenApprovalPrompt { receipt_id } => {
-                validate_cli_identifier("receipt", receipt_id)?;
+            TrayAction::OpenApprovalPrompt { request_id } => {
+                validate_cli_identifier("approval request", request_id)?;
                 let bin = resolve_sibling_binary("grdr-approve", self.profile)?;
                 let mut cmd = Command::new(bin);
-                cmd.args(["--locale", detect_locale().code(), "--receipt", receipt_id]);
+                cmd.args(["--locale", detect_locale().code(), "--request", request_id]);
                 spawn_checked(&mut cmd, "grdr-approve")
             }
             TrayAction::OpenMainUi { route } => {
-                if !is_valid_ui_route(route) {
-                    return Err(TrayError::InvalidDeepLink(route.clone()));
-                }
+                let route = route.as_id();
                 match tier {
                     RenderTier::Full | RenderTier::Lite => {
                         if let Ok(desktop_bin) =
@@ -272,13 +270,13 @@ impl TrayShell for NativeOsTrayShell {
             }
             TrayAction::OpenActivity => self.launch_action(
                 &TrayAction::OpenMainUi {
-                    route: "activity".to_owned(),
+                    route: RouteId::Activity,
                 },
                 tier,
             ),
             TrayAction::OpenPrivacy => self.launch_action(
                 &TrayAction::OpenMainUi {
-                    route: "privacy".to_owned(),
+                    route: RouteId::SettingsPrivacy,
                 },
                 tier,
             ),
@@ -434,7 +432,7 @@ pub fn build_tray_menu(
             ),
             !agent_caller,
             TrayAction::OpenApprovalPrompt {
-                receipt_id: item.id.clone(),
+                request_id: item.id.clone(),
             },
         ));
     }
@@ -445,7 +443,7 @@ pub fn build_tray_menu(
         MessageRef::new(MessageKey::TrayMenuOpen, &[]),
         true,
         TrayAction::OpenMainUi {
-            route: "home".to_owned(),
+            route: RouteId::Home,
         },
     ));
     entries.push(entry(
@@ -547,11 +545,4 @@ fn current_wall_epoch_s() -> i64 {
         .now_wall()
         .map(|t| t.as_second())
         .unwrap_or(0)
-}
-
-fn is_valid_ui_route(route: &str) -> bool {
-    matches!(
-        route,
-        "home" | "first-run" | "activity" | "rules" | "privacy" | "settings"
-    )
 }

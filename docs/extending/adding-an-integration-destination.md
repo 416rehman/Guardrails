@@ -4,7 +4,13 @@ A destination is where the server delivers evidence, alerts and exports. Declare
 
 ## What is fed today
 
-Only the GRC evidence push (targets `ciso-assistant` and `probo`) enqueues deliveries today. SIEM streaming, notification and email producers are tracked in #292. You can declare destinations of those kinds now, but nothing is delivered to them until that issue lands.
+Two things enqueue deliveries: the GRC evidence push (targets `ciso-assistant` and `probo`), and the event feed. The feed sends every finding, Ask escalation, non-default decision and audit entry the server records to each destination that subscribes to that stream. A destination subscribes with a `feed` block next to its sink:
+
+```json
+"feed": { "streams": ["finding", "decision", "audit"], "min_severity": "high" }
+```
+
+A destination with no `feed` receives only explicit pushes. Each sink carries only the streams it can: webhook, Splunk HEC, OTLP, syslog and object storage take every stream the server produces (`finding`, `approval`, `decision`, `audit`); Elastic bulk and Chronicle take `decision`; chat and paging sinks take `finding` and `approval` and need a `notify` block (console paths, buttons, quiet hours); mail takes `finding` and `approval` and needs an `email` block (sender, recipients, locale and console paths). The server's own console address, which alert links start with, is set once with `--console-url` or `GRDR_CONSOLE_URL`. Destinations are checked when they are registered, so a stream a sink cannot carry is refused at once. Email and object-storage destinations are fed like the rest. Only records written after a destination was first seen are sent; sending older records is an explicit replay (#291). Design 25 section 7 has the delivery rules.
 
 ## Declare it
 
@@ -37,6 +43,27 @@ Every destination, whether a SIEM sink, a chat or paging channel, a webhook or t
 
 The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
 
+## Sign notifications
+
+For a Signed webhook notification channel, set the destination's `sink_kind` to:
+
+```json
+{
+  "kind": "notification",
+  "channel": "signed_webhook",
+  "signing": {
+    "primary": {
+      "scheme": "v1a_ed25519",
+      "secret_ref": {"store": "keystore", "key": "paging_current"}
+    }
+  }
+}
+```
+
+Provision a base64-encoded 32-byte Ed25519 seed for `v1a_ed25519` and give the receiver the corresponding public key. For `v1_hmac_sha256`, provision a Standard Webhooks `whsec_` secret and configure the receiver with the same value. Keep signing material in the secret store.
+
+To rotate a key, provision the new secret first, make it `signing.primary`, and put the old reference under `signing.previous.key` with an RFC 3339 `signing.previous.expires_at`. During that overlap, `webhook-signature` includes both signatures. Receivers verify the exact request body with `webhook-id`, `webhook-timestamp` and `webhook-signature`. Remove the previous reference after the overlap.
+
 ## Provide a secret (only for kinds that need one)
 
 Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keystore:
@@ -45,7 +72,7 @@ Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keysto
 printf '%s' "$HEC_TOKEN" | grdr-server --provision-outbox-secret org_acme:hec-token
 ```
 
-`store: "env"` reads an environment variable of that name and is for bootstrap only. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
+`store: "env"` reads `GRDR_OUTBOX_SECRET_<ORG_DIGEST>_<KEY>` for bootstrap. `ORG_DIGEST` is the first 32 uppercase hexadecimal characters of the SHA-256 of the UTF-8 organisation ID. `KEY` is the reference key and uses ASCII letters, digits and underscores. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
 
 ## Test it
 

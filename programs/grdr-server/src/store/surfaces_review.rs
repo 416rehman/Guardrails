@@ -238,6 +238,8 @@ impl AppState {
         drop(guard);
 
         self.emit_live(
+            &auth.tenant_id,
+            "policy:read",
             "policy.changed",
             format!("Review triage applied on {}", updated.rule_id),
             None,

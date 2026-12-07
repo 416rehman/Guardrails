@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use grdr_proto::api::operator as operator_rpc;
 use grdr_proto::canonical::{
     bootstrap,
     common_types::{
@@ -15,8 +16,8 @@ use grdr_proto::canonical::{
     identity, ingest, inventory, local, operator, provider,
 };
 use grdr_proto::common::{
-    ALL_METHODS, AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo,
-    RateClass, RevisionMeta, SURFACES_AND_OPERATOR_METHODS,
+    AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo, RateClass,
+    RevisionMeta, all_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
@@ -130,10 +131,7 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
         resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
-    for entry in ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-    {
+    for entry in all_methods() {
         let prev = rust_methods.insert((entry.service, entry.method), entry);
         ensure(
             prev.is_none(),
@@ -143,13 +141,23 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
 
     let mut proto_methods = BTreeSet::new();
     for file in &set.files {
-        if !file.package.starts_with("grdr.api.") {
+        if !file.package.starts_with("grdr.api.") && file.package != "grdr.operator.v1alpha1" {
             continue;
         }
         for svc in &file.services {
+            let served_subset = svc.name == "OperatorPlaneService";
+            if file.package == "grdr.operator.v1alpha1"
+                && svc.name != "OperatorService"
+                && !served_subset
+            {
+                continue;
+            }
             let svc_fqn = format!("{}.{}", file.package, svc.name);
             for method in &svc.methods {
                 let key = (svc_fqn.as_str(), method.name.as_str());
+                if served_subset && !rust_methods.contains_key(&key) {
+                    continue;
+                }
                 ensure(
                     proto_methods.insert((svc_fqn.clone(), method.name.clone())),
                     format!("duplicate proto method {}.{}", svc_fqn, method.name),
@@ -218,7 +226,7 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
     ensure_eq(
         &proto_methods.len(),
         &rust_methods.len(),
-        "mismatch between proto grdr.api.* RPC count and Rust method tables",
+        "mismatch between served proto RPC count and Rust method tables",
     )?;
     Ok(())
 }
@@ -814,6 +822,126 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.ListOperatorAuditResponse",
             operator::ListOperatorAuditResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetDeploymentHealthRequest",
+            operator_rpc::GetDeploymentHealthRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetDeploymentHealthResponse",
+            operator_rpc::GetDeploymentHealthResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListDeploymentKeysRequest",
+            operator_rpc::ListDeploymentKeysRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListDeploymentKeysResponse",
+            operator_rpc::ListDeploymentKeysResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.OperatorRuntimeConfig",
+            operator_rpc::OperatorRuntimeConfig::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ConfigDiffEntry",
+            operator_rpc::ConfigDiffEntry::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ConfigRevisionEntry",
+            operator_rpc::ConfigRevisionEntry::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CompatCheckEntry",
+            operator_rpc::CompatCheckEntry::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.TargetHealthEntry",
+            operator_rpc::TargetHealthEntry::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.BackupDrillRecord",
+            operator_rpc::BackupDrillRecord::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOperatorStateRequest",
+            operator_rpc::GetOperatorStateRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOperatorStateResponse",
+            operator_rpc::GetOperatorStateResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.StageConfigRevisionRequest",
+            operator_rpc::StageConfigRevisionRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.StageConfigRevisionResponse",
+            operator_rpc::StageConfigRevisionResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApplyConfigRevisionRequest",
+            operator_rpc::ApplyConfigRevisionRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApplyConfigRevisionResponse",
+            operator_rpc::ApplyConfigRevisionResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RollbackConfigRevisionRequest",
+            operator_rpc::RollbackConfigRevisionRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RollbackConfigRevisionResponse",
+            operator_rpc::RollbackConfigRevisionResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RunUpgradePreflightRequest",
+            operator_rpc::RunUpgradePreflightRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RunUpgradePreflightResponse",
+            operator_rpc::RunUpgradePreflightResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ResetTargetBreakerRequest",
+            operator_rpc::ResetTargetBreakerRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ResetTargetBreakerResponse",
+            operator_rpc::ResetTargetBreakerResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RunBackupDrillRequest",
+            operator_rpc::RunBackupDrillRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RunBackupDrillResponse",
+            operator_rpc::RunBackupDrillResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ServerCertificateRotation",
+            operator_rpc::ServerCertificateRotation::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.UnconfirmedDevice",
+            operator_rpc::UnconfirmedDevice::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetServerCertificateRotationRequest",
+            operator_rpc::GetServerCertificateRotationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetServerCertificateRotationResponse",
+            operator_rpc::GetServerCertificateRotationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveServerCertificateSwitchRequest",
+            operator_rpc::ApproveServerCertificateSwitchRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse",
+            operator_rpc::ApproveServerCertificateSwitchResponse::KNOWN_TAGS,
         ),
     ];
 

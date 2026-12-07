@@ -7,14 +7,23 @@ mod repos_policy_user;
 mod schema;
 mod store;
 
-pub use schema::{CODE_REL_CODEC, CODE_REL_IO, CODE_REL_MIGRATION};
+pub use schema::{CODE_REL_CODEC, CODE_REL_IO, CODE_REL_MIGRATION, SQLITE_MIGRATIONS};
 pub use store::SqliteRelationalStore;
+
+#[cfg(test)]
+mod schema_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_model::{Device, InstallProfile};
-    use grdr_ports::{DeviceRepo, OrgId, RelationalStorePort, SingleCtx, TenantCtx};
+    use grdr_model::{
+        AssuranceLevel, Device, Finding, FindingClass, FindingLifecycle, FindingSeverity,
+        InstallProfile, SessionSummary,
+    };
+    use grdr_ports::{
+        DeviceRepo, FindingRepo, OrgId, RelationalStorePort, SessionSummaryRepo, SingleCtx,
+        TenantCtx,
+    };
     use jiff::Timestamp;
 
     #[test]
@@ -67,6 +76,120 @@ mod tests {
         let hits = reopened.search_entities(&read_ctx, "omega", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entity_id, "dev-wal-1");
+
+        reopened.delete_device(&ctx, "dev-wal-1").unwrap();
+        assert!(
+            reopened
+                .get_device(&read_ctx, "dev-wal-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reopened
+                .search_entities(&read_ctx, "omega", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_relational_deletes_finding_and_session_summary_from_wal_and_fts() {
+        let dir = std::env::temp_dir().join(format!("grdr-rel-sqlite-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("relational.sqlite3");
+
+        let org = OrgId::new("org-del").unwrap();
+        let ctx = SingleCtx::new(org);
+        let read_ctx = TenantCtx::Single(ctx.clone());
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+
+        let summary = SessionSummary {
+            id: "sess-wal-1".into(),
+            device_id: "dev-wal-1".into(),
+            device_name: "laptop-wal".into(),
+            agent_name: "zeta-agent".into(),
+            user_id: None,
+            user_display: None,
+            turn_count: 1,
+            parent_session_id: None,
+            started_at: now,
+            last_activity: now,
+            total_actions: 1,
+            blocked_count: 1,
+            step_up_count: 0,
+            watch_hits: 0,
+            assurance_level: AssuranceLevel::Al2Guided,
+            labels: Vec::new(),
+        };
+        let finding = Finding {
+            id: "fnd-wal-1".into(),
+            session_id: "sess-wal-1".into(),
+            device_id: "dev-wal-1".into(),
+            device_name: "laptop-wal".into(),
+            agent_name: "zeta-agent".into(),
+            class: FindingClass::PolicyViolation,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: Some("rule-1".into()),
+            title: "Stealth token dump".into(),
+            summary: "Read denied".into(),
+            target: "~/.npmrc".into(),
+            detected_at: now,
+        };
+
+        {
+            let store = SqliteRelationalStore::open(&db_path).unwrap();
+            store.upsert_session_summary(&ctx, &summary).unwrap();
+            store.upsert_finding(&ctx, &finding).unwrap();
+        }
+
+        let reopened = SqliteRelationalStore::open(&db_path).unwrap();
+        assert_eq!(
+            reopened
+                .search_entities(&read_ctx, "zeta-agent", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            reopened
+                .search_entities(&read_ctx, "Stealth", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        reopened.delete_finding(&ctx, "fnd-wal-1").unwrap();
+        reopened.delete_session_summary(&ctx, "sess-wal-1").unwrap();
+
+        let after_delete = SqliteRelationalStore::open(&db_path).unwrap();
+        assert!(
+            after_delete
+                .get_finding(&read_ctx, "fnd-wal-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            after_delete
+                .get_session_summary(&read_ctx, "sess-wal-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            after_delete
+                .search_entities(&read_ctx, "Stealth", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            after_delete
+                .search_entities(&read_ctx, "zeta-agent", 10)
+                .unwrap()
+                .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

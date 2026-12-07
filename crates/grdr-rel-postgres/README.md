@@ -6,6 +6,10 @@ The PostgreSQL back end for shared and highly available server installs: the rel
 
 The server in the `ha` and `distributed` profiles. Operators set `GRDR_POSTGRES_DSN`; they never call this crate.
 
+HA and Distributed servers use PostgreSQL for pending deliveries, delivery receipts, destination
+settings and dead letters. A server leases each delivery and another server can reclaim it after the
+lease expires. Per-destination cursors track acknowledged stream sequences.
+
 ## What it offers
 
 - `PostgresRelationalStore`: implements `RelationalStorePort` from [`grdr-ports`](../grdr-ports/) (devices, session summaries, findings, packs, users, snapshots).
@@ -20,7 +24,11 @@ The server in the `ha` and `distributed` profiles. Operators set `GRDR_POSTGRES_
 cargo test -p grdr-rel-postgres --locked
 ```
 
-The tests use a local stand-in server, so they do not need a live PostgreSQL. To check a real database before starting a server, run `grdr server preflight` (see [`programs/grdr`](../../programs/grdr/)).
+The startup migration step creates and upgrades the Guardrails tables before the server listens. Use an owner role for migrations and a separate runtime role with read access to the migration ledger. Set both roles to the same default schema and connect with `sslmode=verify-full`. Replicas sharing a database wait for the same migration lock.
+
+Run `grdr server preflight` to see the database's migration status. Preview pending changes with `grdr server migrate --schema --dry-run`.
+
+The default tests run without a live database. To run the migration integration test against a disposable empty database, set `GRDR_TEST_PG_DSN` to its owner DSN and `GRDR_TEST_PG_RUNTIME_DSN` to a login named `grdr_runtime` with database connect and schema usage, then run `cargo test --locked -p grdr-rel-postgres --test live_schema_tests -- --ignored`. To check outbox fencing, tenant isolation and receipt retention, point `GRDR_TEST_POSTGRES_DSN` at a migrated disposable database using the restricted serving role and run `cargo test --locked -p grdr-rel-postgres --test outbox_live -- --ignored`.
 
 ## Limits
 

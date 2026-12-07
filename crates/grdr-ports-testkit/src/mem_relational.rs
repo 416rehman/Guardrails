@@ -7,9 +7,9 @@ use std::sync::{Mutex, MutexGuard};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
-    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord, OrgId,
-    PolicyRepo, ProfileKind, RelationalStorePort, SessionSummaryRepo, SingleCtx, TenantCtx,
-    TenantUserRecord, UserRepo,
+    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord,
+    OperatorKvRepo, OrgId, PolicyRepo, ProfileKind, RelationalStorePort, SessionSummaryRepo,
+    SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
 };
 
 #[derive(Debug, Default)]
@@ -20,6 +20,7 @@ struct MemRelInner {
     packs: BTreeMap<(String, String), PolicyPack>,
     users: BTreeMap<(String, String), TenantUserRecord>,
     kv: BTreeMap<(String, String, String), String>,
+    op_kv: BTreeMap<(String, String), String>,
 }
 
 #[derive(Debug, Default)]
@@ -55,6 +56,13 @@ impl DeviceRepo for MemoryRelationalStore {
             .filter(|((org, _), _)| orgs.contains(&org.as_str()))
             .map(|(_, d)| d.clone())
             .collect())
+    }
+
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.devices
+            .remove(&(ctx.organisation_id().as_str().into(), device_id.into()));
+        Ok(())
     }
 }
 
@@ -95,6 +103,13 @@ impl SessionSummaryRepo for MemoryRelationalStore {
             .map(|(_, s)| s.clone())
             .collect())
     }
+
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.sessions
+            .remove(&(ctx.organisation_id().as_str().into(), session_id.into()));
+        Ok(())
+    }
 }
 
 impl FindingRepo for MemoryRelationalStore {
@@ -130,9 +145,34 @@ impl FindingRepo for MemoryRelationalStore {
             .map(|(_, f)| f.clone())
             .collect())
     }
+
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.findings
+            .remove(&(ctx.organisation_id().as_str().into(), finding_id.into()));
+        Ok(())
+    }
 }
 
 impl PolicyRepo for MemoryRelationalStore {
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &grdr_ports::StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
+        let mut guard = lock_rel(&self.inner)?;
+        let key = (ctx.organisation_id().as_str().into(), stored.row_id.clone());
+        if !guard
+            .packs
+            .get(&key)
+            .is_some_and(|pack| stored.decode().is_ok_and(|expected| *pack == expected))
+        {
+            return Ok(false);
+        }
+        guard.packs.remove(&key);
+        Ok(true)
+    }
+
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let mut g = lock_rel(&self.inner)?;
         g.packs.insert(
@@ -152,14 +192,17 @@ impl PolicyRepo for MemoryRelationalStore {
         Ok(None)
     }
 
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    fn list_pack_rows(
+        &self,
+        ctx: &TenantCtx,
+    ) -> Result<Vec<grdr_ports::StoredPolicyPack>, CodedError> {
         let g = lock_rel(&self.inner)?;
         let orgs = org_set(ctx);
-        Ok(g.packs
+        g.packs
             .iter()
             .filter(|((org, _), _)| orgs.contains(&org.as_str()))
-            .map(|(_, p)| p.clone())
-            .collect())
+            .map(|(_, pack)| grdr_ports::StoredPolicyPack::from_pack(pack))
+            .collect()
     }
 }
 
@@ -281,6 +324,56 @@ impl KvSnapshotRepo for MemoryRelationalStore {
     }
 }
 
+impl OperatorKvRepo for MemoryRelationalStore {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.op_kv
+            .insert((namespace.into(), key.into()), value_json.into());
+        Ok(())
+    }
+
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        let slot = (namespace.to_owned(), key.to_owned());
+        if g.op_kv.get(&slot).map(String::as_str) != expected {
+            return Ok(false);
+        }
+        g.op_kv.insert(slot, value_json.into());
+        Ok(true)
+    }
+
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
+        let g = lock_rel(&self.inner)?;
+        Ok(g.op_kv.get(&(namespace.into(), key.into())).cloned())
+    }
+
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
+        let g = lock_rel(&self.inner)?;
+        Ok(g.op_kv
+            .iter()
+            .filter(|((ns, _), _)| ns == namespace)
+            .map(|((_, k), v)| (k.clone(), v.clone()))
+            .collect())
+    }
+
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.op_kv.remove(&(namespace.into(), key.into()));
+        Ok(())
+    }
+}
+
 impl RelationalStorePort for MemoryRelationalStore {
     fn profile(&self) -> ProfileKind {
         ProfileKind::Embedded
@@ -307,11 +400,17 @@ impl RelationalStorePort for MemoryRelationalStore {
     }
 
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError> {
-        Ok(vec![MigrationRecord {
-            version: 1,
-            name: "memory_reference_v1".into(),
-            applied_at: "1970-01-01T00:00:00Z".into(),
-        }])
+        Ok(grdr_ports::RELATIONAL_SCHEMA_STEPS
+            .iter()
+            .map(|step| MigrationRecord {
+                version: step.version,
+                name: step.name.into(),
+                phase: step.phase,
+                release: step.release.into(),
+                requires: step.requires,
+                applied_at: "1970-01-01T00:00:00Z".into(),
+            })
+            .collect())
     }
 }
 

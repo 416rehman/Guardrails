@@ -2,16 +2,144 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier.
 
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
 import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
 
-const execFileAsync = promisify(execFile);
+export const DEFAULT_GH_TIMEOUT_MS = 120_000;
+const DEFAULT_GH_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
+const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
+const PROTECTED_BRANCHES = new Set(["main", "master"]);
+const ACTIONS_RUN_PATH_RE = /\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\/|$)/;
+
+function parsePositiveIntOrNull(value) {
+  const num =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^\d+$/.test(value.trim())
+        ? Number.parseInt(value.trim(), 10)
+        : Number.NaN;
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+function validatePositiveInt(value, label) {
+  const num = parsePositiveIntOrNull(value);
+  if (!num) {
+    throw new Error(`GRDR-DEV-0007 invalid positive integer for ${label}: ${String(value)}`);
+  }
+  return num;
+}
+
+function validateGhRepo(ghRepo) {
+  if (
+    typeof ghRepo !== "string" ||
+    !GH_REPO_RE.test(ghRepo) ||
+    ghRepo.split("/").some((part) => part === "." || part === ".." || part.startsWith(".git"))
+  ) {
+    throw new Error(`GRDR-DEV-0006 invalid ghRepo identifier: ${String(ghRepo)}`);
+  }
+  return ghRepo;
+}
+
+function isSafeBranchRefName(refName) {
+  if (
+    typeof refName !== "string" ||
+    !refName ||
+    refName.startsWith("/") ||
+    refName.endsWith("/") ||
+    GIT_FORBIDDEN_REF_CHARS_RE.test(refName)
+  ) {
+    return false;
+  }
+  const segments = refName.split("/");
+  return segments.every(
+    (seg) =>
+      seg.length > 0 &&
+      seg !== "." &&
+      seg !== ".." &&
+      !seg.startsWith(".") &&
+      !seg.endsWith(".") &&
+      !seg.endsWith(".lock"),
+  );
+}
+
+export function buildMergePrArgs(prNum, sha) {
+  const validPr = validatePositiveInt(prNum, "prNum");
+  if (typeof sha !== "string" || !HEX_SHA_RE.test(sha)) {
+    throw new Error(`GRDR-DEV-0007 invalid commit sha: ${String(sha)}`);
+  }
+  return ["pr", "merge", String(validPr), "--squash", "--match-head-commit", sha];
+}
+
+export function buildDeleteBranchArgs(ghRepo, snap) {
+  validateGhRepo(ghRepo);
+  if (!snap || snap.isCrossRepository !== false) return null;
+  const ref = snap.headRefName;
+  if (!isSafeBranchRefName(ref)) return null;
+  if (PROTECTED_BRANCHES.has(ref) || (snap.baseRefName && ref === snap.baseRefName)) return null;
+  const encodedBranch = ref.split("/").map(encodeURIComponent).join("/");
+  return ["api", "-X", "DELETE", `repos/${ghRepo}/git/refs/heads/${encodedBranch}`];
+}
+
+function checkTimestampMs(check) {
+  const completedAt = typeof check?.completedAt === "string" ? check.completedAt.trim() : "";
+  const raw = completedAt && !completedAt.startsWith("0001-01-01")
+    ? completedAt
+    : (typeof check?.startedAt === "string" ? check.startedAt.trim() : "");
+  const ms = raw ? Date.parse(raw) : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function parseActionsRunUrl(detailsUrl) {
+  const rawUrl = typeof detailsUrl === "string" ? detailsUrl.trim() : "";
+  if (!rawUrl) return null;
+  let pathname = "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    pathname = parsed.pathname;
+  } catch {
+    return null;
+  }
+  const match = ACTIONS_RUN_PATH_RE.exec(pathname);
+  if (!match) return null;
+  return {
+    runId: BigInt(match[1]),
+    // Actions omits /attempts/<n> on the initial attempt URL.
+    attempt: match[2] ? BigInt(match[2]) : 1n,
+  };
+}
+
+function isNewerCheck(candidate, prev) {
+  if (candidate.run && prev.run) {
+    if (candidate.run.runId !== prev.run.runId) {
+      return candidate.run.runId > prev.run.runId;
+    }
+    if (candidate.run.attempt !== prev.run.attempt) {
+      return candidate.run.attempt > prev.run.attempt;
+    }
+  }
+  return candidate.ts >= prev.ts;
+}
+
+function latestChecksByKey(checks) {
+  const byKey = new Map();
+  for (const check of checks) {
+    const key = JSON.stringify([check.workflowName || "", check.name || check.context || ""]);
+    const candidate = { check, run: parseActionsRunUrl(check?.detailsUrl), ts: checkTimestampMs(check) };
+    const prev = byKey.get(key);
+    if (!prev || isNewerCheck(candidate, prev)) {
+      byKey.set(key, candidate);
+    }
+  }
+  return Array.from(byKey.values(), (entry) => entry.check);
+}
 
 export function classifyPrAction(prSnapshot) {
   if (!prSnapshot || prSnapshot.state !== "OPEN" || prSnapshot.isDraft) {
@@ -20,7 +148,7 @@ export function classifyPrAction(prSnapshot) {
   if (prSnapshot.mergeable === "CONFLICTING" || prSnapshot.mergeStateStatus === "DIRTY") {
     return { action: "queue-fix", reason: "conflicting", failing: [] };
   }
-  const checks = Array.isArray(prSnapshot.statusCheckRollup) ? prSnapshot.statusCheckRollup : [];
+  const checks = latestChecksByKey(Array.isArray(prSnapshot.statusCheckRollup) ? prSnapshot.statusCheckRollup : []);
   const pending = [];
   const failing = [];
   let passing = 0;
@@ -52,12 +180,71 @@ export function classifyPrAction(prSnapshot) {
   return { action: "wait", pending };
 }
 
-async function runGh(args, ghRepo) {
-  const { stdout } = await execFileAsync("gh", args, {
-    env: { ...process.env, GH_REPO: ghRepo, GH_PROMPT_DISABLED: "1" },
-    encoding: "utf8",
+export async function runGh(
+  args,
+  ghRepo,
+  { timeoutMs = DEFAULT_GH_TIMEOUT_MS, maxBufferBytes = DEFAULT_GH_MAX_BUFFER_BYTES, env = process.env } = {},
+) {
+  validateGhRepo(ghRepo);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`GRDR-DEV-0008 invalid gh timeoutMs: ${String(timeoutMs)}`);
+  }
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let totalBytes = 0;
+
+    const child = spawn("gh", args, {
+      env: { ...env, GH_REPO: ghRepo, GH_PROMPT_DISABLED: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      shell: false,
+    });
+
+    const finish = (err, out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectPromise(err);
+      else resolvePromise(out);
+    };
+
+    const onChunk = (target, chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBufferBytes) {
+        try {
+          child.kill();
+        } catch {}
+        finish(new Error(`GRDR-DEV-0009 gh output exceeded ${maxBufferBytes} bytes`));
+        return;
+      }
+      target.push(chunk);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish(new Error(`GRDR-DEV-0010 gh command timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout.on("data", (chunk) => onChunk(stdoutChunks, chunk));
+    child.stderr.on("data", (chunk) => onChunk(stderrChunks, chunk));
+    child.on("error", (err) => finish(err));
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      if (code === 0) {
+        finish(null, stdout);
+        return;
+      }
+      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+      const why = signal ? `signal ${signal}` : `exit ${code}`;
+      finish(new Error(`GRDR-DEV-0011 gh failed (${why})${stderr ? `: ${stderr}` : ""}`));
+    });
   });
-  return stdout;
 }
 
 function removeFixQueueEntry(stateDir, prNum) {
@@ -66,11 +253,18 @@ function removeFixQueueEntry(stateDir, prNum) {
   } catch {}
 }
 
-async function processPrEntry(entry, { stateDir, repoRoot, ghRepo }) {
-  const prNum = Number(entry.pr);
+async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
+  const prNum = validatePositiveInt(entry?.pr, "entry.pr");
   const raw = await runGh(
-    ["pr", "view", String(prNum), "--json", "number,state,title,body,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup"],
+    [
+      "pr",
+      "view",
+      String(prNum),
+      "--json",
+      "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup",
+    ],
     ghRepo,
+    { env },
   );
   const snap = JSON.parse(raw);
   const decision = classifyPrAction(snap);
@@ -87,7 +281,7 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo }) {
   }
   if (decision.action === "update-branch") {
     try {
-      await runGh(["pr", "update-branch", String(prNum)], ghRepo);
+      await runGh(["pr", "update-branch", String(prNum)], ghRepo, { env });
     } catch {}
     return { pr: prNum, ...decision };
   }
@@ -103,17 +297,25 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo }) {
   }
   if (decision.action === "merge") {
     const sha = snap.headRefOid;
-    await runGh(["pr", "merge", String(prNum), "--squash", "--match-head-commit", sha, "--delete-branch"], ghRepo);
+    await runGh(buildMergePrArgs(prNum, sha), ghRepo, { env });
+    const deleteArgs = buildDeleteBranchArgs(ghRepo, snap);
+    if (deleteArgs) {
+      try {
+        await runGh(deleteArgs, ghRepo, { env });
+      } catch {}
+    }
     const linked = new Set();
-    if (entry.issue) linked.add(Number(entry.issue));
+    const primaryIssue = parsePositiveIntOrNull(entry.issue);
+    if (primaryIssue) linked.add(primaryIssue);
     for (const m of String(snap.body || "").matchAll(/(?:Closes|Fixes|Resolves)\s+#(\d+)/gi)) {
-      linked.add(Number(m[1]));
+      const matchedIssue = parsePositiveIntOrNull(m[1]);
+      if (matchedIssue) linked.add(matchedIssue);
     }
     for (const issueId of linked) {
       try {
-        const st = JSON.parse(await runGh(["issue", "view", String(issueId), "--json", "state"], ghRepo));
+        const st = JSON.parse(await runGh(["issue", "view", String(issueId), "--json", "state"], ghRepo, { env }));
         if (st.state === "OPEN") {
-          await runGh(["issue", "close", String(issueId), "-c", `Closed by #${prNum}.`], ghRepo);
+          await runGh(["issue", "close", String(issueId), "-c", `Closed by #${prNum}.`], ghRepo, { env });
         }
       } catch {}
     }
@@ -147,6 +349,7 @@ export async function runMergeQueueOnce({
   ghRepo = process.env.GH_REPO || "416rehman/Guardrails",
   env = process.env,
 } = {}) {
+  validateGhRepo(ghRepo);
   const stateDir = resolveAuditStateDir(env);
   const watchDir = join(stateDir, "ci-watch");
   mkdirSync(watchDir, { recursive: true });
@@ -157,16 +360,18 @@ export async function runMergeQueueOnce({
     const watchFile = join(watchDir, name);
     try {
       const rec = JSON.parse(readFileSync(watchFile, "utf8"));
-      if (rec?.pr) tasksByPr.set(Number(rec.pr), { ...rec, watchFile });
+      const prNum = parsePositiveIntOrNull(rec?.pr);
+      if (prNum) tasksByPr.set(prNum, { ...rec, pr: prNum, watchFile });
     } catch {}
   }
 
   if (includeOpen) {
     try {
-      const open = JSON.parse(await runGh(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,isDraft"], ghRepo));
+      const open = JSON.parse(await runGh(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,isDraft"], ghRepo, { env }));
       for (const item of open) {
-        if (!item.isDraft && !tasksByPr.has(Number(item.number))) {
-          tasksByPr.set(Number(item.number), { pr: Number(item.number) });
+        const prNum = parsePositiveIntOrNull(item?.number);
+        if (prNum && !item.isDraft && !tasksByPr.has(prNum)) {
+          tasksByPr.set(prNum, { pr: prNum });
         }
       }
     } catch {}
@@ -180,7 +385,7 @@ export async function runMergeQueueOnce({
       const item = queue[cursor];
       cursor += 1;
       try {
-        results.push(await processPrEntry(item, { stateDir, repoRoot, ghRepo }));
+        results.push(await processPrEntry(item, { stateDir, repoRoot, ghRepo, env }));
       } catch (err) {
         results.push({ pr: item.pr, action: "error", error: err?.message || String(err) });
       }
@@ -191,7 +396,7 @@ export async function runMergeQueueOnce({
 
   if (results.some((r) => r.action === "merged")) {
     try {
-      fetchLatestMain(repoRoot, { force: true, env });
+      fetchLatestMain(repoRoot, { force: true, syncMain: true, env });
       checkBatchAuditDue({ repoRoot, stateDir, toRef: "origin/latest-main", env });
     } catch {}
   }

@@ -22,29 +22,60 @@ use crate::store::{AppState, StorageBackend};
 const POLICY: &str = "/grdr.api.policy.v1alpha1.PolicyService";
 const ALICE: &str = "alice";
 const BOB: &str = "bob";
+const CAROL: &str = "carol";
 
 fn router(state: AppState) -> Router {
-    let scopes = vec![
+    let rw_scopes = vec![
+        "policy:read".into(),
         "policy:write".into(),
+        "policy:propose".into(),
         "audit:read".into(),
         "overview:read".into(),
         "audit:export".into(),
     ];
-    let principal_tokens = [(ALICE, ALICE), (BOB, BOB), ("empty", " ")]
-        .into_iter()
-        .map(|(token, principal)| {
-            (
-                token.into(),
-                PrincipalIdentity {
-                    principal_id: principal.into(),
-                    tenant_id: "org-default".into(),
-                    plane: AuthPlane::Console,
-                    scopes: scopes.clone(),
-                    assurance: ConfirmAssertion::ConfirmedIntent,
-                },
-            )
-        })
-        .collect();
+    let approver_scopes = vec![
+        "policy:read".into(),
+        "policy:write".into(),
+        "policy:approve".into(),
+        "audit:read".into(),
+        "overview:read".into(),
+        "audit:export".into(),
+    ];
+    let principal_tokens = [
+        (
+            ALICE,
+            ALICE,
+            ConfirmAssertion::ConfirmedIntent,
+            rw_scopes.clone(),
+        ),
+        (
+            BOB,
+            BOB,
+            ConfirmAssertion::ConfirmedIntent,
+            rw_scopes.clone(),
+        ),
+        ("empty", " ", ConfirmAssertion::ConfirmedIntent, rw_scopes),
+        (
+            CAROL,
+            CAROL,
+            ConfirmAssertion::StepUpVerified,
+            approver_scopes,
+        ),
+    ]
+    .into_iter()
+    .map(|(token, principal, assurance, scopes)| {
+        (
+            token.into(),
+            PrincipalIdentity {
+                principal_id: principal.into(),
+                tenant_id: "org-default".into(),
+                plane: AuthPlane::Console,
+                scopes,
+                assurance,
+            },
+        )
+    })
+    .collect();
     build_router_with_security(
         state,
         None,
@@ -53,6 +84,26 @@ fn router(state: AppState) -> Router {
             ..ServerSecurityConfig::default()
         },
     )
+}
+
+async fn rest_post(
+    app: &Router,
+    path: &str,
+    token: &str,
+    idem_key: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let req = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", idem_key)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 async fn post(app: &Router, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
@@ -119,18 +170,27 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
     let initial = latest_change(&state, &id, ALICE).await;
     let other = create(&app, "Another rule").await;
 
-    write(&app, "UpdateRule", BOB, json!({
-        "id": id, "actor": "display-name", "mode": "MODE_ASK",
-        "matcher": {"actionClasses": ["ACTION_CLASS_NET_REQUEST"], "targetPrefixes": ["http://internal/"]}
-    })).await;
+    write(
+        &app,
+        "UpdateRule",
+        BOB,
+        json!({
+            "id": id,
+            "actor": "display-name",
+            "title": "Updated plaintext rule",
+            "mode": "MODE_ASK",
+            "description": "Escalate plaintext traffic to Ask"
+        }),
+    )
+    .await;
     let updated = latest_change(&state, &id, BOB).await;
     let change = updated.policy_change.as_ref().unwrap();
     let before = change.before.as_ref().unwrap();
     let after = change.after.as_ref().unwrap();
     assert_eq!(before.mode, Mode::Watch);
     assert_eq!(after.mode, Mode::Ask);
-    assert_eq!(before.matcher.target_prefixes, ["http://"]);
-    assert_eq!(after.matcher.target_prefixes, ["http://internal/"]);
+    assert_eq!(before.title, "Plaintext rule");
+    assert_eq!(after.title, "Updated plaintext rule");
     assert_ne!(
         initial.policy_change.unwrap().revision_digest,
         change.revision_digest
@@ -141,19 +201,81 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         "UpdateRuleMode",
         ALICE,
         json!({
-            "id": id, "actor": BOB, "mode": "MODE_WATCH",
+            "id": id, "actor": BOB, "mode": "MODE_BLOCK", "replayConfirmed": true,
         }),
     )
     .await;
     let mode_edit = latest_change(&state, &id, ALICE).await;
+    assert!(mode_edit.summary.contains("(replay verified)"));
     assert_eq!(
         mode_edit.policy_change.unwrap().after.unwrap().mode,
-        Mode::Watch
+        Mode::Block
     );
 
-    write(&app, "DeleteRule", BOB, json!({"id": id})).await;
-    let removed = latest_change(&state, &id, BOB).await;
+    write(
+        &app,
+        "UpdateBrowserPolicy",
+        BOB,
+        json!({"id": "chatgpt", "mode": "MODE_BLOCK"}),
+    )
+    .await;
+    {
+        let data = state.inner.read().await;
+        let browser_entry = data.audit.first().unwrap();
+        assert_eq!(browser_entry.kind, "browser.policy.updated");
+        assert_eq!(browser_entry.actor, BOB);
+        assert_eq!(browser_entry.target, "chatgpt");
+    }
+
+    let (direct_delete_status, _) = post(
+        &app,
+        &format!("{POLICY}/DeleteRule"),
+        Some(BOB),
+        json!({"id": id}),
+    )
+    .await;
+    assert_eq!(direct_delete_status, StatusCode::PRECONDITION_FAILED);
+
+    let (st_pc, created_pc) = rest_post(
+        &app,
+        "/v1/policy-changes",
+        ALICE,
+        "idem-policy-audit-del-1",
+        json!({
+            "title": "Remove obsolete rule",
+            "operations": [{"kind": "delete_rule", "rule_id": id}]
+        }),
+    )
+    .await;
+    assert_eq!(st_pc, StatusCode::OK, "{created_pc}");
+    let change_id = created_pc["change"]["id"].as_str().unwrap().to_owned();
+
+    let (st_apply, applied_pc) = rest_post(
+        &app,
+        &format!("/v1/policy-changes/{change_id}:apply"),
+        ALICE,
+        "idem-policy-audit-del-2",
+        json!({}),
+    )
+    .await;
+    assert_eq!(st_apply, StatusCode::OK, "{applied_pc}");
+    assert_eq!(applied_pc["change"]["state"], "AWAITING_APPROVAL");
+
+    let (st_app, approved_pc) = rest_post(
+        &app,
+        &format!("/v1/policy-changes/{change_id}:approve"),
+        CAROL,
+        "idem-policy-audit-del-3",
+        json!({"note": "step-up delete approved"}),
+    )
+    .await;
+    assert_eq!(st_app, StatusCode::OK, "{approved_pc}");
+    assert_eq!(approved_pc["change"]["state"], "APPLIED");
+
+    let removed = latest_change(&state, &id, ALICE).await;
     let deletion = removed.policy_change.as_ref().unwrap();
+    assert_eq!(deletion.approver.as_deref(), Some(CAROL));
+    assert_eq!(deletion.change_id, change_id);
     assert_eq!(deletion.before.as_ref().unwrap().id, id);
     assert!(deletion.after.is_none());
 
@@ -161,7 +283,7 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         &app,
         "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
         Some(ALICE),
-        json!({"filter": format!("target = \"{id}\" AND kind : \"policy.rule.\"")}),
+        json!({"filter": format!("target = \"{id}\" AND kind : \"policy.\"")}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
@@ -183,13 +305,13 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         &app,
         "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
         Some(ALICE),
-        json!({"filter": format!("target = \"{id}\" AND kind = \"policy.rule.deleted\"")}),
+        json!({"filter": format!("target = \"{id}\" AND kind = \"policy.gitops.applied\"")}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let history: ListAuditEventsResponse = serde_json::from_value(reply).unwrap();
     assert_eq!(history.entries.len(), 1);
-    assert_eq!(history.entries.first().unwrap().actor, BOB);
+    assert_eq!(history.entries.first().unwrap().actor, ALICE);
 
     let (status, reply) = post(
         &app,
@@ -226,6 +348,7 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         .iter()
         .find(|event| event["metadata"]["uid"] == updated.id)
         .unwrap();
+    assert_eq!(event["class_uid"], 6003);
     assert_eq!(event["actor"]["user"]["uid"], BOB);
     assert_eq!(
         event["unmapped"]["policy_change"],
@@ -240,18 +363,23 @@ async fn missing_subject_and_invalid_edits_leave_rules_and_history_intact() {
     let id = create(&app, "Protected traffic").await;
     let baseline = latest_change(&state, &id, ALICE).await;
 
-    for method in ["UpdateRule", "UpdateRuleMode", "DeleteRule"] {
+    for method in [
+        "UpdateRule",
+        "UpdateRuleMode",
+        "DeleteRule",
+        "UpdateBrowserPolicy",
+    ] {
+        let body = if method == "UpdateBrowserPolicy" {
+            json!({"id": "chatgpt", "mode": "MODE_BLOCK"})
+        } else {
+            json!({"id": id, "mode": "MODE_ASK", "actor": BOB})
+        };
         for (token, expected_code) in [
             (None, CODE_UNAUTHORIZED),
             (Some("empty"), CODE_POLICY_SUBJECT_REQUIRED),
         ] {
-            let (status, reply) = post(
-                &app,
-                &format!("{POLICY}/{method}"),
-                token,
-                json!({"id": id, "mode": "MODE_ASK", "actor": BOB}),
-            )
-            .await;
+            let (status, reply) =
+                post(&app, &format!("{POLICY}/{method}"), token, body.clone()).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{reply}");
             let details = reply["details"].as_array().unwrap();
             assert!(
@@ -291,9 +419,9 @@ async fn pack_and_audit_survive_restart_and_roll_back_together() {
 
     let (status, _) = post(
         &app,
-        &format!("{POLICY}/DeleteRule"),
+        &format!("{POLICY}/UpdateRuleMode"),
         Some(BOB),
-        json!({"id": id}),
+        json!({"id": id, "mode": "MODE_ASK"}),
     )
     .await;
     assert_ne!(status, StatusCode::OK);
@@ -306,13 +434,19 @@ async fn pack_and_audit_survive_restart_and_roll_back_together() {
     let reopened = AppState::init(backend.clone(), false).unwrap();
     assert_eq!(latest_change(&reopened, &id, ALICE).await, baseline);
     let app = router(reopened.clone());
-    write(&app, "DeleteRule", BOB, json!({"id": id})).await;
-    let deletion = latest_change(&reopened, &id, BOB).await;
+    write(
+        &app,
+        "UpdateRuleMode",
+        BOB,
+        json!({"id": id, "mode": "MODE_ASK"}),
+    )
+    .await;
+    let updated = latest_change(&reopened, &id, BOB).await;
     drop(app);
     drop(reopened);
 
     let reopened = AppState::init(backend, false).unwrap();
-    assert_eq!(latest_change(&reopened, &id, BOB).await, deletion);
+    assert_eq!(latest_change(&reopened, &id, BOB).await, updated);
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
 }

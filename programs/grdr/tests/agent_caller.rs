@@ -8,14 +8,22 @@
 
 use std::error::Error;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
 
 const ARGS_ENV: &str = "GRDR_TEST_PARENT_ARGS";
 const RESULT_ENV: &str = "GRDR_TEST_PARENT_RESULT";
 const SEPARATOR: char = '\u{1f}';
 const EXIT_PROPOSAL: i32 = 3;
 const EXIT_REFUSED: i32 = 4;
+const BUSY_RETRIES: usize = 20;
+const BUSY_RETRY_DELAY: Duration = Duration::from_millis(25);
+
+static SHARED_AGENT_EXE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 fn agent_executable_name() -> &'static str {
     if cfg!(windows) {
@@ -50,10 +58,10 @@ struct Finished {
 }
 
 fn run_cli_under_an_agent(args: &[&str], dir: &Path) -> Result<Finished, Box<dyn Error>> {
-    let parent = dir.join(agent_executable_name());
-    fs::copy(std::env::current_exe()?, &parent)?;
+    let parent = shared_agent_executable()?;
     let result = dir.join("result.txt");
-    let status = Command::new(&parent)
+    let mut command = Command::new(parent);
+    command
         .args([
             "--exact",
             "parent_runs_the_cli",
@@ -66,8 +74,8 @@ fn run_cli_under_an_agent(args: &[&str], dir: &Path) -> Result<Finished, Box<dyn
         .env("USERPROFILE", dir)
         .env("LOCALAPPDATA", dir)
         .env("XDG_STATE_HOME", dir)
-        .env("XDG_DATA_HOME", dir)
-        .status()?;
+        .env("XDG_DATA_HOME", dir);
+    let status = spawn_status_with_busy_retry(&mut command)?;
     if !status.success() {
         return Err("the simulated agent parent failed".into());
     }
@@ -79,6 +87,38 @@ fn run_cli_under_an_agent(args: &[&str], dir: &Path) -> Result<Finished, Box<dyn
         code: code.trim().parse()?,
         output: output.to_owned(),
     })
+}
+
+fn shared_agent_executable() -> Result<&'static PathBuf, Box<dyn Error>> {
+    // Copy once before any test thread forks so Linux does not inherit a write fd and fail exec with ETXTBSY.
+    let cached = SHARED_AGENT_EXE.get_or_init(|| {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-agent-caller-bin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let exe_name = agent_executable_name();
+        let staged = dir.join(format!("{exe_name}.tmp"));
+        let parent = dir.join(exe_name);
+        let current = std::env::current_exe().map_err(|e| e.to_string())?;
+        fs::copy(current, &staged).map_err(|e| e.to_string())?;
+        fs::rename(&staged, &parent).map_err(|e| e.to_string())?;
+        Ok(parent)
+    });
+    cached
+        .as_ref()
+        .map_err(|err| -> Box<dyn Error> { err.clone().into() })
+}
+
+fn spawn_status_with_busy_retry(command: &mut Command) -> Result<ExitStatus, std::io::Error> {
+    for _ in 0..BUSY_RETRIES {
+        match command.status() {
+            Err(err) if err.kind() == ErrorKind::ExecutableFileBusy => {
+                thread::sleep(BUSY_RETRY_DELAY);
+            }
+            outcome => return outcome,
+        }
+    }
+    command.status()
 }
 
 fn scratch_dir(name: &str) -> Result<PathBuf, Box<dyn Error>> {

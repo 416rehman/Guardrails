@@ -3,13 +3,53 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod a3_store_watch;
+mod a3_store_watchlist;
+pub mod bpf_uapi;
+pub mod bpffs;
 pub mod catalogue;
+pub mod cgroup_dns;
+pub mod cgroup_dns_map;
+pub mod cgroup_dns_wire;
+pub mod cgroup_lookup;
 pub mod cri;
+pub mod cri_client;
+pub mod cri_proto;
+pub mod dns_peer_limit;
 pub mod ebpf_decoder;
 pub mod ebpf_wire;
+pub mod fanotify_broker;
+#[cfg(target_os = "linux")]
+pub mod fanotify_pending;
+pub mod fanotify_sys;
 mod fs_safe;
+pub mod kernel_abi;
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
+pub mod kernel_attach;
+pub mod kernel_btf;
+#[cfg(target_os = "linux")]
+pub mod kernel_clock;
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
+pub mod kernel_maps;
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
+pub mod kernel_object;
+#[cfg(target_os = "linux")]
+pub mod kernel_trust;
+pub mod limits;
 pub mod probe;
+pub mod probe_parse;
+pub mod probe_profile;
+mod probe_syscalls;
+mod proc_identity;
 pub mod seccheck;
+pub mod seccomp_broker;
+#[cfg(target_os = "linux")]
+pub mod seccomp_connect;
+#[cfg(target_os = "linux")]
+mod seccomp_connect_sys;
+pub mod seccomp_fd;
+#[cfg(target_os = "linux")]
+mod seccomp_tree;
 pub mod slot_broker;
 
 use std::collections::HashSet;
@@ -20,12 +60,14 @@ use jiff::Timestamp;
 
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::log_safe::sanitize_log_fragment;
-use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint};
+use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint, Finding};
 use grdr_ports::SensorPort;
 
+use crate::a3_store_watch::AgentStoreTracker;
 use crate::catalogue::HarnessCatalogue;
 use crate::ebpf_decoder::{LinuxEventSource, RingbufDecoder, RingbufDecoderStats};
 use crate::fs_safe::{open_nofollow_bounded_bytes, verify_non_symlink_dir};
+use crate::proc_identity::{ProcKey, read_proc_key};
 
 pub const CODE_SENSOR_PROC_IO: &str = "GRDR-SENSOR-0001";
 pub const CODE_SENSOR_CATALOGUE_LOAD: &str = "GRDR-SENSOR-0002";
@@ -68,7 +110,7 @@ pub struct LinuxProcSensor {
     device_name: String,
     proc_read_max_bytes: u64,
     catalogue: HarnessCatalogue,
-    seen_pids: HashSet<u32>,
+    seen: HashSet<ProcKey>,
 }
 
 #[derive(Debug)]
@@ -77,6 +119,7 @@ pub struct LinuxSensor<S: LinuxEventSource> {
     decoder: RingbufDecoder,
     catalogue: HarnessCatalogue,
     proc_fallback: Option<LinuxProcSensor>,
+    a3_tracker: AgentStoreTracker,
     device_id: String,
     device_name: String,
 }
@@ -112,7 +155,7 @@ impl LinuxProcSensor {
             device_name: device_name.into(),
             proc_read_max_bytes: proc_read_max_bytes.max(1024),
             catalogue: HarnessCatalogue::empty(),
-            seen_pids: HashSet::new(),
+            seen: HashSet::new(),
         }
     }
 
@@ -180,29 +223,31 @@ impl SensorPort for LinuxProcSensor {
             )
         })?;
 
-        let mut live_pids = HashSet::new();
-        let mut new_pids = Vec::new();
+        let mut live = HashSet::new();
+        let mut new_keys = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
             if let Some(raw) = name.to_str()
                 && let Ok(pid) = raw.parse::<u32>()
+                && let Some(key) = read_proc_key(&self.proc_root, pid, self.proc_read_max_bytes)
             {
-                live_pids.insert(pid);
-                if !self.seen_pids.contains(&pid) {
-                    new_pids.push(pid);
+                live.insert(key);
+                if !self.seen.contains(&key) {
+                    new_keys.push(key);
                 }
             }
         }
-        self.seen_pids.retain(|pid| live_pids.contains(pid));
-        new_pids.sort_unstable();
+        self.seen.retain(|key| live.contains(key));
+        new_keys.sort_unstable_by_key(|key| (key.pid, key.start_ticks));
 
         let now = Timestamp::now();
         let mut attempts = Vec::new();
-        for pid in new_pids {
+        for key in new_keys {
+            let pid = key.pid;
             if attempts.len() >= max_events {
                 break;
             }
-            self.seen_pids.insert(pid);
+            self.seen.insert(key);
             let Some(snap) = read_pid_snapshot(&self.proc_root, pid, self.proc_read_max_bytes)
             else {
                 continue;
@@ -219,7 +264,7 @@ impl SensorPort for LinuxProcSensor {
             let agent_name = infer_agent_name(&self.catalogue, &snap);
             let safe_comm = sanitize_log_fragment(&snap.comm, 64);
             attempts.push(ActionAttempt {
-                id: format!("att-proc-{pid}"),
+                id: format!("att-proc-{pid}-{}", key.start_ticks),
                 session_id: format!("sess-ppid-{}", snap.ppid),
                 device_id: self.device_id.clone(),
                 device_name: self.device_name.clone(),
@@ -249,6 +294,7 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
             decoder: RingbufDecoder::new(),
             catalogue,
             proc_fallback,
+            a3_tracker: AgentStoreTracker::new(),
             device_id: device_id.into(),
             device_name: device_name.into(),
         }
@@ -256,6 +302,30 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
 
     pub fn stats(&self) -> &RingbufDecoderStats {
         self.decoder.stats()
+    }
+
+    pub fn register_watched_store_inode(&mut self, dev: u64, ino: u64, path: String) {
+        self.a3_tracker.register_watched_inode(dev, ino, path);
+    }
+
+    pub fn sync_watched_store_inodes(
+        &mut self,
+        entries: impl IntoIterator<Item = (u64, u64, String)>,
+    ) {
+        self.a3_tracker.sync_watched_inodes(entries);
+    }
+
+    pub fn with_proc_root(mut self, proc_root: PathBuf) -> Self {
+        self.a3_tracker = self.a3_tracker.with_proc_root(proc_root);
+        self
+    }
+
+    pub fn prune_dead_agent_pids(&mut self) {
+        self.a3_tracker.prune_dead_agent_pids(&self.catalogue);
+    }
+
+    pub fn drain_findings(&mut self) -> Vec<Finding> {
+        self.a3_tracker.take_findings()
     }
 }
 
@@ -276,6 +346,12 @@ impl<S: LinuxEventSource + Send + Sync> SensorPort for LinuxSensor<S> {
         for frame in frames.into_iter().take(max_events) {
             match self.decoder.decode_frame(&frame) {
                 Ok(decoded) => {
+                    self.a3_tracker.observe_decoded(
+                        &decoded,
+                        &self.catalogue,
+                        &self.device_id,
+                        &self.device_name,
+                    );
                     attempts.push(self.decoder.to_action_attempt(
                         &decoded,
                         &self.device_id,
@@ -327,7 +403,7 @@ pub fn parse_proc_status(raw: &str) -> (String, u32, u32) {
     (comm, ppid, uid)
 }
 
-fn read_pid_snapshot(
+pub(crate) fn read_pid_snapshot(
     proc_root: &Path,
     pid: u32,
     max_proc_bytes: u64,
@@ -410,11 +486,21 @@ mod tests {
             "Name:\tclaude\nUmask:\t0022\nPPid:\t1000\nUid:\t1000\t1000\t1000\t1000\n",
         )
         .unwrap();
+        fs::write(
+            p1.join("stat"),
+            "1042 (claude) S 1000 1042 1042 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5000 1 1",
+        )
+        .unwrap();
         fs::write(p1.join("cmdline"), b"claude\0--print\0git status\0").unwrap();
 
         let p2 = root.join("2088");
         fs::create_dir_all(&p2).unwrap();
         fs::write(p2.join("status"), "Name:\tcurl\nPPid:\t1042\nUid:\t1000\n").unwrap();
+        fs::write(
+            p2.join("stat"),
+            "2088 (curl) S 1042 2088 2088 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 6000 1 1",
+        )
+        .unwrap();
         fs::write(
             p2.join("cmdline"),
             b"curl\0https://example.invalid/upload\0",
@@ -444,6 +530,11 @@ mod tests {
         assert!(sensor.poll_events(10).unwrap().is_empty());
         fs::create_dir_all(&p2).unwrap();
         fs::write(
+            p2.join("stat"),
+            "2088 (python3) S 1042 2088 2088 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9000 1 1",
+        )
+        .unwrap();
+        fs::write(
             p2.join("status"),
             "Name:\tpython3\nPPid:\t1042\nUid:\t1000\n",
         )
@@ -452,6 +543,12 @@ mod tests {
         let reused = sensor.poll_events(10).unwrap();
         assert_eq!(reused.len(), 1);
         assert_eq!(reused[0].target, "python3 script.py");
+        assert_eq!(reused[0].id, "att-proc-2088-9000");
+        assert!(sensor.poll_events(10).unwrap().is_empty());
+
+        fs::remove_file(p2.join("stat")).unwrap();
+        fs::write(p2.join("cmdline"), b"changed ").unwrap();
+        assert!(sensor.poll_events(10).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

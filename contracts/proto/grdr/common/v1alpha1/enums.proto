@@ -316,11 +316,11 @@ enum SpanKind {
 
 // Provenance confidence source for telemetry records (closed enum; Design 04 R-13).
 enum ProvenanceSource {
-  // Unspecified provenance source.
+  // Unverified origin, including missing or unrecognised provenance.
   PROVENANCE_SOURCE_UNSPECIFIED = 0;
   // Claimed by agent payload.
   PROVENANCE_SOURCE_CLAIMED = 1 [(wire_name) = "claimed"];
-  // Observed by local daemon or hook.
+  // Observed by a verified operating-system sensor.
   PROVENANCE_SOURCE_OBSERVED = 2 [(wire_name) = "observed"];
   // Mediated by active enforcement wrapper.
   PROVENANCE_SOURCE_MEDIATED = 3 [(wire_name) = "mediated"];
@@ -520,6 +520,8 @@ enum StorageKind {
   STORAGE_KIND_MEMORY = 1 [(wire_name) = "memory"];
   // Embedded SQLite database.
   STORAGE_KIND_SQLITE = 2 [(wire_name) = "sqlite"];
+  // PostgreSQL database of the ha and distributed profiles.
+  STORAGE_KIND_POSTGRES = 3 [(wire_name) = "postgres"];
 }
 
 // Canonical telemetry shipping lanes mapped 1:1 to spool files and retention (04 section 2, ADR-0041).

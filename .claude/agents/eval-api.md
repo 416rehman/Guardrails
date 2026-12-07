@@ -3,7 +3,7 @@ name: eval-api
 description: "Checks wire formats, public crates and specifications for compatibility. Use when contracts/proto/, contracts/cedar/, docs/spec/ or a public crate changes."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate
@@ -46,7 +46,7 @@ its branch `issue/<n>` and your round, at most 3.
 ## Rules
 - Each finding names the tool, the symbol or field, and the command output.
 - A check you could not run is `cannot-evaluate`, never `pass`.
-- On round 3 report every remaining finding at once.
+- From round 2 check only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings; flag similar breaking/compatibility issues together in one grouped finding. After round 3 fails, stop incremental patching and require reconsidering the approach (`--reconsider`).
 - A contract problem in a surface this change did not touch is not a finding against it: search
   open issues, comment on a match or file it with `gh issue create` and its evidence, and name its
   number in your verdict.

@@ -1,19 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
+#[cfg(any(test, feature = "demo-seed"))]
+pub(crate) mod browser_demo;
 mod connect;
+#[cfg(any(test, feature = "demo-seed"))]
+pub(crate) mod connect_demo;
 mod connect_mdm;
+mod connector_ingest;
+mod decision_state;
+mod deployment_credentials;
+mod device_audit;
+pub(crate) mod device_credentials;
+mod device_inventory;
+#[cfg(test)]
+mod ingest_hardening_tests;
+mod integrity;
+#[cfg(test)]
+mod integrity_tests;
 pub(crate) mod kv;
-mod lake_ops;
+pub(crate) mod operations;
+mod operator_ceiling;
+mod operator_realm;
 mod overview;
 mod persistence;
+mod policy_audit;
 pub(crate) mod policy_ops;
 pub mod profile;
 mod query_ir;
+mod receipt_audit;
+mod receipt_dedup;
 mod response_ops;
+mod session_evidence;
 mod session_ops;
+mod state_types;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 mod surfaces_comply_seed;
@@ -93,231 +116,98 @@ mod surfaces_respond_webauthn;
 mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
+pub(crate) mod tls_pins;
+#[cfg(test)]
+mod transport_parity_tests;
 pub(crate) mod users;
+mod write_revision;
+
+#[cfg(test)]
+pub(crate) use persistence::LeaseConfig;
+pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
+pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
 use grdr_core::policy;
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
-use grdr_model::{
-    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
-    DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
-    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, StorageMode, Verdict,
-};
-use grdr_ports::{ErasureReceipt, ProfileKind};
+use grdr_model::{CodedError, LiveEvent, Verdict};
+use grdr_ports::{ErasureReceipt, LakeManifest, ProfileKind};
 #[cfg(test)]
-use grdr_ports::{
-    LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
-};
+use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
+use crate::chat::ChatCallbacks;
+#[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
+use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
-use persistence::EmbeddedStorage;
-use profile::resolve_ha_dirs;
+use crate::vpa::VpaHooks;
+pub(crate) use operator_realm::OperatorAuditRecord;
+pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
-    BlobAdapterKind, BusAdapterKind, LakeAdapterKind, ProfileAdapterSet, RelationalAdapterKind,
-    validate_profile_adapters,
+    BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
+    ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
-pub use profile::{CODE_STORE_PROFILE_MISMATCH, StorageBackend, validate_backend_endpoints};
+pub use state_types::DeviceOwner;
+pub(crate) use state_types::LiveStreamTicket;
+pub use state_types::StoreData;
+pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoreData {
-    pub packs: Vec<PolicyPack>,
-    #[serde(default)]
-    pub user_directory: Vec<users::DirectoryUserRecord>,
-    #[serde(default)]
-    pub privacy: OrgPrivacyConfig,
-    #[serde(default)]
-    pub deployment_keys: Vec<DeploymentKey>,
-    #[serde(default)]
-    pub integrations: Vec<IntegrationEntry>,
-    #[serde(default)]
-    pub otlp_config: OtlpFanoutConfig,
-    #[serde(default)]
-    pub browser_policies: Vec<BrowserAppPolicy>,
-    pub devices: Vec<Device>,
-    pub attempts: Vec<ActionAttempt>,
-    pub receipts: Vec<DecisionReceipt>,
-    pub approvals: Vec<ApprovalRequest>,
-    pub grants: Vec<Grant>,
-    pub findings: Vec<Finding>,
-    pub kill_switch: KillSwitchState,
-    pub audit: Vec<AuditEntry>,
-    #[serde(default)]
-    pub surfaces: surfaces_types::SurfacesGovernanceState,
-    #[serde(default)]
-    pub respond: surfaces_respond::RespondOperationsState,
+#[derive(Clone)]
+pub(crate) struct TenantLiveEvent {
+    pub tenant: String,
+    pub scope: &'static str,
+    pub event: LiveEvent,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct LiveStreamTicket {
-    pub ctx: crate::auth::AuthContext,
-    pub expires_at: Timestamp,
+/// What a freshly opened store starts with. `Demo` exists only in development builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedMode {
+    Empty,
+    #[cfg(any(test, feature = "demo-seed"))]
+    Demo,
 }
 
 #[derive(Clone)]
 pub struct AppState {
     pub inner: Arc<RwLock<StoreData>>,
-    pub live_tx: broadcast::Sender<LiveEvent>,
+    pub live_tx: broadcast::Sender<TenantLiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
+    pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
+    pub(crate) ephemeral_outbox: bool,
+    pub(crate) outbox_key_file: Option<PathBuf>,
     pub signing_key: SigningKeypair,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
+    pub(crate) operator_revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub(crate) feed: Arc<EventFeed>,
+    pub(crate) vpa: Arc<VpaHooks>,
+    pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
-}
-
-impl StorageBackend {
-    pub fn from_flags(memory: bool, data_dir: Option<PathBuf>) -> Self {
-        if memory {
-            Self::Memory
-        } else {
-            match data_dir {
-                Some(dir) => Self::Disk(dir),
-                None => Self::Memory,
-            }
-        }
-    }
-
-    pub fn from_profile_flags(
-        profile: ProfileKind,
-        memory: bool,
-        data_dir: Option<PathBuf>,
-        postgres_dsn: Option<String>,
-        nats_url: Option<String>,
-        object_store_dir: Option<PathBuf>,
-    ) -> Result<Self, CodedError> {
-        match profile {
-            ProfileKind::Embedded => {
-                if postgres_dsn.is_some() || nats_url.is_some() || object_store_dir.is_some() {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Embedded profile does not accept --postgres-dsn, --nats-url, or --object-store-dir.",
-                        "Use --profile ha or --profile distributed for external adapters.",
-                    ));
-                }
-                if memory && data_dir.is_some() {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Embedded --memory mode cannot be combined with --data-dir.",
-                        "Omit --data-dir for ephemeral memory or omit --memory for disk storage.",
-                    ));
-                }
-                Ok(Self::from_flags(memory, data_dir))
-            }
-            ProfileKind::Ha => {
-                if memory || nats_url.is_some() {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "HA profile cannot be combined with --memory or --nats-url.",
-                        "Omit --memory/--nats-url or switch to --profile distributed.",
-                    ));
-                }
-                let dsn = postgres_dsn.ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "HA profile requires --postgres-dsn (GRDR_POSTGRES_DSN).",
-                        "Pass --postgres-dsn postgres://... or use --profile embedded.",
-                    )
-                })?;
-                let (object_store_dir, state_dir) =
-                    resolve_ha_dirs(data_dir, object_store_dir, "HA")?;
-                Ok(Self::Ha {
-                    postgres_dsn: dsn,
-                    object_store_dir,
-                    state_dir,
-                })
-            }
-            ProfileKind::Distributed => {
-                if memory {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Distributed profile cannot be combined with --memory.",
-                        "Omit --memory for Distributed mode.",
-                    ));
-                }
-                let dsn = postgres_dsn.ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Distributed profile requires --postgres-dsn (GRDR_POSTGRES_DSN).",
-                        "Pass --postgres-dsn postgres://... or use --profile embedded.",
-                    )
-                })?;
-                let nats = nats_url.ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Distributed profile requires --nats-url (GRDR_NATS_URL).",
-                        "Pass --nats-url nats://... or use --profile ha.",
-                    )
-                })?;
-                let (object_store_dir, state_dir) =
-                    resolve_ha_dirs(data_dir, object_store_dir, "Distributed")?;
-                Ok(Self::Distributed {
-                    postgres_dsn: dsn,
-                    nats_url: nats,
-                    object_store_dir,
-                    state_dir,
-                })
-            }
-        }
-    }
-
-    pub fn storage_mode(&self) -> StorageMode {
-        match self {
-            Self::Memory => StorageMode::Memory,
-            Self::Disk(dir) => StorageMode::Sqlite {
-                path: dir.display().to_string(),
-            },
-            Self::Ha {
-                object_store_dir, ..
-            }
-            | Self::Distributed {
-                object_store_dir, ..
-            } => StorageMode::Sqlite {
-                path: object_store_dir.display().to_string(),
-            },
-        }
-    }
-}
-
-impl Default for StoreData {
-    fn default() -> Self {
-        Self {
-            packs: vec![policy::essentials_pack()],
-            user_directory: Vec::new(),
-            privacy: OrgPrivacyConfig::default(),
-            deployment_keys: Vec::new(),
-            integrations: Vec::new(),
-            otlp_config: OtlpFanoutConfig::default(),
-            browser_policies: Vec::new(),
-            devices: Vec::new(),
-            attempts: Vec::new(),
-            receipts: Vec::new(),
-            approvals: Vec::new(),
-            grants: Vec::new(),
-            findings: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
-            audit: Vec::new(),
-            surfaces: surfaces_types::SurfacesGovernanceState::default(),
-            respond: surfaces_respond::RespondOperationsState::default(),
-        }
-    }
+    pub operator_kv: kv::DurableKv,
+    pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
+    /// Serialises every change to the policy packs and the GitOps binding across the console and
+    /// operator planes, so a rollout and a new lock can never interleave.
+    pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
 
 impl AppState {
@@ -326,34 +216,52 @@ impl AppState {
         Self::init_with_profile(ProfileKind::Embedded, backend, demo_seed)
     }
 
+    #[cfg(test)]
     pub fn init_with_profile(
         profile: ProfileKind,
         backend: StorageBackend,
         demo_seed: bool,
     ) -> Result<Self, CodedError> {
-        validate_backend_endpoints(profile, &backend)?;
+        let seed = if demo_seed {
+            SeedMode::Demo
+        } else {
+            SeedMode::Empty
+        };
+        Self::init_with_boot_trust(profile, backend, seed, BackendTrust::default())
+    }
+
+    pub fn init_with_boot_trust(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        validate_backend_endpoints(profile, &backend, trust)?;
+        let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
         let signing_key = match &backend {
-            StorageBackend::Disk(dir) => {
-                load_or_create_keypair(&dir.join("signing.key")).map_err(|e| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        format!("Failed initializing server signing key: {e}"),
-                        "Verify write permissions in --data-dir.",
-                    )
-                })?
-            }
+            StorageBackend::Disk(dir) => load_or_create_keypair(
+                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
+            )
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Failed initializing server signing key: {e}"),
+                    "Verify write permissions in --data-dir.",
+                )
+            })?,
             StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => {
-                load_or_create_keypair(&state_dir.join("signing.key")).map_err(|e| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        format!("Failed initializing server signing key: {e}"),
-                        "Verify write permissions in state directory.",
-                    )
-                })?
-            }
+            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
+                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
+            )
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Failed initializing server signing key: {e}"),
+                    "Verify write permissions in state directory.",
+                )
+            })?,
             StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
                 CodedError::new(
                     CODE_STORE_IO,
@@ -374,6 +282,8 @@ impl AppState {
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
+                policy,
+                trust,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
@@ -385,13 +295,26 @@ impl AppState {
                 object_store_dir,
                 postgres_dsn,
                 nats_url,
+                policy,
+                trust,
             )?)),
         };
 
+        let schema_version = storage
+            .as_deref()
+            .map(EmbeddedStorage::schema_version)
+            .transpose()?
+            .unwrap_or_default();
         let mut data = match &storage {
-            Some(store) => store.load_store_data()?,
+            Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
+        let essentials = policy::essentials_pack();
+        let mut signed_essentials = essentials.clone();
+        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
+        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
+            data.packs.insert(0, essentials);
+        }
         if let Some(respond) =
             surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
         {
@@ -399,40 +322,10 @@ impl AppState {
         }
         data.respond.validate_on_restore()?;
 
-        if demo_seed && data.devices.is_empty() && data.attempts.is_empty() {
-            let seed = demo::build_demo_seed(now);
-            data.packs = seed.packs;
-            data.user_directory = seed.user_directory;
-            data.devices = seed.devices;
-            data.attempts = seed.attempts;
-            data.receipts = seed.receipts;
-            data.approvals = seed.approvals;
-            data.grants = seed.grants;
-            data.findings = seed.findings;
-            data.audit = seed.audit;
-        }
-        if demo_seed && data.deployment_keys.is_empty() && data.integrations.is_empty() {
-            let demo_connect = connect_mdm::demo_connect_state(now);
-            data.deployment_keys = demo_connect.deployment_keys;
-            data.integrations = demo_connect.integrations;
-            data.otlp_config = demo_connect.otlp_config;
-        }
-        if demo_seed && data.browser_policies.is_empty() {
-            data.browser_policies = browser::demo_browser_policies();
-        }
-
-        for pack in &mut data.packs {
-            if pack.signature.is_none() {
-                let _ = signing_key.sign_pack(pack);
-            }
-        }
-        for receipt in &mut data.receipts {
-            if receipt.signature.is_none() {
-                let _ = signing_key.sign_receipt(receipt);
-            }
-        }
-        if let Some(store) = &storage {
-            store.persist_store_data(&data)?;
+        match seed {
+            SeedMode::Empty => {}
+            #[cfg(any(test, feature = "demo-seed"))]
+            SeedMode::Demo => demo::apply_demo_seed(&mut data, now),
         }
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
@@ -445,6 +338,15 @@ impl AppState {
             )
         })?;
         let kv = kv::DurableKv::new(storage.clone())?;
+        let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
+        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
+            &operator_kv,
+            &signing_key,
+            limits.server.operator.max_audit_entries,
+        )?);
+        let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.operator_ceiling =
+            operator_ceiling::OperatorCeiling::from_snapshot(&governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
@@ -454,18 +356,34 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            operator_kv,
+            operator_realm,
+            policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tls_rotation: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
+            schema_health: Arc::new(RwLock::new(Ok(schema_version))),
             backend,
+            ephemeral_outbox: false,
+            outbox_key_file: None,
             signing_key,
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
+            operator_revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
+            feed: Arc::new(EventFeed::new()),
+            vpa: Arc::new(VpaHooks::new(signed_essentials)),
+            chat: Arc::new(ChatCallbacks::default()),
         })
     }
 
@@ -510,7 +428,7 @@ impl AppState {
         self.revisions.bump(collection)
     }
 
-    pub(crate) fn persist_store(&self, data: &StoreData) -> Result<(), CodedError> {
+    pub(super) fn persist_store_snapshot(&self, data: &StoreData) -> Result<(), CodedError> {
         if let Some(store) = &self.storage {
             store.persist_store_data(data)?;
         }
@@ -518,54 +436,65 @@ impl AppState {
             &self.backend,
             &self.signing_key,
             &data.respond,
-        )?;
+        )
+    }
+
+    pub(crate) fn persist_store(&self, data: &StoreData) -> Result<(), CodedError> {
+        self.persist_store_snapshot(data)?;
+        self.observe_live_feed(data);
         Ok(())
     }
 
-    pub(crate) fn emit_live(&self, topic: &str, summary: String, verdict: Option<Verdict>) {
-        let _ = self.live_tx.send(LiveEvent {
-            id: format!("evt_{}", Uuid::now_v7().simple()),
-            topic: topic.into(),
-            summary,
-            verdict,
-            timestamp: Timestamp::now(),
+    pub(crate) fn observe_live_feed(&self, data: &StoreData) {
+        if self.outbox_mode().supports_live_feed() {
+            self.feed.observe(self, data);
+        }
+    }
+
+    pub(crate) fn emit_live(
+        &self,
+        tenant: &str,
+        scope: &'static str,
+        topic: &str,
+        summary: String,
+        verdict: Option<Verdict>,
+    ) {
+        let _ = self.live_tx.send(TenantLiveEvent {
+            tenant: tenant.into(),
+            scope,
+            event: LiveEvent {
+                id: format!("evt_{}", Uuid::now_v7().simple()),
+                topic: topic.into(),
+                summary,
+                verdict,
+                timestamp: Timestamp::now(),
+            },
         });
+    }
+
+    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, CodedError> {
+        self.storage.as_deref().ok_or_else(|| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("{op} requires disk-backed EmbeddedStorage."),
+                "Initialize server with StorageBackend::Disk.",
+            )
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake flush requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.flush_lake(now_ms)
+        self.disk_storage("Lake flush")?.flush_lake(now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake compaction requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.compact_lake(now_ms)
+        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake query requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.query_lake(query)
+        self.disk_storage("Lake query")?.query_lake(query)
     }
 
     pub(crate) fn erase_lake_session(
@@ -574,25 +503,11 @@ impl AppState {
         reason: &str,
         now_ms: i64,
     ) -> Result<ErasureReceipt, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake session erasure requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.erase_lake_session(root_session_id, reason, now_ms)
+        self.disk_storage("Lake session erasure")?
+            .erase_lake_session(root_session_id, reason, now_ms)
     }
 
-    #[cfg(test)]
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake manifest requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.lake_manifest()
+        self.disk_storage("Lake manifest")?.lake_manifest()
     }
 }

@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use crate::words::tr_with;
 use grdr_strings::MessageKey;
-use grdr_ui_model::{AppVm, InstallProfile, Intent, ViewState, detect_locale, reduce, say};
+use grdr_ui_model::{
+    AppVm, InstallProfile, Intent, ViewState, detect_locale, mode_label, reduce, say,
+};
 use rune::Waker;
 
 use crate::ipc_client::{
     DaemonUpdate, EffectFailure, apply_rule_mode_remote, launch_approval_prompt,
-    launch_web_console, launch_widening_confirmation, revoke_grant_remote, run_diagnostics_probe,
-    spawn_polling_thread, toggle_kill_switch_remote,
+    launch_web_console, launch_widening_confirmation, run_diagnostics_probe, spawn_polling_thread,
+    toggle_kill_switch_remote,
 };
-use crate::ipc_transport::{current_os_kind, detect_agent_caller, detect_hostname, detect_profile};
+use crate::ipc_decode::validate_cli_identifier;
+use crate::ipc_transport::{
+    current_os_kind, detect_agent_caller, detect_hostname, detect_profile, resolve_approver_binary,
+};
 
 const BRAND_MARK_PNG: &[u8] =
     include_bytes!("../../../contracts/interface/brand/guardrails-mark.png");
@@ -69,7 +76,11 @@ impl DesktopApp {
 
     pub fn start_ipc(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
-        spawn_polling_thread(Arc::clone(&self.pending_update), waker);
+        spawn_polling_thread(
+            Arc::clone(&self.pending_update),
+            waker,
+            self.vm.agent_caller,
+        );
     }
 
     pub fn apply_pending_updates(&mut self) -> bool {
@@ -190,9 +201,12 @@ fn execute_effect(
         grdr_ui_model::Effect::ProposeWidening {
             rule_id,
             target_mode,
-        } => Ok(format!(
-            "Confirmation required to widen {rule_id} -> {}",
-            target_mode.as_str()
+        } => Ok(tr_with(
+            MessageKey::DesktopNoticeConfirmationWiden,
+            &[
+                ("rule", rule_id),
+                ("mode", &mode_label(detect_locale(), *target_mode)),
+            ],
         )),
         grdr_ui_model::Effect::ConfirmWideningStepUp {
             target_id,
@@ -206,18 +220,47 @@ fn execute_effect(
             toggle_kill_switch_remote(profile, *pause)
         }
         grdr_ui_model::Effect::RunDiagnostics => Ok(run_diagnostics_probe(profile)),
-        grdr_ui_model::Effect::CopyText { text } => {
-            Ok(format!("Copied reference ({} chars)", text.len()))
-        }
-        grdr_ui_model::Effect::OpenWebConsole { route } => launch_web_console(profile, route),
-        grdr_ui_model::Effect::InspectWhyCard { reference } => {
-            Ok(format!("Inspecting Why Card for {reference}"))
-        }
+        grdr_ui_model::Effect::CopyText { text } => Ok(tr_with(
+            MessageKey::DesktopNoticeCopiedReference,
+            &[("count", &text.len().to_string())],
+        )),
+        grdr_ui_model::Effect::OpenWebConsole { route } => launch_web_console(profile, *route),
+        grdr_ui_model::Effect::InspectWhyCard { reference } => Ok(tr_with(
+            MessageKey::DesktopNoticeInspectingWhy,
+            &[("reference", reference)],
+        )),
         grdr_ui_model::Effect::ApplyReviewDecision { .. } => {
             Err(EffectFailure::said(MessageKey::UiFailReviewUnavailable))
         }
         grdr_ui_model::Effect::NotifyReadOnly { reason } => Ok(reason.clone()),
     }
+}
+
+fn revoke_grant_remote(profile: InstallProfile, grant_id: &str) -> Result<String, EffectFailure> {
+    validate_cli_identifier("grant", grant_id)?;
+    let bin = resolve_approver_binary(profile)?;
+    let profile = match profile {
+        InstallProfile::User => "user",
+        InstallProfile::Protected => "protected",
+    };
+    let status = Command::new(bin)
+        .args([
+            "--kind",
+            "confirm-revoke-grant",
+            "--target-pattern",
+            grant_id,
+            "--profile",
+            profile,
+        ])
+        .status()
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
+    if !status.success() {
+        return Err(EffectFailure::said(MessageKey::UiFailRevokeRejected));
+    }
+    Ok(tr_with(
+        MessageKey::DesktopNoticeRevokedGrant,
+        &[("id", grant_id)],
+    ))
 }
 
 #[cfg(test)]
