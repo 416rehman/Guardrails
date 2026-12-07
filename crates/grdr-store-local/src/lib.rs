@@ -1333,6 +1333,8 @@ mod tests {
         let entry = StoredLocalApproval {
             approval: grdr_model::LocalApproval {
                 request: grdr_model::ApprovalRequest {
+                    organisation: None,
+                    requested_by: None,
                     id: "apr_1".into(),
                     receipt_id: "rcp-1".into(),
                     session_id: "sess-1".into(),
