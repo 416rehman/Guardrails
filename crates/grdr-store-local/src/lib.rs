@@ -732,10 +732,12 @@ mod tests {
     fn sealed_and_recorder_preserve_traversable_parent_0711_while_tightening_wide_dirs() {
         use std::os::unix::fs::PermissionsExt as _;
 
+        let mut nonce = [0u8; 8];
+        grdr_crypto::fill_random(&mut nonce).unwrap();
         let root = std::env::temp_dir().join(format!(
             "grdr-store-local-parent-mode-{}-{}",
             std::process::id(),
-            uuid::Uuid::now_v7()
+            grdr_crypto::encode_lower_hex(&nonce)
         ));
         let _ = fs::remove_dir_all(&root);
         let data_dir = root.join("data");

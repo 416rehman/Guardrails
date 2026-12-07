@@ -82,7 +82,7 @@ fn harden_dropbox_dir(dropbox_root: &Path) -> Result<(), PeerError> {
         return Err(PeerError::PathForeign);
     }
     crate::fs_open::restrict_dir_mode_value(&handle, UNIX_DROPBOX_DIR_MODE)?;
-    verify_unix_dropbox_dir(dropbox_root, Some(&meta))
+    verify_unix_dropbox_dir(dropbox_root, None)
 }
 
 #[cfg(windows)]
