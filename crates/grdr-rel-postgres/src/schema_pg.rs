@@ -124,7 +124,7 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
           AND tenant.relkind IN ('r', 'p', 'v', 'm', 'f')
           AND attr.attname = 'organisation_id' AND NOT attr.attisdropped
           AND NOT (
-              tenant.relname IN ('delegation_snapshot', 'outbox_schedule')
+              tenant.relname IN ('delegation_snapshot', 'outbox_schedule', 'token_use_schedule')
               AND tenant.relnamespace = to_regnamespace(current_schema())
               AND tenant.relkind = 'r'
               AND pg_table_is_visible(tenant.oid)

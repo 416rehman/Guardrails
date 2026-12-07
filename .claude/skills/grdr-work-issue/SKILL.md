@@ -17,8 +17,12 @@ You are the implementer or orchestrator. Ship working, production-quality change
 - Confirm locally with `node .claude/hooks/branch-check.mjs` when needed (CI also checks on every PR).
 
 ## 0. Pick next issue (when none named)
-- Inspect `git worktree list` and `GRDR_WT_ROOT` (`E:\guardrails-wt\`) first to resume and batch-finish any incomplete bottom-up issue worktrees/branches (skipping worktrees held by active running agents).
-- `gh issue list --state open --limit 300 --json number,title,labels`, skip `good-first-issue`, `extractive`, or issues with an open PR/branch; sort bottom-up foundations / smallest scope / oldest priority first; pick issues with 0 open `blocked_by` dependencies. (Dev-meta issues matching `dev_meta_paths` skip PRs and land straight to `main`.)
+- Fetch open issues (`gh issue list --state open --limit 300 --json number,title,labels`) and skip `good-first-issue`, `extractive`, `#771`, unmet external preconditions, and issues already in flight on an open PR or active running agent worktree.
+- Always pick, finish, and replenish in strict priority and tier order (0 open `blocked_by` dependencies):
+  1. Open PRs / CI / review fixes, `priority:p0` / `priority:p1` + `tier:high` issues, `bug` + `tier:high` issues, trust-core wave-audit blockers, and unblocked root prerequisites that directly unblock `priority:p1` + `tier:high` epics.
+  2. Remaining unblocked `priority:p1` or `tier:high` issues (and incomplete worktrees belonging to them, skipping worktrees owned by active running agents).
+  3. `priority:p2` and lower/unlabelled backlog or older rescue worktrees only after all unblocked high-priority and high-tier work is done or in flight.
+- Inspect `git worktree list` and `GRDR_WT_ROOT` (`E:\guardrails-wt\`) to resume incomplete worktrees matching the current highest priority and tier first, skipping worktrees held by active running agents. (Dev-meta issues matching `dev_meta_paths` skip PRs and land straight to `main`.)
 
 ## 1. Classify verification & batch bucket (`scripts/dev/risk-lane.mjs`)
 Run `node scripts/dev/risk-lane.mjs --cwd <wt>` or read `.claude/risk-tiers.toml`:

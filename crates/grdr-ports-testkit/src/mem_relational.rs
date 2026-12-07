@@ -13,7 +13,7 @@ use grdr_ports::{
 };
 
 #[derive(Debug, Default)]
-struct MemRelInner {
+pub(crate) struct MemRelInner {
     devices: BTreeMap<(String, String), Device>,
     sessions: BTreeMap<(String, String), SessionSummary>,
     findings: BTreeMap<(String, String), Finding>,
@@ -21,11 +21,12 @@ struct MemRelInner {
     users: BTreeMap<(String, String), TenantUserRecord>,
     kv: BTreeMap<(String, String, String), String>,
     op_kv: BTreeMap<(String, String), String>,
+    pub(crate) token_uses: BTreeMap<(String, &'static str, String), i64>,
 }
 
 #[derive(Debug, Default)]
 pub struct MemoryRelationalStore {
-    inner: Mutex<MemRelInner>,
+    pub(crate) inner: Mutex<MemRelInner>,
 }
 
 impl DeviceRepo for MemoryRelationalStore {
@@ -414,7 +415,7 @@ impl RelationalStorePort for MemoryRelationalStore {
     }
 }
 
-fn lock_rel<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, CodedError> {
+pub(crate) fn lock_rel<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, CodedError> {
     mutex.lock().map_err(|_| {
         CodedError::new(
             CODE_STORE_IO,
