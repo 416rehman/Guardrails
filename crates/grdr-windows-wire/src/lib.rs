@@ -5,10 +5,13 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Wire formats and bounded `no_std` protocol helpers shared by the Windows host sensor,
-//! user-mode native helpers and the optional Windows kernel driver.
+//! user-mode native helpers and the optional Windows kernel driver: the WSL guest enrollment
+//! frame, the AMSI provider forward frames, the AMSI agent-lineage table and the crash ring.
 
 #[cfg(feature = "std")]
 pub mod amsi_frame;
+#[cfg(feature = "std")]
+pub mod amsi_lineage;
 pub mod driver_engine;
 #[cfg(feature = "std")]
 pub mod driver_inf;
