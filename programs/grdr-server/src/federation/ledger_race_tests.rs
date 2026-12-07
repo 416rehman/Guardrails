@@ -252,7 +252,20 @@ impl JobPort for LeaseOnlyJobs {
         self.refuse()
     }
 
+    fn cancel(&self, _: &SingleCtx, _: &str, _: i64) -> Result<JobRecord, CodedError> {
+        self.refuse()
+    }
+
     fn get_job(&self, _: &TenantCtx, _: &str) -> Result<Option<JobRecord>, CodedError> {
+        self.refuse()
+    }
+
+    fn list_jobs(
+        &self,
+        _: &TenantCtx,
+        _: Option<&str>,
+        _: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
         self.refuse()
     }
 
