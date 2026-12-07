@@ -5,6 +5,7 @@
 //! Directory security guards and local caller privilege checks.
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use grdr_crypto::{KeyFileScope, SigningKeypair, sha256_hex};
@@ -12,7 +13,8 @@ use grdr_model::InstallProfile;
 #[cfg(unix)]
 use grdr_peer_os::fs_open::restrict_dir_mode_value;
 use grdr_peer_os::fs_open::{
-    check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir, verify_open_dir_trust,
+    OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
+    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
 };
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::peer_auth::{Profile, VerifiedPeer};
@@ -326,6 +328,59 @@ pub(crate) fn is_protected_local_admin_sid(
             .any(|trusted| trusted == sid)
         || daemon_sid.is_some_and(|d| d == sid)
         || win_elevated_admin == Some(true)
+}
+
+pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
+    check_no_ancestor_symlinks(dir)
+        .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(dir)))?;
+    match std::fs::symlink_metadata(dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("stat dir {}: {err}", redact_path_label(dir))),
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(format!(
+                    "refusing symlink or non-dir at {}",
+                    redact_path_label(dir)
+                ));
+            }
+        }
+    }
+    let handle =
+        open_nofollow_dir(dir).map_err(|e| format!("open dir {}: {e}", redact_path_label(dir)))?;
+    verify_open_dir_trust(&handle, dir, false)
+        .map_err(|e| format!("untrusted dir {}: {e}", redact_path_label(dir)))
+}
+
+pub(crate) fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, String> {
+    check_no_ancestor_symlinks(path)
+        .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(path)))?;
+    let mut file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
+        .map_err(|e| format!("open {}: {e}", redact_path_label(path)))?;
+    verify_open_file_trust(&file, false)
+        .map_err(|e| format!("trust check {}: {e}", redact_path_label(path)))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("metadata {}: {e}", redact_path_label(path)))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file {} exceeds {} byte cap",
+            redact_path_label(path),
+            max_bytes
+        ));
+    }
+    let mut buf = String::new();
+    (&mut file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("read {}: {e}", redact_path_label(path)))?;
+    if u64::try_from(buf.len()).map_or(true, |len| len > max_bytes) {
+        return Err(format!(
+            "file {} grew past the {} byte cap while reading",
+            redact_path_label(path),
+            max_bytes
+        ));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]
