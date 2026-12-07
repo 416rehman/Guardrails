@@ -235,15 +235,15 @@ fn spaced_json_and_quoted_multi_word_values_are_scrubbed() {
         )
     );
 
-    for secret_input in [
-        "token=\"a b\"",
-        "password = secret value",
-        r#"{"access_token":"secret"}"#,
+    for (label, sample) in [
+        ("quoted_multi_word", "token=\"a b\""),
+        ("spaced_assignment", "password = secret value"),
+        ("json_field", r#"{"access_token":"secret"}"#),
     ] {
         assert_eq!(
-            redact_untrusted_text(secret_input, RedactionPolicy::StrictP8),
+            redact_untrusted_text(sample, RedactionPolicy::StrictP8),
             pack.replacement,
-            "{secret_input}"
+            "{label}"
         );
     }
 }
