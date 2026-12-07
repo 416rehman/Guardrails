@@ -19,7 +19,10 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::brand::cli_limits;
-use crate::fs_safe::{path_exists_nofollow, read_bounded_regular, remove_dir_tree_nofollow};
+use crate::fs_safe::{
+    path_exists_nofollow, read_bounded_regular, remove_dir_tree_nofollow_status,
+    remove_regular_file_nofollow_status,
+};
 use crate::uninstall_auth::{AuthorisationError, verify_authorisation};
 use crate::uninstall_host::{Host, OsHost};
 use crate::uninstall_plan::{Manifest, PlanOptions, Step, manifest};
@@ -127,10 +130,20 @@ pub(crate) fn execute(
     env: &Environment,
     host: &dyn Host,
 ) -> Result<UninstallReport, UninstallError> {
-    let protected_dir = env
-        .protected
-        .as_ref()
-        .filter(|dirs| path_exists_nofollow(&dirs.data_dir).unwrap_or(false));
+    let protected_dir = match env.protected.as_ref() {
+        Some(dirs) => match path_exists_nofollow(&dirs.data_dir) {
+            Ok(true) => Some(dirs),
+            Ok(false) => None,
+            Err(err) => {
+                return Err(AuthorisationError::RecordUnreadable(format!(
+                    "protected data directory {} check failed: {err}",
+                    dirs.data_dir.display()
+                ))
+                .into());
+            }
+        },
+        None => None,
+    };
     if let Some(dirs) = protected_dir {
         require_authorisation(args, dirs, env.now, host)?;
     }
@@ -271,19 +284,19 @@ fn run_step(
             Err(err) => return Err(step_failed(program, &err)),
         },
         Step::RemoveTree(dir) => {
-            let existed = path_exists_nofollow(dir)
-                .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?;
-            remove_dir_tree_nofollow(dir)
-                .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?;
-            if existed {
+            if remove_dir_tree_nofollow_status(dir)
+                .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?
+            {
                 report.removed.push(dir.display().to_string());
             }
         }
-        Step::RemoveFile(file) => match std::fs::remove_file(file) {
-            Ok(()) => report.removed.push(file.display().to_string()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(step_failed(&file.display().to_string(), &err.to_string())),
-        },
+        Step::RemoveFile(file) => {
+            if remove_regular_file_nofollow_status(file)
+                .map_err(|err| step_failed(&file.display().to_string(), &err.to_string()))?
+            {
+                report.removed.push(file.display().to_string());
+            }
+        }
         Step::RemovePackage(candidates) => {
             let mut removed = false;
             for (query, remove) in candidates {
