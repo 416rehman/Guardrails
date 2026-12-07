@@ -1,21 +1,14 @@
 # Guardrails ADR Support and Compatibility Matrix (ADR-0019, D-50, D-58, D-71, docs/design/24, 33)
+# Release cadence, channels, hop limits, rollback window, and sensor skew live in lifecycle.toml.
 schema = "grdr.support.v1alpha1"
+lifecycle_contract = "lifecycle.toml"
 manifest_schema = "deploy/release/release-manifest.schema.json"
-
-[release_policy]
-cadence = "monthly"
-supported_minors_behind = 2
-lts_security_months = 24
-first_lts_min_days_after_ga = 90
-lts_interval_minors = 12
-max_upgrade_minor_hop = 2
-rollback_window_minors = 1
 
 [os.linux]
 tier = 1
 architectures = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 distributions = ["debian-12", "debian-13", "ubuntu-24.04", "ubuntu-26.04", "rhel-9", "rocky-9", "fedora-current"]
-min_kernel = "5.15"
+min_kernel = "5.10"
 recommended_kernel = "6.1"
 container_runtime = ["containerd", "cri-o", "docker"]
 
@@ -24,7 +17,7 @@ tier = 1
 architectures = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 versions = ["windows-11-24h2", "windows-11-25h2", "windows-11-26h2"]
 server_tier2 = ["windows-server-2022", "windows-server-2025"]
-wsl_min_major = 3
+wsl_min_major = 2
 unsupported_skus = ["windows-multisession-avd"]
 optional_driver_status = "precondition-gated"
 
@@ -48,7 +41,7 @@ postgresql_major = 18
 postgresql_tier = 1
 # `grdr server migrate --schema` connects with owner credentials, whatever the boot profile.
 schema_migration_require_verified_tls = true
-sqlite_embedded_via = "rusqlite-0.41.1"
+sqlite_embedded_via = "rusqlite-0.43.0"
 cnpg_reference_version = "1.30.1"
 
 [platform.bus]
@@ -100,8 +93,6 @@ ci_oidc = "supported"
 protocol_version = "1.0.0"
 wire_major = 1
 schema_rev = 1
-sensor_skew_behind = 2
-sensor_skew_ahead = 1
 pack_format_min = "1.0.0"
 pack_format_max_exclusive = "2.0.0"
 driver_interface_min = "1.0.0"

@@ -253,8 +253,11 @@ class ReleaseToolsTests(unittest.TestCase):
             "size_bytes": 567,
             "platform_signature_present": False,
         }
-        manifest = rt.build_release_manifest("0.4.0", "1" * 40, "broad", [art_a, art_b])
+        manifest = rt.build_release_manifest("0.4.0", "1" * 40, "stable", [art_a, art_b])
         _assert_matches_schema(manifest, schema)
+        for legacy_channel in ("broad", "edge"):
+            with self.assertRaises(ValueError):
+                rt.build_release_manifest("0.4.0", "1" * 40, legacy_channel, [art_a, art_b])
         expected_agg = hashlib.sha256(
             f"{art_b['name']}:{'a' * 64}\n{art_a['name']}:{'b' * 64}".encode("utf-8")
         ).hexdigest()
@@ -371,6 +374,57 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertEqual(items[f"{stem}.sha256"]["kind"], "checksums")
             self.assertEqual(items[f"{stem}.manifest.json"]["kind"], "kernel-object-manifest")
             self.assertEqual(items[f"{stem}.manifest.sig"]["kind"], "kernel-object-manifest")
+
+    def test_lifecycle_and_support_drift_checks_fail_closed(self) -> None:
+        rt.check_release_configs(rt.ROOT)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp)
+            (fake / "deploy" / "release").mkdir(parents=True)
+            (fake / "contracts").mkdir(parents=True)
+            (fake / "web" / "apps" / "operator" / "src").mkdir(parents=True)
+            for rel in (
+                "lifecycle.toml",
+                "Cargo.lock",
+                "contracts/support.toml",
+                "contracts/upgrade-path.json",
+                "deploy/release/VERSION",
+                "deploy/release/dist.toml",
+                "deploy/release/release-manifest.schema.json",
+                "web/apps/operator/src/operatorFormat.ts",
+            ):
+                (fake / rel).write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
+
+            rt.check_lifecycle_and_support_drift(fake)
+
+            # Root upgrade-path.json must be rejected.
+            (fake / "upgrade-path.json").write_text("{}", "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
+            (fake / "upgrade-path.json").unlink()
+
+            # Cargo.lock rusqlite version drift must fail.
+            sup_path = fake / "contracts" / "support.toml"
+            orig_sup = sup_path.read_text("utf-8")
+            sup_path.write_text(orig_sup.replace("rusqlite-0.43.0", "rusqlite-0.31.0"), "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
+            sup_path.write_text(orig_sup, "utf-8")
+
+            # dist.toml channel_default drift must fail.
+            dist_path = fake / "deploy" / "release" / "dist.toml"
+            orig_dist = dist_path.read_text("utf-8")
+            dist_path.write_text(orig_dist.replace('channel_default = "stable"', 'channel_default = "broad"'), "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
+            dist_path.write_text(orig_dist, "utf-8")
+
+            # release-manifest.schema.json channel enum drift must fail.
+            sch_path = fake / "deploy" / "release" / "release-manifest.schema.json"
+            orig_sch = sch_path.read_text("utf-8")
+            sch_path.write_text(orig_sch.replace('"stable"', '"broad"'), "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
         summary = ct.validate_components_config()
@@ -527,7 +581,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 f.with_name(f"{f.name}.sigstore.json").write_text("{}", "utf-8")
 
             items = rt.collect_release_artefacts(dist1, "0.4.0", "416rehman/Guardrails")
-            manifest = rt.build_release_manifest("0.4.0", "a" * 40, "broad", items)
+            manifest = rt.build_release_manifest("0.4.0", "a" * 40, "stable", items)
             schema = json.loads((rt.ROOT / "deploy" / "release" / "release-manifest.schema.json").read_text("utf-8"))
             _assert_matches_schema(manifest, schema)
 
