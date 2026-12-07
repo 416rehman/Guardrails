@@ -397,7 +397,7 @@ export function ProtectPage({
                         <Button
                           size="sm"
                           variant="ghost"
-                          label={t("console.policy_history.open")}
+                          label={t("console.policy.history_open")}
                           onClick={() => setHistoryRule(rule)}
                         />
 
