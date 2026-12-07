@@ -350,6 +350,12 @@ where
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
         ctx
+    } else if desc.scope == "policy:write" {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
     } else {
         return encode_connect_error(
             encoding,
@@ -360,6 +366,14 @@ where
             ),
         );
     };
+
+    if desc.scope == "policy:write" && auth.principal_id.trim().is_empty() {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
+    }
 
     if let Err(err) = authorize_descriptor(desc, &auth) {
         return encode_connect_error(encoding, &request_id, &err);

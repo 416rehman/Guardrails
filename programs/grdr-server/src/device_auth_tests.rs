@@ -2089,6 +2089,7 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
             actor: "console-admin".into(),
             summary: "concurrent in-memory mutation".into(),
             target: "rule-1".into(),
+            policy_change: None,
         },
     );
     state

@@ -307,21 +307,24 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
     let fleet = Fleet::start();
     fleet
         .runtime
-        .block_on(fleet.state.create_rule(CreateRuleInput {
-            pack_id: None,
-            title: "Observe Git commands".into(),
-            description: "Record Git activity".into(),
-            mode: Mode::Watch,
-            min_grade: None,
-            matcher: RuleMatch {
-                action_classes: vec![ActionClass::Exec],
-                target_prefixes: vec!["git".into()],
-                target_contains: Vec::new(),
-                agents: Vec::new(),
+        .block_on(fleet.state.create_rule(
+            crate::store::policy_ops::PolicyWriter::for_test("fleet-test"),
+            CreateRuleInput {
+                pack_id: None,
+                title: "Observe Git commands".into(),
+                description: "Record Git activity".into(),
+                mode: Mode::Watch,
+                min_grade: None,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::Exec],
+                    target_prefixes: vec!["git".into()],
+                    target_contains: Vec::new(),
+                    agents: Vec::new(),
+                },
+                reason_template: "Git command observed".into(),
+                cedar: None,
             },
-            reason_template: "Git command observed".into(),
-            cedar: None,
-        }))
+        ))
         .expect("publish reviewed policy");
     let grant = fleet.seed_grant_and_kill_switch();
     let mut device = Device::enrol(&fleet, fleet.anchor());
@@ -732,6 +735,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
         let mut guard = fleet.state.inner.write().await;
         let template = guard.audit.first().cloned();
         let filler = template.unwrap_or_else(|| grdr_model::AuditEntry {
+            policy_change: None,
             id: "aud_seed".to_owned(),
             timestamp: Timestamp::now(),
             kind: "test.filler".to_owned(),
