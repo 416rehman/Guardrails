@@ -13,7 +13,7 @@ Key choices:
 3. **One system extension per technology.** One Network Extension (content filter; DNS proxy and transparent proxy as opt-in providers in the same extension) and, at tier 3, one Endpoint Security extension hosting one ES client per concern. The clients that watch agent trees follow them themselves and re-select the exec target on every exec.
 4. **Full ES clients never hold for a human.** `STEP_UP` from a full client is a denial with a retry token (D-07). Only the macOS 27 descendants client, used by the launcher, may hold, and only within a deadline floor. The ES extension answers fail-closed classes from its own copy of the floor table, so they never wait on the daemon or the engine (D-20).
 5. **No exclusive slots.** No DNS proxy, transparent proxy, VPN configuration or PF by default. The content filter's grade comes from the slot broker (D-23).
-6. **A Rust static library with a C ABI behind a thin Swift shell.** All policy, process tree and telemetry logic is in Rust; Swift owns only Apple object lifecycles. An embedding EDR vendor does not take this library: it feeds the same fixed-layout records to the L3 fast-path library (`grdr-ffi`) inside its own entitled extension (D-41).
+6. **A Rust static library with a C ABI behind a thin Swift shell.** All policy, process tree and telemetry logic is in Rust; Swift owns only Apple object lifecycles. An external EDR vendor does not ship our signed system extension (`D-18`, `ADR-0058`): the telemetry kit (`grdr-kit`) runs tier-1 sources (`MacOsTier1EventSource` + `grdr-kit-hook`) and lets an entitled vendor feed its own Endpoint Security observations into the kit (`docs/spec/telemetry-kit/c-abi.md` section 6).
 7. **MDM first for fleets, a guided manual path for one Mac.** We generate the profiles, and every manual approval is optional and explained.
 8. **Apply for the ES entitlement as soon as Loonaro's Team ID exists.** While it is pending, tiers 1 and 2 are the product and ES is built and tested only on SIP-disabled test guests.
 
@@ -252,14 +252,14 @@ No certificate payload is generated: the opt-in interception CA of D-16 is per p
 
 - **Standalone:** tiers available on the device; MDM payloads not used; manual approvals optional; nothing sent but the anonymous update fetches, which can be turned off (D-48).
 - **Platform (self-hosted, or hosted when the hosted service's preconditions are met, D-63):** MDM profiles from the console; tier and rung per device in fleet views; the content filter's grade and the ES entitlement status are fleet facts.
-- **Embedded:** an entitled EDR vendor feeds its own ES events, as fixed-layout records, to the L3 fast-path library (`grdr-ffi`) inside its own extension, runs the content engine as an unprivileged sidecar, and supplies the host profile (D-41, D-60). We ship no second system extension (brief 25 deployment model 8), and hosting ours would need Apple's separate approval (brief 13 section 2).
+- **Embedded (Telemetry kit):** the L3 telemetry kit (`grdr-kit`) runs tier-1 sources (`MacOsTier1EventSource`, process probes, FSEvents, `grdr-kit-hook`) and reports unavailable ES/NE tiers through `KitHealth`; an entitled EDR vendor feeds its own ES events into `grdr-kit` via the declared vendor ES input hook (`D-18`, `D-41`, `D-60`, `ADR-0058`). We ship no second system extension (brief 25 deployment model 8), and hosting ours would need Apple's separate approval (brief 13 section 2).
 
 ## Extension points
 
 - New agents: catalogue manifests with their macOS paths, signing identity and containment mode (05).
 - Sandbox back ends: the shared trait with its conformance suite.
 - Slot-broker probes for new incumbents: data in the coexistence pack.
-- A host EDR embedding the engine through `grdr-ffi` (26).
+- An entitled EDR vendor feeding its own ES events into the `grdr-kit` telemetry kit (26).
 
 ## Security and privacy
 
