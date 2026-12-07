@@ -15,7 +15,6 @@ use grdr_model::enrolment::{
 use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
-    verify_open_private_file_for_profile,
 };
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::limits::embedded_limits;
@@ -103,7 +102,7 @@ fn link_of(record: &DeviceLifecycleState) -> Option<EnrolledLink> {
         })
 }
 
-/// The record in `state_dir`, once its shape, its file's ownership and private permissions, and
+/// The record in `state_dir`, once its shape, its file's ownership and write-protected ACLs, and
 /// its signature by `key` check out. `None` means there is no record.
 pub(crate) fn read_signed_record(
     state_dir: &Path,
@@ -114,10 +113,7 @@ pub(crate) fn read_signed_record(
         .map_err(|e| format!("limits unavailable: {e}"))?
         .enrolment_record_max_bytes;
     let path = state_dir.join(ENROLMENT_RECORD_FILE);
-    let Some(raw) = read_verified_file(&path, max_bytes, |file| {
-        verify_open_private_file_for_profile(file, protected)
-    })?
-    else {
+    let Some(raw) = read_trusted_file_for_profile(&path, max_bytes, protected)? else {
         return Ok(None);
     };
     let label = redact_path_label(&path);
@@ -138,13 +134,13 @@ pub(crate) fn read_signed_record(
 /// Reads a regular, non-symlink file within `max_bytes` that passes the owner and mode trust
 /// check. `None` means the file does not exist.
 pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
-    read_verified_file(path, max_bytes, |file| verify_open_file_trust(file, false))
+    read_trusted_file_for_profile(path, max_bytes, false)
 }
 
-fn read_verified_file<E: std::fmt::Display>(
+fn read_trusted_file_for_profile(
     path: &Path,
     max_bytes: u64,
-    verify: impl FnOnce(&std::fs::File) -> Result<(), E>,
+    protected: bool,
 ) -> Result<Option<String>, String> {
     let label = redact_path_label(path);
     check_no_ancestor_symlinks(path).map_err(|e| format!("{label}: {e}"))?;
@@ -159,7 +155,7 @@ fn read_verified_file<E: std::fmt::Display>(
     }
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
         .map_err(|e| format!("open {label}: {e}"))?;
-    verify(&file).map_err(|e| format!("trust check {label}: {e}"))?;
+    verify_open_file_trust(&file, protected).map_err(|e| format!("trust check {label}: {e}"))?;
     let mut raw = String::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_string(&mut raw)
@@ -437,14 +433,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_world_readable_signed_record_is_refused() {
+    fn a_group_or_world_writable_signed_record_is_refused() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = TestDir::new();
         dir.write(&record_json(&enrolled(SERVER, trusted()), &SERVICE_KEY));
         let path = dir.0.join(ENROLMENT_RECORD_FILE);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-            .expect("set 0644 permissions");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o622))
+            .expect("set 0622 permissions");
         assert_refused(&dir, "trust check");
     }
 
