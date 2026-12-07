@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::validate_public_key_b64;
+use grdr_model::PolicyAuditSource;
 use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_proto::common::ErrorClass;
 use jiff::Timestamp;
@@ -239,12 +240,20 @@ impl GitopsStore {
         verify_reconcile_packs(&current_packs, &bundle.packs, &binding.signers)?;
         let before = compute_effective_hash(&current_packs)?;
 
+        let source = match binding.source {
+            GitopsSourceKind::Git => PolicyAuditSource::Git,
+            GitopsSourceKind::Terraform => PolicyAuditSource::Terraform,
+            GitopsSourceKind::None => return Err(not_bound()),
+        };
         apply_packs_to_store(
             app_state,
             bundle.packs,
             Some(&before),
             PackChange::Operator {
                 operators: &auth.principal_id,
+                source,
+                source_ref: Some(&bundle.commit),
+                change_id: &bundle.commit,
                 operator_summary: &format!(
                     "Reconciled GitOps bundle {}@{}",
                     bundle.repo_url, bundle.commit

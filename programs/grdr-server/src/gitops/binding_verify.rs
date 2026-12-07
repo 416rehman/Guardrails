@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::{
-    AuditEntry, Finding, FindingClass, FindingLifecycle, FindingSeverity, PolicyPack, PolicyRule,
-    SignatureStatus, TrustedKeyInfo, verify_pack,
+    Finding, FindingClass, FindingLifecycle, FindingSeverity, PolicyAuditSource, PolicyPack,
+    PolicyRule, SignatureStatus, TrustedKeyInfo, verify_pack,
 };
 use grdr_proto::common::{CollectionKind, ErrorClass};
 use jiff::Timestamp;
@@ -15,8 +15,10 @@ use uuid::Uuid;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::kv::etag_mismatch;
-use crate::store::{AppState, OperatorAuditRecord};
+use crate::store::policy_ops::policy_subject_required;
+use crate::store::{AppState, MAX_RETAINED_EVENTS, OperatorAuditRecord};
 
+use super::audit::PolicyApplyAudit;
 use super::diff::{compute_effective_hash, is_reserved_base_pack, validate_candidate_rule};
 use super::diff_classify::locked_rule_unchanged;
 use super::types::{GitopsBinding, GitopsBundle};
@@ -30,12 +32,23 @@ pub const OPERATOR_GITOPS_ACTOR: &str = "operator:gitops";
 /// Who changed the policy packs, and what each audit log records about it.
 #[derive(Debug, Clone, Copy)]
 pub enum PackChange<'a> {
-    /// A console PolicyChange: one tenant audit entry naming the console principal.
-    Console { actor: &'a str, summary: &'a str },
+    /// A console PolicyChange: tenant audit entries naming the console proposer and approver.
+    Console {
+        actor: &'a str,
+        approver: Option<&'a str>,
+        source: PolicyAuditSource,
+        source_ref: Option<&'a str>,
+        change_id: &'a str,
+        summary: &'a str,
+    },
     /// An operator GitOps change: the operator ledger names the operators; the tenant audit
-    /// names only the effect. An EditAnyway `bypass` also raises a drift Finding.
+    /// names only `OPERATOR_GITOPS_ACTOR` and records rule diffs with no operator identity.
+    /// An EditAnyway `bypass` also raises a drift Finding.
     Operator {
         operators: &'a str,
+        source: PolicyAuditSource,
+        source_ref: Option<&'a str>,
+        change_id: &'a str,
         operator_summary: &'a str,
         tenant_summary: &'a str,
         bypass: bool,
@@ -175,15 +188,24 @@ pub(crate) fn verify_reconcile_packs(
 }
 
 /// Replaces the policy packs when they still hash to `expected_before`, signs them, and records
-/// the change. An operator change is written to the operator ledger first (write-ahead); if the
-/// tenant write then fails, memory is restored and the ledger gets an abort entry, so the packs on
-/// disk, the packs in memory and both audit logs always agree.
+/// the change atomically alongside audit entries and optional drift finding. An operator change
+/// is written to the operator ledger first (write-ahead); if the tenant write then fails, memory
+/// is restored and the ledger gets an abort entry, so disk, memory, and both audit logs agree.
 pub async fn apply_packs_to_store(
     app_state: &AppState,
     mut next_packs: Vec<PolicyPack>,
     expected_before: Option<&str>,
     change: PackChange<'_>,
 ) -> Result<(), ApiError> {
+    match &change {
+        PackChange::Console { actor, .. } if actor.trim().is_empty() => {
+            return Err(policy_subject_required().into());
+        }
+        PackChange::Operator { operators, .. } if operators.trim().is_empty() => {
+            return Err(policy_subject_required().into());
+        }
+        _ => {}
+    }
     let mut store = app_state.inner.write().await;
     let before = compute_effective_hash(&store.packs)?;
     if let Some(expected) = expected_before
@@ -196,6 +218,48 @@ pub async fn apply_packs_to_store(
     for pack in &mut next_packs {
         app_state.sign_published_pack(pack)?;
     }
+    let audit_spec = match &change {
+        PackChange::Console {
+            actor,
+            approver,
+            source,
+            source_ref,
+            change_id,
+            summary,
+        } => PolicyApplyAudit {
+            actor,
+            approver: *approver,
+            source: *source,
+            source_ref: *source_ref,
+            change_id,
+            summary,
+        },
+        PackChange::Operator {
+            source,
+            source_ref,
+            change_id,
+            tenant_summary,
+            ..
+        } => PolicyApplyAudit {
+            actor: OPERATOR_GITOPS_ACTOR,
+            approver: None,
+            source: *source,
+            source_ref: *source_ref,
+            change_id,
+            summary: tenant_summary,
+        },
+    };
+    let mut entries = audit_spec.entries(&store.packs, &next_packs)?;
+    if entries.is_empty() {
+        entries.push(audit_spec.fallback_entry("policy"));
+    }
+    let removed_pack_ids: Vec<String> = store
+        .packs
+        .iter()
+        .filter(|old| !next_packs.iter().any(|pack| pack.id == old.id))
+        .map(|pack| pack.id.clone())
+        .collect();
+    let removed_pack_refs: Vec<&str> = removed_pack_ids.iter().map(String::as_str).collect();
     let after = compute_effective_hash(&next_packs)?;
     let intent = match &change {
         PackChange::Operator {
@@ -215,29 +279,22 @@ pub async fn apply_packs_to_store(
         ),
         PackChange::Console { .. } => None,
     };
-    let (actor, summary) = match &change {
-        PackChange::Console { actor, summary } => (*actor, *summary),
-        PackChange::Operator { tenant_summary, .. } => (OPERATOR_GITOPS_ACTOR, *tenant_summary),
-    };
     let drift = matches!(change, PackChange::Operator { bypass: true, .. });
+    let maybe_finding = drift.then(|| drift_finding(&after));
     let previous_packs = std::mem::replace(&mut store.packs, next_packs);
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
-    store.audit.insert(
-        0,
-        AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            kind: "policy.gitops.applied".into(),
-            actor: actor.to_owned(),
-            summary: summary.to_owned(),
-            target: "policy".into(),
-        },
-    );
-    if drift {
-        store.findings.insert(0, drift_finding(&after));
+    store.audit.splice(..0, entries);
+    store.audit.truncate(MAX_RETAINED_EVENTS);
+    if let Some(finding) = &maybe_finding {
+        store.findings.insert(0, finding.clone());
     }
-    if let Err(err) = app_state.persist_store(&store) {
+    if let Err(err) = app_state.persist_policy_audit(
+        &store.packs,
+        &removed_pack_refs,
+        &store.audit,
+        maybe_finding.as_ref(),
+    ) {
         store.packs = previous_packs;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
@@ -249,6 +306,7 @@ pub async fn apply_packs_to_store(
         }
         return Err(ApiError::from_coded(err));
     }
+    app_state.observe_live_feed(&store);
     drop(store);
     app_state.bump_revision(CollectionKind::Packs);
     app_state.bump_revision(CollectionKind::AuditEvents);

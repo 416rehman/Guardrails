@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::PolicyAuditSource;
 use grdr_model::error::CODE_POLICY_DENIED;
 
 use crate::auth::AuthContext;
@@ -291,12 +292,30 @@ impl GitopsStore {
             Some(text) => format!("Applied PolicyChange {change_id}: {text}"),
             None => format!("Applied PolicyChange {change_id}"),
         };
+        let source = match rec.proposer_kind {
+            ProposerKind::Gitops => PolicyAuditSource::Git,
+            ProposerKind::Terraform => PolicyAuditSource::Terraform,
+            ProposerKind::AgentSession => PolicyAuditSource::Mcp,
+            ProposerKind::Human => PolicyAuditSource::Api,
+        };
+        let approver = match intent {
+            RolloutIntent::Apply { .. } => None,
+            RolloutIntent::Approve { .. } => Some(auth.principal_id.as_str()),
+            RolloutIntent::Resume { .. } => rec.approved_by.as_deref(),
+        };
+        if auth.principal_id.trim().is_empty() {
+            return Err(crate::store::policy_ops::policy_subject_required().into());
+        }
         if let Err(err) = apply_packs_to_store(
             app_state,
             candidate_packs,
             Some(&diff.effective_hash_before),
             PackChange::Console {
-                actor: &auth.principal_id,
+                actor: &rec.proposer_id,
+                approver,
+                source,
+                source_ref: Some(rec.source_ref.as_str()).filter(|s| !s.is_empty()),
+                change_id,
                 summary: &audit_summary,
             },
         )

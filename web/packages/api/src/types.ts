@@ -429,6 +429,21 @@ export interface LiveEvent {
   timestamp: string;
 }
 
+export interface PolicyRuleSnapshot extends PolicyRule {
+  cedar: string | null;
+}
+
+export interface PolicyAuditChange {
+  change_id: string;
+  source: string;
+  source_ref?: string;
+  approver?: string;
+  pack_id: string;
+  revision_digest?: string;
+  before?: PolicyRuleSnapshot;
+  after?: PolicyRuleSnapshot;
+}
+
 export interface AuditEntry {
   id: string;
   timestamp: string;
@@ -436,6 +451,7 @@ export interface AuditEntry {
   actor: string;
   summary: string;
   target: string;
+  policy_change?: PolicyAuditChange;
 }
 
 export interface TrustedKeyInfo {
