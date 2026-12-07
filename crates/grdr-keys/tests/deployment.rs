@@ -58,9 +58,10 @@ fn rotates_and_rewraps(port: &dyn KeyPort) {
     assert_ne!(rewrapped.kek, set.kek);
     assert_eq!(rewrapped.keys, set.keys);
     let signers = rewrapped.open(port, &ROLES).unwrap();
+    let fleet_record = set.keys.iter().find(|k| k.role == "fleet").unwrap();
     assert_eq!(
         signers.signer("fleet").unwrap().key_id(),
-        set.keys[3].key_id
+        fleet_record.key_id
     );
     let verified = rewrapped.rewrap_verified(port, &ROLES).unwrap();
     assert_eq!(verified.keys, set.keys);
@@ -154,14 +155,19 @@ fn a_key_moved_to_another_role_or_deployment_does_not_open() {
     let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
 
     let mut swapped = set.clone();
-    let fleet = swapped.keys.iter().position(|k| k.role == "fleet").unwrap();
-    swapped.keys[fleet].role = "targets".into();
-    let targets = swapped
+    let targets_key_id = set.keys.first().unwrap().key_id.clone();
+    swapped
         .keys
-        .iter()
-        .position(|k| k.key_id == set.keys[0].key_id)
-        .unwrap();
-    swapped.keys[targets].role = "fleet".into();
+        .iter_mut()
+        .find(|k| k.role == "fleet")
+        .unwrap()
+        .role = "targets".into();
+    swapped
+        .keys
+        .iter_mut()
+        .find(|k| k.key_id == targets_key_id)
+        .unwrap()
+        .role = "fleet".into();
     assert_eq!(
         swapped.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
@@ -176,7 +182,7 @@ fn a_key_moved_to_another_role_or_deployment_does_not_open() {
 
     let other = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
     let mut mixed = set.clone();
-    mixed.keys[0].sealed_seed = other.keys[0].sealed_seed.clone();
+    mixed.keys.first_mut().unwrap().sealed_seed = other.keys.first().unwrap().sealed_seed.clone();
     assert_eq!(
         mixed.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
@@ -209,7 +215,8 @@ fn a_set_missing_a_role_or_repeating_one_does_not_open() {
         KeyFailure::Integrity
     );
 
-    assert!(set.open(&port, &ROLES[..3]).is_err(), "an extra role");
+    let extra_roles = ROLES.get(..3).unwrap();
+    assert!(set.open(&port, extra_roles).is_err(), "an extra role");
 }
 
 #[test]
@@ -218,7 +225,8 @@ fn a_replaced_public_key_is_refused() {
     let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
     let other = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
     let mut forged = set.clone();
-    forged.keys[0].public_key_b64 = other.keys[0].public_key_b64.clone();
+    forged.keys.first_mut().unwrap().public_key_b64 =
+        other.keys.first().unwrap().public_key_b64.clone();
     assert_eq!(
         forged.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
@@ -255,7 +263,8 @@ fn rewrap_verified_refuses_a_tampered_public_key_or_role_set() {
     let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
     let other = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
     let mut forged = set.clone();
-    forged.keys[0].public_key_b64 = other.keys[0].public_key_b64.clone();
+    forged.keys.first_mut().unwrap().public_key_b64 =
+        other.keys.first().unwrap().public_key_b64.clone();
     assert_eq!(
         forged.rewrap_verified(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
