@@ -705,7 +705,7 @@ mod tests {
         )?;
 
         let mut conflict_dup = base_sign.clone();
-        conflict_dup.contribution_digests = valid_digests;
+        conflict_dup.contribution_digests = valid_digests.clone();
         conflict_dup.contribution_digests.push(format!(
             "release-signer-targets={}",
             "f".repeat(SHA256_HEX_LEN)
