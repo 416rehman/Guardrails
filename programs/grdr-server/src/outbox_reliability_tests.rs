@@ -350,7 +350,7 @@ async fn splunk_indexer_ack_is_persisted_polled_and_retried_on_expiry() {
 #[test]
 fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
     use clap::Parser as _;
-    use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresSslMode};
+    use grdr_rel_postgres::PostgresSslMode;
 
     let dir = crate::boot_config::private_test_base_dir()
         .join(format!("grdr-migrate-boot-test-{}", std::process::id()));
@@ -416,7 +416,7 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
         ),
     )
     .unwrap_err();
-    assert_eq!(err.code, CODE_PG_CONFIG);
+    assert_eq!(err.code, grdr_ports::transport::CODE_BACKEND_TLS);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

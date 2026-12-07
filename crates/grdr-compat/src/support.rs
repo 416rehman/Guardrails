@@ -3,7 +3,7 @@
 
 //! Support contract data model and builder backed by `contracts/support.toml` (`P14`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,8 @@ pub struct DeviceKeysSupport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformBaseline {
     pub postgresql_major: u32,
+    /// Whether `grdr server migrate --schema` requires verified TLS to PostgreSQL.
+    pub schema_migration_require_verified_tls: bool,
     pub kubernetes_supported: Vec<String>,
     pub helm_min_v3: SemVer,
     pub helm_min_v4: SemVer,
@@ -90,6 +92,7 @@ pub struct SupportContract {
     pub manifest_schema: String,
     pub release_policy: ReleasePolicy,
     pub platform: PlatformBaseline,
+    pub profile_tls: BTreeMap<String, bool>,
     pub device_keys: DeviceKeysSupport,
     pub compatibility_matrix: CompatibilityMatrixContract,
 }
@@ -131,6 +134,14 @@ impl DeviceKeySupportStatus {
 }
 
 impl SupportContract {
+    pub fn requires_verified_tls(&self, profile: &str) -> Result<bool, CompatError> {
+        self.profile_tls.get(profile).copied().ok_or_else(|| {
+            CompatError::InvalidSupportContract(format!(
+                "profiles.{profile}.require_verified_tls is missing"
+            ))
+        })
+    }
+
     #[must_use]
     pub fn to_compat_matrix(&self) -> CompatMatrix {
         CompatMatrix {
@@ -222,6 +233,10 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
     }
     let platform = PlatformBaseline {
         postgresql_major: req_field(b.postgresql_major, "platform.databases.postgresql_major")?,
+        schema_migration_require_verified_tls: req_field(
+            b.schema_migration_require_verified_tls,
+            "platform.databases.schema_migration_require_verified_tls",
+        )?,
         kubernetes_supported: k8s_supported,
         helm_min_v3: SemVer::parse(&req_field(
             b.helm_min_v3,
@@ -370,6 +385,8 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         ));
     }
 
+    let profile_tls = profile_tls(b.profiles)?;
+
     let device_keys = DeviceKeysSupport {
         windows_tpm: DeviceKeySupportStatus::parse(
             &req_field(b.device_keys.windows_tpm, "device_keys.windows_tpm")?,
@@ -404,6 +421,7 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         manifest_schema,
         release_policy,
         platform,
+        profile_tls,
         device_keys,
         compatibility_matrix: CompatibilityMatrixContract {
             protocol_version,
@@ -443,4 +461,20 @@ fn req_field<T>(opt: Option<T>, name: &str) -> Result<T, CompatError> {
     opt.ok_or_else(|| {
         CompatError::InvalidSupportContract(format!("missing required field `{name}`"))
     })
+}
+
+fn profile_tls(
+    profiles: BTreeMap<String, Option<bool>>,
+) -> Result<BTreeMap<String, bool>, CompatError> {
+    profiles
+        .into_iter()
+        .map(|(profile, required)| {
+            let required = required.ok_or_else(|| {
+                CompatError::InvalidSupportContract(format!(
+                    "missing required field `profiles.{profile}.require_verified_tls`"
+                ))
+            })?;
+            Ok((profile, required))
+        })
+        .collect()
 }
