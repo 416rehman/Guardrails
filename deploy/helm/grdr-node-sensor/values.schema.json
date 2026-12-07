@@ -91,6 +91,7 @@
         "pinBpfMaps",
         "hostNetwork",
         "stateHostPath",
+        "clusterUid",
         "kernelObject",
         "seccheck",
         "clusterName",
@@ -116,19 +117,28 @@
         "hostNetwork": { "type": "boolean" },
         "stateHostPath": {
           "type": "string",
-          "pattern": "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$",
-          "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" }
+          "pattern": "^(?:|/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+)$",
+          "not": { "pattern": "(?:^|/)\\.\\.?(?:/|$)" }
         },
+        "clusterUid": { "type": "string", "pattern": "^[A-Za-z0-9-]*$" },
         "seccheck": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "hostDir"],
+          "required": ["enabled", "hostDir", "peerExecutables", "runtimeHandlers"],
           "properties": {
             "enabled": { "type": "boolean" },
             "hostDir": {
               "type": "string",
               "pattern": "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$",
-              "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" }
+              "not": { "pattern": "(?:^|/)\\.\\.?(?:/|$)" }
+            },
+            "peerExecutables": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
+            },
+            "runtimeHandlers": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
             }
           }
         },

@@ -19,10 +19,19 @@ pub struct CriLimits {
 const LABEL_POD_NAMESPACE: &str = "io.kubernetes.pod.namespace";
 const LABEL_POD_NAME: &str = "io.kubernetes.pod.name";
 const LABEL_CONTAINER_NAME: &str = "io.kubernetes.container.name";
+pub const LABEL_POD_UID: &str = "io.kubernetes.pod.uid";
 const ANN_AGENT_SESSION: &str = "agents.x-k8s.io/session-id";
 const ANN_AGENT_NAME: &str = "agents.x-k8s.io/agent-name";
 const ANN_EXEC_ID: &str = "agents.x-k8s.io/exec-id";
 const ANN_SPIFFE_ID: &str = "spiffe.io/spiffe-id";
+/// The pod annotations the sensor reads. The kubelet puts pod annotations on the pod sandbox,
+/// not on its containers, so the client copies these keys from the sandbox.
+pub const POD_ANNOTATIONS: &[&str] = &[
+    ANN_AGENT_SESSION,
+    ANN_AGENT_NAME,
+    ANN_EXEC_ID,
+    ANN_SPIFFE_ID,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +54,12 @@ pub struct CriRawContainerMeta {
     pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub annotations: BTreeMap<String, String>,
+    /// The pod's uid from its sandbox; the `io.kubernetes.pod.uid` label when empty.
+    #[serde(default)]
+    pub pod_uid: String,
+    /// The pod carries the operator's agent-pod label.
+    #[serde(default)]
+    pub agent_labelled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +68,7 @@ pub struct CriWorkloadIdentity {
     pub cluster: String,
     pub namespace: String,
     pub pod: String,
+    pub pod_uid: String,
     pub container: String,
     pub container_id: String,
     pub image_digest: String,
@@ -63,16 +79,21 @@ pub struct CriWorkloadIdentity {
     pub agent_name: String,
     pub spiffe_id: Option<String>,
     pub exec_id: Option<String>,
+    /// The pod is an agent's: it carries an `agents.x-k8s.io` annotation or the agent-pod label.
+    pub agent: bool,
 }
 
 impl CriWorkloadIdentity {
-    /// The pod as a workload on `node`: events keep the node's device id and carry this beside it.
-    pub fn workload(&self, node: &str) -> Workload {
+    /// The pod as a workload on `node` of the cluster `cluster_uid`: events keep the node's
+    /// device id and carry this beside it.
+    pub fn workload(&self, node: &str, cluster_uid: &str) -> Workload {
         Workload {
             cluster: self.cluster.clone(),
+            cluster_uid: cluster_uid.to_string(),
             node: node.to_string(),
             namespace: self.namespace.clone(),
             pod: self.pod.clone(),
+            pod_uid: self.pod_uid.clone(),
             container_name: self.container.clone(),
             container_id: self.container_id.clone(),
             image_digest: self.image_digest.clone(),
@@ -113,6 +134,11 @@ pub fn normalize_cri_metadata(
     };
     let namespace = pick_map_segment(&raw.labels, LABEL_POD_NAMESPACE, "default", limits)?;
     let pod = pick_map_segment(&raw.labels, LABEL_POD_NAME, "unknown-pod", limits)?;
+    let pod_uid = if raw.pod_uid.trim().is_empty() {
+        pick_map_segment(&raw.labels, LABEL_POD_UID, "", limits)?
+    } else {
+        sanitize_segment("pod_uid", &raw.pod_uid, false, limits)?
+    };
     let container = pick_map_segment(&raw.labels, LABEL_CONTAINER_NAME, "main", limits)?;
     let image_digest = sanitize_field("image_digest", &raw.image_digest, true, limits)?;
     let runtime_class = if raw.runtime_class.trim().is_empty() {
@@ -133,12 +159,19 @@ pub fn normalize_cri_metadata(
     let agent_name = pick_map_segment(&raw.annotations, ANN_AGENT_NAME, &container, limits)?;
     let spiffe_id = optional_map_field(&raw.annotations, ANN_SPIFFE_ID, limits)?;
     let exec_id = optional_map_segment(&raw.annotations, ANN_EXEC_ID, limits)?;
+    let agent = raw.agent_labelled
+        || [ANN_AGENT_SESSION, ANN_AGENT_NAME].iter().any(|key| {
+            raw.annotations
+                .get(*key)
+                .is_some_and(|v| !v.trim().is_empty())
+        });
 
     Ok(CriWorkloadIdentity {
         runtime: raw.runtime,
         cluster,
         namespace,
         pod,
+        pod_uid,
         container,
         container_id,
         image_digest,
@@ -149,6 +182,7 @@ pub fn normalize_cri_metadata(
         agent_name,
         spiffe_id,
         exec_id,
+        agent,
     })
 }
 
@@ -260,6 +294,8 @@ mod tests {
             cgroup_inode: 88_123,
             labels,
             annotations,
+            pod_uid: "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6".into(),
+            agent_labelled: false,
         };
 
         let limits = CriLimits {
@@ -267,8 +303,14 @@ mod tests {
             max_annotations: 128,
         };
         let norm = normalize_cri_metadata(&raw, &limits).unwrap();
-        let workload = norm.workload("node-a");
+        let workload = norm.workload("node-a", "cluster-uid-1");
         assert_eq!(workload.node, "node-a");
+        assert_eq!(workload.cluster_uid, "cluster-uid-1");
+        assert_eq!(workload.pod_uid, "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6");
+        assert!(
+            norm.agent,
+            "an agents.x-k8s.io annotation marks an agent pod"
+        );
         assert_eq!(workload.cluster, "us-east-1");
         assert_eq!(workload.namespace, "agent-prod");
         assert_eq!(workload.pod, "coder-pod-7");
@@ -300,6 +342,8 @@ mod tests {
             cgroup_inode: 1,
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            pod_uid: String::new(),
+            agent_labelled: false,
         };
         assert!(matches!(
             normalize_cri_metadata(&bad, &limits),

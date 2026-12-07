@@ -471,10 +471,16 @@ dns_peers_max = 1024
 dns_listen_poll_ms = 200
 dns_failure_backoff_ms = 250
 seccomp_send_max_bytes = 65536
-seccheck_frame_max_bytes = 1048576
-seccheck_connections_max = 256
+# gVisor seccheck consumer: one connection per runsc sandbox (kubelet runs at most 110 pods per
+# node by default), packets of one point each, points held per connection until the container
+# runtime lists their container, and the queue the daemon poll drains. Validation checks that
+# connections x (frame + pending x 8 KiB) + queue x 8 KiB fits seccheck_memory_max_bytes.
+seccheck_frame_max_bytes = 65536
+seccheck_connections_max = 128
 seccheck_accept_poll_ms = 100
-seccheck_queue_max = 4096
+seccheck_queue_max = 2048
+seccheck_pending_max = 32
+seccheck_memory_max_bytes = 67108864
 
 [endpoint.macos_sensor]
 max_queued_events = 8192
@@ -630,7 +636,8 @@ max_allowed_internal_ranges = 64
 min_allowed_range_prefix_v4 = 8
 min_allowed_range_prefix_v6 = 7
 
-# Upper bounds on repeated lists converted from API and proto messages in grdr-model.
+# Upper bounds on repeated lists, and on the bytes of each Kubernetes workload identity field,
+# converted from API and proto messages in grdr-model.
 [model.max_repeated_items]
 device_agents = 128
 device_mcp_servers = 512
@@ -641,3 +648,4 @@ attempt_secondary_actions = 256
 artifact_risk_flags = 64
 key_purposes = 32
 server_tls_pins = 4
+attempt_workload_field_bytes = 512

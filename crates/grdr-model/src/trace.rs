@@ -38,12 +38,17 @@ pub enum ProvenanceSource {
 
 /// The Kubernetes identity of a container-origin action. The node
 /// that observed it is the device; the pod is a workload on that device, never a device itself.
+/// `pod_uid` identifies the pod; `pod` is its name, which repeats across restarts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
     pub cluster: String,
+    #[serde(default)]
+    pub cluster_uid: String,
     pub node: String,
     pub namespace: String,
     pub pod: String,
+    #[serde(default)]
+    pub pod_uid: String,
     pub container_name: String,
     pub container_id: String,
     pub image_digest: String,

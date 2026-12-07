@@ -228,3 +228,59 @@ pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> Result<String, Uplink
     }
     Ok(url.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::proto_conv::proto_to_attempt;
+    use grdr_model::{ActionClass, ControlPoint, Workload};
+    use prost::Message;
+
+    use super::*;
+    use crate::lanes::Lane;
+
+    #[test]
+    fn a_spooled_pod_attempt_reaches_the_server_with_its_workload() {
+        let attempt = ActionAttempt {
+            id: "att-seccheck-1".into(),
+            session_id: "k8s-agents-coder-0".into(),
+            device_id: "dev_node".into(),
+            device_name: "node-a".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Sensor,
+            target: "/bin/sh -c id".into(),
+            workload: Some(Box::new(Workload {
+                cluster: "prod".into(),
+                cluster_uid: "6f1c".into(),
+                node: "node-a".into(),
+                namespace: "agents".into(),
+                pod: "coder-0".into(),
+                pod_uid: "8d7e-11".into(),
+                container_name: "runner".into(),
+                container_id: "0123456789abcdef".into(),
+                image_digest: "sha256:abc".into(),
+                runtime_class: "runsc".into(),
+                spiffe_id: None,
+                exec_id: None,
+            })),
+            ..ActionAttempt::default()
+        };
+        let spooled = QueuedRecord {
+            seq: 1,
+            lane: Lane::Spine,
+            enqueued_mono_ms: 0,
+            payload: serde_json::to_vec(&attempt).expect("spool json"),
+        };
+        let request = build_ingest_batch_request("dev_node", &[spooled]).expect("batch");
+        let wire = IngestBatchRequest::decode(request.encode_to_vec().as_slice()).expect("decode");
+        let received = wire
+            .attempts
+            .into_iter()
+            .map(proto_to_attempt)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("server converts the attempt");
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].workload, attempt.workload);
+        assert_eq!(received[0].device_id, "dev_node");
+    }
+}

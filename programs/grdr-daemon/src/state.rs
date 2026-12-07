@@ -795,6 +795,7 @@ mod tests {
                 now_wall(),
                 crate::dir_guard::default_principal(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .expect_err("SafeRecovery must reject interactive Ask even with approval=None");
             assert!(ask_err.contains("GRDR-DAEM-0012"), "{ask_err}");

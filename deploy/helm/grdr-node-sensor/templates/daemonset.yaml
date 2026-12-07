@@ -75,7 +75,7 @@ spec:
                 {{- if .Values.daemonset.kernelObject.path }}
                 - NET_ADMIN
                 {{- end }}
-                {{- if .Values.daemonset.allowPtrace }}
+                {{- if or .Values.daemonset.allowPtrace .Values.daemonset.seccheck.enabled }}
                 - SYS_PTRACE
                 {{- end }}
                 {{- if .Values.daemonset.allowSysAdminFallback }}
@@ -115,10 +115,24 @@ spec:
             {{- if .Values.daemonset.seccheck.enabled }}
             - name: GRDR_SECCHECK_SOCKET
               value: {{ include "grdr-node-sensor.seccheckSocket" . | quote }}
+            - name: GRDR_SECCHECK_PEER_EXES
+              value: {{ join "," .Values.daemonset.seccheck.peerExecutables | quote }}
+            - name: GRDR_SECCHECK_RUNTIME_HANDLERS
+              value: {{ join "," .Values.daemonset.seccheck.runtimeHandlers | quote }}
+            {{- end }}
+            - name: GRDR_AGENT_POD_LABEL
+              value: {{ .Values.sidecar.sandboxTemplateConfigMap.agentSandboxLabelKey | quote }}
+            {{- if .Values.daemonset.hostNetwork }}
+            - name: GRDR_HOST_NETWORK
+              value: "true"
             {{- end }}
             {{- if .Values.daemonset.clusterName }}
             - name: GRDR_CLUSTER_NAME
               value: {{ .Values.daemonset.clusterName | quote }}
+            {{- end }}
+            {{- if .Values.daemonset.clusterUid }}
+            - name: GRDR_CLUSTER_UID
+              value: {{ .Values.daemonset.clusterUid | quote }}
             {{- end }}
             {{- if .Values.server.endpoint }}
             - name: GRDR_SERVER_URL
@@ -210,16 +224,18 @@ spec:
             type: Directory
         {{- end }}
         {{- if .Values.daemonset.mountCriSocket }}
+        # No type check: a node whose runtime socket is elsewhere still starts, and the daemon
+        # reports the failed listing as a coverage gap.
         - name: cri-socket
           hostPath:
             path: {{ .Values.daemonset.criSocketPath | quote }}
-            type: Socket
+            type: ""
         {{- end }}
         # The node's device identity, epoch, spool and kernel-object anti-rollback floor live here,
         # so they survive Pod restarts and image updates.
         - name: state
           hostPath:
-            path: {{ .Values.daemonset.stateHostPath | quote }}
+            path: {{ include "grdr-node-sensor.stateHostPath" . | quote }}
             type: DirectoryOrCreate
         {{- if .Values.daemonset.seccheck.enabled }}
         - name: seccheck

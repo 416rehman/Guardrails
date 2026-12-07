@@ -29,6 +29,19 @@ pub struct SeccheckListener {
     socket: Socket,
 }
 
+/// A sandbox that connected and passed the owner check, before any buffer is allocated for it.
+#[derive(Debug)]
+pub struct SeccheckPeer {
+    socket: Socket,
+    pid: i32,
+}
+
+/// Ends one sandbox's stream from another thread.
+#[derive(Debug)]
+pub struct SeccheckStopper {
+    socket: Socket,
+}
+
 /// One sandbox's stream. `buffer` is one byte longer than the largest packet admitted, so a
 /// packet the kernel had to cut short is seen as too long rather than decoded in part.
 #[derive(Debug)]
@@ -144,27 +157,48 @@ impl SeccheckListener {
     }
 
     /// Takes one waiting sandbox, or `None` when none waits. A peer that is neither this
-    /// process's owner nor root is refused and closed.
-    pub fn accept(
-        &self,
-        read_timeout: Duration,
-        frame_max_bytes: usize,
-    ) -> Result<Option<SeccheckConnection>, SensorError> {
+    /// process's owner nor root is refused and closed. Nothing is allocated for the peer until
+    /// [`SeccheckPeer::into_connection`], so a peer over the caller's bound costs no buffer.
+    pub fn accept(&self) -> Result<Option<SeccheckPeer>, SensorError> {
         let socket = match self.socket.accept() {
             Ok((socket, _)) => socket,
             Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(None),
             Err(err) => return Err(seccheck_error(format!("accept seccheck peer: {err}"))),
         };
-        verify_unix_stream_peer_owner(&socket, "seccheck peer")?;
-        socket
+        let pid = verify_unix_stream_peer_owner(&socket, "seccheck peer")?;
+        Ok(Some(SeccheckPeer { socket, pid }))
+    }
+}
+
+impl SeccheckPeer {
+    /// The peer's pid as the kernel recorded it at `connect`, in this process's pid namespace.
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    /// Makes the peer a stream: blocking reads that wait at most `read_timeout`, into a buffer
+    /// one byte longer than `frame_max_bytes`.
+    pub fn into_connection(
+        self,
+        read_timeout: Duration,
+        frame_max_bytes: usize,
+    ) -> Result<SeccheckConnection, SensorError> {
+        self.socket
             .set_nonblocking(false)
-            .and_then(|()| socket.set_read_timeout(Some(read_timeout)))
+            .and_then(|()| self.socket.set_read_timeout(Some(read_timeout)))
             .map_err(|err| seccheck_error(format!("configure seccheck peer: {err}")))?;
-        Ok(Some(SeccheckConnection {
-            socket,
+        Ok(SeccheckConnection {
+            socket: self.socket,
             buffer: vec![0; frame_max_bytes.saturating_add(1)],
             frame_max_bytes,
-        }))
+        })
+    }
+}
+
+impl SeccheckStopper {
+    /// Shuts the stream down both ways, so a read blocked on it returns at once.
+    pub fn stop(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -176,6 +210,14 @@ impl Drop for SeccheckListener {
 }
 
 impl SeccheckConnection {
+    /// A handle that ends this stream from another thread.
+    pub fn stopper(&self) -> Result<SeccheckStopper, SensorError> {
+        self.socket
+            .try_clone()
+            .map(|socket| SeccheckStopper { socket })
+            .map_err(|err| seccheck_error(format!("clone seccheck peer: {err}")))
+    }
+
     /// Reads the sandbox's handshake and answers with this consumer's version.
     pub fn handshake(&mut self) -> Result<(), SensorError> {
         let Packet::Data(len) = self.read_packet()? else {
@@ -247,11 +289,15 @@ mod tests {
 
     fn accept(listener: &SeccheckListener, frame_max: usize) -> SeccheckConnection {
         for _ in 0..100 {
-            if let Some(connection) = listener
-                .accept(Duration::from_millis(200), frame_max)
-                .expect("accept")
-            {
-                return connection;
+            if let Some(peer) = listener.accept().expect("accept") {
+                assert_eq!(
+                    peer.pid(),
+                    i32::try_from(std::process::id()).expect("pid"),
+                    "the peer pid comes from SO_PEERCRED"
+                );
+                return peer
+                    .into_connection(Duration::from_millis(200), frame_max)
+                    .expect("connection");
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -263,12 +309,7 @@ mod tests {
         let dir = socket_dir("stream");
         let path = dir.join("seccheck.sock");
         let listener = SeccheckListener::bind(&path).expect("bind");
-        assert!(
-            listener
-                .accept(Duration::from_millis(50), 4096)
-                .unwrap()
-                .is_none()
-        );
+        assert!(listener.accept().unwrap().is_none());
         let peer = sandbox(&path);
         let mut connection = accept(&listener, 4096);
 
@@ -345,6 +386,30 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("other.sock"), &path).unwrap();
         assert!(SeccheckListener::bind(&path).is_err());
         drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shared_or_linked_socket_directory_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = socket_dir("parent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            SeccheckListener::bind(&dir.join("seccheck.sock")).is_err(),
+            "a directory other users can write is refused"
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(
+            SeccheckListener::bind(&link.join("seccheck.sock")).is_err(),
+            "a socket directory reached through a link is refused"
+        );
+        assert!(!real.join("seccheck.sock").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

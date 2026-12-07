@@ -45,6 +45,10 @@ pub(crate) enum SensorReasonCode {
     SeccheckFrontFailed,
     #[cfg(target_os = "linux")]
     SeccheckDrops,
+    #[cfg(target_os = "linux")]
+    SeccheckUnattributed,
+    #[cfg(target_os = "linux")]
+    SeccheckUnconnected,
     #[cfg(target_os = "macos")]
     EndpointSecurityNotAttached,
     #[cfg(target_os = "windows")]
@@ -114,6 +118,10 @@ impl SensorReasonCode {
             Self::SeccheckFrontFailed => "seccheck_front_failed",
             #[cfg(target_os = "linux")]
             Self::SeccheckDrops => "seccheck_drops",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckUnattributed => "seccheck_unattributed",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckUnconnected => "seccheck_unconnected",
             #[cfg(target_os = "macos")]
             Self::EndpointSecurityNotAttached => "endpoint_security_not_attached",
             #[cfg(target_os = "windows")]

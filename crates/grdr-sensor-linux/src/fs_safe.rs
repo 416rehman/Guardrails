@@ -175,7 +175,7 @@ pub(crate) fn current_euid() -> u32 {
 pub(crate) fn verify_unix_stream_peer_owner(
     stream: &impl std::os::unix::io::AsRawFd,
     context: &str,
-) -> Result<(), SensorError> {
+) -> Result<i32, SensorError> {
     // SAFETY: libc::ucred is zero-initialized POD overwritten by getsockopt(SO_PEERCRED).
     let mut cred: libc::ucred = unsafe { core::mem::zeroed() };
     let mut len = libc::socklen_t::try_from(core::mem::size_of::<libc::ucred>()).unwrap_or(0);
@@ -198,7 +198,7 @@ pub(crate) fn verify_unix_stream_peer_owner(
         });
     }
     let euid = current_euid();
-    if cred.uid != euid && cred.uid != 0 {
+    if !peer_uid_allowed(cred.uid, euid) {
         return Err(SensorError::SeccheckParse {
             detail: format!(
                 "{context}: peer uid={} denied (expected {euid} or 0)",
@@ -206,7 +206,7 @@ pub(crate) fn verify_unix_stream_peer_owner(
             ),
         });
     }
-    Ok(())
+    Ok(cred.pid)
 }
 
 #[cfg(target_os = "linux")]
@@ -230,11 +230,17 @@ pub(crate) fn kernel_error(path: &str, err: impl std::error::Error) -> SensorErr
     kernel_failure(path, detail)
 }
 
+/// A socket peer is trusted when it runs as root or as this process's own user.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn peer_uid_allowed(peer_uid: u32, euid: u32) -> bool {
+    peer_uid == euid || peer_uid == 0
+}
+
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn verify_unix_stream_peer_owner(
     _stream: &impl std::os::unix::io::AsRawFd,
     context: &str,
-) -> Result<(), SensorError> {
+) -> Result<i32, SensorError> {
     Err(SensorError::KernelProbe {
         path: context.to_string(),
         detail: "SO_PEERCRED peer owner verification is only supported on Linux".into(),
@@ -265,4 +271,18 @@ pub(crate) fn verify_unix_owner_and_mode(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::peer_uid_allowed;
+
+    #[test]
+    fn only_root_or_the_sensor_user_may_speak_on_its_sockets() {
+        assert!(peer_uid_allowed(0, 1000));
+        assert!(peer_uid_allowed(1000, 1000));
+        assert!(peer_uid_allowed(0, 0));
+        assert!(!peer_uid_allowed(1001, 1000));
+        assert!(!peer_uid_allowed(65534, 0));
+    }
 }

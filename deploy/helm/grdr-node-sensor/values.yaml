@@ -36,16 +36,25 @@ daemonset:
   # runtime socket to tie containers to pods, and a writable /sys/fs/bpf for /sys/fs/bpf/grdr.
   hostPID: true
   # The host network namespace, for eBPF network visibility of host-network pods. Network
-  # policies do not apply to host-network pods.
+  # policies do not apply to host-network pods, and the sensor's loopback listeners are then
+  # shared with every host-network pod on the node; the DNS interposer may listen on loopback only.
   hostNetwork: false
+  # The container runtime socket: /run/containerd/containerd.sock (containerd, most managed
+  # clusters), /run/crio/crio.sock (CRI-O, OpenShift) or /run/k3s/containerd/containerd.sock (k3s).
+  # A node without the socket still starts and reports `cri_listing_failed`.
   criSocketPath: "/run/containerd/containerd.sock"
   mountCriSocket: true
   allowPtrace: false
   allowSysAdminFallback: false
   pinBpfMaps: true
   # The node directory that keeps the device identity, epoch, spool and kernel-object
-  # anti-rollback floor across Pod restarts. It is mounted at /var/lib/grdr.
-  stateHostPath: "/var/lib/grdr"
+  # anti-rollback floor across Pod restarts. It is mounted at /var/lib/grdr. Empty means
+  # /var/lib/grdr-node-sensor/<release name>, so two releases never share a device. A path must
+  # name a `grdr` directory, and never the endpoint packages' /var/lib/grdr.
+  stateHostPath: ""
+  # The uid of the cluster's kube-system namespace, carried on every pod event as the cluster
+  # uid: `kubectl get namespace kube-system -o jsonpath='{.metadata.uid}'`.
+  clusterUid: ""
   # The signed kernel object in the image and the release key that verifies its manifest. The
   # chart pins the key in the daemon's trusted-key store as `grdr-kernel-object-manifest`, trusted
   # for the kernel object and for nothing else. With an empty path the node runs without the
@@ -54,13 +63,18 @@ daemonset:
   kernelObject:
     path: ""
     manifestPublicKey: ""
-  # Consumes the gVisor `seccheck` remote sink of `runsc` sandboxes on the node, so their
-  # processes, opens and connects reach events with their pod. The socket is
+  # Consumes the gVisor `seccheck` remote sink of `runsc` sandboxes on the node, so the
+  # processes, opens and connects of agent pods reach events with their pod. The socket is
   # <hostDir>/seccheck/seccheck.sock on the node: name it as the `remote` sink endpoint in the
-  # runsc pod-init config. Needs kernelObject.path.
+  # runsc pod-init config. Needs mountCriSocket: a sandbox may only speak for containers of its
+  # own pod, which the runtime names. Adds CAP_SYS_PTRACE to read the peer's executable.
   seccheck:
     enabled: false
     hostDir: "/run/grdr"
+    # Executable names a socket peer may run.
+    peerExecutables: ["runsc"]
+    # Runtime handlers of gVisor pods; each such pod without a live stream is reported.
+    runtimeHandlers: ["runsc"]
   # Directories the node holds open-permission events on, for sessions only. Needs
   # allowSysAdminFallback (fanotify permission classes need CAP_SYS_ADMIN) and hostPID (fanotify
   # reports host pids); the chart fails to render without both.

@@ -281,6 +281,46 @@ pub struct ActionAttempt {
     pub skill_used: Option<String>,
     #[prost(bool, tag = "21")]
     pub compaction: bool,
+    #[prost(message, optional, tag = "22")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workload: Option<Workload>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Workload {
+    #[prost(string, tag = "1")]
+    pub cluster: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "cluster_uid")]
+    pub cluster_uid: String,
+    #[prost(string, tag = "3")]
+    pub node: String,
+    #[prost(string, tag = "4")]
+    pub namespace: String,
+    #[prost(string, tag = "5")]
+    pub pod: String,
+    #[prost(string, tag = "6")]
+    #[serde(alias = "pod_uid")]
+    pub pod_uid: String,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "container_name")]
+    pub container_name: String,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "container_id")]
+    pub container_id: String,
+    #[prost(string, tag = "9")]
+    #[serde(alias = "image_digest")]
+    pub image_digest: String,
+    #[prost(string, tag = "10")]
+    #[serde(alias = "runtime_class")]
+    pub runtime_class: String,
+    #[prost(string, optional, tag = "11")]
+    #[serde(alias = "spiffe_id")]
+    pub spiffe_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    #[serde(alias = "exec_id")]
+    pub exec_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

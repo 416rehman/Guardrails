@@ -3,11 +3,11 @@
 
 //! The Linux sensor of the daemon. [`linux_setup`] picks the signed kernel object when one is
 //! configured and falls back to the procfs sensor, reporting the cause as a coverage gap.
-//! [`KernelNode`] loads and attaches the object, drains its rings, ties CRI containers to
-//! session cgroups and attaches each pod to its events (`node_workloads`); the fanotify hold, the
-//! DNS interposer and the gVisor `seccheck` consumer run beside it on their own threads
-//! (`node_fronts`, `node_seccheck`). Kernel enforcement stays off: every family runs in observe mode until the D-63
-//! review passes.
+//! [`KernelNode`] loads and attaches the object, drains its rings and ties CRI containers to
+//! session cgroups; the fanotify hold and the DNS interposer run beside it on their own threads
+//! (`node_fronts`). The pod side, the container runtime listing and the gVisor `seccheck`
+//! consumer (`node_pods`), runs with either sensor, because it needs only the runtime. Kernel
+//! enforcement stays off: every family runs in observe mode until the D-63 review passes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,14 +17,11 @@ use std::time::{Duration, Instant};
 use grdr_model::{ActionAttempt, CodedError, KeyPurpose, keys_for};
 use grdr_ports::SensorPort;
 use grdr_sensor_linux::catalogue::HarnessCatalogue;
-use grdr_sensor_linux::cri::CriLimits;
-use grdr_sensor_linux::cri_client::CriClient;
 use grdr_sensor_linux::kernel_abi::RING_CHANNEL_COUNT;
 use grdr_sensor_linux::kernel_maps::{KernelRings, PolicyMaps};
 use grdr_sensor_linux::kernel_object::{KernelObject, KernelObjectConfig};
 use grdr_sensor_linux::kernel_trust::ObjectTrust;
-use grdr_sensor_linux::limits::{linux_sensor, sensor_limit, sensor_limit_usize};
-use grdr_sensor_linux::seccheck::SeccheckNode;
+use grdr_sensor_linux::limits::{linux_sensor, sensor_limit_usize};
 use grdr_sensor_linux::{LinuxProcSensor, LinuxSensor};
 use grdr_wire::limits::embedded_limits;
 
@@ -32,13 +29,12 @@ use crate::catalogue_guard::build_linux_harness_catalogue;
 use crate::node_fronts::{
     FanotifyFrontSettings, FrontThread, SessionLookup, start_dns_front, start_fanotify_front,
 };
-use crate::node_seccheck::{SeccheckBounds, SeccheckFeed, seccheck_loss, start_seccheck_front};
+use crate::node_pods::{NodePods, PodNode};
 use crate::node_sensor_sync::{
     bpf_lsm_active, check_ring_drop_delta, kernel_coverage, protected_tgid,
     sync_watched_agent_stores, unexpected_skipped_programs,
 };
 use crate::node_settings::{KERNEL_OBJECT_KEY_ID, NodeSensorSettings};
-use crate::node_workloads::{ContainerWorkloads, NodeWorkloads};
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::sensor_loop::OsSensorSetup;
 use crate::state::DaemonState;
@@ -51,14 +47,18 @@ const PROCFS_SOURCE: &str = "linux-procfs";
 const SELF_PROTECTION_SOURCE: &str = "linux-self-protection";
 const FANOTIFY_SOURCE: &str = "linux-fanotify";
 const DNS_SOURCE: &str = "linux-dns";
-const CRI_SOURCE: &str = "linux-cri";
-const SECCHECK_SOURCE: &str = "linux-seccheck";
 const STORE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What `PlatformSensor` polls on Linux.
 pub(crate) enum LinuxOsSensor {
-    Proc(LinuxProcSensor),
+    Proc(Box<ProcNode>),
     Kernel(Box<KernelNode>),
+}
+
+/// The procfs sensor with the pod side beside it.
+pub(crate) struct ProcNode {
+    sensor: LinuxProcSensor,
+    pods: NodePods,
 }
 
 enum KernelStart {
@@ -83,10 +83,7 @@ pub(crate) struct KernelNode {
     sensor: LinuxSensor<KernelRings>,
     maps: Arc<Mutex<PolicyMaps>>,
     state: DaemonState,
-    workloads: Option<NodeWorkloads>,
-    seccheck: Option<SeccheckFeed>,
-    seccheck_lost: u64,
-    seccheck_fault: Option<SensorReason>,
+    pods: NodePods,
     next_store_sync: Instant,
     watched_store_inodes: BTreeSet<(u64, u64)>,
     drain_max: usize,
@@ -97,19 +94,38 @@ pub(crate) struct KernelNode {
 }
 
 /// Builds the Linux sensor and its startup coverage. A kernel object that is configured but
-/// cannot run leaves the procfs sensor in place and reports why.
+/// cannot run leaves the procfs sensor in place and reports why; the pod side runs either way.
 pub(crate) fn linux_setup(
     device_id: &str,
     device_name: &str,
     state: &DaemonState,
 ) -> OsSensorSetup {
     let catalogue = build_linux_harness_catalogue();
-    match start_kernel(device_id, device_name, state, catalogue.clone()) {
-        KernelStart::Running { node, reports } => OsSensorSetup {
-            sensor: Some(LinuxOsSensor::Kernel(node)),
-            reports,
-            polled_source: EBPF_SOURCE,
+    let settings = NodeSensorSettings::from_env();
+    let pod_settings = settings
+        .as_ref()
+        .map(|settings| settings.pods.clone())
+        .unwrap_or_default();
+    let (pods, pod_reports) = NodePods::start(
+        &pod_settings,
+        &PodNode {
+            device_id,
+            device_name,
         },
+    );
+    let start = match settings {
+        Ok(settings) => start_kernel(&settings, device_id, device_name, state, catalogue.clone()),
+        Err(detail) => KernelStart::Failed(detail),
+    };
+    match start {
+        KernelStart::Running { mut node, reports } => {
+            node.pods = pods;
+            OsSensorSetup {
+                sensor: Some(LinuxOsSensor::Kernel(node)),
+                reports: reports.into_iter().chain(pod_reports).collect(),
+                polled_source: EBPF_SOURCE,
+            }
+        }
         start => {
             let ebpf = match start {
                 KernelStart::Failed(detail) => SensorCoverage::Unavailable(
@@ -119,13 +135,16 @@ pub(crate) fn linux_setup(
                     SensorReasonCode::RingBufferNotAttached,
                 )),
             };
-            let (sensor, procfs) = procfs_sensor(device_id, device_name, catalogue);
+            let (sensor, procfs) = procfs_sensor(device_id, device_name, catalogue, pods);
             OsSensorSetup {
                 sensor,
-                reports: vec![
+                reports: [
                     SensorReport::new(EBPF_SOURCE, ebpf),
                     SensorReport::new(PROCFS_SOURCE, procfs),
-                ],
+                ]
+                .into_iter()
+                .chain(pod_reports)
+                .collect(),
                 polled_source: PROCFS_SOURCE,
             }
         }
@@ -161,18 +180,20 @@ fn procfs_sensor(
     device_id: &str,
     device_name: &str,
     catalogue: HarnessCatalogue,
+    pods: NodePods,
 ) -> (Option<LinuxOsSensor>, SensorCoverage) {
     match embedded_limits() {
         Ok(limits) => (
-            Some(LinuxOsSensor::Proc(
-                LinuxProcSensor::new(
+            Some(LinuxOsSensor::Proc(Box::new(ProcNode {
+                sensor: LinuxProcSensor::new(
                     PathBuf::from("/proc"),
                     device_id,
                     device_name,
                     limits.catalogue_file_max_bytes,
                 )
                 .with_catalogue(catalogue),
-            )),
+                pods,
+            }))),
             SensorCoverage::Reduced(SensorReason::new(SensorReasonCode::ProcfsPollOnly)),
         ),
         Err(err) => (
@@ -186,22 +207,21 @@ fn procfs_sensor(
 }
 
 fn start_kernel(
+    settings: &NodeSensorSettings,
     device_id: &str,
     device_name: &str,
     state: &DaemonState,
     catalogue: HarnessCatalogue,
 ) -> KernelStart {
-    let settings = match NodeSensorSettings::from_env() {
-        Ok(Some(settings)) => settings,
-        Ok(None) => return KernelStart::NotConfigured,
-        Err(detail) => return KernelStart::Failed(detail),
-    };
+    if settings.object.is_none() {
+        return KernelStart::NotConfigured;
+    }
     let (trust, sequence_dir) = match trusted_release_key(state) {
         Ok(found) => found,
         Err(detail) => return KernelStart::Failed(detail),
     };
     match KernelNode::start(
-        &settings,
+        settings,
         KernelIdentity {
             trust,
             sequence_dir,
@@ -244,21 +264,9 @@ impl LinuxOsSensor {
     /// Coverage gaps that appear while the sensor runs, after the startup reports.
     pub(crate) fn runtime_reports(&self) -> Vec<SensorReport> {
         match self {
-            Self::Proc(_) => Vec::new(),
+            Self::Proc(node) => node.pods.runtime_reports(),
             Self::Kernel(node) => {
-                let mut reports = Vec::new();
-                if let Some(fault) = node.workloads.as_ref().and_then(NodeWorkloads::fault) {
-                    reports.push(SensorReport::new(
-                        CRI_SOURCE,
-                        SensorCoverage::Reduced(fault.clone()),
-                    ));
-                }
-                if let Some(fault) = &node.seccheck_fault {
-                    reports.push(SensorReport::new(
-                        SECCHECK_SOURCE,
-                        SensorCoverage::Reduced(fault.clone()),
-                    ));
-                }
+                let mut reports = node.pods.runtime_reports();
                 if let Some(fault) = &node.ring_drop_fault {
                     reports.push(SensorReport::new(
                         RING_DROPS_SOURCE,
@@ -274,23 +282,33 @@ impl LinuxOsSensor {
 impl SensorPort for LinuxOsSensor {
     fn sensor_name(&self) -> &'static str {
         match self {
-            Self::Proc(sensor) => sensor.sensor_name(),
+            Self::Proc(node) => node.sensor.sensor_name(),
             Self::Kernel(node) => node.sensor.sensor_name(),
         }
     }
 
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
         match self {
-            Self::Proc(sensor) => sensor.poll_events(max_events),
+            Self::Proc(node) => node.poll_events(max_events),
             Self::Kernel(node) => node.poll_events(max_events),
         }
+    }
+}
+
+impl ProcNode {
+    fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        self.pods.refresh(None);
+        let mut attempts = self.sensor.poll_events(max_events)?;
+        let room = max_events.saturating_sub(attempts.len());
+        attempts.extend(self.pods.drain(room));
+        Ok(attempts)
     }
 }
 
 impl KernelNode {
     /// Loads and attaches the object, then starts what hangs off it. The reports say which part
     /// has less than full coverage. Only the object and its maps are fatal: a step that fails
-    /// after the programs attach unpins them first.
+    /// after the programs attach unpins them first. The pod side is started by the caller.
     fn start(
         settings: &NodeSensorSettings,
         identity: KernelIdentity<'_>,
@@ -298,8 +316,12 @@ impl KernelNode {
     ) -> Result<(Self, Vec<SensorReport>), String> {
         let limits = linux_sensor().map_err(|err| err.to_string())?;
         let protected_tgid = protected_tgid();
+        let object_path = settings
+            .object
+            .clone()
+            .ok_or_else(|| "no kernel object is configured".to_string())?;
         let mut object = KernelObject::load(&KernelObjectConfig {
-            object_path: settings.object.clone(),
+            object_path,
             trust: identity.trust,
             pin_root: PathBuf::from(PIN_ROOT),
             sequence_dir: identity.sequence_dir,
@@ -374,41 +396,6 @@ impl KernelNode {
             fronts.extend(front);
             reports.push(report);
         }
-        let node_name = if settings.node.is_empty() {
-            identity.device_name.to_string()
-        } else {
-            settings.node.clone()
-        };
-        let containers = ContainerWorkloads::default();
-        let mut seccheck = None;
-        if let Some(socket) = &settings.seccheck_socket {
-            let feed =
-                SeccheckFeed::new(usize::try_from(limits.seccheck_queue_max).unwrap_or(usize::MAX));
-            let started = start_seccheck_front(
-                socket,
-                SeccheckNode {
-                    device_id: identity.device_id.to_string(),
-                    device_name: identity.device_name.to_string(),
-                    cluster: settings.cluster.clone(),
-                    node: node_name.clone(),
-                },
-                Arc::clone(&containers),
-                feed.clone(),
-                SeccheckBounds::from_limits(limits),
-            )
-            .map(|front| vec![front]);
-            let (front, report) = front_outcome(
-                SECCHECK_SOURCE,
-                started,
-                SensorReasonCode::SeccheckFrontFailed,
-                None,
-            );
-            if !front.is_empty() {
-                seccheck = Some(feed);
-            }
-            fronts.extend(front);
-            reports.push(report);
-        }
         let mut sensor = LinuxSensor::new(
             rings,
             identity.catalogue,
@@ -427,24 +414,8 @@ impl KernelNode {
             sensor,
             maps,
             state: state.clone(),
-            workloads: settings.cri_socket.clone().map(|path| {
-                NodeWorkloads::new(
-                    CriClient::new(
-                        path,
-                        settings.cluster.clone(),
-                        CriLimits {
-                            max_field_bytes: sensor_limit_usize(|l| l.cri_field_max_bytes),
-                            max_annotations: sensor_limit_usize(|l| l.cri_annotations_max),
-                        },
-                    ),
-                    Duration::from_secs(u64::from(sensor_limit(|l| l.cri_poll_interval_s))),
-                    node_name,
-                    containers,
-                )
-            }),
-            seccheck,
-            seccheck_lost: 0,
-            seccheck_fault: None,
+            // `linux_setup` moves in the pod side it started before the object.
+            pods: NodePods::default(),
             next_store_sync,
             watched_store_inodes,
             drain_max: sensor_limit_usize(|l| {
@@ -464,9 +435,7 @@ impl KernelNode {
         if max_events == 0 {
             return Ok(Vec::new());
         }
-        if let Some(workloads) = &mut self.workloads {
-            workloads.refresh(Path::new(CGROUP_ROOT), &self.maps);
-        }
+        self.pods.refresh(Some(&self.maps));
         self.refresh_watched_stores();
         let mut attempts = Vec::new();
         let mut poll_err = None;
@@ -487,15 +456,13 @@ impl KernelNode {
                 Err(_) => break,
             }
         }
-        if let Some(workloads) = &self.workloads {
-            workloads.attach(&mut attempts);
-        }
-        if let Some(feed) = &self.seccheck {
-            if poll_err.is_none() {
-                attempts.extend(feed.drain(self.drain_max.saturating_sub(attempts.len())));
-            }
-            self.seccheck_fault = seccheck_loss(&mut self.seccheck_lost, feed.lost());
-        }
+        self.pods.attach(&mut attempts);
+        let room = if poll_err.is_none() {
+            self.drain_max.saturating_sub(attempts.len())
+        } else {
+            0
+        };
+        attempts.extend(self.pods.drain(room));
         let findings = self.sensor.drain_findings();
         self.state.record_sensor_findings(&findings);
         self.sample_ring_drops();

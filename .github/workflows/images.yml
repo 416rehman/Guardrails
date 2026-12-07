@@ -21,6 +21,7 @@ on:
       - "docs/ops/bounds.toml"
       - "deploy/release/dist.toml"
       - "deploy/packaging/uninstall.toml"
+      - "kernel-object-out/**"
       - "deploy/release/fips/**"
       - "deploy/docker/**"
       - "deploy/compose/**"
@@ -46,6 +47,7 @@ on:
       - "docs/ops/bounds.toml"
       - "deploy/release/dist.toml"
       - "deploy/packaging/uninstall.toml"
+      - "kernel-object-out/**"
       - "deploy/release/fips/**"
       - "deploy/docker/**"
       - "deploy/compose/**"
@@ -117,6 +119,12 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_NIGHTLY_TOOLCHAIN: "nightly-2026-11-22"
+      OBJECT_NAME: grdr-sensor-linux-kernel
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -126,13 +134,29 @@ jobs:
           persist-credentials: false
       - id: toolchain
         uses: $/.github/actions/tree-paths
-        with:
-          install: "false"
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
-        shell: bash
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: bpf_linker
+        uses: $/.github/actions/install-tool
+        with:
+          tool: bpf-linker
+      - name: Install the nightly toolchain
+        run: rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
+      - name: Build the kernel object
+        env:
+          BPF_LINKER_DIR: ${{ steps.bpf_linker.outputs.path }}
+          RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
+        run: PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core
+      - name: Build the manifest signer
+        run: cargo build --release --locked -p grdr-sensor-linux --bin grdr-kernel-object-sign
+      - name: Stage and sign the kernel object
+        run: |
+          mkdir -p kernel-object-out
+          object="kernel-object-out/grdr-kernel-object-ci-x86_64.o"
+          cp "bpf/grdr-sensor-linux-bpf/target/bpfel-unknown-none/release/$OBJECT_NAME" "$object"
+          openssl rand -base64 32 | tr -d '\r\n' | target/release/grdr-kernel-object-sign --object "$object" --sequence 1
       - name: Build the node sensor image
         run: docker build --platform linux/amd64 --file deploy/docker/Containerfile.node-sensor --tag grdr-node-sensor:ci .
 

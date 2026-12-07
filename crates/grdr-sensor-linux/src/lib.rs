@@ -44,6 +44,8 @@ mod proc_identity;
 pub mod seccheck;
 #[cfg(target_os = "linux")]
 pub mod seccheck_listener;
+#[cfg(target_os = "linux")]
+pub mod seccheck_peer;
 pub mod seccheck_wire;
 pub mod seccomp_broker;
 #[cfg(target_os = "linux")]

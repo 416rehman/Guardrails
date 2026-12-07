@@ -49,6 +49,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s/%s@%s" (.Values.global.imageRegistry | trimSuffix "/") .Values.image.repository .Values.image.digest -}}
 {{- end -}}
 
+{{- define "grdr-node-sensor.stateHostPath" -}}
+{{- default (printf "/var/lib/grdr-node-sensor/%s" .Release.Name) .Values.daemonset.stateHostPath -}}
+{{- end -}}
+
 {{- define "grdr-node-sensor.seccheckSocket" -}}
 {{- printf "%s/seccheck/seccheck.sock" (.Values.daemonset.seccheck.hostDir | trimSuffix "/") -}}
 {{- end -}}
@@ -78,13 +82,28 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "daemonset.kernelObject.path requires daemonset.pinBpfMaps=true so /sys/fs/bpf is mounted writable for /sys/fs/bpf/grdr" -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.daemonset.seccheck.enabled (not .Values.daemonset.kernelObject.path) -}}
-{{- fail "daemonset.seccheck.enabled requires daemonset.kernelObject.path: the gVisor consumer runs beside the kernel sensor" -}}
+{{- if and .Values.daemonset.seccheck.enabled (not .Values.daemonset.mountCriSocket) -}}
+{{- fail "daemonset.seccheck.enabled requires daemonset.mountCriSocket: a sandbox may speak only for containers of its own pod, which the runtime names" -}}
 {{- end -}}
-{{- range $name, $path := dict "daemonset.stateHostPath" .Values.daemonset.stateHostPath "daemonset.seccheck.hostDir" .Values.daemonset.seccheck.hostDir -}}
-{{- if or (not (regexMatch "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$" $path)) (regexMatch "(?:^|/)\\.\\.(?:/|$)" $path) -}}
+{{- if and .Values.daemonset.seccheck.enabled (or (not .Values.daemonset.seccheck.peerExecutables) (not .Values.daemonset.seccheck.runtimeHandlers)) -}}
+{{- fail "daemonset.seccheck needs peerExecutables and runtimeHandlers" -}}
+{{- end -}}
+{{- if and .Values.daemonset.hostNetwork .Values.daemonset.dnsInterposer.listen (not (regexMatch "^(?:127\\.[0-9.]+|\\[::1\\]):[0-9]+$" .Values.daemonset.dnsInterposer.listen)) -}}
+{{- fail "daemonset.dnsInterposer.listen must be a loopback address with daemonset.hostNetwork: the pod address is the node's" -}}
+{{- end -}}
+{{- range $name, $path := dict "daemonset.stateHostPath" (include "grdr-node-sensor.stateHostPath" .) "daemonset.seccheck.hostDir" .Values.daemonset.seccheck.hostDir -}}
+{{- if or (not (regexMatch "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$" $path)) (regexMatch "(?:^|/)\\.\\.?(?:/|$)" $path) -}}
 {{- fail (printf "%s must be a clean absolute path without traversal: %q" $name $path) -}}
 {{- end -}}
+{{- if not (regexMatch "(?:^|/)grdr[A-Za-z0-9._-]*(?:/|$)" $path) -}}
+{{- fail (printf "%s must name a dedicated grdr directory, never a system directory: %q" $name $path) -}}
+{{- end -}}
+{{- if regexMatch "^/(?:proc|sys|dev|etc|usr|boot|bin|sbin|lib|lib64)(?:/|$)" $path -}}
+{{- fail (printf "%s must not be under a system directory: %q" $name $path) -}}
+{{- end -}}
+{{- end -}}
+{{- if regexMatch "^/var/lib/grdr(?:/|$)" (include "grdr-node-sensor.stateHostPath" .) -}}
+{{- fail "daemonset.stateHostPath must not be /var/lib/grdr: the deb and rpm endpoint packages own it, and a shared directory makes two installs one cloned device" -}}
 {{- end -}}
 {{- if .Values.daemonset.mountCriSocket -}}
 {{- $cri := .Values.daemonset.criSocketPath -}}

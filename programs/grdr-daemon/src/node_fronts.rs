@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The optional fronts of the kernel node, each on its own thread so none waits for the daemon
-//! tick: the fanotify hold, whose deadlines run from the moment an open is read, the DNS
-//! interposer for one cgroup, and the gVisor `seccheck` consumer (`node_seccheck`). A front that
-//! cannot start costs only its own coverage.
+//! The optional fronts of the node, each on its own thread so none waits for the daemon tick:
+//! the fanotify hold, whose deadlines run from the moment an open is read, and the DNS interposer
+//! for one cgroup, both of the kernel node, and the gVisor `seccheck` consumer (`node_seccheck`),
+//! which runs with either sensor. A front that cannot start costs only its own coverage.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -106,10 +106,6 @@ impl FrontThread {
             thread: Some(std::thread::spawn(move || body(&thread_stop))),
         }
     }
-
-    pub(crate) fn is_finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
-    }
 }
 
 impl Drop for FrontThread {
@@ -166,7 +162,7 @@ fn open_decider(
         let owner = lookup.owner_of(event.pid);
         decide_fanotify_open(event, owner, |frame| {
             state
-                .decide_sensor_request(frame)
+                .decide_sensor_request(frame, None)
                 .map(|verdict| verdict.verdict)
         })
     }

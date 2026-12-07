@@ -9,29 +9,39 @@ use crate::seccheck_wire::{Connect, ContainerStart, Execve, ExecveInfo, Open};
 
 const CID: &str = "abcdef1234567890";
 const CID_MAX: usize = 512;
+const SANDBOX_NS: i64 = 1_700_000_000_000_000_000;
 
 fn node() -> SeccheckNode {
     SeccheckNode {
         device_id: "dev_node_a".into(),
         device_name: "node-a".into(),
-        cluster: "prod".into(),
+        cluster_uid: "cluster-uid-1".into(),
         node: "node-a".into(),
+    }
+}
+
+fn stamp(sequence: u64) -> PointStamp<'static> {
+    PointStamp {
+        stream: "0190a1b2c3d4",
+        sequence,
+        received: Timestamp::from_nanosecond(i128::from(SANDBOX_NS)).expect("time"),
+        max_skew: Duration::from_secs(300),
     }
 }
 
 fn context(is_exec_session: bool) -> Option<ContextData> {
     Some(ContextData {
-        time_ns: 1_700_000_000_000_000_000,
+        time_ns: SANDBOX_NS,
         thread_id: 9,
         thread_group_id: 9,
         container_id: CID.into(),
         cwd: "/work".into(),
-        process_name: "python3".into(),
+        process_name: "claude".into(),
         is_exec_session,
     })
 }
 
-fn workloads() -> BTreeMap<String, CriWorkloadIdentity> {
+fn identity() -> CriWorkloadIdentity {
     let labels = BTreeMap::from([
         (
             "io.kubernetes.pod.namespace".to_string(),
@@ -53,25 +63,26 @@ fn workloads() -> BTreeMap<String, CriWorkloadIdentity> {
             "runner".to_string(),
         ),
     ]);
-    let identity = normalize_cri_metadata(
+    normalize_cri_metadata(
         &CriRawContainerMeta {
             runtime: CriRuntimeKind::Containerd,
             cluster: "prod".into(),
             container_id: CID.into(),
             image_digest: "sha256:abc".into(),
-            runtime_class: "gvisor".into(),
+            runtime_class: "runsc".into(),
             cgroup_path: "/kubepods".into(),
             cgroup_inode: 55,
             labels,
             annotations,
+            pod_uid: "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6".into(),
+            agent_labelled: false,
         },
         &CriLimits {
             max_field_bytes: 512,
             max_annotations: 128,
         },
     )
-    .unwrap();
-    BTreeMap::from([(CID.to_string(), identity)])
+    .unwrap()
 }
 
 fn exec(is_exec_session: bool) -> SeccheckPoint {
@@ -82,19 +93,29 @@ fn exec(is_exec_session: bool) -> SeccheckPoint {
     })
 }
 
+fn attempt(point: &SeccheckPoint) -> ActionAttempt {
+    let action = read_point(point, CID_MAX).expect("an action");
+    point_attempt(&action, &identity(), &node(), &stamp(1))
+}
+
 #[test]
 fn a_pod_action_keeps_the_node_as_device_and_carries_the_pod_as_its_workload() {
-    let attempt = point_attempt(&exec(false), &workloads(), &node(), CID_MAX).unwrap();
+    let attempt = attempt(&exec(false));
     assert_eq!(attempt.device_id, "dev_node_a");
     assert_eq!(attempt.device_name, "node-a");
     let workload = attempt.workload.unwrap();
     assert_eq!(workload.node, "node-a");
+    assert_eq!(workload.cluster_uid, "cluster-uid-1");
     assert_eq!(workload.namespace, "agents");
     assert_eq!(workload.pod, "worker-0");
+    assert_eq!(workload.pod_uid, "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6");
     assert_eq!(workload.container_name, "agent");
     assert_eq!(workload.container_id, CID);
     assert_eq!(attempt.session_id, "sess-pod-1");
-    assert_eq!(attempt.agent_name, "runner");
+    assert_eq!(
+        attempt.agent_name, "runner",
+        "the agent is the pod's, never the guest's process name"
+    );
     assert_eq!(attempt.action_class, ActionClass::Exec);
     assert_eq!(attempt.target, "sh -c env");
     assert_eq!(attempt.provenance, ProvenanceSource::Observed);
@@ -102,34 +123,83 @@ fn a_pod_action_keeps_the_node_as_device_and_carries_the_pod_as_its_workload() {
 
 #[test]
 fn a_kubectl_exec_session_is_kept_apart_from_the_workload_session() {
-    let workload = point_attempt(&exec(false), &workloads(), &node(), CID_MAX).unwrap();
-    let person = point_attempt(&exec(true), &workloads(), &node(), CID_MAX).unwrap();
+    let workload = attempt(&exec(false));
+    let person = attempt(&exec(true));
     assert_eq!(person.session_id, "sess-pod-1:exec");
     assert_ne!(workload.session_id, person.session_id);
 }
 
 #[test]
-fn a_container_the_cri_has_not_listed_still_names_its_container_and_node() {
-    let attempt = point_attempt(&exec(false), &BTreeMap::new(), &node(), CID_MAX).unwrap();
-    let workload = attempt.workload.unwrap();
-    assert_eq!(workload.container_id, CID);
-    assert_eq!(workload.node, "node-a");
-    assert!(workload.pod.is_empty());
-    assert_eq!(attempt.session_id, "gvisor-abcdef123456");
-    assert_eq!(attempt.agent_name, "python3");
+fn two_points_with_the_same_thread_and_time_get_different_ids() {
+    let start = SeccheckPoint::ContainerStart(ContainerStart {
+        context_data: context(false),
+        id: CID.into(),
+        cwd: "/".into(),
+        args: vec!["sh".into()],
+    });
+    let first = read_point(&start, CID_MAX).expect("start");
+    let second = read_point(&exec(false), CID_MAX).expect("exec");
+    let ids = [
+        point_attempt(&first, &identity(), &node(), &stamp(1)).id,
+        point_attempt(&second, &identity(), &node(), &stamp(2)).id,
+        point_attempt(&second, &identity(), &node(), &stamp(3)).id,
+    ];
+    assert_ne!(ids[0], ids[1]);
+    assert_ne!(ids[1], ids[2], "the same point twice is two actions");
+    let other_stream = PointStamp {
+        stream: "0190ffffffff",
+        ..stamp(2)
+    };
+    assert_ne!(
+        point_attempt(&second, &identity(), &node(), &other_stream).id,
+        ids[1],
+        "another connection never reuses an id"
+    );
+}
+
+#[test]
+fn a_sandbox_clock_outside_the_skew_window_is_replaced_by_the_receive_time() {
+    let at = |time_ns: i64| {
+        let mut ctx = context(false);
+        if let Some(ctx) = ctx.as_mut() {
+            ctx.time_ns = time_ns;
+        }
+        let point = SeccheckPoint::SentryExec(ExecveInfo {
+            context_data: ctx,
+            binary_path: "/bin/true".into(),
+            argv: Vec::new(),
+        });
+        attempt(&point)
+    };
+    let received = stamp(1).received;
+    let close = at(SANDBOX_NS.saturating_add(1_000_000_000));
+    assert_ne!(
+        close.timestamp, received,
+        "a clock within the window is kept"
+    );
+    assert!(!close.summary.contains("sandbox_time_ns"));
+    for bad in [
+        0,
+        -5,
+        SANDBOX_NS.saturating_add(3_600_000_000_000),
+        i64::MAX,
+    ] {
+        let attempt = at(bad);
+        assert_eq!(attempt.timestamp, received, "{bad}");
+        assert!(attempt.summary.contains(&format!("sandbox_time_ns={bad}")));
+    }
 }
 
 #[test]
 fn opens_are_reads_or_writes_by_their_flags_and_resolve_relative_paths() {
     let open = |flags: u32, pathname: &str, fd_path: &str| {
-        let point = SeccheckPoint::Open(Open {
+        attempt(&SeccheckPoint::Open(Open {
             context_data: context(false),
             exit: None,
             fd_path: fd_path.into(),
             pathname: pathname.into(),
             flags,
-        });
-        point_attempt(&point, &workloads(), &node(), CID_MAX).unwrap()
+        }))
     };
     let read = open(0, "notes.txt", "");
     assert_eq!(read.action_class, ActionClass::FileRead);
@@ -147,21 +217,24 @@ fn opens_are_reads_or_writes_by_their_flags_and_resolve_relative_paths() {
 }
 
 #[test]
-fn connects_render_ipv4_ipv6_and_unix_addresses_and_skip_other_families() {
+fn connects_render_ipv4_ipv6_and_unix_addresses_and_other_families_are_unattributed() {
     let connect = |address: Vec<u8>| {
-        let point = SeccheckPoint::Connect(Connect {
-            context_data: context(false),
-            exit: Some(Exit {
-                result: -111,
-                errorno: 111,
+        read_point(
+            &SeccheckPoint::Connect(Connect {
+                context_data: context(false),
+                exit: Some(Exit {
+                    result: -111,
+                    errorno: 111,
+                }),
+                address,
             }),
-            address,
-        });
-        point_attempt(&point, &workloads(), &node(), CID_MAX)
+            CID_MAX,
+        )
     };
     let mut v4 = vec![2, 0, 0x01, 0xBB, 1, 2, 3, 4];
     v4.extend_from_slice(&[0; 8]);
-    let attempt = connect(v4).unwrap();
+    let action = connect(v4).unwrap();
+    let attempt = point_attempt(&action, &identity(), &node(), &stamp(1));
     assert_eq!(attempt.action_class, ActionClass::NetConnect);
     assert_eq!(attempt.target, "1.2.3.4:443");
     assert!(attempt.summary.contains("failed errno=111"));
@@ -171,14 +244,8 @@ fn connects_render_ipv4_ipv6_and_unix_addresses_and_skip_other_families() {
     let mut unix = vec![1, 0];
     unix.extend_from_slice(b"/run/docker.sock\0junk");
     assert_eq!(connect(unix).unwrap().target, "unix:/run/docker.sock");
-    assert!(
-        connect(vec![16, 0, 0, 0]).is_none(),
-        "netlink is not a network action"
-    );
-    assert!(
-        connect(vec![2]).is_none(),
-        "a truncated sockaddr is dropped"
-    );
+    assert_eq!(connect(vec![16, 0, 0, 0]), Err(PointRead::Unattributed));
+    assert_eq!(connect(vec![2]), Err(PointRead::Unattributed));
 }
 
 #[test]
@@ -190,27 +257,25 @@ fn execve_and_container_start_points_are_execs() {
         pathname: "/usr/bin/curl".into(),
         argv: Vec::new(),
     });
-    assert_eq!(
-        point_attempt(&execve, &workloads(), &node(), CID_MAX)
-            .unwrap()
-            .target,
-        "/usr/bin/curl"
-    );
+    assert_eq!(attempt(&execve).target, "/usr/bin/curl");
     let start = SeccheckPoint::ContainerStart(ContainerStart {
         context_data: context(false),
         id: CID.into(),
         cwd: "/".into(),
         args: vec!["python3".into(), "main.py".into()],
     });
-    let attempt = point_attempt(&start, &workloads(), &node(), CID_MAX).unwrap();
+    let attempt = attempt(&start);
     assert_eq!(attempt.target, "python3 main.py");
     assert!(attempt.summary.contains("container start"));
 }
 
 #[test]
-fn points_without_context_or_with_a_bad_container_id_yield_nothing() {
+fn points_without_context_thread_or_a_good_container_id_are_unattributed() {
     let no_context = SeccheckPoint::SentryExec(ExecveInfo::default());
-    assert!(point_attempt(&no_context, &workloads(), &node(), CID_MAX).is_none());
+    assert_eq!(
+        read_point(&no_context, CID_MAX),
+        Err(PointRead::Unattributed)
+    );
     for bad in ["", "abc/evil", "abc:x", "a\u{1b}[31m"] {
         let mut ctx = context(false);
         if let Some(ctx) = ctx.as_mut() {
@@ -220,22 +285,40 @@ fn points_without_context_or_with_a_bad_container_id_yield_nothing() {
             context_data: ctx,
             ..ExecveInfo::default()
         });
-        assert!(
-            point_attempt(&point, &workloads(), &node(), CID_MAX).is_none(),
+        assert_eq!(
+            read_point(&point, CID_MAX),
+            Err(PointRead::Unattributed),
             "{bad:?}"
         );
     }
-    assert!(point_attempt(&exec(false), &workloads(), &node(), 4).is_none());
-    assert!(point_attempt(&SeccheckPoint::Skipped(38), &workloads(), &node(), CID_MAX).is_none());
+    let mut threadless = context(false);
+    if let Some(ctx) = threadless.as_mut() {
+        ctx.thread_id = 0;
+    }
+    let point = SeccheckPoint::SentryExec(ExecveInfo {
+        context_data: threadless,
+        ..ExecveInfo::default()
+    });
+    assert_eq!(read_point(&point, CID_MAX), Err(PointRead::Unattributed));
+    assert_eq!(read_point(&exec(false), 4), Err(PointRead::Unattributed));
+    assert_eq!(
+        read_point(&SeccheckPoint::Skipped(38), CID_MAX),
+        Err(PointRead::Ignored)
+    );
 }
 
 #[test]
-fn untrusted_text_from_the_sandbox_is_sanitized() {
+fn untrusted_text_from_the_sandbox_is_sanitized_and_bounded() {
     let point = SeccheckPoint::SentryExec(ExecveInfo {
         context_data: context(false),
         binary_path: String::new(),
-        argv: vec!["echo".into(), "\u{1b}[2Jhi\nthere".into()],
+        argv: vec!["echo".into(), "\u{1b}[2Jhi\nthere".into(), "x".repeat(4096)],
     });
-    let attempt = point_attempt(&point, &workloads(), &node(), CID_MAX).unwrap();
-    assert!(!attempt.target.chars().any(char::is_control));
+    let action = read_point(&point, CID_MAX).unwrap();
+    assert!(!action.target.chars().any(char::is_control));
+    assert!(
+        action.target.ends_with("..."),
+        "a cut target says it was cut"
+    );
+    assert!(action.target.len() <= TARGET_MAX_BYTES + "...".len());
 }

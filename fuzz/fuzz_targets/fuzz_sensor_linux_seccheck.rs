@@ -2,9 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![no_main]
 
-use std::collections::BTreeMap;
-
-use grdr_sensor_linux::seccheck::{SeccheckNode, point_attempt};
+use grdr_sensor_linux::seccheck::read_point;
 use grdr_sensor_linux::seccheck_wire::{decode_frame, decode_handshake};
 use libfuzzer_sys::fuzz_target;
 
@@ -19,11 +17,5 @@ fuzz_target!(|data: &[u8]| {
     let Ok(frame) = decode_frame(data) else {
         return;
     };
-    let node = SeccheckNode {
-        device_id: "dev_fuzz".into(),
-        device_name: "fuzz".into(),
-        cluster: "fuzz".into(),
-        node: "fuzz".into(),
-    };
-    let _ = point_attempt(&frame.point, &BTreeMap::new(), &node, CONTAINER_ID_MAX);
+    let _ = read_point(&frame.point, CONTAINER_ID_MAX);
 });
