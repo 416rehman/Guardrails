@@ -9,19 +9,30 @@ use std::sync::OnceLock;
 
 use grdr_schema::limits::load_embedded_limits;
 
-static TEMPLATE_CAPS: OnceLock<Result<(usize, usize), String>> = OnceLock::new();
+static TEMPLATE_CAPS: OnceLock<(usize, usize)> = OnceLock::new();
+
+fn resolve_template_caps(loaded: Result<(u32, u32), String>) -> (usize, usize) {
+    let Ok((depth, args)) = loaded else {
+        return (1, 1);
+    };
+    (
+        usize::try_from(depth).unwrap_or(1),
+        usize::try_from(args).unwrap_or(1),
+    )
+}
 
 fn template_caps() -> (usize, usize) {
-    let loaded = TEMPLATE_CAPS.get_or_init(|| {
-        let cfg = load_embedded_limits().map_err(|e| e.to_string())?;
-        let depth = usize::try_from(cfg.activity.target_template_depth_cap).unwrap_or(usize::MAX);
-        let args = usize::try_from(cfg.activity.target_template_arg_cap).unwrap_or(usize::MAX);
-        Ok((depth, args))
-    });
-    match loaded {
-        Ok((depth, args)) => (*depth, *args),
-        Err(_) => (usize::MAX, usize::MAX),
-    }
+    *TEMPLATE_CAPS.get_or_init(|| {
+        let loaded = load_embedded_limits()
+            .map(|cfg| {
+                (
+                    cfg.activity.target_template_depth_cap,
+                    cfg.activity.target_template_arg_cap,
+                )
+            })
+            .map_err(|e| e.to_string());
+        resolve_template_caps(loaded)
+    })
 }
 
 fn capped(n: usize, cap: usize) -> String {
@@ -164,5 +175,33 @@ mod tests {
             target_template("exec", "git push origin main"),
             target_template("exec", "rm -rf build tmp"),
         );
+    }
+
+    #[test]
+    fn embedded_caps_truncate_deep_paths_urls_and_long_commands() {
+        assert_eq!(template_caps(), (8, 8));
+        assert_eq!(
+            target_template("file_read", "/1/2/3/4/5/6/7/8/9/file.txt"),
+            "file_read:path/abs/d8+/ext"
+        );
+        assert_eq!(
+            target_template("file_read", "https://host.example/1/2/3/4/5/6/7/8/9"),
+            "file_read:url/name/d8+"
+        );
+        assert_eq!(
+            target_template("exec", "cmd 1 2 3 4 5 6 7 8 9"),
+            "exec:cmd/a8+"
+        );
+    }
+
+    #[test]
+    fn template_caps_error_falls_back_conservatively() {
+        assert_eq!(
+            resolve_template_caps(Err("invalid limits".to_owned())),
+            (1, 1)
+        );
+        assert_eq!(resolve_template_caps(Ok((8, 8))), (8, 8));
+        assert_eq!(capped(0, 1), "0");
+        assert_eq!(capped(4, 1), "1+");
     }
 }

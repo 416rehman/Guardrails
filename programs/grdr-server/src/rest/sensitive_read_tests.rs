@@ -105,6 +105,10 @@ async fn seed_user_and_session(state: &AppState) {
         now,
     );
     let mut guard = state.inner.write().await;
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-audit-1".into(), ALPHA_TENANT.into());
     guard.user_directory.push(DirectoryUserRecord {
         id: USER_ID.into(),
         display_name: "Rest Audit User".into(),

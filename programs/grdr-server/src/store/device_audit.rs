@@ -32,6 +32,13 @@ enum Budget {
 }
 
 impl Budget {
+    const PRIORITY_ORDER: [Self; 4] = [
+        Self::Change,
+        Self::Access,
+        Self::AuthenticatedDenial,
+        Self::UnauthenticatedDenial,
+    ];
+
     fn of(entry: &AuditEntry) -> Self {
         if entry.kind == AUDIT_ACCESS {
             Self::Access
@@ -129,13 +136,45 @@ pub(super) fn keep_within_budgets_capped(audit: &mut Vec<AuditEntry>, total_cap:
             excess = 0;
         }
     }
-    audit.retain(|entry| match per_org.get_mut(org_bucket(entry)) {
-        Some(rem) if *rem > 0 => {
-            *rem = rem.saturating_sub(1);
-            true
+    let mut budget_quotas = allocate_org_budget_quotas(audit, &per_org);
+    audit.retain(|entry| {
+        let key = (org_bucket(entry).to_owned(), Budget::of(entry));
+        match budget_quotas.get_mut(&key) {
+            Some(rem) if *rem > 0 => {
+                *rem = rem.saturating_sub(1);
+                true
+            }
+            _ => false,
         }
-        _ => false,
     });
+}
+
+fn allocate_org_budget_quotas(
+    audit: &[AuditEntry],
+    per_org: &BTreeMap<String, usize>,
+) -> BTreeMap<(String, Budget), usize> {
+    let mut available: BTreeMap<(String, Budget), usize> = BTreeMap::new();
+    for entry in audit {
+        let key = (org_bucket(entry).to_owned(), Budget::of(entry));
+        let count = available.entry(key).or_default();
+        *count = count.saturating_add(1);
+    }
+    let mut quotas: BTreeMap<(String, Budget), usize> = BTreeMap::new();
+    for (org, &org_cap) in per_org {
+        let mut remaining = org_cap;
+        for budget in Budget::PRIORITY_ORDER {
+            if remaining == 0 {
+                break;
+            }
+            let avail = available.get(&(org.clone(), budget)).copied().unwrap_or(0);
+            let allow = avail.min(remaining);
+            if allow > 0 {
+                quotas.insert((org.clone(), budget), allow);
+                remaining = remaining.saturating_sub(allow);
+            }
+        }
+    }
+    quotas
 }
 
 fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
@@ -351,5 +390,118 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn keep_within_budgets_preserves_change_ahead_of_access_and_denials_under_global_cap() {
+        let mut entries = Vec::new();
+        for i in 0..3 {
+            entries.push(mk_entry(
+                &format!("chg_noisy_{i:02}"),
+                "org_noisy",
+                "policy.rule.updated",
+                100 + i64::from(i),
+            ));
+        }
+        for i in 0..5 {
+            entries.push(mk_entry(
+                &format!("acc_noisy_{i:02}"),
+                "org_noisy",
+                AUDIT_ACCESS,
+                200 + i64::from(i),
+            ));
+        }
+        for i in 0..5 {
+            entries.push(mk_entry(
+                &format!("auth_denial_{i:02}"),
+                "org_noisy",
+                "device.token_denied",
+                300 + i64::from(i),
+            ));
+        }
+        for i in 0..5 {
+            let mut unauth = mk_entry(
+                &format!("unauth_denial_{i:02}"),
+                "org_noisy",
+                "device.enrol_denied",
+                400 + i64::from(i),
+            );
+            unauth.actor = "unauthenticated".to_owned();
+            entries.push(unauth);
+        }
+        for i in 0..6 {
+            entries.push(mk_entry(
+                &format!("chg_other_{i:02}"),
+                "org_other",
+                "policy.rule.updated",
+                500 + i64::from(i),
+            ));
+        }
+        entries.sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
+        keep_within_budgets_capped(&mut entries, 12);
+        assert_eq!(entries.len(), 12);
+        let noisy_ids: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.org_id.as_deref() == Some("org_noisy"))
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            noisy_ids,
+            vec![
+                "acc_noisy_04",
+                "acc_noisy_03",
+                "acc_noisy_02",
+                "chg_noisy_02",
+                "chg_noisy_01",
+                "chg_noisy_00",
+            ]
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.org_id.as_deref() == Some("org_other"))
+                .count(),
+            6
+        );
+    }
+
+    #[test]
+    fn keep_within_budgets_evicts_oldest_change_only_after_lower_budgets_exhausted() {
+        let mut entries = Vec::new();
+        for i in 0..5 {
+            entries.push(mk_entry(
+                &format!("chg_a_{i:02}"),
+                "org_a",
+                "policy.rule.updated",
+                100 + i64::from(i),
+            ));
+        }
+        for i in 0..4 {
+            let mut unauth = mk_entry(
+                &format!("unauth_a_{i:02}"),
+                "org_a",
+                "device.enrol_denied",
+                200 + i64::from(i),
+            );
+            unauth.actor = "unauthenticated".to_owned();
+            entries.push(unauth);
+        }
+        for i in 0..5 {
+            entries.push(mk_entry(
+                &format!("chg_b_{i:02}"),
+                "org_b",
+                "policy.rule.updated",
+                300 + i64::from(i),
+            ));
+        }
+        entries.sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
+        keep_within_budgets_capped(&mut entries, 8);
+        assert_eq!(entries.len(), 8);
+        let a_ids: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.org_id.as_deref() == Some("org_a"))
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(a_ids, vec!["chg_a_04", "chg_a_03", "chg_a_02", "chg_a_01"]);
     }
 }

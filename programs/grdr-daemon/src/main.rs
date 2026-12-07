@@ -18,6 +18,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod daemon_runtime;
 mod data_dir_lock;
 mod decision;
 mod decision_outcome;
@@ -74,38 +75,14 @@ mod uplink_transport;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 use grdr_model::InstallProfile;
-use grdr_os_clock::SystemClock;
-use grdr_os_service::unix_control::{
-    install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
-};
-use grdr_os_service::win_scm::{ScmState, report_scm_state};
 use grdr_wire::data_dirs::{DataDirs, data_dirs};
-use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
-use crate::brand::{BrandIdentity, brand_identity};
-use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
-};
-use crate::engine_snapshot::initialize_engine_child;
-use crate::enrolment_record::UplinkOverrides;
-use crate::ipc_server::{join_listeners, start_listeners};
-use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
-};
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
-use crate::sensor_loop::SensorThread;
-use crate::state::{DaemonState, now_wall};
-use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
-use crate::uplink_launch::UplinkLauncher;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -116,7 +93,7 @@ pub(crate) enum DaemonError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-enum CliProfile {
+pub(crate) enum CliProfile {
     Protected,
     User,
 }
@@ -127,55 +104,55 @@ enum CliProfile {
     about = "Guardrails ADR privileged endpoint daemon"
 )]
 // grdr:allow-s4 independent CLI boolean flags parsed by clap
-struct Args {
+pub(crate) struct Args {
     #[arg(long, value_enum, default_value = "user")]
-    profile: CliProfile,
+    pub(crate) profile: CliProfile,
     #[arg(long)]
-    data_dir: Option<PathBuf>,
+    pub(crate) data_dir: Option<PathBuf>,
     #[arg(long)]
-    state_dir: Option<PathBuf>,
+    pub(crate) state_dir: Option<PathBuf>,
     #[arg(long)]
-    decide_endpoint: Option<String>,
+    pub(crate) decide_endpoint: Option<String>,
     #[arg(long)]
-    local_endpoint: Option<String>,
+    pub(crate) local_endpoint: Option<String>,
     #[arg(long)]
-    sensor_ingest_endpoint: Option<String>,
+    pub(crate) sensor_ingest_endpoint: Option<String>,
     #[arg(long)]
-    engine_bin: Option<PathBuf>,
+    pub(crate) engine_bin: Option<PathBuf>,
     #[arg(long)]
-    uplink_bin: Option<PathBuf>,
+    pub(crate) uplink_bin: Option<PathBuf>,
     #[arg(long)]
-    updater_bin: Option<PathBuf>,
+    pub(crate) updater_bin: Option<PathBuf>,
     #[arg(long)]
-    proxy_bin: Option<PathBuf>,
+    pub(crate) proxy_bin: Option<PathBuf>,
     #[arg(long)]
-    infer_bin: Option<PathBuf>,
+    pub(crate) infer_bin: Option<PathBuf>,
     #[arg(long)]
-    server: Option<String>,
+    pub(crate) server: Option<String>,
     /// Connect to the Windows Service Control Manager.
     #[cfg(windows)]
     #[arg(long, conflicts_with = "self_test")]
-    service: bool,
+    pub(crate) service: bool,
     #[arg(long)]
-    isolated: bool,
+    pub(crate) isolated: bool,
     #[arg(long)]
-    deployment_id: Option<String>,
+    pub(crate) deployment_id: Option<String>,
     #[arg(long)]
-    pinned_key: Vec<String>,
+    pub(crate) pinned_key: Vec<String>,
     /// Register a public Windows Hello credential from an elevated terminal.
     #[arg(long, value_name = "FILE", conflicts_with = "self_test")]
-    enrol_approver: Option<PathBuf>,
+    pub(crate) enrol_approver: Option<PathBuf>,
     /// Device ID shown by the daemon whose Windows Hello key is being registered.
     #[arg(long, requires = "enrol_approver")]
-    approval_device_id: Option<String>,
+    pub(crate) approval_device_id: Option<String>,
     #[arg(long = "spki-pin")]
-    spki_pin: Vec<String>,
+    pub(crate) spki_pin: Vec<String>,
     #[arg(long)]
-    self_test: bool,
+    pub(crate) self_test: bool,
     /// Ask the daemon to move its saved state aside and seal an empty one at its next start; run
     /// with the service stopped.
     #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
-    reset_state: bool,
+    pub(crate) reset_state: bool,
 }
 
 fn main() -> ExitCode {
@@ -194,7 +171,7 @@ fn main() -> ExitCode {
     } else if args.reset_state {
         run_state_reset(&args)
     } else {
-        launch_daemon(args)
+        daemon_runtime::launch_daemon(args)
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -236,14 +213,17 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
     Ok(())
 }
 
-const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
+pub(crate) const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
     match profile {
         CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
         CliProfile::User => (InstallProfile::User, Profile::User),
     }
 }
 
-fn resolve_dirs(args: &Args, profile: Profile) -> Result<(PathBuf, PathBuf), DaemonError> {
+pub(crate) fn resolve_dirs(
+    args: &Args,
+    profile: Profile,
+) -> Result<(PathBuf, PathBuf), DaemonError> {
     let defaults = data_dirs(profile).ok_or_else(|| {
         DaemonError::InitFailed("brand manifest names no data directory".to_string())
     })?;
@@ -258,7 +238,7 @@ fn resolve_dirs(args: &Args, profile: Profile) -> Result<(PathBuf, PathBuf), Dae
     Ok((data_dir, state_dir))
 }
 
-fn has_protected_override(args: &Args) -> bool {
+pub(crate) fn has_protected_override(args: &Args) -> bool {
     args.decide_endpoint.is_some()
         || args.local_endpoint.is_some()
         || args.sensor_ingest_endpoint.is_some()
@@ -269,281 +249,6 @@ fn has_protected_override(args: &Args) -> bool {
         || args.infer_bin.is_some()
         || args.server.is_some()
         || args.deployment_id.is_some()
-}
-
-fn launch_daemon(args: Args) -> Result<(), DaemonError> {
-    let brand = brand_identity().map_err(DaemonError::InitFailed)?;
-    #[cfg(windows)]
-    if args.service {
-        return grdr_os_service::win_scm::dispatch_service(
-            brand.windows_daemon_service,
-            move || {
-                run_daemon(&args, &brand)
-                    .map_err(|err| grdr_os_service::ServiceError::NotifyFailed(err.to_string()))
-            },
-        )
-        .map_err(|err| DaemonError::InitFailed(err.to_string()));
-    }
-    run_daemon(&args, &brand)
-}
-
-fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
-    grdr_crypto::startup_crypto_self_test_from_env()
-        .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-
-    let (install_profile, profile) = profiles(args.profile);
-    if profile == Profile::Protected && has_protected_override(args) {
-        return Err(DaemonError::InitFailed(
-            "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),
-        ));
-    }
-    let cli_pinned_keys =
-        pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
-
-    let (data_dir, state_dir) = resolve_dirs(args, profile)?;
-    let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
-    crate::dir_guard::ensure_dir_secure(
-        &data_dir,
-        false,
-        crate::dir_guard::DirTrust::for_profile(install_profile),
-    )
-    .map_err(DaemonError::InitFailed)?;
-    let _data_dir_lock = data_dir_lock::lock_data_dir(
-        &data_dir,
-        crate::dir_guard::DirTrust::for_profile(install_profile),
-    )
-    .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
-    let state = DaemonState::initialize_with_keystore(
-        data_dir.clone(),
-        state_dir.clone(),
-        install_profile,
-        key_scope,
-        crate::dir_guard::DirTrust::for_profile(install_profile),
-        None,
-    )
-    .map_err(DaemonError::InitFailed)?;
-    if let Some(report) = state.device_key_report() {
-        tracing::info!(
-            custody_tier = report.custody_tier.as_str(),
-            key_protection = report.key_protection.as_str(),
-            backend = ?report.backend,
-            "device key custody initialized"
-        );
-    }
-    report_scm_state(ScmState::StartPending, 0)
-        .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
-    let is_protected = profile == Profile::Protected;
-    let uplink_bin = args.uplink_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
-            .flatten()
-    });
-    let mut uplink = UplinkLauncher::new(
-        uplink_bin,
-        profile,
-        args.isolated,
-        UplinkOverrides {
-            server: args.server.clone(),
-            deployment_id: args.deployment_id.clone(),
-            spki_pins: args.spki_pin.clone(),
-        },
-    )
-    .map_err(DaemonError::InitFailed)?;
-    uplink
-        .start(&state, &cli_pinned_keys)
-        .map_err(DaemonError::InitFailed)?;
-    let device_id = state.device_id();
-    let hostname = state
-        .inner
-        .lock()
-        .map_or_else(|_| brand.short_name.to_owned(), |g| g.hostname.clone());
-
-    let infer_bin = args.infer_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-infer", is_protected))
-            .flatten()
-    });
-    let engine_bin = args.engine_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-engine", is_protected))
-            .flatten()
-    });
-    let updater_bin = args.updater_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-updater", is_protected))
-            .flatten()
-    });
-    let proxy_bin = args.proxy_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-proxy", is_protected))
-            .flatten()
-    });
-
-    if let Some(ref engine_path) = engine_bin {
-        let spec = RestartSpec {
-            role: ChildRole::Engine,
-            uplink_origin: None,
-            bin_path: engine_path.clone(),
-            extra_args: build_engine_args(&device_id, infer_bin.as_deref(), is_protected),
-            work_dir: state_dir.join("engine-work"),
-            ladder_path: data_dir.join("engine-ladder.bin"),
-            protected_profile: is_protected,
-            helper_bins: infer_bin.iter().cloned().collect(),
-        };
-        let child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        let partial = child.sandbox_partial_reason.clone();
-        initialize_engine_child(child.link(), &state).map_err(DaemonError::InitFailed)?;
-        if let Ok(mut guard) = state.inner.lock() {
-            guard.sandbox_partial_reason = partial;
-        }
-        if let Ok(mut slot) = state.engine.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
-    }
-
-    if let Some(ref updater_path) = updater_bin {
-        let updater_dep_id = uplink
-            .effective_deployment_id()
-            .map_err(DaemonError::InitFailed)?
-            .map(ToOwned::to_owned);
-        let spec = build_updater_spec(
-            updater_path,
-            &state_dir,
-            &data_dir,
-            updater_dep_id.as_deref(),
-            is_protected,
-        )?;
-        let child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        if let Ok(mut slot) = state.updater_child.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
-    }
-
-    let mut proxy_slot = ProxyProcessSlot::empty();
-    if let Some(proxy_path) = proxy_bin {
-        proxy_slot.spec = Some(ProxyRestartSpec {
-            bin_path: proxy_path,
-            protected_profile: is_protected,
-            decide_endpoint: args.decide_endpoint.clone(),
-            local_endpoint: args.local_endpoint.clone(),
-            state_dir: state_dir.clone(),
-        });
-    }
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let listeners = start_listeners(
-        profile,
-        &[
-            (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
-            (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
-            (
-                EndpointServiceKind::SensorIngest,
-                args.sensor_ingest_endpoint.as_deref(),
-            ),
-        ],
-        &state,
-        &stop,
-    )?;
-
-    let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
-    proxy_slot.start_or_supervise(now_wall().as_second());
-
-    let mut loop_err = notify_systemd_msg("READY=1\n")
-        .and_then(|()| {
-            report_scm_state(ScmState::Running, 0)
-                .map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
-        })
-        .err();
-
-    let clock = SystemClock::new();
-    let mut scheduler = SchedulerCadence::new(&device_id);
-    let mut hb_seq = 1u64;
-    while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
-        let failure = listeners
-            .iter()
-            .any(std::thread::JoinHandle::is_finished)
-            .then(|| "IPC listener thread exited unexpectedly".to_owned())
-            .or_else(|| sensor.failure());
-        if let Some(err) = failure {
-            loop_err = Some(DaemonError::RuntimeFailed(err));
-            break;
-        }
-        if take_reload_requested() {
-            if let Err(err) = notify_systemd_msg("RELOADING=1\n") {
-                tracing::warn!(error = %err, "systemd RELOADING notify failed");
-            }
-            if let Err(err) = state.recompile_floor(None) {
-                tracing::warn!(error = %err, "SIGHUP floor recompile failed");
-            }
-            if let Err(err) = notify_systemd_msg("READY=1\n") {
-                tracing::warn!(error = %err, "systemd READY notify failed");
-            }
-        }
-        uplink.follow_record(&state);
-        match uplink.effective_deployment_id() {
-            Ok(dep_id) => {
-                reconcile_updater_child(
-                    &state,
-                    &state_dir,
-                    &data_dir,
-                    updater_bin.as_deref(),
-                    is_protected,
-                    dep_id,
-                    now_wall(),
-                );
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "invalid deployment_id; retiring updater");
-                retire_slot(&state.updater_child);
-            }
-        }
-        supervise_children(&state, &clock, hb_seq);
-        proxy_slot.start_or_supervise(now_wall().as_second());
-        scheduler.tick(hb_seq, &state, &state_dir);
-        if scheduler.handover_requested {
-            if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
-                tracing::warn!(error = %err, "systemd STOPPING notify failed");
-            }
-            break;
-        }
-        hb_seq = hb_seq.saturating_add(1);
-        std::thread::sleep(Duration::from_secs(1));
-    }
-
-    stop.store(true, Ordering::SeqCst);
-    let stopping = sensor.stop_after(|| {
-        let reported = report_scm_state(ScmState::StopPending, 0);
-        proxy_slot.kill_and_wait();
-        kill_slot(&state.engine);
-        reported.map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
-    });
-    state.finish_bundle_resend();
-    kill_slot(&state.uplink_child);
-    scheduler.finish_checkin();
-    kill_slot(&state.updater_child);
-    let listener_result = join_listeners(listeners);
-    if let Some(err) = loop_err {
-        return Err(err);
-    }
-    listener_result?;
-    stopping
-}
-
-fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
-    if let Ok(notify_sock) = std::env::var("NOTIFY_SOCKET")
-        && !notify_sock.trim().is_empty()
-    {
-        send_systemd_notify(&notify_sock, msg)
-            .map_err(|e| DaemonError::RuntimeFailed(format!("systemd notify: {e}")))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

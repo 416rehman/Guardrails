@@ -313,7 +313,7 @@ pub async fn list_sessions(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -349,15 +349,6 @@ pub async fn list_sessions(
         },
     ) {
         Ok((paged, rev)) => {
-            if let Err(err) = crate::rpc::activity_reads::audit_access(
-                &state,
-                &auth,
-                "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
-            )
-            .await
-            {
-                return api_error_json_response(&err);
-            }
             let items: Vec<_> = paged.items.iter().map(session_to_proto).collect();
             Json(json!({ "sessions": items, "pageInfo": paged.page_info, "revision": rev }))
                 .into_response()
@@ -371,7 +362,7 @@ pub async fn get_session(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -380,15 +371,6 @@ pub async fn get_session(
     };
     match state.org_session_detail(&tenant, &id).await {
         Ok(detail) => {
-            if let Err(err) = crate::rpc::activity_reads::audit_access(
-                &state,
-                &auth,
-                "/grdr.api.activity.v1alpha1.SessionService/GetSession",
-            )
-            .await
-            {
-                return api_error_json_response(&err);
-            }
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Sessions, &id);
             let attempts: Vec<_> = detail.attempts.iter().map(attempt_to_proto).collect();
             let receipts: Vec<_> = detail.receipts.iter().map(receipt_to_proto).collect();

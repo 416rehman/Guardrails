@@ -1306,20 +1306,28 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
         crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
     }
 
-    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, other_list) = get_as(&app, OTHER_ORG, "/v1/sessions").await;
+    assert_eq!(status, StatusCode::OK, "{other_list}");
+    assert!(
+        other_list.to_string().contains("ses_other_only")
+            && !other_list.to_string().contains("ses_0")
+            && !other_list.to_string().contains("dev_1"),
+        "{other_list}"
+    );
     let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions/ses_other_only").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    {
-        let data = state.inner.read().await;
-        let other_before = state.audit_snapshot_for(&data, "org_other").unwrap();
-        assert!(
-            !other_before
-                .iter()
-                .any(|e| e.kind == crate::store::AUDIT_ACCESS),
-            "refused cross-org REST sessions must not log audit.access: {other_before:?}"
-        );
-    }
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions/ses_0").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        !state
+            .access_records("org_other")
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "SessionService/GetSession" && r.target == "ses_0"),
+        "refused cross-org REST GetSession must not log audit.access"
+    );
+    let (status, _) = get_as(&app, BAD_ORG, "/v1/sessions").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (status, rest_list) = get_as(&app, ALICE, "/v1/sessions").await;
     assert_eq!(status, StatusCode::OK, "{rest_list}");
@@ -1328,30 +1336,24 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             && !rest_list.to_string().contains("dev_other"),
         "{rest_list}"
     );
-    let get_access_before = {
-        let data = state.inner.read().await;
-        state
-            .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.kind == crate::store::AUDIT_ACCESS && e.target == "GetSession")
-            .count()
-    };
+    let get_access_before = state
+        .access_records(crate::auth::DEFAULT_TENANT)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method == "SessionService/GetSession")
+        .count();
     let (status, _) = get_as(&app, ALICE, "/v1/sessions/ses_other_only").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    {
-        let data = state.inner.read().await;
-        let get_access_after = state
-            .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.kind == crate::store::AUDIT_ACCESS && e.target == "GetSession")
-            .count();
-        assert_eq!(
-            get_access_after, get_access_before,
-            "missing/non-owned REST session must not log GetSession audit.access"
-        );
-    }
+    let get_access_after = state
+        .access_records(crate::auth::DEFAULT_TENANT)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method == "SessionService/GetSession")
+        .count();
+    assert_eq!(
+        get_access_after, get_access_before,
+        "missing/non-owned REST session must not log GetSession audit.access"
+    );
     let (status, rest_detail) = get_as(&app, ALICE, "/v1/sessions/ses_0").await;
     assert_eq!(status, StatusCode::OK, "{rest_detail}");
 
@@ -1386,21 +1388,33 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
         );
     }
 
+    let alice_records = state.access_records(crate::auth::DEFAULT_TENANT).unwrap();
+    let other_records = state.access_records("org_other").unwrap();
+    assert!(
+        alice_records
+            .iter()
+            .any(|r| r.method == "SessionService/ListSessions" && r.principal == "acc_alice")
+    );
+    assert!(
+        alice_records
+            .iter()
+            .any(|r| r.method == "SessionService/GetSession" && r.principal == "acc_alice")
+    );
+    assert!(
+        alice_records
+            .iter()
+            .any(|r| r.method == "SessionService/SampleQuery" && r.principal == "acc_alice")
+    );
+    assert!(
+        other_records
+            .iter()
+            .any(|r| r.method == "SessionService/SampleQuery" && r.principal == "acc_carol")
+    );
     let data = state.inner.read().await;
     let alice_audit = state
         .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
         .unwrap();
     let other_audit = state.audit_snapshot_for(&data, "org_other").unwrap();
-    assert!(
-        alice_audit
-            .iter()
-            .any(|e| e.target == "ListSessions" && e.actor == "acc_alice")
-    );
-    assert!(
-        alice_audit
-            .iter()
-            .any(|e| e.target == "GetSession" && e.actor == "acc_alice")
-    );
     assert!(
         alice_audit
             .iter()
