@@ -101,6 +101,10 @@ impl OnlineKeySet {
         check_deployment_id(&self.deployment_id)?;
         self.check_roles(roles)?;
         let kek = self.unwrap_kek(port)?;
+        self.open_with_kek(&kek)
+    }
+
+    fn open_with_kek(&self, kek: &AesKey) -> Result<OnlineSigners, KeyError> {
         let mut signers = Vec::with_capacity(self.keys.len());
         for record in &self.keys {
             let aad = seed_aad(&self.deployment_id, &record.role, &record.key_id);
@@ -164,6 +168,20 @@ impl OnlineKeySet {
     pub fn rewrap(&self, port: &dyn KeyPort) -> Result<Self, KeyError> {
         check_deployment_id(&self.deployment_id)?;
         let kek = self.unwrap_kek(port)?;
+        let kek_wrapped = wrap_kek(port, &self.deployment_id, &kek)?;
+        Ok(Self {
+            kek: kek_wrapped,
+            ..self.clone()
+        })
+    }
+
+    /// Verifies the set's roles, sealed seeds, and public keys, then rewraps the KEK under
+    /// `port`'s current root version in a single unwrap and a single wrap.
+    pub fn rewrap_verified(&self, port: &dyn KeyPort, roles: &[&str]) -> Result<Self, KeyError> {
+        check_deployment_id(&self.deployment_id)?;
+        self.check_roles(roles)?;
+        let kek = self.unwrap_kek(port)?;
+        let _ = self.open_with_kek(&kek)?;
         let kek_wrapped = wrap_kek(port, &self.deployment_id, &kek)?;
         Ok(Self {
             kek: kek_wrapped,

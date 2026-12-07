@@ -157,8 +157,10 @@ deployment the server pins and refuse custodian key files given beside the stora
 
 `grdr server keys rotate-root --data-dir <dir> [--keys-config <file>]` starts a new root key version in
 the back end and rewraps `deployment-keys.json` under it; earlier versions keep unwrapping, so nothing
-else changes. `grdr server migrate` moves `deployment-keys.json` and the `local` `root.key` into the
-cluster state directory with the rest of the server's state.
+else changes. If a rotation finishes in the back end before `deployment-keys.json` is rewritten, run
+with `--rewrap-only` to rewrap under the current version without rotating again. `grdr server migrate`
+moves `deployment-keys.json` and the `local` `root.key` into the cluster state directory with the
+rest of the server's state.
 
 The set holds one key per role and is kept on the server that placed it. Rotating the online keys
 themselves (#883) and sharing one set across cells and replicas (#884) are still to come.

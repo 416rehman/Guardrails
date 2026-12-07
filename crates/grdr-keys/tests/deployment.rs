@@ -4,12 +4,20 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use grdr_crypto::verify_bytes;
-use grdr_keys::{LocalRootKeys, LocalRootSource, OnlineKeySet, OpenBaoTransit};
-use grdr_ports::{KeyFailure, KeyPort};
+use grdr_keys::{
+    KeyMode, KeyRing, LocalRootKeys, LocalRootSource, OnlineKeySet, OpenBaoTransit,
+    PROBE_ORGANISATION,
+};
+use grdr_ports::{CODE_TENANT_INVALID_ID, KeyFailure, KeyPort, OrgId, RootBinding, SingleCtx};
+use grdr_schema::limits::{RetryPolicy, load_embedded_limits};
 use jiff::Timestamp;
 
-use support::{TransitServer, temp_dir};
+use support::aws::AwsKmsService;
+use support::gcp::CloudKmsService;
+use support::{TestClock, TransitServer, temp_dir};
 
 const ROLES: [&str; 4] = ["targets", "snapshot", "timestamp", "fleet"];
 const DOMAIN: &str = "grdr.test.deployment";
@@ -27,6 +35,40 @@ fn transit_port() -> OpenBaoTransit<TransitServer> {
         OpenBaoTransit::new(TransitServer::new().unwrap(), None, "transit", "grdr-root").unwrap();
     port.verify().unwrap();
     port
+}
+
+fn aws_port() -> (AwsKmsService, impl KeyPort) {
+    let svc = AwsKmsService::new();
+    let port = svc.port();
+    port.verify().unwrap();
+    (svc, port)
+}
+
+fn gcp_port() -> (CloudKmsService, impl KeyPort) {
+    let svc = CloudKmsService::new();
+    let port = svc.port();
+    port.verify().unwrap();
+    (svc, port)
+}
+
+fn rotates_and_rewraps(port: &dyn KeyPort) {
+    let set = OnlineKeySet::place(port, "dep-1", &ROLES, now()).unwrap();
+    let before = port.rotate_root().unwrap();
+    let rewrapped = set.rewrap(port).unwrap();
+    assert_ne!(rewrapped.kek, set.kek);
+    assert_eq!(rewrapped.keys, set.keys);
+    let signers = rewrapped.open(port, &ROLES).unwrap();
+    assert_eq!(
+        signers.signer("fleet").unwrap().key_id(),
+        set.keys[3].key_id
+    );
+    let verified = rewrapped.rewrap_verified(port, &ROLES).unwrap();
+    assert_eq!(verified.keys, set.keys);
+    assert!(verified.open(port, &ROLES).is_ok());
+    assert!(
+        set.open(port, &ROLES).is_ok(),
+        "version {before} still opens"
+    );
 }
 
 fn places_opens_and_signs(port: &dyn KeyPort) {
@@ -53,6 +95,26 @@ fn local_back_end_places_and_opens_online_keys() {
 #[test]
 fn openbao_transit_places_and_opens_online_keys() {
     places_opens_and_signs(&transit_port());
+}
+
+#[test]
+fn aws_kms_places_opens_and_rewraps_online_keys() {
+    let (svc, port) = aws_port();
+    places_opens_and_signs(&port);
+    let seen = svc.state.lock().unwrap().contexts.last().cloned().unwrap();
+    assert_eq!(
+        seen.get("grdr:org").map(String::as_str),
+        Some("grdr:deployment:dep-1")
+    );
+    assert_eq!(seen.get("grdr:kek_version").map(String::as_str), Some("1"));
+    rotates_and_rewraps(&port);
+}
+
+#[test]
+fn gcp_kms_places_opens_and_rewraps_online_keys() {
+    let (_svc, port) = gcp_port();
+    places_opens_and_signs(&port);
+    rotates_and_rewraps(&port);
 }
 
 #[test]
@@ -175,24 +237,123 @@ fn another_root_key_cannot_open_the_set() {
 
 #[test]
 fn rotating_the_root_rewraps_and_keeps_the_same_keys() {
+    let (_aws_svc, aws) = aws_port();
+    let (_gcp_svc, gcp) = gcp_port();
     for port in [
         Box::new(local_port()) as Box<dyn KeyPort>,
         Box::new(transit_port()),
+        Box::new(aws),
+        Box::new(gcp),
     ] {
-        let set = OnlineKeySet::place(port.as_ref(), "dep-1", &ROLES, now()).unwrap();
-        let before = port.rotate_root().unwrap();
-        let rewrapped = set.rewrap(port.as_ref()).unwrap();
-        assert_ne!(rewrapped.kek, set.kek);
-        assert_eq!(rewrapped.keys, set.keys);
-        let signers = rewrapped.open(port.as_ref(), &ROLES).unwrap();
+        rotates_and_rewraps(port.as_ref());
+    }
+}
+
+#[test]
+fn rewrap_verified_refuses_a_tampered_public_key_or_role_set() {
+    let port = local_port();
+    let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+    let other = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+    let mut forged = set.clone();
+    forged.keys[0].public_key_b64 = other.keys[0].public_key_b64.clone();
+    assert_eq!(
+        forged.rewrap_verified(&port, &ROLES).unwrap_err().failure,
+        KeyFailure::Integrity
+    );
+    let mut dropped = set;
+    dropped.keys.pop();
+    assert_eq!(
+        dropped.rewrap_verified(&port, &ROLES).unwrap_err().failure,
+        KeyFailure::Integrity
+    );
+}
+
+#[test]
+fn deployment_kek_cannot_cross_substitute_org_kek_or_probe_binding() {
+    for invalid_org in ["grdr:deployment:dep-1", "grdr:deployment:", "grdr:probe"] {
         assert_eq!(
-            signers.signer("fleet").unwrap().key_id(),
-            set.keys[3].key_id
+            OrgId::new(invalid_org).unwrap_err().code,
+            CODE_TENANT_INVALID_ID,
+            "{invalid_org}"
         );
-        assert!(
-            set.open(port.as_ref(), &ROLES).is_ok(),
-            "version {before} still opens"
+    }
+
+    let limits = load_embedded_limits().unwrap().server.keys;
+    let retry = RetryPolicy {
+        max_attempts: 1,
+        initial_backoff_ms: 1,
+        max_backoff_ms: 1,
+        multiplier: 1.0,
+        jitter: 0.0,
+    };
+    let (_aws_svc, aws) = aws_port();
+    let (_gcp_svc, gcp) = gcp_port();
+    let ports: Vec<Arc<dyn KeyPort>> = vec![
+        Arc::new(local_port()),
+        Arc::new(transit_port()),
+        Arc::new(aws),
+        Arc::new(gcp),
+    ];
+
+    for port in ports {
+        let clock = Arc::new(TestClock::new());
+        let ring = KeyRing::new(Arc::clone(&port), limits.clone(), retry.clone(), clock);
+        let org = OrgId::new("dep-1").unwrap();
+        let ctx = SingleCtx::new(org);
+        let org_rec = ring
+            .create_kek_version(&ctx, 1, KeyMode::OperatorKms)
+            .unwrap();
+        let set = OnlineKeySet::place(port.as_ref(), "dep-1", &ROLES, now()).unwrap();
+        let probe_v0 = port
+            .root_wrap(
+                &RootBinding {
+                    organisation: PROBE_ORGANISATION,
+                    kek_version: 0,
+                },
+                &[7u8; 32],
+            )
+            .unwrap();
+        let probe_v1 = port
+            .root_wrap(
+                &RootBinding {
+                    organisation: PROBE_ORGANISATION,
+                    kek_version: 1,
+                },
+                &[8u8; 32],
+            )
+            .unwrap();
+
+        for foreign_kek in [org_rec.wrapped.clone(), probe_v0, probe_v1] {
+            let mut substituted = set.clone();
+            substituted.kek = foreign_kek;
+            assert_eq!(
+                substituted.open(port.as_ref(), &ROLES).unwrap_err().failure,
+                KeyFailure::Integrity
+            );
+        }
+
+        let mut forged_org_rec = org_rec.clone();
+        forged_org_rec.wrapped = set.kek.clone();
+        assert_eq!(
+            ring.load_kek(&ctx, &forged_org_rec).unwrap_err().failure,
+            KeyFailure::Integrity
         );
+
+        for binding in [
+            RootBinding {
+                organisation: PROBE_ORGANISATION,
+                kek_version: 1,
+            },
+            RootBinding {
+                organisation: "dep-1",
+                kek_version: 1,
+            },
+        ] {
+            assert_eq!(
+                port.root_unwrap(&binding, &set.kek).unwrap_err().failure,
+                KeyFailure::Integrity
+            );
+        }
     }
 }
 

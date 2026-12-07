@@ -30,6 +30,12 @@ pub enum FsSafeError {
     Crypto { path: String, detail: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirLockAccess {
+    Exclusive,
+    Shared,
+}
+
 pub struct StateDirLock {
     _file: fs::File,
 }
@@ -67,6 +73,21 @@ pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
 }
 
 pub fn acquire_dir_lock_file(dir: &Path, lock_name: &str) -> Result<StateDirLock, FsSafeError> {
+    acquire_dir_lock_with_access(dir, lock_name, DirLockAccess::Exclusive)
+}
+
+pub fn acquire_shared_dir_lock_file(
+    dir: &Path,
+    lock_name: &str,
+) -> Result<StateDirLock, FsSafeError> {
+    acquire_dir_lock_with_access(dir, lock_name, DirLockAccess::Shared)
+}
+
+fn acquire_dir_lock_with_access(
+    dir: &Path,
+    lock_name: &str,
+    access: DirLockAccess,
+) -> Result<StateDirLock, FsSafeError> {
     let mut comps = Path::new(lock_name).components();
     if !matches!(
         (comps.next(), comps.next()),
@@ -113,8 +134,14 @@ pub fn acquire_dir_lock_file(dir: &Path, lock_name: &str) -> Result<StateDirLock
         verify_same_file_identity(&lock_path, pre, &handle_meta)?;
     }
     set_private_file_handle_mode(&lock_path, &file)?;
-    file.lock()
-        .map_err(|e| io_err(&lock_path, &format!("exclusive lock failed: {e}")))?;
+    match access {
+        DirLockAccess::Exclusive => file
+            .lock()
+            .map_err(|e| io_err(&lock_path, &format!("exclusive lock failed: {e}")))?,
+        DirLockAccess::Shared => file
+            .lock_shared()
+            .map_err(|e| io_err(&lock_path, &format!("shared lock failed: {e}")))?,
+    }
     Ok(StateDirLock { _file: file })
 }
 

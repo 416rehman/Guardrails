@@ -50,7 +50,8 @@ pub enum KeysCommand {
     /// Run a multi-custodian root ceremony writing `1.root.json` and its transcript; for a
     /// deployment root, `--phase place` first creates the online keys in the Keys back end.
     Init(Box<KeysInitArgs>),
-    /// Start a new root key version in the Keys back end and rewrap the deployment keys under it.
+    /// Start a new root key version in the Keys back end and rewrap the deployment keys under it,
+    /// or rewrap under the current version with `--rewrap-only`.
     RotateRoot(KeysRotateRootArgs),
 }
 
@@ -127,16 +128,20 @@ fn run_keys_command(cmd: KeysCommand) -> Result<ExitCode, AirgapCliError> {
             let outcome = rotate_root(&args)?;
             if args.json {
                 print_json_pretty(&outcome)?;
-            } else {
+            } else if let Some(version) = outcome.root_version {
                 println!(
-                    "Root key version {} is current in the {} back end{}",
-                    outcome.root_version,
+                    "Root key version {version} is current in the {} back end{}",
                     outcome.backend,
                     if outcome.deployment_keys_rewrapped {
                         "; deployment keys rewrapped under it"
                     } else {
                         ""
                     }
+                );
+            } else {
+                println!(
+                    "Deployment keys rewrapped under the current {} root key",
+                    outcome.backend
                 );
             }
             return Ok(ExitCode::SUCCESS);

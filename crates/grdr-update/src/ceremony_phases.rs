@@ -18,14 +18,14 @@ use crate::ceremony_online::{
     OnlineKeyContribution, certify_online_keys, check_online_keys, online_participants,
     verify_draft_online_keys,
 };
-
-const DRAFT_SIG_DOMAIN: &str = "grdr.tuf.draft.v1";
 use crate::project_root_layout::{check_project_root_separation, project_roles};
 use crate::tuf_types::{
     RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
     TufRootKind, TufSignature, canonical_json, canonical_sha256, decode_ed25519_pubkey,
     sign_metadata, verify_role_signatures,
 };
+
+const DRAFT_SIG_DOMAIN: &str = "grdr.tuf.draft.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CeremonyContribution {

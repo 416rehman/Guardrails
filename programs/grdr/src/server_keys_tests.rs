@@ -6,18 +6,19 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 use clap::Parser as _;
 use grdr_crypto::{KeyFileScope, SigningKeypair, read_verified_key_bytes, write_private_key_bytes};
 use grdr_keys::testkit::TransitServer;
-use grdr_keys::{OnlineKeySet, OpenBaoTransit};
+use grdr_keys::{LocalRootKeys, LocalRootSource, OnlineKeySet, OpenBaoTransit};
 use grdr_model::TrustedKeyInfo;
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
 use grdr_server_config::identity::{adopt_or_create_deployment_id, new_deployment_id};
 use grdr_server_config::state_layout::{
-    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE, embedded_entry_for,
-    resolve_cluster_dirs,
+    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE, ROOT_KEY_FILE,
+    ROOT_KEY_LOCK_FILE, embedded_entry_for, resolve_cluster_dirs,
 };
 use grdr_update::{
     FreshnessStatement, OnlineKeyContribution, PackKind, RootKeyRole, RootMetadata, SignedMetadata,
@@ -31,7 +32,9 @@ use crate::airgap::airgap_ceremony::{
     CeremonyKindCli, CeremonyOutcome, CeremonyPhase, KeysCeremonyArgs, MirrorVouchArgs,
     run_keys_ceremony, run_mirror_vouch, run_mirror_vouch_with, run_place,
 };
-use crate::airgap::server_keys::{KeyStore, KeysBackendArgs, ServerProfileArg};
+use crate::airgap::server_keys::{
+    KeyStore, KeysBackendArgs, KeysRotateRootArgs, ServerProfileArg, rotate_root,
+};
 use crate::airgap::{AirgapCliError, CODE_ONLINE_KEYS};
 
 const CEREMONY: &str = "dep-ceremony-1";
@@ -126,15 +129,16 @@ fn place_as(
     deployment_id: Option<&str>,
 ) -> Result<(PathBuf, CeremonyOutcome), AirgapCliError> {
     let out = site.base.join(format!("online-keys-{ceremony_id}.json"));
-    let outcome = run_place(
-        &KeysCeremonyArgs {
-            ceremony_id: ceremony_id.into(),
-            deployment_id: deployment_id.map(Into::into),
-            out: Some(out.clone()),
-            ..args(site, CeremonyPhase::Place)
-        },
-        &site.store(),
-    )?;
+    let ceremony_args = KeysCeremonyArgs {
+        ceremony_id: ceremony_id.into(),
+        deployment_id: deployment_id.map(Into::into),
+        out: Some(out.clone()),
+        ..args(site, CeremonyPhase::Place)
+    };
+    let outcome = match &site.port {
+        Some(_) => run_place(&ceremony_args, &site.store())?,
+        None => run_keys_ceremony(&ceremony_args)?,
+    };
     Ok((out, outcome))
 }
 
@@ -508,7 +512,7 @@ fn device_accepts_what_the_placed_keys_sign(site: &Site, deployment_id: &str) {
     );
 
     let rotated = site.store().rotate_root().unwrap();
-    assert!(rotated.root_version >= 2);
+    assert!(rotated.root_version >= Some(2));
     assert!(rotated.deployment_keys_rewrapped);
     assert_ne!(
         std::fs::read_to_string(site.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap(),
@@ -614,6 +618,9 @@ fn a_foreign_deployment_id_is_refused() {
     assert!(err.to_string().contains("dep-other"), "{err}");
     assert!(err.to_string().starts_with("GRDR-AIRGAP-0017"), "{err}");
     assert!(!dir.join(DEPLOYMENT_KEYS_FILE).exists());
+    assert!(!dir.join(ROOT_KEY_FILE).exists());
+    assert!(!dir.join(DEPLOYMENT_KEYS_LOCK_FILE).exists());
+    assert!(!dir.join(ROOT_KEY_LOCK_FILE).exists());
 }
 
 /// Keys bound to one deployment never sign for another, even if `deployment.id` is replaced.
@@ -676,6 +683,9 @@ fn an_unusable_deployment_id_is_refused_before_anything_is_written() {
         let dir = site.identity();
         assert!(!dir.join(DEPLOYMENT_ID_FILE).exists(), "{id}");
         assert!(!dir.join(DEPLOYMENT_KEYS_FILE).exists(), "{id}");
+        assert!(!dir.join(ROOT_KEY_FILE).exists(), "{id}");
+        assert!(!dir.join(DEPLOYMENT_KEYS_LOCK_FILE).exists(), "{id}");
+        assert!(!dir.join(ROOT_KEY_LOCK_FILE).exists(), "{id}");
     }
 }
 
@@ -934,7 +944,7 @@ fn concurrent_rotate_root_never_overwrites_with_an_older_version() {
         .map(|o| {
             let outcome = o.unwrap();
             assert!(outcome.deployment_keys_rewrapped);
-            outcome.root_version
+            outcome.root_version.unwrap()
         })
         .collect();
     versions.sort_unstable();
@@ -969,7 +979,7 @@ fn concurrent_place_and_rotate_root_wrap_under_the_latest_root_version() {
         });
         assert!(placed.is_ok(), "{placed:?}");
         let rotated = rotated.unwrap();
-        assert_eq!(rotated.root_version, 2);
+        assert_eq!(rotated.root_version, Some(2));
         let set = read_placed_set(&site);
         assert!(
             set.kek.ciphertext.starts_with("v2."),
@@ -1170,4 +1180,465 @@ fn cli_keys_backend_args_conflicts_hints_and_update_import_omission() {
         err.to_string().contains("--object-store-dir or --data-dir"),
         "{err}"
     );
+}
+
+struct ScriptedLocalPort {
+    inner: LocalRootKeys,
+    wraps: AtomicUsize,
+    unwraps: AtomicUsize,
+    rotates: AtomicUsize,
+    fail_next_wrap: AtomicBool,
+    fail_next_unwrap: AtomicBool,
+}
+
+impl ScriptedLocalPort {
+    fn open(path: PathBuf, max_versions: u32) -> Arc<Self> {
+        let inner = LocalRootKeys::open(LocalRootSource::File(path), max_versions).unwrap();
+        Arc::new(Self {
+            inner,
+            wraps: AtomicUsize::new(0),
+            unwraps: AtomicUsize::new(0),
+            rotates: AtomicUsize::new(0),
+            fail_next_wrap: AtomicBool::new(false),
+            fail_next_unwrap: AtomicBool::new(false),
+        })
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        (
+            self.wraps.load(Ordering::SeqCst),
+            self.unwraps.load(Ordering::SeqCst),
+            self.rotates.load(Ordering::SeqCst),
+        )
+    }
+
+    fn reset_counts(&self) {
+        self.wraps.store(0, Ordering::SeqCst);
+        self.unwraps.store(0, Ordering::SeqCst);
+        self.rotates.store(0, Ordering::SeqCst);
+    }
+}
+
+impl KeyPort for ScriptedLocalPort {
+    fn backend(&self) -> KeyBackendKind {
+        self.inner.backend()
+    }
+
+    fn key_ref(&self) -> &str {
+        self.inner.key_ref()
+    }
+
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
+        self.wraps.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next_wrap.swap(false, Ordering::SeqCst) {
+            return Err(KeyError::unavailable(
+                "transient wrap fault",
+                "Retry the operation.",
+            ));
+        }
+        self.inner.root_wrap(binding, secret)
+    }
+
+    fn root_unwrap(
+        &self,
+        binding: &RootBinding<'_>,
+        wrapped: &WrappedRootSecret,
+    ) -> Result<SecretBytes, KeyError> {
+        self.unwraps.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next_unwrap.swap(false, Ordering::SeqCst) {
+            return Err(KeyError::unavailable(
+                "transient unwrap fault",
+                "Retry the operation.",
+            ));
+        }
+        self.inner.root_unwrap(binding, wrapped)
+    }
+
+    fn rotate_root(&self) -> Result<u32, KeyError> {
+        self.rotates.fetch_add(1, Ordering::SeqCst);
+        self.inner.rotate_root()
+    }
+}
+
+fn assert_no_root_or_locks(dir: &Path) {
+    assert!(
+        !dir.join(ROOT_KEY_FILE).exists(),
+        "unexpected root.key in {}",
+        dir.display()
+    );
+    assert!(
+        !dir.join(ROOT_KEY_LOCK_FILE).exists(),
+        "unexpected root.key.lock in {}",
+        dir.display()
+    );
+    assert!(
+        !dir.join(DEPLOYMENT_KEYS_LOCK_FILE).exists(),
+        "unexpected deployment-keys.lock in {}",
+        dir.display()
+    );
+}
+
+#[test]
+fn interrupted_rotate_root_recovers_via_rewrap_only_even_at_max_versions() {
+    assert!(
+        crate::Cli::try_parse_from([
+            "grdr",
+            "server",
+            "keys",
+            "rotate-root",
+            "--rewrap-only",
+            "--data-dir",
+            "srv",
+            "--json",
+        ])
+        .is_ok()
+    );
+
+    let budget_site = Site::embedded();
+    let budget_port = ScriptedLocalPort::open(budget_site.identity().join(ROOT_KEY_FILE), 4);
+    let budget_store = KeyStore::new(budget_site.identity(), budget_port.clone()).unwrap();
+    budget_store.place(CEREMONY, Some(DEPLOYMENT)).unwrap();
+    budget_port.reset_counts();
+    let ok_rot = budget_store.rotate_root().unwrap();
+    assert_eq!(ok_rot.root_version, Some(2));
+    assert_eq!(budget_port.counts(), (1, 2, 1));
+    budget_port.reset_counts();
+    let ok_rewrap = budget_store.rewrap_current().unwrap();
+    assert_eq!(ok_rewrap.root_version, None);
+    assert!(ok_rewrap.deployment_keys_rewrapped);
+    assert_eq!(budget_port.counts(), (1, 1, 0));
+
+    let site = Site::embedded();
+    let port = ScriptedLocalPort::open(site.identity().join(ROOT_KEY_FILE), 2);
+    let store = KeyStore::new(site.identity(), port.clone()).unwrap();
+    store.place(CEREMONY, Some(DEPLOYMENT)).unwrap();
+    assert!(read_placed_set(&site).kek.ciphertext.starts_with("v1."));
+
+    port.fail_next_wrap.store(true, Ordering::SeqCst);
+    let err = match store.rotate_root() {
+        Ok(outcome) => panic!("expected wrap fault after rotation, got {outcome:?}"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("--rewrap-only"), "{msg}");
+    assert!(msg.contains("version 2"), "{msg}");
+    assert!(read_placed_set(&site).kek.ciphertext.starts_with("v1."));
+
+    let cap_err = store.rotate_root().unwrap_err();
+    assert!(
+        cap_err.to_string().contains("already has 2 versions"),
+        "{cap_err}"
+    );
+
+    port.fail_next_unwrap.store(true, Ordering::SeqCst);
+    port.reset_counts();
+    assert!(store.rewrap_current().is_err());
+    assert_eq!(port.counts(), (0, 1, 0));
+
+    port.reset_counts();
+    let recovered = store.rewrap_current().unwrap();
+    assert_eq!(recovered.root_version, None);
+    assert!(recovered.deployment_keys_rewrapped);
+    assert_eq!(port.counts(), (1, 1, 0));
+    assert!(read_placed_set(&site).kek.ciphertext.starts_with("v2."));
+    assert_eq!(store.open_signers().unwrap().0, DEPLOYMENT);
+
+    let empty_rewrap_site = Site::embedded();
+    let empty_rewrap_port =
+        ScriptedLocalPort::open(empty_rewrap_site.identity().join(ROOT_KEY_FILE), 2);
+    let empty_rewrap_store =
+        KeyStore::new(empty_rewrap_site.identity(), empty_rewrap_port.clone()).unwrap();
+    assert!(empty_rewrap_store.rewrap_current().is_err());
+    assert_eq!(empty_rewrap_port.counts(), (0, 0, 0));
+
+    let mut set = read_placed_set(&site);
+    set.deployment_id = "dep-other".into();
+    write_placed_set(&site, &set);
+    port.reset_counts();
+    assert!(store.rewrap_current().is_err());
+    assert_eq!(port.counts(), (0, 0, 0));
+
+    let cli_site = Site::embedded();
+    let v1_online = place(&cli_site).unwrap();
+    let v1_keys = std::fs::read(cli_site.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap();
+    let (dep_root, _, _) = ceremony(&cli_site, &v1_online);
+    let root_file = write_root(&cli_site, &dep_root);
+
+    let rotated = rotate_root(&KeysRotateRootArgs {
+        keys: cli_site.keys.clone(),
+        rewrap_only: false,
+        json: false,
+    })
+    .unwrap();
+    assert_eq!(rotated.root_version, Some(2));
+    write_private_key_bytes(
+        &cli_site.identity().join(DEPLOYMENT_KEYS_FILE),
+        &v1_keys,
+        KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    assert!(read_placed_set(&cli_site).kek.ciphertext.starts_with("v1."));
+
+    let rewrapped = rotate_root(&KeysRotateRootArgs {
+        keys: cli_site.keys.clone(),
+        rewrap_only: true,
+        json: false,
+    })
+    .unwrap();
+    assert_eq!(rewrapped.root_version, None);
+    assert!(rewrapped.deployment_keys_rewrapped);
+    assert!(read_placed_set(&cli_site).kek.ciphertext.starts_with("v2."));
+    assert_freshness_current(&cli_site, &dep_root, &root_file);
+}
+
+fn assert_freshness_current(
+    site: &Site,
+    dep_root: &SignedMetadata<RootMetadata>,
+    root_file: &Path,
+) {
+    let (project_root, project_ts, project_snap, project_targets) = project();
+    let snap_file = site.base.join("snap-verify.json");
+    write_json(&snap_file, &project_snap);
+    let statement = vouch(site, root_file, &snap_file, Some(DEPLOYMENT)).unwrap();
+    let device = UpdateTrust::new(project_root, Timestamp::now())
+        .unwrap()
+        .with_deployment_root(dep_root.clone(), Timestamp::now())
+        .unwrap()
+        .with_deployment_id(DEPLOYMENT)
+        .unwrap();
+    let eval = device
+        .evaluate_freshness(
+            &project_ts,
+            &project_snap.signed,
+            &project_targets,
+            None,
+            Some(&statement),
+            Timestamp::now(),
+        )
+        .unwrap();
+    assert_eq!(
+        eval.freshness,
+        UpdateFreshness::Current,
+        "{:?}",
+        eval.reason
+    );
+}
+
+#[test]
+fn non_creating_paths_and_input_validation_leave_no_root_key_or_locks() {
+    use crate::airgap::airgap_import::{
+        CommonImportOptions, ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
+    };
+    use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
+    use crate::airgap::airgap_verify_flow::tests::{request, setup_packs};
+
+    let bad_kind_site = Site::embedded();
+    let err = run_keys_ceremony(&KeysCeremonyArgs {
+        kind: Some(CeremonyKindCli::Project),
+        out: Some(bad_kind_site.base.join("out.json")),
+        ..args(&bad_kind_site, CeremonyPhase::Place)
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("deployment"), "{err}");
+    assert!(!bad_kind_site.identity().exists());
+
+    let no_out_site = Site::embedded();
+    assert!(run_keys_ceremony(&args(&no_out_site, CeremonyPhase::Place)).is_err());
+    assert!(!no_out_site.identity().exists());
+
+    let dir_out_site = Site::embedded();
+    let dir_out = dir_out_site.base.join("out-dir");
+    std::fs::create_dir_all(&dir_out).unwrap();
+    assert!(
+        run_keys_ceremony(&KeysCeremonyArgs {
+            out: Some(dir_out),
+            ..args(&dir_out_site, CeremonyPhase::Place)
+        })
+        .is_err()
+    );
+    assert!(!dir_out_site.identity().exists());
+
+    let blank_ceremony_site = Site::embedded();
+    assert!(place_as(&blank_ceremony_site, "   ", Some(DEPLOYMENT)).is_err());
+    assert!(!blank_ceremony_site.identity().exists());
+
+    let mismatch_site = Site::embedded();
+    place(&mismatch_site).unwrap();
+    std::fs::write(
+        mismatch_site.identity().join(DEPLOYMENT_ID_FILE),
+        "dep-other",
+    )
+    .unwrap();
+    let failing_store = KeyStore::new(mismatch_site.identity(), Arc::new(FailingWrapPort)).unwrap();
+    let err = failing_store.place(CEREMONY, Some(DEPLOYMENT)).unwrap_err();
+    assert!(err.to_string().contains("dep-other"), "{err}");
+
+    let transit_site = Site::transit();
+    let transit_online = place(&transit_site).unwrap();
+    let (dep_root, _, _) = ceremony(&transit_site, &transit_online);
+    let root_file = write_root(&transit_site, &dep_root);
+    let (_, _, snap, _) = project();
+    let snap_file = transit_site.base.join("snap.json");
+    write_json(&snap_file, &snap);
+    let dir = transit_site.identity();
+    assert!(!dir.join(ROOT_KEY_FILE).exists());
+    assert!(!dir.join(ROOT_KEY_LOCK_FILE).exists());
+    let _ = std::fs::remove_file(dir.join(DEPLOYMENT_KEYS_LOCK_FILE));
+    assert_no_root_or_locks(&dir);
+
+    let omit_place = run_keys_ceremony(&KeysCeremonyArgs {
+        ceremony_id: "retry-place".into(),
+        deployment_id: Some(DEPLOYMENT.into()),
+        out: Some(transit_site.base.join("retry-place.json")),
+        ..args(&transit_site, CeremonyPhase::Place)
+    })
+    .unwrap_err();
+    assert!(
+        omit_place.to_string().contains("--keys-config"),
+        "{omit_place}"
+    );
+    assert_no_root_or_locks(&dir);
+
+    let omit_vouch = run_mirror_vouch(&MirrorVouchArgs {
+        deployment_root: root_file.clone(),
+        keys: transit_site.keys.clone(),
+        deployment_key_dir: None,
+        deployment_keys: Vec::new(),
+        deployment_id: None,
+        project_root_version: 1,
+        project_snapshot: snap_file.clone(),
+        valid_hours: None,
+        out: transit_site.base.join("vouch.json"),
+        json: false,
+    })
+    .unwrap_err();
+    assert!(
+        omit_vouch.to_string().contains("--keys-config"),
+        "{omit_vouch}"
+    );
+    assert_no_root_or_locks(&dir);
+
+    for rewrap_only in [false, true] {
+        let omit_rot = rotate_root(&KeysRotateRootArgs {
+            keys: transit_site.keys.clone(),
+            rewrap_only,
+            json: false,
+        })
+        .unwrap_err();
+        assert!(omit_rot.to_string().contains("--keys-config"), "{omit_rot}");
+        assert_no_root_or_locks(&dir);
+    }
+
+    let empty_site = Site::embedded();
+    let err = run_mirror_vouch(&MirrorVouchArgs {
+        deployment_root: root_file.clone(),
+        keys: empty_site.keys.clone(),
+        deployment_key_dir: None,
+        deployment_keys: Vec::new(),
+        deployment_id: None,
+        project_root_version: 1,
+        project_snapshot: snap_file,
+        valid_hours: None,
+        out: empty_site.base.join("vouch.json"),
+        json: false,
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("holds no online keys"), "{err}");
+    assert!(!empty_site.identity().exists());
+
+    for rewrap_only in [false, true] {
+        let rot_empty = rotate_root(&KeysRotateRootArgs {
+            keys: empty_site.keys.clone(),
+            rewrap_only,
+            json: false,
+        })
+        .unwrap_err();
+        assert!(
+            rot_empty.to_string().contains("does not exist")
+                || rot_empty.to_string().contains("holds no online keys"),
+            "{rot_empty}"
+        );
+        assert!(!empty_site.identity().exists());
+    }
+
+    let packs = setup_packs(&empty_site.base);
+    let authority = create_authority(&empty_site.base.join("authority"), "ceremony-empty").unwrap();
+    let tar = empty_site.base.join("bundle.tar");
+    let summary = build_with_authority(&request(&packs, &tar, "1.0.0"), &authority).unwrap();
+    let import_err = run_server_airgap_import(&ServerAirgapImportArgs {
+        bundle: tar,
+        options: ImportOptions {
+            common: CommonImportOptions {
+                root: Some(authority.root_path.clone()),
+                expected_fingerprint: Some(authority.fingerprint.clone()),
+                state_dir: empty_site.base.join("state"),
+                blob_store_dir: empty_site.base.join("blobs"),
+                mirror_dir: None,
+                org_id: "site-org".into(),
+                registry_out: None,
+                installed_base_sha256: None,
+                print_root: false,
+                accept_terms: Some(summary.manifest_sha256),
+                operator_id: "op".into(),
+                yanks_file: None,
+                deployment_root: Some(root_file),
+                resume_session: None,
+                pause_after_blobs: None,
+                json: false,
+            },
+            keys: empty_site.keys.clone(),
+            deployment_key_dir: None,
+            deployment_keys: Vec::new(),
+            valid_hours: None,
+        },
+    })
+    .unwrap_err();
+    assert!(
+        import_err.to_string().contains("holds no online keys"),
+        "{import_err}"
+    );
+    assert!(!empty_site.identity().exists());
+}
+
+#[test]
+fn concurrent_open_signers_and_fleet_signer_run_in_parallel_with_rotate_root() {
+    let site = Site::embedded();
+    let online = place(&site).unwrap();
+    let (dep_root, _, _) = ceremony(&site, &online);
+    let root_file = write_root(&site, &dep_root);
+
+    let barrier = Barrier::new(4);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            barrier.wait();
+            for _ in 0..6 {
+                let outcome = site
+                    .keys
+                    .open_for_rotate(false)
+                    .unwrap()
+                    .rotate_root()
+                    .unwrap();
+                assert!(outcome.deployment_keys_rewrapped);
+            }
+        });
+        for _ in 0..3 {
+            s.spawn(|| {
+                barrier.wait();
+                for _ in 0..16 {
+                    let store = site.keys.open_for_signing().unwrap();
+                    let (dep, _) = store.open_signers().unwrap();
+                    assert_eq!(dep, DEPLOYMENT);
+                    let (fleet_dep, _) = store.fleet_signer().unwrap();
+                    assert_eq!(fleet_dep, DEPLOYMENT);
+                }
+            });
+        }
+    });
+
+    assert_freshness_current(&site, &dep_root, &root_file);
 }

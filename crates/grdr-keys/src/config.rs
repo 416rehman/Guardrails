@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use grdr_ports::{KeyError, KeyPort};
+use grdr_ports::{KeyBackendKind, KeyError, KeyPort};
 use grdr_schema::limits::ServerKeysLimits;
 
 use crate::aws_kms::AwsKms;
@@ -70,6 +70,12 @@ pub enum KeyBackendConfig {
     },
 }
 
+#[derive(Clone, Copy)]
+enum LocalRootOpenMode {
+    CreateIfMissing,
+    ExistingOnly,
+}
+
 impl Default for KeyBackendConfig {
     fn default() -> Self {
         Self::Local {
@@ -79,12 +85,52 @@ impl Default for KeyBackendConfig {
     }
 }
 
-/// Opens the configured back end. `default_root_key_file` is the `local` root key file used
-/// when the settings name none.
+impl KeyBackendConfig {
+    #[must_use]
+    pub const fn backend_kind(&self) -> KeyBackendKind {
+        match self {
+            Self::Local { .. } => KeyBackendKind::Local,
+            Self::OpenbaoTransit { .. } => KeyBackendKind::OpenbaoTransit,
+            Self::AwsKms { .. } => KeyBackendKind::AwsKms,
+            Self::GcpKms { .. } => KeyBackendKind::GcpKms,
+        }
+    }
+}
+
+/// Opens the configured back end, creating `default_root_key_file` when using a new `local`
+/// file.
 pub fn open_key_port(
     config: &KeyBackendConfig,
     default_root_key_file: &Path,
     limits: &ServerKeysLimits,
+) -> Result<Arc<dyn KeyPort>, KeyError> {
+    open_key_port_with_mode(
+        config,
+        default_root_key_file,
+        limits,
+        LocalRootOpenMode::CreateIfMissing,
+    )
+}
+
+/// Opens an already-initialized Keys back end without creating a new `local` root key file.
+pub fn open_existing_key_port(
+    config: &KeyBackendConfig,
+    default_root_key_file: &Path,
+    limits: &ServerKeysLimits,
+) -> Result<Arc<dyn KeyPort>, KeyError> {
+    open_key_port_with_mode(
+        config,
+        default_root_key_file,
+        limits,
+        LocalRootOpenMode::ExistingOnly,
+    )
+}
+
+fn open_key_port_with_mode(
+    config: &KeyBackendConfig,
+    default_root_key_file: &Path,
+    limits: &ServerKeysLimits,
+    local_mode: LocalRootOpenMode,
 ) -> Result<Arc<dyn KeyPort>, KeyError> {
     match config {
         KeyBackendConfig::Local {
@@ -102,10 +148,15 @@ pub fn open_key_port(
                 (Some(path), None) => LocalRootSource::File(path.clone()),
                 (None, None) => LocalRootSource::File(default_root_key_file.to_path_buf()),
             };
-            Ok(Arc::new(LocalRootKeys::open(
-                source,
-                limits.max_root_key_versions,
-            )?))
+            let port = match local_mode {
+                LocalRootOpenMode::CreateIfMissing => {
+                    LocalRootKeys::open(source, limits.max_root_key_versions)?
+                }
+                LocalRootOpenMode::ExistingOnly => {
+                    LocalRootKeys::open_existing(source, limits.max_root_key_versions)?
+                }
+            };
+            Ok(Arc::new(port))
         }
         KeyBackendConfig::OpenbaoTransit {
             address,

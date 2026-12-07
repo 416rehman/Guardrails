@@ -115,6 +115,12 @@ pub struct ImportOptions {
     pub valid_hours: Option<i64>,
 }
 
+struct PreparedDeploymentVouch {
+    dep_root: RootMetadata,
+    deployment_id: String,
+    fleet_keys: Vec<SigningKeypair>,
+}
+
 impl ImportOptions {
     pub fn from_common(common: CommonImportOptions) -> Self {
         Self {
@@ -139,12 +145,6 @@ impl std::ops::DerefMut for ImportOptions {
     fn deref_mut(&mut self) -> &mut CommonImportOptions {
         &mut self.common
     }
-}
-
-struct PreparedDeploymentVouch {
-    dep_root: RootMetadata,
-    deployment_id: String,
-    fleet_keys: Vec<SigningKeypair>,
 }
 
 impl std::ops::Deref for ServerAirgapImportArgs {
@@ -408,35 +408,30 @@ fn prepare_deployment_signer(
     args: &ServerAirgapImportArgs,
     now: Timestamp,
 ) -> Result<Option<PreparedDeploymentVouch>, AirgapCliError> {
-    let store = if args.keys.is_set() {
-        Some(args.keys.open()?)
-    } else {
-        None
-    };
-    // Key files sign for the site's org id; the server's keys for the deployment they hold.
-    let key_file_deployment = store.is_none().then_some(args.org_id.as_str());
-    let source = FleetSource::select(
-        store.as_ref(),
-        args.deployment_key_dir.as_deref(),
-        &args.deployment_keys,
-        key_file_deployment,
-    )?;
-    let (dep_root_path, source) = match (&args.deployment_root, source) {
-        (None, None) => return Ok(None),
-        (Some(path), Some(source)) => (path, source),
-        (Some(_), None) => {
+    let has_files = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
+    let has_keys = args.keys.is_set();
+    if has_keys && has_files {
+        return Err(crate::airgap::server_keys::refused(
+            "sign with the server's fleet key or with key files, not both".into(),
+        ));
+    }
+    let dep_root_path = match (&args.deployment_root, has_keys || has_files) {
+        (None, false) => return Ok(None),
+        (Some(path), true) => path,
+        (Some(_), false) => {
             return Err(AirgapCliError::InvalidInput(
                 "--deployment-root requires server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config) or --deployment-key for freshness vouching"
                     .into(),
             ));
         }
-        (None, Some(_)) => {
+        (None, true) => {
             return Err(AirgapCliError::InvalidInput(
                 "freshness vouching keys (--data-dir, --object-store-dir, --profile, --keys-config, or --deployment-key) require --deployment-root"
                     .into(),
             ));
         }
     };
+    let _ = resolve_vouch_hours(args.valid_hours)?;
     let dep_root: SignedMetadata<RootMetadata> = read_root_metadata_file(dep_root_path)?;
     verify_root_self(&dep_root, now)?;
     let enrolled_pins = load_enrolment_root_pins(&args.state_dir)
@@ -450,6 +445,20 @@ fn prepare_deployment_signer(
             .into());
         }
     }
+    let store = if has_keys {
+        Some(args.keys.open_for_signing()?)
+    } else {
+        None
+    };
+    // Key files sign for the site's org id; the server's keys for the deployment they hold.
+    let key_file_deployment = store.is_none().then_some(args.org_id.as_str());
+    let source = FleetSource::select(
+        store.as_ref(),
+        args.deployment_key_dir.as_deref(),
+        &args.deployment_keys,
+        key_file_deployment,
+    )?
+    .ok_or_else(|| AirgapCliError::InvalidInput("missing deployment vouching source".into()))?;
     let (deployment_id, fleet_keys) = source.signers(&dep_root.signed)?;
     Ok(Some(PreparedDeploymentVouch {
         dep_root: dep_root.signed,

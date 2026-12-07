@@ -35,7 +35,7 @@ pub mod testkit;
 pub use aws_kms::{AwsKeyInfo, AwsKms, AwsKmsApi};
 pub use aws_sdk::AwsSdkKms;
 pub use cloud::{CloudFault, PROBE_ORGANISATION, RotationWait, TransportFault};
-pub use config::{KeyBackendConfig, open_key_port};
+pub use config::{KeyBackendConfig, open_existing_key_port, open_key_port};
 pub use deployment::{OnlineKeyRecord, OnlineKeySet, OnlineSigners};
 pub use gcp_kms::{GcpKeyInfo, GcpKms, GcpKmsApi};
 pub use gcp_rest::GcpRestKms;

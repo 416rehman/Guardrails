@@ -21,11 +21,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_directory;
 use crate::airgap::airgap_state::validate_safe_path_segment;
-use crate::airgap::server_keys::{KeyStore, KeysBackendArgs};
+use crate::airgap::server_keys::{KeyStore, KeysBackendArgs, check_ceremony_id, refused};
 use crate::airgap::server_keys_cli::{FleetSource, OnlineKeySummary, OnlineKeysFile};
 use crate::airgap_limits::{airgap_limits, resolve_vouch_hours};
 use crate::fs_safe::{
-    atomic_write_bytes, ensure_safe_dir_all, load_or_create_private_keypair, read_bounded_regular,
+    atomic_write_bytes, ensure_safe_dir_all, is_regular_file_nofollow,
+    load_or_create_private_keypair, path_exists_nofollow, read_bounded_regular,
+    reject_symlinks_on_existing_prefixes,
 };
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -150,6 +152,12 @@ pub struct CeremonyOutcome {
     pub online_keys_sha256: Option<String>,
 }
 
+struct PreparedMirrorVouch {
+    dep_root: SignedMetadata<RootMetadata>,
+    snap: SignedMetadata<SnapshotMetadata>,
+    valid_hours: i64,
+}
+
 impl CeremonyPhase {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -182,21 +190,44 @@ impl KeysCeremonyArgs {
 }
 
 pub fn run_mirror_vouch(args: &MirrorVouchArgs) -> Result<(), AirgapCliError> {
+    let has_files = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
+    if args.keys.is_set() && has_files {
+        return Err(refused(
+            "sign with the server's fleet key or with key files, not both".into(),
+        ));
+    }
+    if !args.keys.is_set() && !has_files {
+        return Err(AirgapCliError::InvalidInput(
+            "pass server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config) for the server's fleet key, or --deployment-key"
+                .into(),
+        ));
+    }
+    let now = Timestamp::now();
+    let prepared = prepare_mirror_vouch_inputs(args, now)?;
     let store = if args.keys.is_set() {
-        Some(args.keys.open()?)
+        Some(args.keys.open_for_signing()?)
     } else {
         None
     };
-    run_mirror_vouch_with(args, store.as_ref())
+    finish_mirror_vouch(args, store.as_ref(), &prepared, now)
 }
 
 /// `mirror vouch` with the server's Keys back end already opened, when the flags name one.
+#[cfg(test)]
 pub fn run_mirror_vouch_with(
     args: &MirrorVouchArgs,
     store: Option<&KeyStore>,
 ) -> Result<(), AirgapCliError> {
-    let limits = airgap_limits()?;
     let now = Timestamp::now();
+    let prepared = prepare_mirror_vouch_inputs(args, now)?;
+    finish_mirror_vouch(args, store, &prepared, now)
+}
+
+fn prepare_mirror_vouch_inputs(
+    args: &MirrorVouchArgs,
+    now: Timestamp,
+) -> Result<PreparedMirrorVouch, AirgapCliError> {
+    let limits = airgap_limits()?;
     let dep_raw = read_bounded_regular(&args.deployment_root, limits.max_ceremony_json_bytes)
         .map_err(|e| io_err(&args.deployment_root, &e.to_string()))?;
     let dep_root: SignedMetadata<RootMetadata> = serde_json::from_slice(&dep_raw)
@@ -207,7 +238,20 @@ pub fn run_mirror_vouch_with(
         .map_err(|e| io_err(&args.project_snapshot, &e.to_string()))?;
     let snap: SignedMetadata<SnapshotMetadata> = serde_json::from_slice(&snap_raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid snapshot: {e}")))?;
+    let valid_hours = resolve_vouch_hours(args.valid_hours)?;
+    Ok(PreparedMirrorVouch {
+        dep_root,
+        snap,
+        valid_hours,
+    })
+}
 
+fn finish_mirror_vouch(
+    args: &MirrorVouchArgs,
+    store: Option<&KeyStore>,
+    prepared: &PreparedMirrorVouch,
+    now: Timestamp,
+) -> Result<(), AirgapCliError> {
     let source = FleetSource::select(
         store,
         args.deployment_key_dir.as_deref(),
@@ -220,20 +264,19 @@ pub fn run_mirror_vouch_with(
                 .into(),
         )
     })?;
-    let (deployment_id, signers) = source.signers(&dep_root.signed)?;
+    let (deployment_id, signers) = source.signers(&prepared.dep_root.signed)?;
     let key_refs: Vec<&SigningKeypair> = signers.iter().collect();
-    let valid_hours = resolve_vouch_hours(args.valid_hours)?;
     let expires = Timestamp::from_second(
         now.as_second()
-            .saturating_add(valid_hours.saturating_mul(SECONDS_PER_HOUR)),
+            .saturating_add(prepared.valid_hours.saturating_mul(SECONDS_PER_HOUR)),
     )
     .map_err(|e| AirgapCliError::InvalidInput(format!("freshness vouch expiry: {e}")))?;
     let vouch = issue_freshness_vouch(&FreshnessVouchRequest {
-        deployment_root: &dep_root.signed,
+        deployment_root: &prepared.dep_root.signed,
         fleet_signers: &key_refs,
         deployment_id: &deployment_id,
         project_root_version: args.project_root_version,
-        project_snapshot: &snap.signed,
+        project_snapshot: &prepared.snap.signed,
         imported_at: now,
         issued_at: now,
         expires,
@@ -243,12 +286,44 @@ pub fn run_mirror_vouch_with(
 
 pub fn run_keys_ceremony(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
     match args.phase {
-        CeremonyPhase::Place => run_place(args, &args.keys.open()?),
+        CeremonyPhase::Place => {
+            let _ = validate_place_args(args)?;
+            let store = args
+                .keys
+                .open_for_place(&args.ceremony_id, args.deployment_id.as_deref())?;
+            run_place(args, &store)
+        }
         CeremonyPhase::Contribute => run_contribute(args),
         CeremonyPhase::Draft => run_draft(args),
         CeremonyPhase::Sign => run_sign(args),
         CeremonyPhase::Combine => run_combine(args),
     }
+}
+
+fn validate_place_args(args: &KeysCeremonyArgs) -> Result<&PathBuf, AirgapCliError> {
+    let phase = CeremonyPhase::Place;
+    if args.kind.is_some_and(|k| k != CeremonyKindCli::Deployment) {
+        return Err(AirgapCliError::InvalidInput(
+            "online keys belong to a deployment root; drop --kind or pass --kind deployment".into(),
+        ));
+    }
+    check_ceremony_id(&args.ceremony_id)?;
+    if let Some(id) = &args.deployment_id {
+        grdr_update::validate_deployment_id(id)?;
+    }
+    let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
+    if out.as_os_str().is_empty() {
+        return Err(AirgapCliError::InvalidInput(
+            "`--out` cannot be empty".into(),
+        ));
+    }
+    reject_symlinks_on_existing_prefixes(out).map_err(|e| io_err(out, &e.to_string()))?;
+    if path_exists_nofollow(out).map_err(|e| io_err(out, &e.to_string()))?
+        && !is_regular_file_nofollow(out).map_err(|e| io_err(out, &e.to_string()))?
+    {
+        return Err(io_err(out, "output path must be a regular file"));
+    }
+    Ok(out)
 }
 
 /// `place` against an opened Keys back end.
@@ -257,12 +332,7 @@ pub fn run_place(
     store: &KeyStore,
 ) -> Result<CeremonyOutcome, AirgapCliError> {
     let phase = CeremonyPhase::Place;
-    if args.kind.is_some_and(|k| k != CeremonyKindCli::Deployment) {
-        return Err(AirgapCliError::InvalidInput(
-            "online keys belong to a deployment root; drop --kind or pass --kind deployment".into(),
-        ));
-    }
-    let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
+    let out = validate_place_args(args)?;
     let placed = store.place(&args.ceremony_id, args.deployment_id.as_deref())?;
     let export = OnlineKeysFile::write(out, placed.keys)?;
     online_outcome(phase, out, None, Some(&export))
@@ -270,10 +340,16 @@ pub fn run_place(
 
 fn run_contribute(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
     let phase = CeremonyPhase::Contribute;
+    check_ceremony_id(&args.ceremony_id)?;
     let kind = ceremony_root_kind(*KeysCeremonyArgs::required(&args.kind, "--kind", phase)?);
     let role = KeysCeremonyArgs::required(&args.role, "--role", phase)?;
     validate_safe_path_segment(role, "role")?;
     let environment = KeysCeremonyArgs::required(&args.environment, "--environment", phase)?;
+    if environment.trim().is_empty() {
+        return Err(AirgapCliError::InvalidInput(
+            "`--environment` cannot be empty".into(),
+        ));
+    }
     let key_dir = KeysCeremonyArgs::required(&args.key_dir, "--key-dir", phase)?;
     let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
     ensure_safe_dir_all(key_dir, true).map_err(|e| io_err(key_dir, &e.to_string()))?;
