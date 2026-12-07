@@ -479,14 +479,20 @@ mod tests {
         );
 
         let win = install_layout_for(PlatformKind::Windows, &names);
-        assert_eq!(
-            win.libexec_dir,
-            PathBuf::from(r"C:\Program Files\Guardrails ADR")
-        );
-        assert_eq!(
-            win.slots_dir,
-            PathBuf::from(r"C:\Program Files\Guardrails ADR\slots")
-        );
+        let expected_win_dir = PathBuf::from(r"C:\Program Files").join("Guardrails ADR");
+        assert_eq!(win.libexec_dir, expected_win_dir);
+        assert_eq!(win.slots_dir, expected_win_dir.join("slots"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                win.libexec_dir,
+                Path::new(r"C:\Program Files\Guardrails ADR")
+            );
+            assert_eq!(
+                win.slots_dir,
+                Path::new(r"C:\Program Files\Guardrails ADR\slots")
+            );
+        }
         assert_eq!(
             worker_binary_filename("grdr-engine", PlatformKind::Windows),
             "grdr-engine.exe"

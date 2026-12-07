@@ -799,9 +799,15 @@ function checkPackagingUnits(errors) {
   if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
     errors.push('deploy/packaging/wix/Package.wxs: Feature Core must require Level="1" AllowAbsent="no"');
   }
+  const features = new Map();
+  for (const [, attrs] of wxs.matchAll(/<Feature\b([^>]*)>/g)) {
+    const id = attrs.match(/\bId="([^"]+)"/)?.[1];
+    const level = attrs.match(/\bLevel="(\d+)"/)?.[1];
+    if (id && level !== undefined) features.set(id, Number(level));
+  }
   for (const opt of ["Proxy", "Tray", "Desktop"]) {
-    const match = wxs.match(new RegExp(`<Feature[^>]*Id="${opt}"[^>]*Level="(\\d+)"`));
-    if (!match || Number(match[1]) <= 1) {
+    const level = features.get(opt);
+    if (level === undefined || level <= 1) {
       errors.push(`deploy/packaging/wix/Package.wxs: optional feature ${opt} must use opt-in Level > 1`);
     }
   }
