@@ -9,7 +9,7 @@ use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, r
 use grdr_wire::peer_auth::Profile;
 
 use crate::child_loop::{UplinkArgSpec, build_uplink_args};
-use crate::dir_guard::{DirTrust, ensure_dir_secure};
+use crate::dir_guard::{DirTrust, ensure_existing_dir_trusted_or_private};
 use crate::engine_bundle::ENGINE_UPDATE_PENDING;
 use crate::enrolment_record::{
     CODE_ENROLMENT, EnrolledLink, FleetLink, UplinkOverrides, check_overrides_allowed,
@@ -298,7 +298,7 @@ fn stage_uplink_tls_anchors(
         remove_stale_tls_anchors(state_dir)?;
         return Ok(None);
     };
-    ensure_dir_secure(state_dir, false, dir_trust)?;
+    ensure_existing_dir_trusted_or_private(state_dir, dir_trust)?;
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, pem.as_bytes())?;
     Ok(Some(path))
 }
