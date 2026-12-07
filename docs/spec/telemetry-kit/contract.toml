@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# The telemetry-kit contract index as data: one [[document]] table per document of
+# docs/spec/telemetry-kit/, each with its path, the design/26 section it specifies, its status,
+# and an optional data array naming machine-readable files that go with it.
+
+[[document]]
+path = "README.md"
+design_section = "26 sections 2 to 5, Telemetry kit overview, event set and privacy defaults"
+status = "written"
+
+[[document]]
+path = "c-abi.md"
+design_section = "26 section 3, C library, ABI versioning, threading, callbacks and encodings"
+status = "written"
+data = ["status-codes.toml"]
+
+[[document]]
+path = "stream.md"
+design_section = "26 sections 3 and 4, Out-of-process kit service, peer authentication and framed wire protocol"
+status = "written"
+data = ["status-codes.toml"]

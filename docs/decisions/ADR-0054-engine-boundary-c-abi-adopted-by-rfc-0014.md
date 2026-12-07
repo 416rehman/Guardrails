@@ -1,6 +1,6 @@
 # ADR-0054: The slice-0 engine boundary, grdr.embed.v1alpha1, grdr_core::engine, C ABI 0.1 and wasm32 exports are those RFC 0014 states
 
-- Status: accepted
+- Status: superseded by [ADR-0058](ADR-0058-telemetry-kit-boundary.md) (2026-12-07)
 - Date: 2026-11-23
 - Decided by: chief architect
 - Spine: D-05, D-06, D-09, D-15, D-41, D-60, D-61, D-63, D-66, D-69, P1, P5, P8, P9, P14, P17
