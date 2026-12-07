@@ -152,6 +152,11 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     };
     use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, ServerIdentityPolicy};
     use grdr_wire::peer_policy::{verify_client_peer, verify_server_peer};
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
     };
@@ -160,17 +165,69 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         PIPE_TYPE_BYTE, PIPE_WAIT,
     };
 
+    struct SdGuard(PSECURITY_DESCRIPTOR);
+
+    impl Drop for SdGuard {
+        #[allow(
+            unsafe_code,
+            reason = "Frees Win32 SDDL security descriptor allocated for test pipe"
+        )]
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
     let sid = current_process_sid()?;
     let pipe_name = format!(r"\\.\pipe\grdr-peer-live-{}", std::process::id());
     let mut wide: Vec<u16> = pipe_name.encode_utf16().collect();
     wide.push(0);
+
+    // Pin pipe owner to current user SID so elevated admin tokens (where default TokenOwner is
+    // BUILTIN\Administrators) still satisfy `read_windows_pipe_server` owner parity.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
+    let mut wide_sddl: Vec<u16> = sddl.encode_utf16().collect();
+    wide_sddl.push(0);
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Convert explicit owner SDDL into Win32 SECURITY_DESCRIPTOR for test pipe"
+    )]
+    let conv_ok = {
+        // SAFETY: `wide_sddl` is NUL-terminated UTF-16 and `sd` is freed by `_sd_guard`.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide_sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+    let _sd_guard = SdGuard(sd);
+    if conv_ok == 0 || sd.is_null() {
+        return Err(format!(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+            std::io::Error::last_os_error()
+        )
+        .into());
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
 
     #[allow(
         unsafe_code,
         reason = "Live named pipe integration test handle creation"
     )]
     let raw = {
-        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name valid for `CreateNamedPipeW`.
+        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name and `sa` stays live across `CreateNamedPipeW`.
         unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
@@ -180,11 +237,11 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
                 4096,
                 4096,
                 0,
-                std::ptr::null(),
+                &sa,
             )
         }
     };
-    if raw.is_null() || raw == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(format!(
             "CreateNamedPipeW failed: {}",
             std::io::Error::last_os_error()
@@ -244,7 +301,10 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     let (pre_claims, proc_hold) = read_windows_pipe_client_pre(server_handle.as_handle())?;
     let mut server_file = std::fs::File::from(server_handle);
     let mut byte = [0u8; 1];
-    server_file.read_exact(&mut byte)?;
+    if let Err(err) = server_file.read_exact(&mut byte) {
+        let client_res = client_join.join().map_err(|_| "client thread panicked");
+        return Err(format!("server read failed: {err}; client outcome: {client_res:?}").into());
+    }
     let post_claims = verify_windows_pipe_client_post_read(
         server_file.as_handle(),
         &proc_hold,
