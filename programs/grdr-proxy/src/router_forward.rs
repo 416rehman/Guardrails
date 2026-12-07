@@ -23,7 +23,7 @@ use crate::mitm_policy::{
 };
 use crate::router::ProxyGatewayState;
 use crate::router_http::{
-    ProxyAttemptInput, bad_gateway_response, build_proxy_attempt, build_upstream_url,
+    ProxyAttemptInput, bad_gateway_response, build_proxy_attempt_with_tenant, build_upstream_url,
     copy_safe_outbound_headers, denial_403,
 };
 use crate::sr39::{RouteUpstream, SessionRegistration};
@@ -128,19 +128,33 @@ async fn handle_base_url<C: ProxyDecisionClient + 'static>(
         Err(err) => return denial_403(&err),
     };
     let trusted_a2a = state.trusted_a2a_keys.lock().await.clone();
-    let mut attempt = match build_proxy_attempt(ProxyAttemptInput {
-        session_id: &reg.session_id,
-        agent_name: &reg.agent_name,
-        provider: &route.provider,
-        route_host: &route.host,
-        target_url: &target_url,
-        headers: &headers,
-        body: &inspected_body,
-        trusted_a2a_keys: &trusted_a2a,
-    }) {
+    let mut attempt = match build_proxy_attempt_with_tenant(
+        ProxyAttemptInput {
+            session_id: &reg.session_id,
+            agent_name: &reg.agent_name,
+            provider: &route.provider,
+            route_host: &route.host,
+            target_url: &target_url,
+            headers: &headers,
+            body: &inspected_body,
+            trusted_a2a_keys: &trusted_a2a,
+        },
+        Some(&route.tenant_headers),
+    ) {
         Ok(a) => a,
         Err(err) => return denial_403(&err),
     };
+
+    if let Err(err) = crate::request_inspect::enforce_a2a_push_webhook_if_present(
+        &state,
+        &reg.session_id,
+        &reg.agent_name,
+        &mut attempt,
+    )
+    .await
+    {
+        return denial_403(&err);
+    }
 
     if state
         .controls
