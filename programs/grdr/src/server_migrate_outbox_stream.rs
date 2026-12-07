@@ -16,6 +16,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::server_migrate::copy::sorted_keys;
 use crate::server_migrate::outbox::{SourceOutbox, source_row};
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly, table_exists};
 use crate::server_migrate::state::{DigestAlgorithm, ParityRecord, io_err, planned_with};
@@ -278,7 +279,7 @@ fn json_digest(key: &[u8], json: &str) -> Result<String, CodedError> {
         .map_err(|_| io_err("A copied outbox row is not valid JSON.".to_string()))?;
     Ok(hmac_sha256_hex(
         key,
-        Zeroizing::new(value.to_string()).as_bytes(),
+        Zeroizing::new(sorted_keys(value).to_string()).as_bytes(),
     ))
 }
 

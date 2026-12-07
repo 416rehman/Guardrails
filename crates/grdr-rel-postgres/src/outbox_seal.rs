@@ -24,16 +24,6 @@ pub enum OutboxSealDomain {
     DeadLetter,
 }
 
-impl OutboxSealDomain {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Endpoint => "grdr.outbox.endpoint.v1",
-            Self::Job => "grdr.outbox.job.v1",
-            Self::DeadLetter => "grdr.outbox.dead-letter.v1",
-        }
-    }
-}
-
 /// A dead letter as the shared outbox stores it: identifiers in the clear for lookups, the
 /// entry sealed.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -53,6 +43,16 @@ pub struct OpenedDeadLetter {
 #[derive(Clone)]
 pub struct OutboxSeal {
     key: AeadKey,
+}
+
+impl OutboxSealDomain {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Endpoint => "grdr.outbox.endpoint.v1",
+            Self::Job => "grdr.outbox.job.v1",
+            Self::DeadLetter => "grdr.outbox.dead-letter.v1",
+        }
+    }
 }
 
 impl OutboxSeal {

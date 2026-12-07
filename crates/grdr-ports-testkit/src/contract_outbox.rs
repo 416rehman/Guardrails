@@ -28,10 +28,11 @@ pub fn assert_outbox_import_port_contract(
         ],
         egress_json: Some(r#"{"allow":["a.example"]}"#.to_owned()),
     };
+    let long_reason = "x".repeat(800);
     let dlq = [
-        dead_letter("item-1"),
-        dead_letter("item-2"),
-        dead_letter("item-3"),
+        dead_letter_with_reason("item-1", "x"),
+        dead_letter_with_reason("item-2", "x"),
+        dead_letter_with_reason("item-3", &long_reason),
     ];
     let export_cfg = |ctx: &SingleCtx| port.export_outbox_config(ctx).map_err(|e| e.to_string());
     if !export_cfg(&a)?.is_empty() || !export_all_dead_letters(port, &a, 4096, 100)?.is_empty() {
@@ -73,6 +74,16 @@ pub fn assert_outbox_import_port_contract(
         .map_err(|e| e.to_string())?;
     if single != dlq[..1] {
         return Err("tight byte cap must still admit the first dead letter".into());
+    }
+    // Byte cap between two small rows and the third larger row splits the page without hitting max_rows.
+    let page_one = port
+        .export_dead_letter_batch(&a, None, 600, 10)
+        .map_err(|e| e.to_string())?;
+    let page_two = port
+        .export_dead_letter_batch(&a, Some("item-2"), 600, 10)
+        .map_err(|e| e.to_string())?;
+    if page_one != dlq[..2] || page_two != dlq[2..] {
+        return Err("byte-bounded export must split before exceeding max_bytes".into());
     }
     for (got, want) in read_cfg.destinations.iter().zip(&config.destinations) {
         if json(&got.spec_json)? != json(&want.spec_json)? {
@@ -154,11 +165,13 @@ fn destination(id: &str, url: &str) -> OutboxDestinationRow {
     }
 }
 
-fn dead_letter(item: &str) -> OutboxDeadLetterRow {
+fn dead_letter_with_reason(item: &str, reason: &str) -> OutboxDeadLetterRow {
     OutboxDeadLetterRow {
         item_id: item.to_owned(),
-        entry_json: format!(r#"{{"item_id":"{item}","destination_id":"b-sink","reason":"x"}}"#)
-            .into(),
+        entry_json: format!(
+            r#"{{"item_id":"{item}","destination_id":"b-sink","reason":"{reason}"}}"#
+        )
+        .into(),
         dead_lettered_at_secs: 1_700_000_000,
     }
 }

@@ -82,6 +82,57 @@ pub enum OutboxDeliveryKey {
     SealedByAnotherKey,
 }
 
+/// Counts an organisation's shared outbox rows without opening them, so it needs no key.
+pub trait OutboxRowCount: Send + Sync {
+    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError>;
+}
+
+pub trait OutboxImportPort: OutboxRowCount {
+    /// Makes the organisation's outbox schedule, destinations and egress settings equal
+    /// `config` in one transaction: rows are written, a row with the same identifier is
+    /// replaced, and destinations or egress settings `config` does not hold are removed,
+    /// so a resumed import converges on `config`.
+    fn import_outbox_config(
+        &self,
+        ctx: &SingleCtx,
+        config: &OutboxConfigSnapshot,
+    ) -> Result<(), CodedError>;
+
+    /// Imports one bounded keyset batch of dead letters strictly after `after_item_id` in
+    /// `item_id` byte order. In one transaction, target rows in `(after_item_id, last]`
+    /// (or `(after_item_id, +inf)` when `is_final` is true) not present in `rows` are
+    /// removed and `rows` are inserted or replaced.
+    fn import_dead_letter_batch(
+        &self,
+        ctx: &SingleCtx,
+        after_item_id: Option<&str>,
+        rows: &[OutboxDeadLetterRow],
+        is_final: bool,
+    ) -> Result<(), CodedError>;
+
+    /// Reads the organisation's destinations (ordered by `destination_id` byte order) and
+    /// egress settings back in plaintext.
+    fn export_outbox_config(&self, ctx: &SingleCtx) -> Result<OutboxConfigSnapshot, CodedError>;
+
+    /// Reads the next keyset page of dead letters strictly after `after_item_id` in
+    /// `item_id` byte order, capped at `max_rows` rows and `max_bytes` of `entry_json`
+    /// bytes (always admitting at least the first matching row so oversized rows still make
+    /// progress).
+    fn export_dead_letter_batch(
+        &self,
+        ctx: &SingleCtx,
+        after_item_id: Option<&str>,
+        max_bytes: usize,
+        max_rows: usize,
+    ) -> Result<Vec<OutboxDeadLetterRow>, CodedError>;
+
+    /// Opens the outbox's delivery signing key with this import's key, creating it when the
+    /// outbox has none. A key this import's key cannot open is
+    /// [`OutboxDeliveryKey::SealedByAnotherKey`]; an error means the outbox could not be
+    /// read or written.
+    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError>;
+}
+
 impl OutboxConfigSnapshot {
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -238,57 +289,6 @@ impl std::fmt::Debug for OutboxConfigSnapshot {
             .field("egress", &self.egress_json.is_some())
             .finish()
     }
-}
-
-/// Counts an organisation's shared outbox rows without opening them, so it needs no key.
-pub trait OutboxRowCount: Send + Sync {
-    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError>;
-}
-
-pub trait OutboxImportPort: OutboxRowCount {
-    /// Makes the organisation's outbox schedule, destinations and egress settings equal
-    /// `config` in one transaction: rows are written, a row with the same identifier is
-    /// replaced, and destinations or egress settings `config` does not hold are removed,
-    /// so a resumed import converges on `config`.
-    fn import_outbox_config(
-        &self,
-        ctx: &SingleCtx,
-        config: &OutboxConfigSnapshot,
-    ) -> Result<(), CodedError>;
-
-    /// Imports one bounded keyset batch of dead letters strictly after `after_item_id` in
-    /// `item_id` byte order. In one transaction, target rows in `(after_item_id, last]`
-    /// (or `(after_item_id, +inf)` when `is_final` is true) not present in `rows` are
-    /// removed and `rows` are inserted or replaced.
-    fn import_dead_letter_batch(
-        &self,
-        ctx: &SingleCtx,
-        after_item_id: Option<&str>,
-        rows: &[OutboxDeadLetterRow],
-        is_final: bool,
-    ) -> Result<(), CodedError>;
-
-    /// Reads the organisation's destinations (ordered by `destination_id` byte order) and
-    /// egress settings back in plaintext.
-    fn export_outbox_config(&self, ctx: &SingleCtx) -> Result<OutboxConfigSnapshot, CodedError>;
-
-    /// Reads the next keyset page of dead letters strictly after `after_item_id` in
-    /// `item_id` byte order, capped at `max_rows` rows and `max_bytes` of `entry_json`
-    /// bytes (always admitting at least the first matching row so oversized rows still make
-    /// progress).
-    fn export_dead_letter_batch(
-        &self,
-        ctx: &SingleCtx,
-        after_item_id: Option<&str>,
-        max_bytes: usize,
-        max_rows: usize,
-    ) -> Result<Vec<OutboxDeadLetterRow>, CodedError>;
-
-    /// Opens the outbox's delivery signing key with this import's key, creating it when the
-    /// outbox has none. A key this import's key cannot open is
-    /// [`OutboxDeliveryKey::SealedByAnotherKey`]; an error means the outbox could not be
-    /// read or written.
-    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError>;
 }
 
 #[cfg(test)]

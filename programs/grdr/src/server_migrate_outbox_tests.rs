@@ -780,6 +780,82 @@ fn large_dead_letter_queues_move_in_bounded_chunks_and_converge_across_resumes()
     assert_eq!(ids, ["dlq-2", "dlq-4"]);
 }
 
+#[test]
+fn outbox_stream_digest_ignores_json_key_order_and_whitespace() {
+    use crate::server_migrate::outbox_stream::OutboxStreamDigest;
+
+    let key = [5_u8; 32];
+    let org = ctx().organisation_id().clone();
+    let mut compact = OutboxStreamDigest::new();
+    let mut reordered = OutboxStreamDigest::new();
+
+    compact
+        .push_destination(
+            &key,
+            &org,
+            &grdr_ports::OutboxDestinationRow {
+                destination_id: "hook".into(),
+                spec_json: r#"{"destination_id":"hook","endpoint_url":"https://hook.example","nested":{"b":2,"a":1}}"#.to_owned().into(),
+            },
+        )
+        .unwrap();
+    reordered
+        .push_destination(
+            &key,
+            &org,
+            &grdr_ports::OutboxDestinationRow {
+                destination_id: "hook".into(),
+                spec_json: "{\n  \"nested\": { \"a\": 1, \"b\": 2 },\n  \"endpoint_url\": \"https://hook.example\",\n  \"destination_id\": \"hook\"\n}".to_owned().into(),
+            },
+        )
+        .unwrap();
+
+    compact
+        .push_dead_letter(
+            &key,
+            &org,
+            &OutboxDeadLetterRow {
+                item_id: "item-1".into(),
+                entry_json: r#"{"item_id":"item-1","destination_id":"hook","meta":{"z":9,"a":1}}"#
+                    .to_owned()
+                    .into(),
+                dead_lettered_at_secs: 1_700_000_000,
+            },
+        )
+        .unwrap();
+    reordered
+        .push_dead_letter(
+            &key,
+            &org,
+            &OutboxDeadLetterRow {
+                item_id: "item-1".into(),
+                entry_json:
+                    r#"{ "meta": { "a": 1, "z": 9 }, "destination_id": "hook", "item_id": "item-1" }"#
+                        .to_owned()
+                        .into(),
+                dead_lettered_at_secs: 1_700_000_000,
+            },
+        )
+        .unwrap();
+
+    compact
+        .push_egress(
+            &key,
+            &org,
+            r#"{"allowed_internal_ranges":["10.0.0.0/8"],"extra":true}"#,
+        )
+        .unwrap();
+    reordered
+        .push_egress(
+            &key,
+            &org,
+            r#"{ "extra": true, "allowed_internal_ranges": ["10.0.0.0/8"] }"#,
+        )
+        .unwrap();
+
+    assert_eq!(compact.finish(&key), reordered.finish(&key));
+}
+
 /// `migrate_embedded` end to end against PostgreSQL: the key file becomes the sealed import, a
 /// key that does not open the cluster's delivery signing key is refused before anything is
 /// written, and the cluster's own key moves every row under the signing key it already has.

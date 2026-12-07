@@ -94,39 +94,43 @@ fn pending_jobs_and_kind_prefix_match_the_shared_declaration() {
     );
     assert!(PENDING_OUTBOX_JOBS_WHERE_SQL.contains(OUTBOX_JOB_KIND_LIKE));
 
+    fn is_pending_state(state: &JobState) -> bool {
+        match state {
+            JobState::Queued | JobState::Running { .. } => true,
+            JobState::Completed { .. } | JobState::Failed { .. } | JobState::Cancelled { .. } => {
+                false
+            }
+        }
+    }
+
     let all_states = [
-        (JobState::Queued, true),
-        (
-            JobState::Running {
-                holder: "worker".into(),
-                fence: FencingToken::new(1),
-                lease_expires_at_ms: i64::MAX,
-            },
-            true,
-        ),
-        (JobState::Completed { finished_at_ms: 1 }, false),
-        (
-            JobState::Failed {
-                error_code: "GRDR-ERR".into(),
-                message: "err".into(),
-                finished_at_ms: 1,
-            },
-            false,
-        ),
-        (JobState::Cancelled { finished_at_ms: 1 }, false),
+        JobState::Queued,
+        JobState::Running {
+            holder: "worker".into(),
+            fence: FencingToken::new(1),
+            lease_expires_at_ms: i64::MAX,
+        },
+        JobState::Completed { finished_at_ms: 1 },
+        JobState::Failed {
+            error_code: "GRDR-ERR".into(),
+            message: "err".into(),
+            finished_at_ms: 1,
+        },
+        JobState::Cancelled { finished_at_ms: 1 },
     ];
     let mut expected_pending = Vec::new();
-    for (state, pending) in &all_states {
+    for state in &all_states {
+        let pending = is_pending_state(state);
         let tag = serde_json::to_value(state).unwrap()["state"]
             .as_str()
             .unwrap()
             .to_owned();
         assert_eq!(
             PENDING_JOB_STATUS_TAGS.contains(&tag.as_str()),
-            *pending,
+            pending,
             "state tag `{tag}` must match PENDING_JOB_STATUS_TAGS"
         );
-        if *pending {
+        if pending {
             expected_pending.push(tag);
         }
     }
