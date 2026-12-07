@@ -49,7 +49,7 @@ pub fn verify_platform_binary_signature(
     #[cfg(target_os = "macos")]
     {
         let _ = (detached_sig_path, pgp_keyring);
-        return verify_macos_sec_static_code(binary_path);
+        verify_macos_sec_static_code(binary_path)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -371,6 +371,7 @@ fn verify_macos_sec_static_code(binary_path: &Path) -> Result<BinarySignatureOut
         unsafe_code,
         reason = "Creates CFURL from validated non-symlink binary path bytes"
     )]
+    // SAFETY: `raw_bytes` points to valid path bytes of length `len` for this call.
     let url = unsafe {
         CFURLCreateFromFileSystemRepresentation(std::ptr::null(), raw_bytes.as_ptr(), len, 0)
     };
@@ -387,6 +388,7 @@ fn verify_macos_sec_static_code(binary_path: &Path) -> Result<BinarySignatureOut
         unsafe_code,
         reason = "Creates SecStaticCode handle for offline validity verification"
     )]
+    // SAFETY: `url` is a valid non-null CFURLRef and `static_code` receives the created handle.
     let create_rc =
         unsafe { SecStaticCodeCreateWithPath(url, K_SEC_CS_DEFAULT_FLAGS, &mut static_code) };
     if create_rc != 0 || static_code.is_null() {
@@ -401,6 +403,7 @@ fn verify_macos_sec_static_code(binary_path: &Path) -> Result<BinarySignatureOut
         unsafe_code,
         reason = "Verifies SecStaticCode Mach-O signature without online revocation"
     )]
+    // SAFETY: `static_code` is a valid SecStaticCodeRef and `err_ref` receives any error CFTypeRef.
     let check_rc = unsafe {
         SecCodeCheckValidityWithErrors(
             static_code,

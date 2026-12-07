@@ -6,19 +6,6 @@
 
 use grdr_model::UpdateAuthority;
 
-/// Reads `UpdateAuthority` from the Windows MSI registry key when present and valid.
-#[must_use]
-pub fn read_windows_update_authority() -> Option<UpdateAuthority> {
-    #[cfg(windows)]
-    {
-        read_hklm_update_authority()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
 #[cfg(windows)]
 struct RegKeyGuard(windows_sys::Win32::System::Registry::HKEY);
 
@@ -32,6 +19,19 @@ impl Drop for RegKeyGuard {
                 let _ = windows_sys::Win32::System::Registry::RegCloseKey(self.0);
             }
         }
+    }
+}
+
+/// Reads `UpdateAuthority` from the Windows MSI registry key when present and valid.
+#[must_use]
+pub fn read_windows_update_authority() -> Option<UpdateAuthority> {
+    #[cfg(windows)]
+    {
+        read_hklm_update_authority()
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -84,6 +84,7 @@ fn read_hklm_update_authority() -> Option<UpdateAuthority> {
     parse_authority_value(&decoded)
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn parse_authority_value(raw: &str) -> Option<UpdateAuthority> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('[') {
