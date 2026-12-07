@@ -18,6 +18,7 @@ pub mod pool;
 mod repos;
 mod repos_core;
 mod repos_kv;
+mod repos_token_use;
 mod schema_credentials;
 mod schema_pg;
 mod scram;
@@ -100,6 +101,8 @@ mod tests {
         let store = PostgresRelationalStore::open_offline().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
         grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
+        grdr_ports_testkit::assert_token_use_contract(&store).unwrap();
+        grdr_ports_testkit::assert_token_use_race(&store).unwrap();
         assert_eq!(
             store.applied_migrations().unwrap().len(),
             POSTGRES_MIGRATIONS.len()
@@ -403,6 +406,198 @@ mod tests {
     }
 
     #[test]
+    fn postgres_wire_token_use_ledger_exercises_rls_and_schedule() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut rest = vec![0u8; len.saturating_sub(4)];
+            sock.read_exact(&mut rest).unwrap();
+            send_auth_ok(&mut sock);
+
+            let mut consume_calls = 0usize;
+            let mut saw_schedule_cte = false;
+            let mut saw_check = false;
+            let mut saw_list_orgs = false;
+            let mut saw_prune_count = false;
+            let mut saw_cleanup = false;
+            let mut saw_batch_revoke = 0usize;
+            let mut saw_target_check = 0usize;
+            loop {
+                let (tag, body) = read_pg_frame(&mut sock);
+                match tag {
+                    b'Q' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        if sql.contains("SET LOCAL") {
+                            send_cmd_complete(&mut sock, b"BEGIN\0");
+                        } else if sql.contains("COMMIT") {
+                            send_cmd_complete(&mut sock, b"COMMIT\0");
+                        } else if sql.contains("SELECT 1") {
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'P' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        let (b_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(b_tag, b'B');
+                        let (e_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(e_tag, b'E');
+                        let (s_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(s_tag, b'S');
+                        sock.write_all(&[b'1', 0, 0, 0, 4]).unwrap();
+                        sock.write_all(&[b'2', 0, 0, 0, 4]).unwrap();
+                        if sql.contains("<= LEAST($5::bigint") {
+                            assert!(!sql.contains("NOT EXISTS"));
+                            assert!(sql.contains("INSERT INTO token_use_schedule"));
+                            assert!(sql.contains("pg_advisory_xact_lock_shared"));
+                            saw_schedule_cte = true;
+                            consume_calls = consume_calls.saturating_add(1);
+                            if consume_calls == 1 {
+                                send_single_row(&mut sock, "1");
+                                send_cmd_complete(&mut sock, b"SELECT 1\0");
+                            } else {
+                                send_cmd_complete(&mut sock, b"SELECT 0\0");
+                            }
+                        } else if sql.contains("GREATEST(token_use_ledger.expires_at_secs") {
+                            saw_batch_revoke = saw_batch_revoke.saturating_add(1);
+                            send_cmd_complete(&mut sock, b"INSERT 0 1\0");
+                        } else if sql.contains("DELETE FROM token_use_schedule") {
+                            saw_cleanup = true;
+                            send_cmd_complete(&mut sock, b"DELETE 1\0");
+                        } else if sql.contains("string_to_array($4, chr(31))") {
+                            assert!(sql.contains("expires_at_secs >= $5::bigint"));
+                            assert!(sql.contains("$2::text IS NOT NULL"));
+                            saw_target_check = saw_target_check.saturating_add(1);
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("SELECT 1 FROM token_use_ledger") {
+                            saw_check = true;
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("SELECT organisation_id FROM token_use_schedule") {
+                            saw_list_orgs = true;
+                            send_single_row(&mut sock, "org-wire-tok");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("SELECT count(*)::bigint FROM deleted") {
+                            assert!(sql.contains("pg_advisory_xact_lock("));
+                            saw_prune_count = true;
+                            send_single_row(&mut sock, "250000");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'X' => break,
+                    other => panic!("unexpected frame tag {other}"),
+                }
+            }
+            assert!(
+                saw_schedule_cte
+                    && consume_calls == 2
+                    && saw_batch_revoke == 2
+                    && saw_check
+                    && saw_target_check == 2
+                    && saw_list_orgs
+                    && saw_prune_count
+                    && saw_cleanup
+            );
+        });
+
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr@{addr}/guardrails?sslmode=disable"
+        ))
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
+        let store = PostgresRelationalStore::connect(cfg).unwrap();
+        let ctx = SingleCtx::new(OrgId::new("org-wire-tok").unwrap());
+        assert_eq!(
+            grdr_ports::TokenUseRepo::consume_token_use(
+                &store,
+                &ctx,
+                grdr_ports::TokenUseKind::IdJag,
+                "wire-jti-1",
+                2_000,
+                1_000
+            )
+            .unwrap(),
+            grdr_ports::TokenConsumeOutcome::Accepted
+        );
+        assert_eq!(
+            grdr_ports::TokenUseRepo::consume_token_use(
+                &store,
+                &ctx,
+                grdr_ports::TokenUseKind::IdJag,
+                "wire-jti-1",
+                2_000,
+                1_000
+            )
+            .unwrap(),
+            grdr_ports::TokenConsumeOutcome::AlreadyUsed
+        );
+        grdr_ports::TokenUseRepo::record_token_revocations(
+            &store,
+            &ctx,
+            &[
+                (grdr_ports::TokenUseKind::RevokedJti, "wire-rev-1", 2_000),
+                (
+                    grdr_ports::TokenUseKind::RevokedTarget,
+                    "wire-target-1",
+                    2_100,
+                ),
+            ],
+        )
+        .unwrap();
+        assert!(
+            grdr_ports::TokenUseRepo::is_token_use_active(
+                &store,
+                &ctx,
+                grdr_ports::TokenUseKind::IdJag,
+                "wire-jti-1",
+                1_000
+            )
+            .unwrap()
+        );
+        assert!(
+            grdr_ports::TokenUseRepo::is_token_revoked(
+                &store,
+                &ctx,
+                &grdr_ports::TokenRevocationQuery {
+                    jti: Some("wire-jti-unrevoked"),
+                    now_secs: 1_000,
+                    target_keys: &["wire-target-1"],
+                    target_floor_secs: 2_100,
+                },
+            )
+            .unwrap()
+        );
+        assert!(
+            grdr_ports::TokenUseRepo::is_token_revoked(
+                &store,
+                &ctx,
+                &grdr_ports::TokenRevocationQuery {
+                    jti: None,
+                    now_secs: 1_000,
+                    target_keys: &["wire-target-1"],
+                    target_floor_secs: 2_100,
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            grdr_ports::TokenUseRepo::prune_expired_token_uses(&store, 2_500).unwrap(),
+            250_000
+        );
+        drop(store);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn postgres_wire_adversarial_tls_cleartext_auth_and_nul_smuggling() {
         // sslmode=require/verify-ca/verify-full must fail closed before TCP connect.
         for mode in [
@@ -650,7 +845,7 @@ mod tests {
             .apply_schema(grdr_ports::SchemaApply::Additive)
             .unwrap();
         assert!(report.applied_now.is_empty());
-        assert_eq!(report.status.database_version, 5);
+        assert_eq!(report.status.database_version, 6);
         drop(store);
         let seen = srv.join().unwrap();
         assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
@@ -668,6 +863,7 @@ mod tests {
 
         let runtime_sql = schema_pg::runtime_role_sql_for_test();
         assert!(runtime_sql.contains("'outbox_schedule'"));
+        assert!(runtime_sql.contains("'token_use_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
         assert!(runtime_sql.contains("pg_database AS db"));
@@ -726,7 +922,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(status.database_version, 5);
+        assert_eq!(status.database_version, 6);
 
         let err = inspect_postgres_runtime_schema(|sql| {
             if sql.contains("to_regclass('schema_migrations')") {
@@ -755,6 +951,6 @@ mod tests {
         })
         .unwrap();
         assert!(!checked_role_before_expand);
-        assert_eq!(empty.pending.len(), 5);
+        assert_eq!(empty.pending.len(), 6);
     }
 }
