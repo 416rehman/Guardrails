@@ -4,8 +4,9 @@ This Rust library defines the messages that the Windows sensor exchanges with th
 Guardrails helpers for the Antimalware Scan Interface (AMSI) and Windows
 Subsystem for Linux 2 (WSL2).
 
-`amsi_frame` defines scan request and reply messages and the format for recording
-provider crashes. `wsl_frame` defines the message that carries a one-time
+`amsi_frame` defines scan request and reply messages, how large content is split
+into overlapping parts, and the format for recording provider crashes.
+`amsi_lineage` defines the shared table of agent processes the AMSI provider reads. `wsl_frame` defines the message that carries a one-time
 enrollment token and the WSL session ID to the Windows host.
 
 The library only handles message encoding and decoding. See the

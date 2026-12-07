@@ -68,8 +68,9 @@ pub use fs::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 pub use hunt_sql::{HuntTable, ParsedHunt, parse_hunt_sql};
 pub use jobs::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_IO, CODE_JOBS_NOT_FOUND, CODE_JOBS_STALE_FENCE,
-    JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord, JobState, JobStepRecord,
-    JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
+    DELIVERY_JOB_KIND_PREFIX, JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord,
+    JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
+    cancellation_refusal,
 };
 mod token_use;
 

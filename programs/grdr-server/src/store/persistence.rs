@@ -183,6 +183,13 @@ impl EmbeddedStorage {
         });
     }
 
+    /// Makes this process a standby that another replica's writer lease keeps from writing.
+    #[cfg(test)]
+    pub(crate) fn force_standby_for_test(&self) {
+        self.lease.release();
+        self.lease.set_for_test(lease::StoreWriter::Standby);
+    }
+
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
         let ctx = TenantCtx::Single(self.org_ctx.clone());
         self.relational.get_kv(&ctx, namespace, key)
@@ -198,6 +205,19 @@ impl EmbeddedStorage {
         self.claim_store_writer()?;
         self.relational
             .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
+    }
+
+    /// Adds a record under a key nobody has used, on any replica. An insert that only succeeds
+    /// while the key is absent cannot overwrite or reorder anything another writer did, so it
+    /// needs no writer fence: a standby records what it serves (design/23 section 13).
+    pub(crate) fn kv_insert(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.relational
+            .put_kv_if_unchanged(&self.org_ctx, namespace, key, None, value)
     }
 
     pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
