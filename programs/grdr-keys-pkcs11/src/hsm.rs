@@ -24,7 +24,7 @@ use grdr_keys::pkcs11_wire::{is_valid_key_ref, wrap_aad};
 use grdr_keys::{malformed_envelope_error, root_envelope, split_root_envelope};
 use grdr_ports::{KeyError, KeyFailure};
 
-use crate::gcm::{open, round_trips, seal};
+use crate::gcm::{IV_BYTES, open, round_trips, seal, split_iv_and_body};
 use crate::pin::PinFile;
 use crate::rv::{hsm_error, is_ambiguous, is_pin_refused};
 use crate::table::{KeyId, KeyTable, NONCE_BYTES, create_version, unsafe_token};
@@ -119,13 +119,7 @@ impl HsmRoot {
         let body = B64
             .decode(token.as_bytes())
             .map_err(|_| malformed_envelope_error())?;
-        let (nonce, sealed) = body
-            .split_at_checked(NONCE_BYTES)
-            .ok_or_else(malformed_envelope_error)?;
-        let id = KeyId {
-            version,
-            nonce: nonce.try_into().map_err(|_| malformed_envelope_error())?,
-        };
+        let (id, iv, gcm_body) = parse_envelope_body(version, &body)?;
         let bound = wrap_aad(aad);
         self.with_link(|link| {
             let handle = match link.table(&self.key_label, self.max_versions)?.get(&id) {
@@ -135,7 +129,7 @@ impl HsmRoot {
                     .get(&id)
                     .ok_or_else(|| missing_version(version))?,
             };
-            match open(&link.session, handle, &bound, sealed)? {
+            match open(&link.session, handle, &bound, iv, gcm_body)? {
                 Ok(secret) => Ok(secret),
                 Err(e)
                     if is_ambiguous(&e)
@@ -367,6 +361,21 @@ fn find_slot(ctx: &Pkcs11, token_label: &str) -> Result<Slot, KeyError> {
     }
 }
 
+fn parse_envelope_body(
+    version: u32,
+    body: &[u8],
+) -> Result<(KeyId, [u8; IV_BYTES], &[u8]), KeyError> {
+    let (nonce, sealed) = body
+        .split_at_checked(NONCE_BYTES)
+        .ok_or_else(malformed_envelope_error)?;
+    let id = KeyId {
+        version,
+        nonce: nonce.try_into().map_err(|_| malformed_envelope_error())?,
+    };
+    let (iv, gcm_body) = split_iv_and_body(sealed)?;
+    Ok((id, iv, gcm_body))
+}
+
 fn missing_version(version: u32) -> KeyError {
     KeyError::invalid(
         format!("HSM root key version {version} does not exist."),
@@ -409,5 +418,32 @@ mod tests {
             ..first
         };
         assert_ne!(key_ref("t", "k", first), key_ref("t", "k", other));
+    }
+
+    #[test]
+    fn short_envelope_bodies_fail_with_integrity_before_key_lookup() {
+        use crate::gcm::TAG_BYTES;
+
+        let min_body_len = NONCE_BYTES
+            .saturating_add(IV_BYTES)
+            .saturating_add(TAG_BYTES);
+        for len in [0usize, 12, NONCE_BYTES, 27, min_body_len.saturating_sub(1)] {
+            let body = vec![0x5Au8; len];
+            assert_eq!(
+                parse_envelope_body(1, &body).err().map(|e| e.failure),
+                Some(KeyFailure::Integrity),
+                "len={len}"
+            );
+        }
+
+        let min_valid = vec![0x5Au8; min_body_len];
+        let parsed = parse_envelope_body(1, &min_valid);
+        assert!(parsed.is_ok(), "minimum valid envelope body should parse");
+        if let Ok((id, iv, gcm_body)) = parsed {
+            assert_eq!(id.version, 1);
+            assert_eq!(id.nonce, [0x5Au8; NONCE_BYTES]);
+            assert_eq!(iv, [0x5Au8; IV_BYTES]);
+            assert_eq!(gcm_body.len(), TAG_BYTES);
+        }
     }
 }

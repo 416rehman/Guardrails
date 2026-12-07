@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use grdr_ports::{KeyFailure, RootBinding};
 
 use super::*;
-use crate::pkcs11_wire::{WireError, read_frame, write_frame};
+use crate::pkcs11_wire::{WireError, is_macos_disconnected_invalid_input, read_frame, write_frame};
 
 const MAX: usize = 65_536;
 const KEY_REF: &str = "pkcs11:token=t;object=grdr-root;id=%00%00%00%01";
@@ -97,7 +97,13 @@ impl Stub {
             while Instant::now() < idle_until {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        stream.set_nonblocking(false).unwrap();
+                        match stream.set_nonblocking(false) {
+                            Ok(()) => {}
+                            Err(err) if is_macos_disconnected_invalid_input(&err) => {}
+                            Err(err) => {
+                                panic!("failed to restore blocking mode on stub socket: {err}");
+                            }
+                        }
                         count += 1;
                         match handlers.next() {
                             Some(handler) => handler(stream),

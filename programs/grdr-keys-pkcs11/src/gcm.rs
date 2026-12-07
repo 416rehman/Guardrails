@@ -66,15 +66,16 @@ pub fn split_iv_and_body(sealed: &[u8]) -> Result<([u8; IV_BYTES], &[u8]), KeyEr
     Ok((iv, body))
 }
 
-/// Decrypts IV, ciphertext and tag. The outer error is a malformed envelope; the inner one is
-/// the HSM's answer, left raw so the caller can tell a bad tag from a failing device.
+/// Decrypts a pre-split IV and ciphertext+tag body. The outer error is a failing mechanism
+/// parameter build; the inner one is the HSM's answer, left raw so the caller can tell a bad
+/// tag from a failing device.
 pub fn open(
     s: &Session,
     handle: ObjectHandle,
     aad: &[u8],
-    sealed: &[u8],
+    mut iv: [u8; IV_BYTES],
+    body: &[u8],
 ) -> Result<Result<Zeroizing<Vec<u8>>, Error>, KeyError> {
-    let (mut iv, body) = split_iv_and_body(sealed)?;
     let params = gcm(&mut iv, aad)?;
     Ok(s.decrypt(&Mechanism::AesGcm(params), handle, body)
         .map(Zeroizing::new))
@@ -84,7 +85,10 @@ pub fn open(
 /// as a general error are told apart from a failing device this way.
 pub fn round_trips(s: &Session, handle: ObjectHandle, aad: &[u8], probe: &[u8]) -> bool {
     seal(s, handle, aad, probe)
-        .and_then(|sealed| open(s, handle, aad, &sealed))
+        .and_then(|sealed| {
+            let (iv, body) = split_iv_and_body(&sealed)?;
+            open(s, handle, aad, iv, body)
+        })
         .is_ok_and(|opened| opened.is_ok_and(|secret| secret.as_slice() == probe))
 }
 

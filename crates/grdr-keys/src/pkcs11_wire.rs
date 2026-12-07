@@ -217,7 +217,8 @@ impl<'a> DeadlineStream<'a> {
 #[cfg(unix)]
 impl Read for DeadlineStream<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.time_left()?))?;
+        let left = self.time_left()?;
+        ignore_macos_disconnected_timeout(left, self.stream.set_read_timeout(Some(left)))?;
         let mut stream = self.stream;
         stream.read(buf)
     }
@@ -226,7 +227,8 @@ impl Read for DeadlineStream<'_> {
 #[cfg(unix)]
 impl Write for DeadlineStream<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.time_left()?))?;
+        let left = self.time_left()?;
+        ignore_macos_disconnected_timeout(left, self.stream.set_write_timeout(Some(left)))?;
         let mut stream = self.stream;
         stream.write(buf)
     }
@@ -310,6 +312,34 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(
     let mut body = Zeroizing::new(vec![0u8; len]);
     reader.read_exact(&mut body).map_err(FrameError::Io)?;
     serde_json::from_slice(&body).map_err(|_| FrameError::Malformed)
+}
+
+/// On macOS, `setsockopt(SO_RCVTIMEO / SO_SNDTIMEO)` and `set_nonblocking` return `EINVAL`
+/// (`ErrorKind::InvalidInput`) once the peer closed its half of a `UnixStream`, even when
+/// buffered bytes remain readable.
+#[cfg(unix)]
+pub(crate) fn is_macos_disconnected_invalid_input(err: &io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        err.kind() == io::ErrorKind::InvalidInput
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+#[cfg(unix)]
+fn ignore_macos_disconnected_timeout(
+    dur: std::time::Duration,
+    res: io::Result<()>,
+) -> io::Result<()> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(err) if !dur.is_zero() && is_macos_disconnected_invalid_input(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -441,5 +471,86 @@ mod tests {
     fn wire_bytes_never_print() {
         let debug = format!("{:?}", WireBytes::copy_of(b"top secret"));
         assert!(!debug.contains("top"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deadline_stream_reads_buffered_reply_and_reports_eof_or_timeout_after_peer_closes() {
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        let reply = HelperReply::Described {
+            protocol: PROTOCOL_VERSION,
+            key_ref: "pkcs11:token=t;object=grdr-root;id=%00%00%00%01".into(),
+        };
+        write_frame(&mut writer, &reply, MAX).unwrap();
+        drop(writer);
+
+        let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        let mut io = DeadlineStream::new(&reader, deadline);
+        let decoded: HelperReply = read_frame(&mut io, MAX).unwrap();
+        assert!(matches!(
+            decoded,
+            HelperReply::Described { protocol, .. } if protocol == PROTOCOL_VERSION
+        ));
+
+        let (mut trunc_writer, trunc_reader) = UnixStream::pair().unwrap();
+        trunc_writer.write_all(&100u32.to_be_bytes()).unwrap();
+        trunc_writer.write_all(b"{\"result\"").unwrap();
+        drop(trunc_writer);
+        let mut trunc_io = DeadlineStream::new(&trunc_reader, deadline);
+        assert!(matches!(
+            read_frame::<_, HelperReply>(&mut trunc_io, MAX),
+            Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof
+        ));
+
+        let (mut expired_writer, expired_reader) = UnixStream::pair().unwrap();
+        write_frame(&mut expired_writer, &reply, MAX).unwrap();
+        drop(expired_writer);
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap_or_else(Instant::now);
+        let mut expired_io = DeadlineStream::new(&expired_reader, past);
+        assert!(matches!(
+            read_frame::<_, HelperReply>(&mut expired_io, MAX),
+            Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::TimedOut
+        ));
+
+        let (closed_writer, closed_reader) = UnixStream::pair().unwrap();
+        drop(closed_reader);
+        let mut write_io = DeadlineStream::new(&closed_writer, deadline);
+        assert!(matches!(
+            write_frame(&mut write_io, &HelperRequest::Describe, MAX),
+            Err(FrameError::Io(e)) if e.kind() != io::ErrorKind::InvalidInput
+        ));
+        let mut expired_write_io = DeadlineStream::new(&closed_writer, past);
+        assert!(matches!(
+            write_frame(&mut expired_write_io, &HelperRequest::Describe, MAX),
+            Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::TimedOut
+        ));
+
+        assert_eq!(
+            ignore_macos_disconnected_timeout(
+                Duration::from_millis(1),
+                Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            )
+            .is_ok(),
+            cfg!(target_os = "macos")
+        );
+        assert!(
+            ignore_macos_disconnected_timeout(
+                Duration::ZERO,
+                Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            )
+            .is_err()
+        );
+        assert!(
+            ignore_macos_disconnected_timeout(
+                Duration::from_millis(1),
+                Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            )
+            .is_err()
+        );
     }
 }

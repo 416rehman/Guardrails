@@ -21,6 +21,7 @@ use cryptoki::types::{AuthPin, Ulong};
 
 use grdr_keys::pkcs11_wire::{HelperReply, HelperRequest, WireBytes, WireFailure};
 use grdr_keys::{KeyMode, KeyRing, OrgKeyState};
+use grdr_keys_pkcs11::gcm::{IV_BYTES, TAG_BYTES};
 use grdr_keys_pkcs11::table::{KeyId, NONCE_BYTES, create_version};
 use grdr_ports::{
     KeyBackendKind, KeyFailure, KeyPort, OrgId, RootBinding, SingleCtx, WrappedRootSecret,
@@ -285,6 +286,31 @@ fn truncated_envelope_body_fails_with_integrity() {
         };
         let err = port.root_unwrap(&BINDING, &truncated).unwrap_err();
         assert_eq!(err.failure, KeyFailure::Integrity, "len={len}");
+    }
+
+    let wrapped = port.root_wrap(&BINDING, b"secret").unwrap();
+    let encoded = wrapped.ciphertext.strip_prefix("v1.").unwrap();
+    let raw_body = B64.decode(encoded.as_bytes()).unwrap();
+    let min_valid_len = NONCE_BYTES + IV_BYTES + TAG_BYTES;
+    assert!(raw_body.len() > min_valid_len);
+
+    for len in [
+        NONCE_BYTES + 11,
+        NONCE_BYTES + 12,
+        NONCE_BYTES + 27,
+        min_valid_len,
+        raw_body.len() - 1,
+    ] {
+        let Some(slice) = raw_body.get(..len) else {
+            panic!("decoded ciphertext shorter than {len} bytes");
+        };
+        let truncated = WrappedRootSecret {
+            backend: KeyBackendKind::Pkcs11,
+            key_ref: port.key_ref().to_owned(),
+            ciphertext: format!("v1.{}", B64.encode(slice)),
+        };
+        let err = port.root_unwrap(&BINDING, &truncated).unwrap_err();
+        assert_eq!(err.failure, KeyFailure::Integrity, "real-nonce len={len}");
     }
 }
 
