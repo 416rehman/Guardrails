@@ -168,6 +168,7 @@ pub struct EndpointWindowsSensorLimits {
     pub wfp_weight_block_all: u64,
     pub wfp_weight_allow_proxy: u64,
     pub wfp_weight_block_console_loopback: u64,
+    pub wfp_bfe_lag_rearm_max_attempts: u32,
     pub wsl_enroll_token_ttl_s: u64,
     pub wsl_max_pending_tokens: usize,
     pub wsl_guest_io_timeout_ms: u32,

@@ -27,6 +27,7 @@ use crate::analyze::pack_lists::{NetEndpointCatalog, default_net_endpoint_catalo
 
 pub const DEFAULT_LONG_QUERY_CHARS: usize = 512;
 pub const DEFAULT_HIGH_ENTROPY_MILLI_BITS: u32 = 3_900;
+const MIN_ENTROPY_SUBDOMAIN_LABEL_LEN: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -419,7 +420,7 @@ fn matches_custom_list(host: &str, custom: &[String]) -> bool {
 
 fn max_subdomain_entropy_milli_bits(host: &str) -> u32 {
     host.split('.')
-        .filter(|lbl| lbl.len() >= 12)
+        .filter(|lbl| lbl.len() >= MIN_ENTROPY_SUBDOMAIN_LABEL_LEN)
         .map(shannon_entropy_milli_bits)
         .max()
         .unwrap_or(0)
@@ -598,5 +599,23 @@ mod tests {
             };
             assert_eq!(norm.registrable_domain, reg);
         }
+    }
+
+    #[test]
+    fn computes_subdomain_entropy_from_8_character_labels_and_skips_7_char_labels() {
+        let cfg = HostClassifierConfig::default();
+        let Resolution::Resolved(eight_char) =
+            classify_url_or_host("https://a1b2c3d4.example.org/path", &cfg)
+        else {
+            panic!("expected resolved 8-char host");
+        };
+        assert_eq!(eight_char.label_entropy_milli_bits, 3_000);
+
+        let Resolution::Resolved(seven_char) =
+            classify_url_or_host("https://a1b2c3d.example.org/path", &cfg)
+        else {
+            panic!("expected resolved 7-char host");
+        };
+        assert_eq!(seven_char.label_entropy_milli_bits, 0);
     }
 }

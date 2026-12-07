@@ -343,6 +343,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_RETAINED)? {
             data.retained = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "detections")? {
+            data.detections = v;
+        }
         Ok(data)
     }
 
@@ -429,6 +432,12 @@ impl EmbeddedStorage {
             &self.org_ctx,
             KV_KEY_RETAINED,
             &data.retained,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "detections",
+            &data.detections,
         )?;
         Ok(())
     }
