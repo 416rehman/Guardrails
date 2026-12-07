@@ -1,0 +1,13 @@
+# expect: renders on tray but its parent 'protect' does not
+
+[[route]]
+id = "protect.tray_only"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+renderers = ["tray"]

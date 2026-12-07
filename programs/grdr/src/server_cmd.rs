@@ -1120,10 +1120,10 @@ mod tests {
     }
 
     fn spawn_s3_mock(
+        tls: std::sync::Arc<rustls::ServerConfig>,
         requests: usize,
         date_hdr: Option<String>,
-        versioning_status: u16,
-        versioning_body: &'static str,
+        (versioning_status, versioning_body): (u16, &'static str),
         lifecycle_status: u16,
         lifecycle_body: &'static str,
         object_lock_body: &'static str,
@@ -1134,9 +1134,13 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut seen_headers = Vec::new();
             for _ in 0..requests {
-                let Some(mut stream) = accept_within_window(&listener) else {
+                let Some(tcp) = accept_within_window(&listener) else {
                     break;
                 };
+                let Ok(conn) = rustls::ServerConnection::new(std::sync::Arc::clone(&tls)) else {
+                    break;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, tcp);
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -1174,6 +1178,7 @@ mod tests {
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                stream.conn.send_close_notify();
                 let _ = stream.flush();
             }
             seen_headers
@@ -1270,15 +1275,18 @@ mod tests {
         let pg_dsn = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
 
         let (s3_addr, s3_ok_thread) = spawn_s3_mock(
+            tls_server_cfg(&pki),
             5,
             Some(ok_date.clone()),
-            200,
-            "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+            (
+                200,
+                "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+            ),
             200,
             "<LifecycleConfiguration><Rule><ID>r1</ID><Status>Enabled</Status><NoncurrentVersionExpiration><NoncurrentDays>35</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>",
             "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>35</Days></DefaultRetention></Rule></ObjectLockConfiguration>",
         );
-        let endpoint = format!("http://{s3_addr}");
+        let endpoint = format!("https://{s3_addr}");
         let certs = vec![ca_path];
         let mut ok_opts = PreflightOptions::for_profile("ha");
         ok_opts.postgres_dsn = Some(&pg_dsn);
@@ -1331,21 +1339,22 @@ mod tests {
             pg_dead.local_addr().unwrap()
         );
         let (bad_s3, s3_bad_thread) = spawn_s3_mock(
+            tls_server_cfg(&pki),
             5,
             None,
-            403,
-            "AccessDenied",
+            (403, "AccessDenied"),
             200,
             "<LifecycleConfiguration><Rule><Status>Enabled</Status></Rule></LifecycleConfiguration>",
             "<!DOCTYPE x [<!ENTITY a 'b'>]><ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>7</Days></DefaultRetention></Rule></ObjectLockConfiguration>",
         );
-        let bad_endpoint = format!("http://{bad_s3}");
+        let bad_endpoint = format!("https://{bad_s3}");
         let mut bad_opts = PreflightOptions::for_profile("ha");
         bad_opts.postgres_dsn = Some(&pg_dead_dsn);
         bad_opts.object_store_endpoint = Some(&bad_endpoint);
         bad_opts.object_store_bucket = Some("grdr-lake");
         bad_opts.backup_bucket = Some("grdr-backup");
         bad_opts.object_store_addressing = S3AddressingStyle::PathStyle;
+        bad_opts.cert_files = &certs;
         let bad_rep = build_preflight_report_with_probes(&bad_opts, true);
         let _ = s3_bad_thread.join();
         drop(pg_dead);
@@ -1381,8 +1390,16 @@ mod tests {
         );
 
         // VirtualHosted on IP literal must instruct passing --object-store-path-style.
-        let (vh_s3, vh_thread) = spawn_s3_mock(1, Some(ok_date), 200, "", 200, "", "");
-        let vh_endpoint = format!("http://{vh_s3}");
+        let (vh_s3, vh_thread) = spawn_s3_mock(
+            tls_server_cfg(&pki),
+            1,
+            Some(ok_date),
+            (200, ""),
+            200,
+            "",
+            "",
+        );
+        let vh_endpoint = format!("https://{vh_s3}");
         let mut vh_opts = PreflightOptions::for_profile("ha");
         vh_opts.postgres_dsn =
             Some("postgres://grdr@pg.example.test:5432/guardrails?sslmode=verify-full");
@@ -1390,6 +1407,7 @@ mod tests {
         vh_opts.object_store_bucket = Some("grdr-lake");
         vh_opts.backup_bucket = Some("grdr-backup");
         vh_opts.object_store_addressing = S3AddressingStyle::VirtualHosted;
+        vh_opts.cert_files = &certs;
         let vh_rep = build_preflight_report_with_probes(&vh_opts, true);
         let _ = vh_thread.join();
         assert!(vh_rep.checks.iter().any(|c| {

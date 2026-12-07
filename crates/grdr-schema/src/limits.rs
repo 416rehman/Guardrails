@@ -97,6 +97,12 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
             audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
             verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
+            state_reset_request_ttl_s: req_u64(sections, en, "state_reset_request_ttl_s")?,
+            state_reset_request_max_future_s: req_u64(
+                sections,
+                en,
+                "state_reset_request_max_future_s",
+            )?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
@@ -469,6 +475,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
+        rpc: crate::limits_rpc::parse_rpc(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,

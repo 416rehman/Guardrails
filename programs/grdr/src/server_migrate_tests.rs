@@ -838,7 +838,9 @@ fn bus_replay_resumes_without_duplicating_what_already_landed() {
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
 fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
-    let config = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn).unwrap();
+    let config = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
     let pg = Arc::new(PostgresRelationalStore::connect(config).unwrap());
     pg.check_runtime_schema().unwrap();
     let targets = Targets {

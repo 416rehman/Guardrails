@@ -24,6 +24,7 @@ mod schema_steps;
 pub mod seal;
 pub mod server_boot;
 pub mod tenant;
+pub mod transport;
 
 use serde::{Deserialize, Serialize};
 
@@ -69,8 +70,9 @@ pub use fs::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 pub use hunt_sql::{HuntTable, ParsedHunt, parse_hunt_sql};
 pub use jobs::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_IO, CODE_JOBS_NOT_FOUND, CODE_JOBS_STALE_FENCE,
-    JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord, JobState, JobStepRecord,
-    JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
+    DELIVERY_JOB_KIND_PREFIX, JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord,
+    JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
+    cancellation_refusal,
 };
 pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
