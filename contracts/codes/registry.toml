@@ -264,6 +264,9 @@ GRDR-EXT-0908 = { owner = "browser-ext", file = "platform/browser-ext/scripts/lo
 GRDR-EXT-0909 = { owner = "browser-ext", file = "platform/browser-ext/scripts/load-check.mjs" }
 GRDR-EXT-0910 = { owner = "browser-ext", file = "platform/browser-ext/scripts/build.mjs" }
 GRDR-EXT-0911 = { owner = "browser-ext", file = "platform/browser-ext/scripts/build.mjs" }
+GRDR-EXT-0912 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
+GRDR-EXT-0913 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
+GRDR-EXT-0914 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
 GRDR-ENROL-0001 = { owner = "grdr", file = "programs/grdr/src/enrol.rs" }
 GRDR-ENROL-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_state.rs" }
 GRDR-ENROL-0003 = { owner = "grdr-wire", file = "crates/grdr-wire/src/device_request.rs" }
@@ -463,6 +466,7 @@ GRDR-POL-0008 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }
 GRDR-POL-0009 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }
 GRDR-POL-0010 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }
 GRDR-POL-0011 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }
+GRDR-POL-0012 = { owner = "grdr-server", file = "programs/grdr-server/src/store/policy_ops.rs" }
 GRDR-POLICY-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-POLICY-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-POLREF-0001 = { owner = "grdr-policy-ref", file = "crates/grdr-policy-ref/src/lib.rs" }
