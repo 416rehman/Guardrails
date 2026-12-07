@@ -6,12 +6,19 @@ pub mod emit_catalogue;
 mod emit_catalogue_rust;
 pub mod emit_contracts;
 pub mod emit_i18n;
+pub mod emit_routes_rust;
+pub mod emit_routes_ts;
 pub mod emit_rust;
 pub mod emit_rust_extra;
 pub mod emit_web;
 pub mod loader;
 pub mod loader_extra;
 pub mod model;
+pub mod route_literals;
+pub mod route_loader;
+pub mod route_model;
+pub mod route_tree;
+pub mod route_validate;
 pub mod toml_doc;
 pub mod validate;
 pub mod validate_extra;
@@ -25,10 +32,13 @@ use crate::emit_contracts::{
     render_routes_json, render_rune_theme_json, render_shortcuts_json,
 };
 use crate::emit_i18n::render_i18n_generated_ts;
+use crate::emit_routes_rust::{ROUTE_ID_RS_PATH, render_route_id_rs};
+use crate::emit_routes_ts::{ROUTES_TS_PATH, render_routes_ts};
 use crate::emit_rust::{render_grdr_messages, render_grdr_strings};
 use crate::emit_web::{render_tokens_css, render_tokens_ts};
 use crate::loader::load_interface_bundle;
 use crate::model::{GenError, InterfaceBundle};
+use crate::route_literals::{literals_error, scan_repo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunMode {
@@ -66,6 +76,14 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
             content: render_i18n_generated_ts(bundle),
         },
         GeneratedArtifact {
+            relative_path: ROUTES_TS_PATH,
+            content: render_routes_ts(&bundle.routes),
+        },
+        GeneratedArtifact {
+            relative_path: ROUTE_ID_RS_PATH,
+            content: render_route_id_rs(&bundle.routes),
+        },
+        GeneratedArtifact {
             relative_path: "contracts/interface/generated/rune-theme.json",
             content: render_rune_theme_json(bundle)?,
         },
@@ -101,7 +119,20 @@ pub fn run(repo_root: &Path, mode: RunMode) -> Result<Vec<PathBuf>, GenError> {
     let bundle = load_interface_bundle(repo_root)?;
     let mut artifacts = render_artifacts(&bundle)?;
     artifacts.extend(render_catalogue_artifacts(repo_root)?);
+    let paths = write_or_check(repo_root, mode, artifacts)?;
+    let literals = scan_repo(repo_root, &bundle.routes)?;
+    if literals.is_empty() {
+        Ok(paths)
+    } else {
+        Err(literals_error(&literals))
+    }
+}
 
+fn write_or_check(
+    repo_root: &Path,
+    mode: RunMode,
+    artifacts: Vec<GeneratedArtifact>,
+) -> Result<Vec<PathBuf>, GenError> {
     match mode {
         RunMode::Write => {
             let mut written = Vec::with_capacity(artifacts.len());

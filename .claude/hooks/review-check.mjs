@@ -142,7 +142,7 @@ export function evaluateReviewReconsiderGate(startDir = process.cwd(), rules = l
     const epoch = Number.isSafeInteger(state.approachEpoch) ? state.approachEpoch : 1;
     const shaShort = typeof state.lastReviewedSha === "string" && state.lastReviewedSha ? state.lastReviewedSha.slice(0, 7) : "unknown";
     return [
-      `review-rules: branch "${ctx.branch}" hit ${failed}/${rules.maxFailedRounds} failed review rounds (approach #${epoch}, last reviewed ${shaShort}). Stop incremental patching, reconsider the design/approach from first principles, and run: node .claude/hooks/review-check.mjs --reconsider --reason "<new approach>"`,
+      `review-rules: branch "${ctx.branch}" hit ${failed}/${rules.maxFailedRounds} failed review rounds (approach #${epoch}, last reviewed ${shaShort}). Stop incremental patching, reconsider the design/approach from first principles, and run: node .claude/hooks/review-check.mjs --reconsider --reason "your new approach"`,
     ];
   } catch {
     return [];
@@ -348,7 +348,7 @@ export function resolveReviewScope({ cwd = process.cwd(), base = "origin/main", 
       maxFailedRounds: rules.maxFailedRounds,
       lastReviewedSha: state.lastReviewedSha,
       headSha,
-      action: 'node .claude/hooks/review-check.mjs --reconsider --reason "<new approach>"',
+      action: 'node .claude/hooks/review-check.mjs --reconsider --reason "your new approach"',
       rules: rules.rules,
     };
   }

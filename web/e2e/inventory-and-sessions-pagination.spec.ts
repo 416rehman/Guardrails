@@ -63,7 +63,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     const waitRpcsSettled = trackRpcSettling(page);
 
     await verifyKeysetPaginationRoundTrip(page, {
-      url: "/inventory/endpoints?pageSize=2",
+      url: "/inventory/devices?pageSize=2",
       pagerLabel: "Enrolled devices pagination",
       rpcSegment: "InventoryService/ListDevices",
       contextLabel: "Endpoints",
@@ -90,7 +90,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
-      url: "/inventory/mcps?pageSize=2",
+      url: "/inventory/mcp-servers?pageSize=2",
       pagerLabel: "MCP servers pagination",
       rpcSegment: "InventoryService/ListMcpServers",
       contextLabel: "MCP servers",
@@ -116,7 +116,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
-      url: "/sessions/graph?pageSize=2",
+      url: "/activity/sessions?pageSize=2",
       pagerLabel: "Sessions pagination",
       rpcSegment: "SessionService/ListSessions",
       contextLabel: "Sessions",
@@ -129,7 +129,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
-      url: "/users?pageSize=2",
+      url: "/inventory/users?pageSize=2",
       pagerLabel: "Users pagination",
       rpcSegment: "UserService/ListUsers",
       contextLabel: "Users",

@@ -52,7 +52,14 @@ struct MockSink {
 fn replica(holder: &str) -> (Arc<PostgresRelationalStore>, OutboxWorker) {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").expect("disposable PostgreSQL DSN");
     let pg = Arc::new(
-        PostgresRelationalStore::connect(PostgresConfig::parse_dsn(&dsn).unwrap()).unwrap(),
+        PostgresRelationalStore::connect(
+            PostgresConfig::parse_dsn(&dsn)
+                .unwrap()
+                .with_transport_policy(
+                    grdr_ports::transport::BackendTransportPolicy::AdapterDefault,
+                ),
+        )
+        .unwrap(),
     );
     pg.check_runtime_schema().unwrap();
     let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();

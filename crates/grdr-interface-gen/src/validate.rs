@@ -62,34 +62,6 @@ pub fn validate_bundle(bundle: &InterfaceBundle) -> Result<(), GenError> {
         }
     }
 
-    let mut seen_route_ids = BTreeSet::new();
-    for route in &bundle.routes {
-        if !seen_route_ids.insert(route.id.as_str()) {
-            return Err(GenError::Validation {
-                file: "contracts/interface/routes.toml".to_owned(),
-                detail: format!("duplicate route id '{}'", route.id),
-            });
-        }
-        if !icon_keys.contains(route.icon.as_str()) {
-            return Err(GenError::Validation {
-                file: "contracts/interface/routes.toml".to_owned(),
-                detail: format!(
-                    "route '{}' references missing icon '{}'",
-                    route.id, route.icon
-                ),
-            });
-        }
-        if !msg_keys.contains(route.title.as_str()) {
-            return Err(GenError::Validation {
-                file: "contracts/interface/routes.toml".to_owned(),
-                detail: format!(
-                    "route '{}' references missing title token '{}'",
-                    route.id, route.title
-                ),
-            });
-        }
-    }
-
     let mut seen_shortcuts = BTreeSet::new();
     for sc in &bundle.shortcuts {
         let key_pair = (sc.scope.as_str(), sc.keys.to_ascii_lowercase());

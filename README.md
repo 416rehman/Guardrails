@@ -51,7 +51,7 @@ This builds the customer Console bundle into `web/dist/` and the isolated Operat
 ### 2. Start `grdr-server` (Connect RPC + Split Console/Operator Hosts)
 
 ```powershell
-cargo run -p grdr-server -- `
+cargo run -p grdr-server --features demo-seed -- `
   --bind 127.0.0.1:8787 `
   --operator-bind 127.0.0.1:8788 `
   --web-dir web/dist `
@@ -62,7 +62,7 @@ cargo run -p grdr-server -- `
   --data-dir ./grdr-data
 ```
 
-Open the one-time Console link printed by the server. To sign into the Operator UI at `http://127.0.0.1:8788/`, set `GRDR_OPERATOR_TOKEN` before startup.
+Open the one-time Console link printed by the server. `--demo-seed` fills a local server with sample data and exists only in builds made with `--features demo-seed`. To sign into the Operator UI at `http://127.0.0.1:8788/`, set `GRDR_OPERATOR_TOKEN` before startup.
 During frontend development, run `pnpm --dir web run dev` (port `5173`, proxies `/grdr.*` to `127.0.0.1:8787`) or `pnpm --dir web run dev:operator` (port `5174`, proxies `/grdr.*` to `127.0.0.1:8788`). Use a configured `GRDR_API_TOKEN` for the Console dev origin and a distinct `GRDR_OPERATOR_TOKEN` for the Operator dev origin.
 
 ### 3. Self-Test or Run the Endpoint Daemon (`grdr-daemon`)

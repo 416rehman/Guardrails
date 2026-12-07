@@ -71,15 +71,18 @@ fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
 fn loads_workspace_interface_and_matches_checked_in_artifacts_with_zero_drift() -> TestResult {
     let root = workspace_root()?;
     let checked = run(&root, RunMode::Check)?;
-    ensure_eq(&checked.len(), &26, "checked artifact count")
+    ensure_eq(&checked.len(), &28, "checked artifact count")
 }
 
 #[test]
-fn canonical_assurance_labels_and_23_routes_and_brand_align_with_design_docs() -> TestResult {
+fn canonical_assurance_labels_and_route_tree_and_brand_align_with_design_docs() -> TestResult {
     let root = workspace_root()?;
     let bundle = load_interface_bundle(&root)?;
 
-    ensure_eq(&bundle.routes.len(), &23, "route count")?;
+    ensure(
+        bundle.routes.routes.len() >= 100,
+        "route tree covers design/27 section 3.3",
+    )?;
     ensure_eq(
         &bundle.brand.font_sans.as_str(),
         &"\"DM Sans\", system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
@@ -179,7 +182,7 @@ fn write_and_check_round_trip_detects_drift_in_temp_workspace() -> TestResult {
     copy_interface_inputs(&root, &temp_root)?;
 
     let written = run(&temp_root, RunMode::Write)?;
-    ensure_eq(&written.len(), &26, "written artifact count")?;
+    ensure_eq(&written.len(), &28, "written artifact count")?;
     run(&temp_root, RunMode::Check)?;
 
     let tokens_path = temp_root.join("web/packages/tokens/src/tokens.css");

@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "7cfc0a0be2f4f06e37afd5c488bd81502f55786faf2c1d2a652817eb439d7edb",
-      "bytes": 6794
+      "sha256": "fc7aa119b259d0cef18852ef29668d80259b2bc99e2c02fc3ad18dc5a9869170",
+      "bytes": 8600
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -65,8 +65,8 @@
     {
       "path": "docs/product/tutorials/quickstart.md",
       "title": "Quickstart",
-      "sha256": "8d730d08760f39cb596d51132eca1e4b504ff912ab544b4f4e626277e864ce52",
-      "bytes": 2040
+      "sha256": "28270ad46e01d1a39cc286d84d3a8471e4f776b1bba71af006bcc19da478aac8",
+      "bytes": 2061
     },
     {
       "path": "docs/runbooks/FLEET-VERIFY.md",
@@ -173,8 +173,8 @@
     {
       "path": "docs/extending/adding-an-agent-manifest.md",
       "title": "Adding an Agent Harness Manifest",
-      "sha256": "eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2",
-      "bytes": 1386
+      "sha256": "0ab44b137a5fe7c2e1afb670d545a2a91a349b60d1745b3ff7e334d22f354ae2",
+      "bytes": 840
     },
     {
       "path": "docs/extending/adding-an-integration-destination.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "dce9016d426b37abb642ee3f9b598293ba1156b0ac4c9a2bba850e2d7e1313af",
-      "bytes": 47410
+      "sha256": "8bbd6d00c60c3ea2a57f44540e869753c56348cbbeba5a2dba71fa248b74a751",
+      "bytes": 50452
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
@@ -221,8 +221,8 @@
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "7aa99ec2b88bf5ba76e2b1a3535ed4eb215642ff38a2ba854c7a0e6816af906b",
-      "bytes": 5166
+      "sha256": "da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c",
+      "bytes": 5244
     }
   ]
 }

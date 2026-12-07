@@ -355,7 +355,7 @@ mod tests {
     }
 
     fn provider_guid(kind: EtwProviderKind) -> ParsedGuid {
-        let descriptor = crate::etw::default_etw_session_descriptor();
+        let descriptor = crate::etw::default_etw_session_descriptor().expect("ETW manifest");
         let spec = descriptor
             .providers
             .iter()
@@ -840,7 +840,7 @@ mod tests {
         let lineage =
             ProcessLineage::with_handles(capacity, 0, Box::new(WindowsProcessHandles::new(1)));
         let source = LiveWindowsEtwSource::with_lineage(
-            crate::etw::default_etw_session_descriptor(),
+            crate::etw::default_etw_session_descriptor().expect("ETW manifest"),
             lineage,
         )
         .expect("source");
@@ -887,7 +887,7 @@ mod tests {
 
         let lineage = ProcessLineage::with_handles(2, 300_000_000, Box::new(TrustedHints));
         let source = LiveWindowsEtwSource::with_lineage(
-            crate::etw::default_etw_session_descriptor(),
+            crate::etw::default_etw_session_descriptor().expect("ETW manifest"),
             lineage,
         )
         .expect("source");

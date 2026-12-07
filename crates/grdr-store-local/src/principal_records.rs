@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A local OS principal: the account (uid or SID) and whether it ran contained.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredPrincipal {
     pub uid: Option<u32>,
@@ -17,7 +17,7 @@ pub struct StoredPrincipal {
 }
 
 /// Whether the principal ran in an AppContainer or at Low integrity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoredContainment {
     #[default]

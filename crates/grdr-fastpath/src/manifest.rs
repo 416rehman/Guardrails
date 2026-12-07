@@ -188,6 +188,49 @@ where
     }
 }
 
+/// Visits the items of the list named `list` in a `grdr.policy-lists.v1` document: the block
+/// sequence under `<list>:`. A `#` at the start of a line or after a space, outside quotes, starts
+/// a comment, as in YAML.
+pub fn visit_policy_list<'a, F>(yaml_raw: &'a str, list: &str, visitor: &mut F)
+where
+    F: FnMut(&'a str),
+{
+    let mut inside = false;
+    for line in yaml_raw.lines() {
+        let trimmed = strip_yaml_comment(line).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(item) = trimmed.strip_prefix('-') {
+            if inside && (item.is_empty() || item.starts_with(' ')) {
+                let cleaned = strip_quotes(item.trim());
+                if !cleaned.is_empty() {
+                    visitor(cleaned);
+                }
+            }
+            continue;
+        }
+        inside = trimmed
+            .strip_suffix(':')
+            .is_some_and(|key| strip_quotes(key.trim()) == list);
+    }
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut quote: Option<u8> = None;
+    let mut prev_is_space = true;
+    for (idx, byte) in line.bytes().enumerate() {
+        match (quote, byte) {
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), b) if b == open => quote = None,
+            (None, b'#') if prev_is_space => return line.get(..idx).unwrap_or(line),
+            _ => {}
+        }
+        prev_is_space = byte == b' ' || byte == b'\t';
+    }
+    line
+}
+
 fn emit_inline_items<'a, F>(segment: &'a str, visitor: &mut F)
 where
     F: FnMut(&'a str),
@@ -276,4 +319,27 @@ fn parse_failsafe_row(row: &str) -> Option<FailsafeRuleRow<'_>> {
         rule_id,
         reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_policy_list_yields_only_its_own_items_without_comments() {
+        let yaml = "format: grdr.policy-lists.v1\nlists:\n  first:\n    - \"a#b\" # note\n    - c\n  # first:\n    - e\n  second:\n    - 'd'\n";
+        let mut first = [""; 4];
+        let mut n = 0usize;
+        visit_policy_list(yaml, "first", &mut |item| {
+            if let Some(slot) = first.get_mut(n) {
+                *slot = item;
+            }
+            n = n.saturating_add(1);
+        });
+        assert_eq!(n, 3);
+        assert_eq!(&first[..2], &["a#b", "c"]);
+        let mut second = None;
+        visit_policy_list(yaml, "second", &mut |item| second = Some(item));
+        assert_eq!(second, Some("d"));
+    }
 }

@@ -9,7 +9,7 @@ import {
   type SessionDetailResponse,
   type SessionSummary,
 } from "@grdr/api";
-import { pluralize } from "@grdr/i18n";
+import { CONSOLE_ROUTES, pluralize } from "@grdr/i18n";
 import { EntityLink, type EntityTarget } from "@grdr/kit";
 import {
   Badge,
@@ -37,7 +37,11 @@ import {
 import { SessionListPane } from "./SessionListPane";
 import { TraceWaterfall } from "./TraceWaterfall";
 
-export type SessionViewMode = "graph" | "trace" | "timeline" | "stream";
+export type SessionViewMode = (typeof CONSOLE_ROUTES)["activity.sessions"]["views"][number];
+
+export function isSessionViewMode(value: string | undefined): value is SessionViewMode {
+  return CONSOLE_ROUTES["activity.sessions"].views.some((view) => view === value);
+}
 
 type LargeGraphMode = "clustered" | "sampled";
 

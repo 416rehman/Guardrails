@@ -72,6 +72,7 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
         })?;
     let store = crate::snapshot_custody::open_daemon_snapshot_store(
         data_dir,
+        state_dir,
         &key,
         KeyFileScope::User,
         true,

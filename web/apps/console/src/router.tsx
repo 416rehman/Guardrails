@@ -7,34 +7,36 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  useNavigate,
+  redirect,
   useParams,
   useSearch,
+  type AnyRoute,
+  type RouteComponent,
   type RouterHistory,
 } from "@tanstack/react-router";
-import type { InventorySectionId, ProtectSectionId } from "@grdr/i18n";
+import {
+  CONSOLE_HOME,
+  CONSOLE_ROUTES,
+  validateRouteSearch,
+  type ConsoleRouteId,
+  type ConsoleWebScreenId,
+} from "@grdr/i18n";
 import { ConsoleShell } from "./ConsoleShell";
 import { useConsoleWorkspace } from "./ConsoleContext";
 import { CompliancePage } from "./pages/CompliancePage";
 import { CoveragePage } from "./pages/CoveragePage";
 import { FirstRunPage } from "./pages/FirstRunPage";
 import { HomePage } from "./pages/HomePage";
-import { InventoryPage } from "./pages/InventoryPage";
-import { ProtectPage } from "./pages/ProtectPage";
+import { InventoryPage, type InventoryPageId } from "./pages/InventoryPage";
+import { ProtectPage, type ProtectPageId } from "./pages/ProtectPage";
 import { ProviderWorkbenchPage } from "./pages/ProviderWorkbenchPage";
-import { RespondPage } from "./pages/RespondPage";
+import { RespondPage, type RespondPageId } from "./pages/RespondPage";
 import { ReviewQueuePage } from "./pages/ReviewQueuePage";
-import { SessionsPage, type SessionViewMode } from "./pages/SessionsPage";
+import { SessionsPage, isSessionViewMode } from "./pages/SessionsPage";
 import { SettingsPrivacyPage } from "./pages/SettingsPrivacyPage";
 import { TesterPage } from "./pages/TesterPage";
 import { UsersPage } from "./pages/UsersPage";
-import {
-  normalizeInventorySection,
-  normalizeProtectSection,
-  normalizeSessionView,
-  validateConsoleSearch,
-  type ConsoleSearchParams,
-} from "./searchSchema";
+import { validateConsoleSearch, type ConsoleSearchParams } from "./searchSchema";
 
 function HomeRouteView() {
   const {
@@ -85,19 +87,16 @@ function UsersRouteView() {
   );
 }
 
-function InventoryRouteView({ sectionOverride }: { sectionOverride?: InventorySectionId }) {
-  const navigate = useNavigate();
-  const params = useParams({ strict: false }) as { section?: string };
+function InventoryRouteView({ page }: { page: InventoryPageId }) {
   const urlSearch = useSearch({ strict: false }) as ConsoleSearchParams;
   const {
     snapshot,
     searchQuery,
     onOpenEntity,
+    onNavigateRoute,
     onUpdateSearch,
     invalidateAll,
   } = useConsoleWorkspace();
-
-  const section = sectionOverride ?? normalizeInventorySection(params.section);
 
   return (
     <InventoryPage
@@ -105,14 +104,8 @@ function InventoryRouteView({ sectionOverride }: { sectionOverride?: InventorySe
       searchQuery={searchQuery}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}
-      section={section}
-      onSectionChange={(next) => {
-        void navigate({
-          to: "/inventory/$section",
-          params: { section: next },
-          search: {},
-        });
-      }}
+      page={page}
+      onNavigatePage={(next) => onNavigateRoute(next)}
       selectedDeviceId={urlSearch.device ?? null}
       onSelectDevice={(id) => onUpdateSearch({ device: id ?? undefined })}
       onOpenEntity={onOpenEntity}
@@ -121,9 +114,7 @@ function InventoryRouteView({ sectionOverride }: { sectionOverride?: InventorySe
   );
 }
 
-function SessionsRouteView({ viewOverride }: { viewOverride?: SessionViewMode }) {
-  const navigate = useNavigate();
-  const params = useParams({ strict: false }) as { view?: string };
+function SessionsRouteView() {
   const urlSearch = useSearch({ strict: false }) as ConsoleSearchParams;
   const {
     snapshot,
@@ -133,8 +124,7 @@ function SessionsRouteView({ viewOverride }: { viewOverride?: SessionViewMode })
     onCreateRuleFromAttempt,
     onExplainReceipt,
   } = useConsoleWorkspace();
-
-  const section = viewOverride ?? normalizeSessionView(params.view);
+  const defaultView = CONSOLE_ROUTES["activity.sessions"].views[0];
 
   return (
     <SessionsPage
@@ -143,16 +133,10 @@ function SessionsRouteView({ viewOverride }: { viewOverride?: SessionViewMode })
       searchQuery={searchQuery}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}
-      section={section}
-      onSectionChange={(next) => {
-        void navigate({
-          to: "/sessions/$view",
-          params: { view: next },
-          search: (prev: Record<string, unknown>) => ({
-            ...validateConsoleSearch(prev ?? {}),
-          }),
-        });
-      }}
+      section={isSessionViewMode(urlSearch.view) ? urlSearch.view : defaultView}
+      onSectionChange={(next) =>
+        onUpdateSearch({ view: next === defaultView ? undefined : next })
+      }
       selectedSessionId={urlSearch.sessionId ?? null}
       onSelectSessionId={(id) =>
         onUpdateSearch({
@@ -168,34 +152,26 @@ function SessionsRouteView({ viewOverride }: { viewOverride?: SessionViewMode })
   );
 }
 
-function ProtectRouteView({ sectionOverride }: { sectionOverride?: ProtectSectionId }) {
-  const navigate = useNavigate();
-  const params = useParams({ strict: false }) as { section?: string };
+function ProtectRouteView({ page }: { page: ProtectPageId }) {
   const urlSearch = useSearch({ strict: false }) as ConsoleSearchParams;
   const {
     snapshot,
     prefill,
     onClearPrefill,
     onOpenEntity,
+    onNavigateRoute,
     onUpdateSearch,
     invalidateAll,
   } = useConsoleWorkspace();
 
-  const section = sectionOverride ?? normalizeProtectSection(params.section);
   const prefillAttempt = prefill.kind === "fromAttempt" ? prefill.attempt : null;
 
   return (
     <ProtectPage
       packs={snapshot.packs}
       devices={snapshot.devices}
-      section={section}
-      onSectionChange={(next) => {
-        void navigate({
-          to: "/protect/$section",
-          params: { section: next },
-          search: {},
-        });
-      }}
+      page={page}
+      onNavigatePage={(next) => onNavigateRoute(next)}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}
       prefillAttempt={prefillAttempt}
@@ -206,7 +182,7 @@ function ProtectRouteView({ sectionOverride }: { sectionOverride?: ProtectSectio
   );
 }
 
-function RespondRouteView() {
+function RespondRouteView({ page }: { page: RespondPageId }) {
   const urlSearch = useSearch({ strict: false }) as ConsoleSearchParams;
   const {
     snapshot,
@@ -219,12 +195,13 @@ function RespondRouteView() {
 
   return (
     <RespondPage
+      page={page}
       approvals={snapshot.approvals}
       findings={snapshot.findings}
       incidents={snapshot.incidents}
       devices={snapshot.devices}
       killSwitch={snapshot.killSwitch}
-      defaultSessionId={snapshot.sessions[0]?.id ?? "sess-demo-refactor"}
+      defaultSessionId={snapshot.sessions[0]?.id ?? ""}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}
       onOpenEntity={onOpenEntity}
@@ -242,7 +219,7 @@ function FirstRunRouteView() {
     <FirstRunPage
       devices={snapshot.devices}
       onOpenEntity={onOpenEntity}
-      onNavigateCompliance={() => onNavigateRoute("compliance")}
+      onNavigateCompliance={() => onNavigateRoute("settings.frameworks")}
       onChanged={invalidateAll}
     />
   );
@@ -304,6 +281,36 @@ function TesterRouteView() {
   );
 }
 
+/** One screen per web-rendered registry row. A row without one fails `tsc`. */
+const routeComponents: Record<ConsoleWebScreenId, RouteComponent> = {
+  home: HomeRouteView,
+  setup: FirstRunRouteView,
+  why: WhyRedirectView,
+  "activity.sessions": SessionsRouteView,
+  "respond.approvals": () => <RespondRouteView page="respond.approvals" />,
+  "respond.review_queue": ReviewRouteView,
+  "respond.findings": () => <RespondRouteView page="respond.findings" />,
+  "respond.incidents": () => <RespondRouteView page="respond.incidents" />,
+  "respond.kill_switch": () => <RespondRouteView page="respond.kill_switch" />,
+  "protect.rules": () => <ProtectRouteView page="protect.rules" />,
+  "protect.browser": () => <ProtectRouteView page="protect.browser" />,
+  "protect.test": TesterRouteView,
+  "inventory.devices": () => <InventoryRouteView page="inventory.devices" />,
+  "inventory.agents": () => <InventoryRouteView page="inventory.agents" />,
+  "inventory.mcp_servers": () => <InventoryRouteView page="inventory.mcp_servers" />,
+  "inventory.skills": () => <InventoryRouteView page="inventory.skills" />,
+  "inventory.users": UsersRouteView,
+  "inventory.devices.add": () => <InventoryRouteView page="inventory.devices.add" />,
+  "coverage.overview": CoverageRouteView,
+  "settings.privacy": SettingsRouteView,
+  "settings.frameworks": ComplianceRouteView,
+  workbench: ProviderRouteView,
+};
+
+function isScreen(id: ConsoleRouteId): id is ConsoleWebScreenId {
+  return CONSOLE_ROUTES[id].web === "screen";
+}
+
 const rootRoute = createRootRoute({
   validateSearch: validateConsoleSearch,
   component: ConsoleShell,
@@ -313,148 +320,37 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  validateSearch: validateConsoleSearch,
-  component: HomeRouteView,
+  beforeLoad: () => {
+    throw redirect({ to: CONSOLE_ROUTES[CONSOLE_HOME].path });
+  },
 });
 
-const homeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/home",
-  validateSearch: validateConsoleSearch,
-  component: HomeRouteView,
-});
-
-const usersRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/users",
-  validateSearch: validateConsoleSearch,
-  component: UsersRouteView,
-});
-
-const inventoryIndexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/inventory",
-  validateSearch: validateConsoleSearch,
-  component: () => <InventoryRouteView sectionOverride="endpoints" />,
-});
-
-const inventorySectionRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/inventory/$section",
-  validateSearch: validateConsoleSearch,
-  component: () => <InventoryRouteView />,
-});
-
-const sessionsIndexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/sessions",
-  validateSearch: validateConsoleSearch,
-  component: () => <SessionsRouteView viewOverride="graph" />,
-});
-
-const sessionsViewRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/sessions/$view",
-  validateSearch: validateConsoleSearch,
-  component: () => <SessionsRouteView />,
-});
-
-const protectIndexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/protect",
-  validateSearch: validateConsoleSearch,
-  component: () => <ProtectRouteView sectionOverride="rules" />,
-});
-
-const protectSectionRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/protect/$section",
-  validateSearch: validateConsoleSearch,
-  component: () => <ProtectRouteView />,
-});
-
-const respondRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/respond",
-  validateSearch: validateConsoleSearch,
-  component: RespondRouteView,
-});
-
-const coverageRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/coverage",
-  validateSearch: validateConsoleSearch,
-  component: CoverageRouteView,
-});
-
-const testerRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/tester",
-  validateSearch: validateConsoleSearch,
-  component: TesterRouteView,
-});
-
-const firstRunRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/first-run",
-  validateSearch: validateConsoleSearch,
-  component: FirstRunRouteView,
-});
-
-const reviewRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/review",
-  validateSearch: validateConsoleSearch,
-  component: ReviewRouteView,
-});
-
-const complianceRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/compliance",
-  validateSearch: validateConsoleSearch,
-  component: ComplianceRouteView,
-});
-
-const settingsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/settings",
-  validateSearch: validateConsoleSearch,
-  component: SettingsRouteView,
-});
-
-const providerRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/provider",
-  validateSearch: validateConsoleSearch,
-  component: ProviderRouteView,
-});
-
-const whyRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/why/$reference",
-  validateSearch: validateConsoleSearch,
-  component: WhyRedirectView,
-});
+function registryRoute(id: ConsoleRouteId): AnyRoute | null {
+  const def = CONSOLE_ROUTES[id];
+  if (isScreen(id)) {
+    return createRoute({
+      getParentRoute: () => rootRoute,
+      path: def.path,
+      validateSearch: (raw: Record<string, unknown>) => validateRouteSearch(def, raw),
+      component: routeComponents[id],
+    });
+  }
+  const target = def.defaultChild ? CONSOLE_ROUTES[def.defaultChild as ConsoleRouteId] : null;
+  if (def.web !== "redirect" || !target) return null;
+  return createRoute({
+    getParentRoute: () => rootRoute,
+    path: def.path,
+    beforeLoad: () => {
+      throw redirect({ to: target.path });
+    },
+  });
+}
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
-  homeRoute,
-  firstRunRoute,
-  usersRoute,
-  inventoryIndexRoute,
-  inventorySectionRoute,
-  sessionsIndexRoute,
-  sessionsViewRoute,
-  protectIndexRoute,
-  protectSectionRoute,
-  reviewRoute,
-  respondRoute,
-  complianceRoute,
-  settingsRoute,
-  providerRoute,
-  coverageRoute,
-  testerRoute,
-  whyRoute,
+  ...(Object.keys(CONSOLE_ROUTES) as ConsoleRouteId[])
+    .map(registryRoute)
+    .filter((route): route is AnyRoute => route !== null),
 ]);
 
 export function createConsoleRouter(history?: RouterHistory) {
