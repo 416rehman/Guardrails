@@ -153,8 +153,8 @@ pub async fn decide_approval(
                 approve: req.approve,
                 scope: Some(GrantScope::Once),
                 note: req.note,
-                actor: Some(auth.principal_id),
             },
+            &auth,
         )
         .await
     {
@@ -186,7 +186,7 @@ pub async fn list_deployment_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("keys:read")) {
         return api_error_json_response(&err);
     }
     let keys = match state.deployment_keys() {
@@ -202,7 +202,7 @@ pub async fn get_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("keys:read")) {
         return api_error_json_response(&err);
     }
     let found = match state.deployment_keys() {
@@ -229,6 +229,7 @@ pub async fn create_deployment_key(
     Json(req): Json<CreateDeploymentKeyRequest>,
 ) -> Response {
     if let Err(err) = authorize_org_rest(
+        &state,
         &auth,
         RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
     ) {
@@ -262,6 +263,7 @@ pub async fn delete_deployment_key(
     Path(id): Path<String>,
 ) -> Response {
     if let Err(err) = authorize_org_rest(
+        &state,
         &auth,
         RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
     ) {

@@ -17,6 +17,37 @@ use crate::crypto::day_from_ms;
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
 
+/// Hold ids that still pin the organisation's catalogue entries and content keys (design 29). A
+/// catalogue that does not exist yet holds none.
+pub fn catalogue_active_hold_ids(
+    catalogue: &std::path::Path,
+    org_id: &OrgId,
+    now_ms: i64,
+) -> Result<Vec<String>, CodedError> {
+    if !catalogue.is_file() {
+        return Ok(Vec::new());
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        catalogue,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(lake_sql_err)?;
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lake_holds')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(lake_sql_err)?;
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    Ok(load_active_holds(&conn, org_id, now_ms)?
+        .into_iter()
+        .map(|hold| hold.hold_id)
+        .collect())
+}
+
 pub(crate) fn load_active_holds(
     conn: &Connection,
     org_id: &OrgId,
@@ -309,4 +340,15 @@ fn codec_err(err: serde_json::Error) -> CodedError {
         format!("Failed decoding lake catalogue JSON: {err}"),
         "Inspect lake catalogue rows.",
     )
+}
+
+impl<B: BlobPort> crate::LakeStore<B> {
+    /// Active legal-hold identifiers currently stored in this catalogue for `org_id`.
+    pub fn active_hold_ids(&self, org_id: &OrgId, now_ms: i64) -> Result<Vec<String>, CodedError> {
+        let conn = self.lock_cat()?;
+        Ok(load_active_holds(&conn, org_id, now_ms)?
+            .into_iter()
+            .map(|hold| hold.hold_id)
+            .collect())
+    }
 }

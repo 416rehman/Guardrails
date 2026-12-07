@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Two server replicas on one PostgreSQL database share operator state (`D-70`): only the replica
-//! holding the writer lease changes it, and an `If-Match` read on either replica is refused once
-//! the other changed the state.
-
-use std::time::{Duration, Instant};
+//! Two server replicas on one PostgreSQL database share operator state (`D-70`): it lives beside
+//! the organisation directory under the operator role, so either replica changes it, and an
+//! `If-Match` read on either replica is refused once the other changed the state.
 
 use axum::Router;
 use axum::body::Body;
@@ -23,13 +21,22 @@ const OPERATOR_TOKEN: &str = "ha-operator-token";
 const STATE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
 const STAGE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision";
 
-fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
+fn replica(dir: &std::path::Path, name: &str) -> (AppState, Router) {
+    let tenant_dsn = std::env::var("GRDR_TEST_TENANT_POSTGRES_DSN").unwrap();
+    let directory_dsn = std::env::var("GRDR_TEST_DIRECTORY_POSTGRES_DSN").unwrap();
     let backend = StorageBackend::Ha {
-        postgres_dsn: dsn.to_owned().into(),
+        postgres_dsn: tenant_dsn.into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join(name),
     };
-    let state = AppState::init_with_profile(ProfileKind::Ha, backend, false).unwrap();
+    let state = AppState::init_with_profile(
+        ProfileKind::Ha,
+        backend,
+        false,
+        Some("Operator HA".into()),
+        Some(&directory_dsn),
+    )
+    .unwrap();
     let security = ServerSecurityConfig {
         operator_token: Some(OPERATOR_TOKEN.into()),
         ..Default::default()
@@ -92,12 +99,11 @@ fn stage(summary: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
-async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
-    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+#[ignore = "requires PostgreSQL with migrations and separate tenant and directory roles"]
+async fn postgres_replicas_share_operator_state_and_refuse_stale_etags() {
     let dir = std::env::temp_dir().join(format!("grdr-operator-ha-{}", uuid::Uuid::now_v7()));
-    let (writer, app_a) = replica(&dsn, &dir, "a");
-    let (_standby, app_b) = replica(&dsn, &dir, "b");
+    let (_a, app_a) = replica(&dir, "a");
+    let (_b, app_b) = replica(&dir, "b");
 
     let seen = etag(&app_a).await;
     assert_eq!(
@@ -118,27 +124,13 @@ async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
     );
     let fresh = etag(&app_b).await;
     assert_ne!(fresh, seen);
-    let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Standby stage")).await;
-    assert_ne!(status, StatusCode::OK);
-    assert!(
-        body.to_string().contains("GRDR-STORE-0005"),
-        "a standby never writes operator state: {body}"
+    let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Fresh on b")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "either replica writes with a fresh ETag: {body}"
     );
-
-    writer.storage.as_ref().unwrap().release_store_writer();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Taken over")).await;
-        if status == StatusCode::OK {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the standby never took over: {body}"
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
     let (status, _) = call(&app_a, STAGE_RPC, Some(&fresh), stage("Stale on a")).await;
-    assert_ne!(status, StatusCode::OK, "the former writer's view is stale");
+    assert_ne!(status, StatusCode::OK, "b's write makes a's ETag stale");
     let _ = std::fs::remove_dir_all(&dir);
 }

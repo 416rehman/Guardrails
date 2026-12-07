@@ -157,6 +157,11 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 dry_run,
                 json,
             } = *args;
+            // D-59: the directory role's credential is read from the environment, never argv.
+            let operator_postgres_dsn = std::env::var("GRDR_OPERATOR_POSTGRES_DSN")
+                .ok()
+                .filter(|dsn| !dsn.trim().is_empty())
+                .map(zeroize::Zeroizing::new);
             match (schema, from_data_dir) {
                 (true, _) => run_cli_schema_command(
                     &SchemaCliOptions {
@@ -192,6 +197,9 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            operator_postgres_dsn: operator_postgres_dsn
+                                .as_deref()
+                                .map(String::as_str),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
@@ -985,7 +993,8 @@ mod tests {
         assert!(live_ok.checks.iter().any(|c| {
             c.name == "relational_schema"
                 && c.outcome == CheckOutcome::Pass
-                && c.detail.contains("Pending: 0001_expand_core_tables")
+                && c.detail
+                    .contains("Pending: 0001_expand_organisation_scoped_tables")
         }));
 
         let _ = std::fs::remove_dir_all(&base);

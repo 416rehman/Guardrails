@@ -64,6 +64,7 @@ pub fn all_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
         .iter()
         .chain(SURFACES_AND_OPERATOR_METHODS.iter())
         .chain(OPERATIONS_METHODS.iter())
+        .chain(crate::api::operator_organisation::METHODS.iter())
 }
 
 pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {

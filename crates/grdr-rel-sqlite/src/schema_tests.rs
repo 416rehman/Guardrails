@@ -150,36 +150,46 @@ fn inspect_file_leaves_a_missing_database_absent() {
 }
 
 #[test]
-fn legacy_ledger_is_inspected_and_upgraded_in_place() {
+fn a_ledger_written_by_earlier_migration_sql_is_refused() {
     let path = temp_db("legacy");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let legacy = rusqlite::Connection::open(&path).unwrap();
-    legacy.execute_batch(SQLITE_MIGRATIONS[0].sql).unwrap();
     legacy.execute_batch(SQLITE_MIGRATIONS[1].sql).unwrap();
-    legacy.execute_batch(
-        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT);
-         INSERT INTO schema_migrations VALUES (1, '0001_initial_embedded_schema', '2026-01-01');
-         INSERT INTO tenant_kv VALUES ('tenant', 'config', 'setting', 'true', '2026-01-01');",
-    ).unwrap();
-
-    let status = SqliteRelationalStore::inspect_file(&path).unwrap();
-    assert_eq!(status.database_version, 1);
-    assert_eq!(status.pending.len(), 5);
-    let store = SqliteRelationalStore::open(&path).unwrap();
-    let applied = store.applied_migrations().unwrap();
-    assert_eq!(applied.len(), 6);
-    assert_eq!(applied[0].applied_at, "2026-01-01");
-    let value: String = legacy
-        .query_row(
-            "SELECT value_json FROM tenant_kv WHERE entry_key = 'setting'",
-            [],
-            |row| row.get(0),
+    legacy
+        .execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT);
+             INSERT INTO schema_migrations VALUES (1, '0001_initial_embedded_schema', '2026-01-01');",
         )
         .unwrap();
-    assert_eq!(value, "true");
-    drop(store);
     drop(legacy);
+    let diverged = grdr_ports::CODE_MIGRATION_DIVERGED;
+    assert_eq!(
+        SqliteRelationalStore::inspect_file(&path).unwrap_err().code,
+        diverged
+    );
+    assert_eq!(
+        SqliteRelationalStore::open(&path).unwrap_err().code,
+        diverged
+    );
+
+    let earlier = temp_db("earlier-names");
+    std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&earlier).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,
+             phase TEXT NOT NULL, release TEXT NOT NULL, requires INTEGER NOT NULL,
+             applied_at TEXT NOT NULL);
+         INSERT INTO schema_migrations VALUES
+             (1, '0001_expand_core_tables', 'expand', '0.1.0', 0, '2026-01-01');",
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        SqliteRelationalStore::open(&earlier).unwrap_err().code,
+        diverged
+    );
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(earlier.parent().unwrap()).unwrap();
 }
 
 #[test]

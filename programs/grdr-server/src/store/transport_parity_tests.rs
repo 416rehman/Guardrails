@@ -63,11 +63,13 @@ fn startup_judges_shared_backend_transport_cases() {
             "{case:?}"
         );
 
-        let started = AppState::init_with_boot_trust(
+        let started = AppState::init_with_boot_trust_and_org(
             case.profile,
-            backend_for(case, dsn, dir),
+            backend_for(case, dsn.clone(), dir),
             SeedMode::Empty,
             trust,
+            None,
+            Some(&dsn),
         )
         .err()
         .map(|err| err.code);

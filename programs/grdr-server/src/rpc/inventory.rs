@@ -39,7 +39,7 @@ use crate::device_auth::{
 };
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
 
@@ -49,7 +49,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         state,
         request,
         |state, auth, req: ListDevicesRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let devices = state.inner.read().await.devices.clone();
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -107,11 +107,11 @@ async fn run_device_checkin(
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
-    let reply = run_rpc(
+    let reply = run_rpc_ctx(
         path,
         state,
         request,
-        move |state, req: DeviceCheckinRequest| async move {
+        move |state, _auth, req: DeviceCheckinRequest| async move {
             let model_req = super::inventory_checkin::decode_checkin_request(&state.limits, req)?;
             let kind = if endpoint.enrol_token.is_some() {
                 "device.enrol_denied"
@@ -146,7 +146,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, auth, req: ListAgentsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let guard = state.inner.read().await;
             let mut rows = Vec::new();
             for dev in &guard.devices {
@@ -205,7 +205,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: ListMcpServersRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let guard = state.inner.read().await;
             let mut rows = Vec::new();
             for dev in &guard.devices {
@@ -264,7 +264,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListArtifactsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let artifacts = state.artifacts().await;
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -303,7 +303,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
         state,
         request,
         |state, auth, _req: GetConnectConfigRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let rev = revision_for_ctx(
                 &state,
                 &auth,
@@ -326,7 +326,7 @@ pub async fn create_deployment_key(
         state,
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
-            require_device_administrator(&auth)?;
+            require_device_administrator(&state, &auth)?;
             let out = state
                 .create_deployment_key(ModelCreateKeyReq {
                     label: req.label,
@@ -359,8 +359,11 @@ pub async fn revoke_deployment_key(
         state,
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
-            require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            require_device_administrator(&state, &auth)?;
+            let key = state
+                .revoke_deployment_key(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -380,7 +383,7 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: RenderMdmConfigRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let format = proto_to_mdm_format(req.format).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -396,7 +399,8 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                     include_browser_extension: req.include_browser_extension,
                     update_authority: req.update_authority,
                 })
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((mdm_render_to_proto(&rendered), None))
         },
     )
@@ -432,12 +436,15 @@ pub async fn check_integration_readiness(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
         state,
         request,
-        |state, req: CheckIntegrationReadinessRequest| async move {
-            let entry = state.check_integration_readiness(&req.id).await?;
+        |state, _auth, req: CheckIntegrationReadinessRequest| async move {
+            let entry = state
+                .check_integration_readiness(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((

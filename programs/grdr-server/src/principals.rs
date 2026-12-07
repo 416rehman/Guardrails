@@ -14,8 +14,8 @@ use grdr_server_config::BootConfig;
 use serde::Deserialize;
 
 use crate::auth::{
-    AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT, DEVICE_ENROLLER_ID,
-    OPERATOR_ADMIN_ID, PrincipalIdentity,
+    AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEVICE_ENROLLER_ID, OPERATOR_ADMIN_ID,
+    PrincipalIdentity,
 };
 use crate::bff::{BOOTSTRAP_PRINCIPAL_ID, OPERATOR_TENANT};
 use crate::console_launch::LAUNCH_PRINCIPAL_ID;
@@ -207,7 +207,6 @@ fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
         }
         PlaneName::Operator => {
             !id_lower.starts_with("acc_")
-                && tenant_lower != DEFAULT_TENANT
                 && !tenant_lower.starts_with("org_")
                 && !tenant_lower.starts_with("org-")
         }

@@ -67,7 +67,7 @@ impl AppState {
             format!("Requested two-approver re-identification for {pseudonym}"),
             rec.request_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(reid_to_proto(&rec))
     }
 
@@ -89,7 +89,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling.get();
 
         let directory_clone = guard.user_directory.clone();
         let comp = guard.surfaces.compliance.as_mut().ok_or_else(|| {
@@ -191,7 +191,7 @@ impl AppState {
             ),
             updated_rec.request_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(reid_to_proto(&updated_rec))
     }
 }

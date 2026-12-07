@@ -167,6 +167,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "detect.pack.installed".into(),
@@ -180,7 +181,7 @@ impl AppState {
                 target: content.pack_id.clone(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(InstalledDetectionPackSummary {
             pack_id: content.pack_id.clone(),
@@ -268,7 +269,7 @@ impl AppState {
             }
         }
         trim_simulated_hits(&mut guard.detections.simulated_hits);
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(out)
     }
 
@@ -320,6 +321,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: kind.into(),
@@ -333,7 +335,7 @@ impl AppState {
                 target: pack_id.to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(merged)
     }
 
@@ -406,6 +408,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: kind.into(),
@@ -418,7 +421,7 @@ impl AppState {
                 target: rule_id.to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         let list = build_detection_rule_overviews(&guard.detections, org_id, pack_id, now)?;
         list.into_iter()

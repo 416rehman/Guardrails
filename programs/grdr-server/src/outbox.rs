@@ -33,6 +33,9 @@ mod outbox_capacity_tests;
 #[path = "outbox_egress_tests.rs"]
 mod outbox_egress_tests;
 #[cfg(test)]
+#[path = "outbox_lifecycle_tests.rs"]
+mod outbox_lifecycle_tests;
+#[cfg(test)]
 #[path = "outbox_retry_tests.rs"]
 mod outbox_retry_tests;
 #[cfg(test)]
@@ -52,6 +55,8 @@ pub(crate) mod secret_api;
 mod secrets;
 #[path = "outbox_settlement.rs"]
 mod settlement;
+#[path = "outbox_shred.rs"]
+mod shred;
 #[path = "outbox_store.rs"]
 pub mod store;
 #[path = "outbox_tuning.rs"]
@@ -102,9 +107,28 @@ pub struct OutboxWorker {
     openbao: Option<Arc<OpenBaoSecretStore>>,
     wake_notify: Arc<Notify>,
     pub(crate) loop_started: AtomicBool,
+    /// Set when the organisation that built this worker is shredded; its loop then stops.
+    retired: AtomicBool,
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
+    directory: Option<Arc<crate::store::organisation::OrganisationDirectory>>,
+    owner_org: Option<OrgId>,
+}
+
+/// The organisations a shared worker serves: every directory entry that still holds data.
+pub(super) fn directory_organisations(
+    directory: Arc<crate::store::organisation::OrganisationDirectory>,
+) -> store::OrganisationSource {
+    Arc::new(move || {
+        let now = directory.now();
+        Ok(directory
+            .list()?
+            .into_iter()
+            .filter(|org| org.has_tenant_data() && !org.writes_fenced(now))
+            .map(|org| org.id)
+            .collect())
+    })
 }
 
 impl OutboxWorker {
@@ -178,6 +202,8 @@ impl OutboxWorker {
         built.keystore = secrets::open_keystore(&state.backend);
         built.openbao = openbao;
         built.declared_egress = declared.organisations;
+        built.directory = Some(Arc::clone(&state.organisation_directory));
+        built.owner_org = Some(state.org_id().clone());
         let worker = Arc::new(built);
         for (org_id, spec) in declared.destinations {
             worker.register_destination(&org_id, spec)?;
@@ -228,10 +254,18 @@ impl OutboxWorker {
             openbao: None,
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
+            directory: None,
+            owner_org: None,
         })
+    }
+
+    pub(crate) fn evict_organisation(&self, org_id: &OrgId) -> Result<(), CodedError> {
+        self.lock_engine()?.orgs.remove(org_id);
+        self.forget_cached_secrets(org_id)
     }
 
     pub fn ensure_background_loop(self: &Arc<Self>, app_state: AppState) {
@@ -258,17 +292,40 @@ impl OutboxWorker {
         tokio::spawn(async move {
             worker.reprobe_keystore().await;
             loop {
+                if worker.retired.load(Ordering::SeqCst) {
+                    break;
+                }
                 tokio::select! {
                     _ = worker.wake_notify.notified() => {}
                     _ = tokio::time::sleep(interval) => {}
                 }
-                if let Err(err) = worker.drain_once().await {
+                if worker.retired.load(Ordering::SeqCst) {
+                    break;
+                }
+                let drain_result = if app_state.outbox_mode() == OutboxMode::Shared {
+                    worker.drain_once().await
+                } else {
+                    match app_state.organisation_directory.current(app_state.org_id()) {
+                        Ok(Some(org))
+                            if org.state
+                                == crate::store::organisation::OrganisationState::Active => {}
+                        Ok(Some(org)) if org.has_tenant_data() => continue,
+                        Ok(_) => break,
+                        Err(err) => {
+                            tracing::error!(code = %err.code, "outbox organisation state check failed");
+                            continue;
+                        }
+                    }
+                    worker.drain_once_for_org(Some(app_state.org_id())).await
+                };
+                if let Err(err) = drain_result {
                     tracing::error!(code = %err.code, "outbox background drain failed");
                 }
                 if app_state.outbox_mode().supports_live_feed() {
                     app_state.feed.flush(&app_state).await;
                 }
             }
+            worker.loop_started.store(false, Ordering::SeqCst);
         });
     }
 
@@ -364,6 +421,26 @@ impl OutboxWorker {
                 && filter_org != &org_id
             {
                 continue;
+            }
+            if let Some(dir) = &self.directory {
+                match dir.current(&org_id) {
+                    Ok(Some(org))
+                        if org.state == crate::store::organisation::OrganisationState::Active => {}
+                    Ok(Some(org))
+                        if org.state
+                            == crate::store::organisation::OrganisationState::Suspended =>
+                    {
+                        continue;
+                    }
+                    Ok(_) => {
+                        let _ = self.evict_organisation(&org_id);
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::error!(code = %err.code, "shared outbox directory check failed");
+                        continue;
+                    }
+                }
             }
             let org_secrets = secrets::resolve_destination_secrets(
                 self.secret_stores(),

@@ -49,7 +49,8 @@ struct MockSink {
     accepted_before_ack: Notify,
 }
 
-fn replica(holder: &str) -> (Arc<PostgresRelationalStore>, OutboxWorker) {
+fn replica(holder: &str, orgs: &[&OrgId]) -> (Arc<PostgresRelationalStore>, OutboxWorker) {
+    let orgs: Vec<OrgId> = orgs.iter().map(|org| (*org).clone()).collect();
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").expect("disposable PostgreSQL DSN");
     let pg = Arc::new(
         PostgresRelationalStore::connect(
@@ -66,7 +67,14 @@ fn replica(holder: &str) -> (Arc<PostgresRelationalStore>, OutboxWorker) {
     let worker = OutboxWorker::new(
         holder.into(),
         journal,
-        Arc::new(OutboxStore::shared(pg.clone(), AeadKey::from_bytes(TEST_OUTBOX_KEY)).unwrap()),
+        Arc::new(
+            OutboxStore::shared(
+                pg.clone(),
+                Arc::new(move || Ok(orgs.clone())),
+                AeadKey::from_bytes(TEST_OUTBOX_KEY),
+            )
+            .unwrap(),
+        ),
         SigningKeypair::generate().unwrap(),
     )
     .unwrap();
@@ -76,11 +84,18 @@ fn replica(holder: &str) -> (Arc<PostgresRelationalStore>, OutboxWorker) {
 #[test]
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
 fn replicas_share_cooldown_and_admit_one_probe() {
-    let (pg, first) = replica("first");
-    let (other, second) = replica("second");
     let org = OrgId::new(format!("org-circuit-{}", uuid::Uuid::now_v7().simple())).unwrap();
+    let (pg, first) = replica("first", &[&org]);
+    let (other, second) = replica("second", &[&org]);
     let ctx = SingleCtx::new(org.clone());
-    assert!(OutboxStore::shared(pg.clone(), AeadKey::generate().unwrap()).is_err());
+    assert!(
+        OutboxStore::shared(
+            pg.clone(),
+            Arc::new(|| Ok(Vec::new())),
+            AeadKey::generate().unwrap()
+        )
+        .is_err()
+    );
     let kind = format!("{OUTBOX_JOB_KIND}.{DESTINATION}");
     for n in 0..3 {
         let event = envelope(&org, &format!("item-{n}"), 1);
@@ -162,8 +177,9 @@ fn replicas_share_cooldown_and_admit_one_probe() {
 #[tokio::test]
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
 async fn postgres_replica_failover_retries_with_the_same_dedup_key() {
-    let (pg, survivor) = replica("survivor");
     let org = OrgId::new(format!("org-ha-{}", uuid::Uuid::now_v7().simple())).unwrap();
+    let foreign = OrgId::new(format!("{org}-other")).unwrap();
+    let (pg, survivor) = replica("survivor", &[&org, &foreign]);
     let ctx = SingleCtx::new(org.clone());
     let mock = Arc::new(MockSink::default());
     let receiver_key = survivor.signing_key.public_key_bytes();
@@ -367,7 +383,8 @@ async fn postgres_delivery_child() {
     };
     let org = OrgId::new(org).unwrap();
     let ctx = SingleCtx::new(org.clone());
-    let (pg, worker) = replica("child");
+    let foreign = OrgId::new(format!("{org}-other")).unwrap();
+    let (pg, worker) = replica("child", &[&org, &foreign]);
     let kind = format!("{OUTBOX_JOB_KIND}.{DESTINATION}");
     let (dest, _) = worker
         .store

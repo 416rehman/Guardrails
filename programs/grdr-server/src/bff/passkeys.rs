@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
+use crate::auth::{LifecycleClass, with_lifecycle};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::passkey_proof::{Action, StoredProof};
@@ -92,7 +93,7 @@ impl Bff {
     }
 
     pub(super) fn passkey_lifetime(&self) -> u64 {
-        self.app.limits.server.rest.step_up_challenge_secs
+        self.limits.server.rest.step_up_challenge_secs
     }
 
     pub(super) fn start_assertion(
@@ -134,13 +135,18 @@ impl Bff {
 }
 
 pub(super) fn router(bff: Arc<Bff>) -> Router {
-    let mut router = Router::new()
-        .route("/auth/webauthn/credentials", get(list_credentials))
+    let mut changes = Router::new()
         .route("/auth/webauthn/credentials/{id}", delete(delete_credential))
         .route("/auth/webauthn/register/start", post(register_start))
-        .route("/auth/webauthn/register/finish", post(register_finish))
+        .route("/auth/webauthn/register/finish", post(register_finish));
+    if let Some(app) = bff.console.clone() {
+        changes = with_lifecycle(changes, app, LifecycleClass::Change);
+    }
+    let mut router = Router::new()
+        .route("/auth/webauthn/credentials", get(list_credentials))
         .route("/auth/webauthn/step-up/start", post(step_up_start))
-        .route("/auth/webauthn/step-up/finish", post(step_up_finish));
+        .route("/auth/webauthn/step-up/finish", post(step_up_finish))
+        .merge(changes);
     if bff.plane == BrowserPlane::Operator && bff.bootstrap.is_some() {
         router = router.merge(super::bootstrap::router());
     }
@@ -259,7 +265,7 @@ async fn register_start(
     {
         return Err(Error::Forbidden);
     }
-    let input = parse_register_start(request, bff.app.limits.server.rest.max_body_bytes).await?;
+    let input = parse_register_start(request, bff.limits.server.rest.max_body_bytes).await?;
     let sanitized = sanitize_untrusted_text(input.label.trim());
     let label = if sanitized.is_empty() {
         format!("Passkey {}", existing.len().saturating_add(1))

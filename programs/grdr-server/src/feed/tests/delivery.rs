@@ -11,9 +11,9 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::support::*;
-use crate::auth::DEFAULT_TENANT;
 use crate::feed::dispatch::Dispatcher;
 use crate::feed::{EventFeed, FeedSubscription};
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::dispatch::OutboxSinkKind;
@@ -35,8 +35,8 @@ async fn new_records_reach_a_webhook_destination_exactly_once() {
             .findings
             .insert(0, finding("fnd_1", FindingSeverity::High));
         guard.audit.insert(0, audit("aud_1"));
-        state.persist_store(&guard).expect("persist");
-        state.persist_store(&guard).expect("persist again");
+        state.persist_store(&mut guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist again");
     }
     let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.delivered, 1, "one batch for both streams");
@@ -48,7 +48,7 @@ async fn new_records_reach_a_webhook_destination_exactly_once() {
         .filter_map(|e| e["dedup_key"].as_str())
         .collect();
     assert_eq!(keys, BTreeSet::from(["finding:fnd_1:1", "audit:aud_1:1"]));
-    assert_eq!(envelopes[0]["organisation"], DEFAULT_TENANT);
+    assert_eq!(envelopes[0]["organisation"], FIXTURE_ID);
     assert_eq!(worker.drain_once().await.expect("drain").processed, 0);
 }
 
@@ -65,14 +65,14 @@ async fn history_before_startup_is_not_sent_to_a_new_destination() {
         .insert(0, finding("fnd_old", FindingSeverity::Critical));
     state.start_event_feed().await.expect("feed");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     worker
         .register_local_destination(&org, webhook(addr, &[ExportStream::Finding]))
         .expect("register");
     {
         let mut guard = state.inner.write().await;
         guard.audit.insert(0, audit("aud_1"));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     assert_eq!(worker.drain_once().await.expect("drain").processed, 0);
     assert!(captured.lock().expect("lock").is_empty());
@@ -90,7 +90,7 @@ async fn a_restarted_feed_neither_resends_nor_loses_records() {
         guard
             .findings
             .insert(0, finding("fnd_1", FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     assert_eq!(worker.snapshot_destination(&org, "siem").queued_count, 1);
 
@@ -123,7 +123,7 @@ async fn severity_floor_and_stream_choice_filter_what_a_destination_gets() {
             .findings
             .insert(0, finding("fnd_low", FindingSeverity::Low));
         guard.audit.insert(0, audit("aud_1"));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     assert_eq!(worker.drain_once().await.expect("drain").processed, 0);
     assert!(captured.lock().expect("lock").is_empty());
@@ -142,7 +142,7 @@ async fn findings_and_ask_escalations_become_chat_alerts_with_console_links() {
             .findings
             .insert(0, finding("fnd_1", FindingSeverity::High));
         guard.approvals.insert(0, pending_approval("apr_1"));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     assert_eq!(worker.drain_once().await.expect("drain").delivered, 2);
     let bodies = captured.lock().expect("lock").join("\n");
@@ -170,7 +170,7 @@ async fn quiet_hours_hold_chat_alerts_without_dropping_them() {
         guard
             .findings
             .insert(0, finding("fnd_1", FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     assert_eq!(worker.drain_once().await.expect("drain").deferred, 1);
     assert!(captured.lock().expect("lock").is_empty());
@@ -193,7 +193,7 @@ async fn a_record_the_outbox_refused_stays_unsent_and_goes_out_when_room_returns
         guard
             .findings
             .insert(0, finding("fnd_1", FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     let cursor = worker.store.feed_cursor(&org, "siem").expect("cursor");
     let waiting = worker
@@ -231,7 +231,7 @@ async fn a_destination_too_far_behind_loses_its_oldest_records_and_a_gap_is_rais
     for id in ["fnd_1", "fnd_2", "fnd_3"] {
         let mut guard = state.inner.write().await;
         guard.findings.insert(0, finding(id, FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     let dispatcher = Dispatcher {
         worker: &worker,
@@ -265,7 +265,7 @@ fn a_sink_that_cannot_carry_a_stream_is_rejected_at_registration() {
     let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
     state.ephemeral_outbox = true;
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     let addr: std::net::SocketAddr = "127.0.0.1:9".parse().expect("addr");
     let bulk = destination(
         "bulk",

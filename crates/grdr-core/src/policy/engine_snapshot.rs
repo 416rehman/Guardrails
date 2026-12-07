@@ -295,6 +295,7 @@ pub(crate) fn build_streak_incident(
     at: Timestamp,
 ) -> Incident {
     Incident {
+        organisation: None,
         id: format!("inc_streak_{seq}"),
         session_id: session_id.clone(),
         device_id: "local".into(),

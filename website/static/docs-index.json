@@ -1,6 +1,6 @@
 {
   "schema": "grdr.docs-index.v1alpha1",
-  "total_documents": 37,
+  "total_documents": 36,
   "documents": [
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
@@ -11,8 +11,8 @@
     {
       "path": "docs/product/embed/port-contracts.md",
       "title": "Port Contracts and Workspace Layers",
-      "sha256": "c19a9ae4e890e1383c398bf0eb11846d13f1a29d71e8c146c6e47c636ad9c8ca",
-      "bytes": 2836
+      "sha256": "ee2a4077c635f61aaf9546cf34f4662d84335ee70a309b0ebc146b9d795a5d01",
+      "bytes": 2809
     },
     {
       "path": "docs/product/how-to/configure-hooks-and-mcp.md",
@@ -39,16 +39,10 @@
       "bytes": 5662
     },
     {
-      "path": "docs/product/operate/saas-cells.md",
-      "title": "Hosted SaaS Cells, Portability, and Billing",
-      "sha256": "59003df30bc176b295c236bcce41c78ee4c1fb60c2a340290eebfdc42ef5ecd7",
-      "bytes": 2526
-    },
-    {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "fc7aa119b259d0cef18852ef29668d80259b2bc99e2c02fc3ad18dc5a9869170",
-      "bytes": 8600
+      "sha256": "11b474fe9d0bf079370d505c875b064375617c7b7acd0657940e010ca04997e4",
+      "bytes": 9025
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -196,27 +190,27 @@
     },
     {
       "path": "docs/training/operator-lab.md",
-      "title": "Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells",
-      "sha256": "e778b5011958dd91ff96ac343179a71a5e33be28db53704ef664e0b39a5f4521",
-      "bytes": 893
+      "title": "Lab 2: Operator Split-Plane and Recovery Drills",
+      "sha256": "bc829015f162eb3de63c99b70eca27b653ace265d28fc2b3372c9a5702a985d1",
+      "bytes": 652
     },
     {
       "path": "docs/training/README.md",
       "title": "Guardrails ADR Training Labs",
-      "sha256": "bd653db273f5a4f52922cd48298b0a514099f3d7c49796ce13b72fa548fbcd0b",
-      "bytes": 524
+      "sha256": "d187c85c4c2d2cf5a00fdb0149bd8838c4df151b4a7d752a56feb81e8ac1d6ad",
+      "bytes": 454
     },
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "7aeb20939738117c990c5da23e07cf6728c903f4ba37c4e02df6d1a501bf0f35",
-      "bytes": 50928
+      "sha256": "7982bf817b50531b498856ee9d537110040fe9fc07057e68ad55644471f19f2b",
+      "bytes": 50907
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208",
-      "bytes": 2149
+      "sha256": "4d3b841ffb4974f88ac677537585e7e9efa5232e7f219ccc7570bc58336ab23a",
+      "bytes": 2127
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",

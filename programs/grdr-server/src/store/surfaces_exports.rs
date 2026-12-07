@@ -16,12 +16,13 @@ use grdr_crypto::sha256_hex;
 use grdr_integrations::{GrcEvidenceInput, GrcTarget, build_grc_evidence_push};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED};
 use grdr_model::{AssuranceLevel, CodedError, Verdict};
-use grdr_ports::SingleCtx;
+use grdr_ports::{OrgId, SingleCtx};
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
 use self::outbox::OutboxWorker;
 use self::outbox::dispatch::OutboxDispatchPayload;
-use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
+use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
+use crate::auth::{AuthContext, AuthPlane};
 
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
 use super::surfaces_comply_seed::ensure_compliance_seeded;
@@ -53,9 +54,14 @@ impl OutboxMode {
     }
 }
 
-pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
+pub(super) fn tenant_evidence(
+    data: &StoreData,
+    ctx: &SingleCtx,
+    server_org: &OrgId,
+    local: bool,
+) -> StoreData {
     let org = ctx.organisation_id().as_str();
-    let owns_unassigned = local && org == DEFAULT_TENANT;
+    let owns_unassigned = local && org == server_org.as_str();
     let owns = |session: &str, device: &str| {
         if data
             .respond
@@ -162,6 +168,28 @@ impl AppState {
             .await
     }
 
+    /// Starts the delivery worker for a newly opened organisation, first bringing the
+    /// destinations file's egress settings into force, each change audited before it is saved.
+    pub async fn start_organisation_outbox_delivery(&self) -> Result<(), CodedError> {
+        if !self
+            .organisation_directory
+            .current(self.org_id())?
+            .is_some_and(|org| org.has_tenant_data())
+        {
+            return Ok(());
+        }
+        if self.outbox_mode() == OutboxMode::Disabled {
+            self.start_outbox_delivery(None);
+            return Ok(());
+        }
+        let worker = OutboxWorker::for_app_state(self)?;
+        if self.outbox_mode() != OutboxMode::Shared {
+            self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+                .await?;
+        }
+        self.start_outbox_delivery(Some(&worker));
+        Ok(())
+    }
     /// Records the store as it is now, so only records written after startup reach destinations.
     pub async fn start_event_feed(&self) -> Result<(), CodedError> {
         let data = self.inner.read().await;
@@ -183,7 +211,7 @@ impl AppState {
         let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
         let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if !local || org_id.as_str() != DEFAULT_TENANT => Ok(None),
+            _ if !local || &org_id != self.org_id() => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -194,7 +222,7 @@ impl AppState {
         let (items, mut guard) = {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
-            let scoped = tenant_evidence(&g, &SingleCtx::new(org_id), local);
+            let scoped = tenant_evidence(&g, &SingleCtx::new(org_id), self.org_id(), local);
             let evaluated = evaluate_live_evidence_with_lake(
                 &scoped,
                 &self.signing_key,
@@ -295,7 +323,7 @@ impl AppState {
             format!("Exported {filename}"),
             format_norm.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(ExportComplianceArtifactResponse {
             format: format_norm,
@@ -340,7 +368,7 @@ impl AppState {
         let ctx = SingleCtx::new(org_id.clone());
         let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if !local || org_id.as_str() != DEFAULT_TENANT => Ok(None),
+            _ if !local || &org_id != self.org_id() => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -349,7 +377,7 @@ impl AppState {
         };
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let evidence = tenant_evidence(&guard, &ctx, local);
+        let evidence = tenant_evidence(&guard, &ctx, self.org_id(), local);
         let evaluated = evaluate_live_evidence_with_lake(
             &evidence,
             &self.signing_key,
@@ -428,7 +456,7 @@ impl AppState {
             format!("GRC evidence delivery requested for envelope {envelope_id}"),
             target_norm.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         drop(guard);
 
         let _job_id = worker.enqueue_dispatch(

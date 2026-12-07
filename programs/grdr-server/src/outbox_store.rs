@@ -22,7 +22,7 @@ use crate::store::StorageBackend;
 mod scope;
 #[path = "outbox_store_shared.rs"]
 mod shared;
-pub(crate) use shared::SharedMetadata;
+pub(crate) use shared::{OrganisationSource, SharedMetadata};
 #[path = "outbox_store_stats.rs"]
 mod stats;
 
@@ -93,19 +93,21 @@ impl OutboxStore {
     #[cfg(test)]
     pub fn shared(
         postgres: Arc<PostgresRelationalStore>,
+        organisations: shared::OrganisationSource,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
         let metadata: Arc<dyn SharedMetadata> = postgres.clone();
-        Self::shared_with_metadata(postgres, metadata, key)
+        Self::shared_with_metadata(postgres, metadata, organisations, key)
     }
 
     pub(crate) fn shared_with_metadata(
         postgres: Arc<PostgresRelationalStore>,
         metadata: Arc<dyn SharedMetadata>,
+        organisations: shared::OrganisationSource,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
         Ok(Self::from_storage(OutboxStorage::Shared(Box::new(
-            shared::SharedOutbox::open_with_metadata(postgres, metadata, key)?,
+            shared::SharedOutbox::open_with_metadata(postgres, metadata, organisations, key)?,
         ))))
     }
 
@@ -193,6 +195,22 @@ impl OutboxStore {
         )
         .map_err(sql_err)?;
         Ok(())
+    }
+
+    /// One organisation's stored destinations, served or not.
+    pub(crate) fn organisation_destinations(
+        &self,
+        org: &OrgId,
+    ) -> Result<Vec<OutboxDestinationSpec>, CodedError> {
+        if let OutboxStorage::Shared(shared) = &self.storage {
+            return shared.organisation_destinations(org);
+        }
+        Ok(self
+            .load_destinations()?
+            .into_iter()
+            .filter(|(owner, _)| owner == org)
+            .map(|(_, spec)| spec)
+            .collect())
     }
 
     pub fn load_destinations(&self) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
@@ -450,9 +468,11 @@ impl OutboxStore {
         now: jiff::Timestamp,
         retention_secs: i64,
     ) -> Result<(), CodedError> {
-        if let Some(pg) = self.postgres() {
-            for org in pg.outbox_organisations()? {
-                pg.prune_outbox(&SingleCtx::new(org), retention_secs)?;
+        if let OutboxStorage::Shared(shared) = &self.storage {
+            for org in (shared.organisations)()? {
+                shared
+                    .postgres
+                    .prune_outbox(&SingleCtx::new(org), retention_secs)?;
             }
             return Ok(());
         }

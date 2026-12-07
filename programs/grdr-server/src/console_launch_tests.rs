@@ -59,6 +59,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, code) = ConsoleLaunch::new(
         HOST.parse().unwrap(),
+        state.org_id().clone(),
         launch_code(&state),
         None,
         bff.clone(),
@@ -336,8 +337,14 @@ fn expired_launch_link_cannot_issue_a_session() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
-    let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
+    let (launch, token) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        state.org_id().clone(),
+        launch_code(&state),
+        None,
+        bff,
+    )
+    .unwrap();
     launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
     assert!(launch.exchange(token.as_bytes()).is_none());
     assert!(launch.access.lock().unwrap().is_none());
@@ -348,8 +355,14 @@ fn showing_the_launch_link_restarts_its_full_lifetime() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
-    let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
+    let (launch, token) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        state.org_id().clone(),
+        launch_code(&state),
+        None,
+        bff,
+    )
+    .unwrap();
     // The work after bind used up the lifetime drawn with the token.
     launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
     let shown = Instant::now();
@@ -437,6 +450,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     assert!(
         ConsoleLaunch::new(
             HOST.parse().unwrap(),
+            state.org_id().clone(),
             launch_code(&state),
             None,
             https_bff.clone(),
@@ -447,7 +461,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
         https_bff.issue_session(
             Account {
                 id: LAUNCH_PRINCIPAL_ID.into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec![],
             },
             SignIn::LocalConsole,
@@ -457,8 +471,14 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
 
     let http_bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
-    let (launch, code) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, http_bff).unwrap();
+    let (launch, code) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        state.org_id().clone(),
+        launch_code(&state),
+        None,
+        http_bff,
+    )
+    .unwrap();
     let security = ServerSecurityConfig {
         console_launch: Some(Arc::new(launch)),
         ..Default::default()

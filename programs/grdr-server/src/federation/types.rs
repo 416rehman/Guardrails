@@ -27,6 +27,7 @@ use super::trust_anchors::WorkloadTrustAnchor;
 pub const FEDERATION_STATE_FILENAME: &str = grdr_server_config::state_layout::FEDERATION_FILE;
 pub const MAX_LOCAL_CEILING_TTL_SECS: i64 = 900;
 
+#[derive(Clone)]
 pub struct FederationLimits {
     pub federation: grdr_schema::limits::ServerFederationLimits,
     pub max_devices: usize,

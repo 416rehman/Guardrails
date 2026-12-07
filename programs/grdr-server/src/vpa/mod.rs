@@ -21,13 +21,22 @@ use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::OrgId;
 
 pub(crate) use declared::{VpaInstance, VpaVendor};
-pub use declared::{VpaInstanceSpec, declared_instances};
+pub use declared::{VpaInstanceSpec, declared_instance_orgs, declared_instances_scoped};
+pub(crate) use declared::{duplicate_instance, instance_owners};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
-use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
+
+const ANTHROPIC_HOOK_ROUTE: &str = "/v1/adapters/anthropic/inference-hooks/{instance}";
+const COPILOT_VALIDATE_ROUTE: &str = "/v1/adapters/copilot-studio/{instance}/validate";
+const COPILOT_ANALYZE_ROUTE: &str = "/v1/adapters/copilot-studio/{instance}/analyze-tool-execution";
+/// The vendor routes, each routed to the organisation that declared its `{instance}`.
+pub(crate) const INSTANCE_ROUTES: &[&str] = &[
+    ANTHROPIC_HOOK_ROUTE,
+    COPILOT_VALIDATE_ROUTE,
+    COPILOT_ANALYZE_ROUTE,
+];
 
 /// The vendor hook instances this server answers for, set once at startup.
 pub struct VpaHooks {
@@ -99,9 +108,23 @@ impl AppState {
         self.vpa.evaluation_packs(&self.inner.read().await.packs)
     }
 
+    /// Reads the vendor hooks named by the operator's VPA instances file for this organisation.
+    pub(crate) fn declared_vpa_instances(&self) -> Result<Vec<VpaInstanceSpec>, CodedError> {
+        let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
+        declared_instances_scoped(self.org_id(), multi_org)
+    }
+
     /// Starts answering the vendor hooks the operator declared.
     pub fn start_vpa_hooks(&self, instances: Vec<VpaInstanceSpec>) -> Result<usize, CodedError> {
         self.vpa.load(instances)
+    }
+
+    pub(crate) fn vpa_instance_ids(&self) -> Vec<String> {
+        self.vpa
+            .instances
+            .get()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -112,7 +135,7 @@ impl Context {
             .instance(instance_id)
             .ok_or(Refusal(StatusCode::NOT_FOUND))?;
         let worker = OutboxWorker::for_app_state(state).map_err(internal)?;
-        let org = resolve_org_id(DEFAULT_TENANT).map_err(internal)?;
+        let org = state.org_id().clone();
         Ok(Self {
             instance,
             worker,
@@ -125,18 +148,9 @@ impl Context {
 /// vendor's own signature or token, which the handler checks before acting on the body.
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/v1/adapters/anthropic/inference-hooks/{instance}",
-            post(anthropic::inference_hook),
-        )
-        .route(
-            "/v1/adapters/copilot-studio/{instance}/validate",
-            post(copilot::validate),
-        )
-        .route(
-            "/v1/adapters/copilot-studio/{instance}/analyze-tool-execution",
-            post(copilot::analyze),
-        )
+        .route(ANTHROPIC_HOOK_ROUTE, post(anthropic::inference_hook))
+        .route(COPILOT_VALIDATE_ROUTE, post(copilot::validate))
+        .route(COPILOT_ANALYZE_ROUTE, post(copilot::analyze))
 }
 
 /// A caller that fails its signature or token gets nothing it can use to probe the check.

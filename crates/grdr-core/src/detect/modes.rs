@@ -204,6 +204,7 @@ pub fn build_rule_finding(
     effective_mode: Mode,
 ) -> Finding {
     Finding {
+        organisation: None,
         id: format!("fnd_{}", dedup_key.get(..24).unwrap_or(dedup_key)),
         session_id: ev.session_id.to_owned(),
         device_id: ev.device_id.to_owned(),

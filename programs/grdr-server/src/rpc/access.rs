@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::ApiError;
-use crate::store::AppState;
+use crate::rpc::RpcState;
 use crate::store::access_audit::{AccessChannel, AccessRead};
 
 const TARGET_MAX_CHARS: usize = 160;
@@ -22,7 +22,7 @@ const REQUEST_SUFFIX: &str = "Request";
 
 /// Appends the read's access record before its data leaves the server; `Err` refuses the read.
 pub(crate) fn record_sensitive_read(
-    state: &AppState,
+    state: &impl RpcState,
     desc: &MethodDescriptor,
     auth: &AuthContext,
     request_id: Option<&str>,

@@ -23,4 +23,3 @@ cargo test -p grdr-compat --locked
 
 - [`contracts/support.toml`](../../contracts/support.toml) and [`contracts/upgrade-path.json`](../../contracts/upgrade-path.json): the data it reads.
 - [`grdr-updater`](../../programs/grdr-updater/): applies updates after this crate approves the path.
-- [`grdr-saas`](../grdr-saas/): uses its version types for cell compatibility.

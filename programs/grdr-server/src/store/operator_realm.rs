@@ -23,8 +23,8 @@ use tokio::sync::Mutex;
 
 use crate::connect_error::ApiError;
 
-use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
+use super::operator_state::OperatorPlaneState;
 use super::surfaces_types::OperatorGovernanceState;
 
 pub(crate) use ledger::{OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
@@ -202,7 +202,7 @@ pub(crate) fn operator_state_revision(tenant: &str, version: u64) -> RevisionMet
     }
 }
 
-impl AppState {
+impl OperatorPlaneState {
     pub(crate) async fn record_operator_audit(
         &self,
         actor: &str,
@@ -216,23 +216,38 @@ impl AppState {
             summary: summary.to_owned(),
             target: target.to_owned(),
         };
-        self.operator_realm
-            .record_audit(&self.operator_kv, &spec)
-            .await
+        self.realm.record_audit(&self.kv, &spec).await
     }
 
     pub(crate) async fn record_operator_abort(&self, intent: &OperatorAuditRecord) {
-        self.operator_realm
-            .record_abort(&self.operator_kv, intent)
-            .await;
+        self.realm.record_abort(&self.kv, intent).await;
     }
 
     /// The verified operator audit ledger, newest entry first.
     pub(crate) fn operator_audit_entries(&self) -> Result<Vec<OperatorAuditRecord>, CodedError> {
-        Ok(self
-            .operator_realm
-            .verified_ledger(&self.operator_kv)?
-            .entries()
-            .to_vec())
+        Ok(self.realm.verified_ledger(&self.kv)?.entries().to_vec())
+    }
+}
+
+impl super::AppState {
+    /// The verified operator audit ledger, newest entry first.
+    pub(crate) fn operator_audit_entries(&self) -> Result<Vec<OperatorAuditRecord>, CodedError> {
+        self.operator_plane.operator_audit_entries()
+    }
+
+    pub(crate) async fn record_operator_audit(
+        &self,
+        actor: &str,
+        kind: &str,
+        summary: &str,
+        target: &str,
+    ) -> Result<OperatorAuditRecord, CodedError> {
+        self.operator_plane
+            .record_operator_audit(actor, kind, summary, target)
+            .await
+    }
+
+    pub(crate) async fn record_operator_abort(&self, intent: &OperatorAuditRecord) {
+        self.operator_plane.record_operator_abort(intent).await;
     }
 }

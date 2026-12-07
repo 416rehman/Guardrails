@@ -16,9 +16,9 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
-use super::AppState;
 use super::operator_ceiling::OperatorCeiling;
 use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
+use super::operator_state::OperatorPlaneState;
 use super::surfaces_comply_helpers::profile_str;
 use super::surfaces_operator_helpers::{
     compute_config_diff, config_to_proto, is_revision_widening, parse_op_preset, revision_to_proto,
@@ -26,7 +26,6 @@ use super::surfaces_operator_helpers::{
 };
 use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
 use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
-use grdr_proto::common::CollectionKind;
 
 pub(crate) enum OperatorView {
     Configuration,
@@ -71,28 +70,11 @@ fn prune_revisions(revisions: &mut Vec<OperatorRevisionRecord>, max_keep: usize)
     }
 }
 
-impl AppState {
-    /// Loads the applied operator revision as the tenant-plane ceiling. Tenant collections whose
-    /// effective view it narrows or widens get a new revision so cached reads refresh; nothing is
-    /// written to tenant rows or the tenant audit log.
-    pub(crate) async fn refresh_operator_ceiling(&self, current: &OperatorConfigSnapshot) {
-        let ceiling = OperatorCeiling::from_snapshot(current);
-        let changed = {
-            let mut guard = self.inner.write().await;
-            let changed = guard.operator_ceiling != ceiling;
-            guard.operator_ceiling = ceiling;
-            changed
-        };
-        if changed {
-            for kind in [
-                CollectionKind::PrivacyConfig,
-                CollectionKind::ComplianceWorkspace,
-                CollectionKind::Users,
-                CollectionKind::ConnectConfig,
-            ] {
-                self.bump_revision(kind);
-            }
-        }
+impl OperatorPlaneState {
+    /// Publishes the applied operator revision as the tenant-plane ceiling. Every organisation
+    /// reads the same cell; no tenant row or tenant audit entry is written.
+    pub(crate) fn refresh_operator_ceiling(&self, current: &OperatorConfigSnapshot) {
+        self.ceiling.set(OperatorCeiling::from_snapshot(current));
     }
 
     pub(crate) async fn get_operator_state(
@@ -100,7 +82,7 @@ impl AppState {
         view: OperatorView,
         tenant_id: &str,
     ) -> Result<(GetOperatorStateResponse, RevisionMeta), CodedError> {
-        let (gov_version, op) = self.operator_realm.snapshot_governance(&self.operator_kv)?;
+        let (gov_version, op) = self.realm.snapshot_governance(&self.kv)?;
         let rev = operator_state_revision(tenant_id, gov_version);
         let mut response = GetOperatorStateResponse {
             runtime_config: Some(config_to_proto(&op.current)),
@@ -194,8 +176,8 @@ impl AppState {
             if_match,
         });
 
-        self.operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+        self.realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
                 let next_ver = op
                     .revisions
                     .iter()
@@ -276,8 +258,8 @@ impl AppState {
         });
 
         let (applied_record, governance) = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
                 let idx = op
                     .revisions
                     .iter()
@@ -334,7 +316,7 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&governance.current).await;
+        self.refresh_operator_ceiling(&governance.current);
         Ok((
             config_to_proto(&applied_record.config),
             revision_to_proto(&applied_record),
@@ -369,8 +351,8 @@ impl AppState {
             if_match,
         });
         let (restored_record, governance) = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
                 let restore_idx = if let Some(tid) = explicit_target {
                     let idx = op
                         .revisions
@@ -446,7 +428,7 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&governance.current).await;
+        self.refresh_operator_ceiling(&governance.current);
         Ok((
             config_to_proto(&restored_record.config),
             revision_to_proto(&restored_record),

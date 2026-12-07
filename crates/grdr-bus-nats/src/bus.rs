@@ -85,6 +85,18 @@ impl NatsJetStreamBus {
             .collect())
     }
 
+    /// Removes every message the organisation published, from each stream that holds its subjects.
+    pub fn purge_organisation(&self, org: &grdr_ports::OrgId) -> Result<u64, CodedError> {
+        if let NatsTransportMode::JetStreamTcp { server_url } = &self.inner.config.transport {
+            let url = server_url.clone();
+            return self.with_jetstream_conn(&url, |conn| {
+                crate::js_purge::purge_organisation_wire(conn, org)
+            });
+        }
+        let mut guard = lock_state(&self.inner.state)?;
+        Ok(crate::js_purge::purge_organisation_mem(&mut guard, org))
+    }
+
     fn wire_opts(&self) -> NatsWireOptions<'_> {
         NatsWireOptions {
             client_name: &self.inner.config.client_name,

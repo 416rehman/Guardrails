@@ -234,7 +234,7 @@ fn live_postgres_start_upgrade_and_rollback() {
 
     for (priv_name, table_name) in [
         ("TRIGGER", "delegation_snapshot"),
-        ("TRUNCATE", "outbox_schedule"),
+        ("TRUNCATE", "outbox_dlq"),
         ("REFERENCES", "grdr_job_lease"),
     ] {
         owner
@@ -354,7 +354,7 @@ fn live_postgres_start_upgrade_and_rollback() {
     let cross_org = unbound
         .execute_simple(
             "BEGIN;
-             SET LOCAL app.org_id = 'org-live';
+             SET LOCAL grdr.org = 'org-live';
              INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
              VALUES ('org-other', 'schema-test', 'key', '42', NOW());
              COMMIT;",

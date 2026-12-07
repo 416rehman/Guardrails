@@ -63,28 +63,12 @@ impl AppState {
     /// Appends the read to the organisation's access trail. The caller refuses the read when
     /// this fails, so no sensitive data leaves without its record.
     pub(crate) fn record_access(&self, read: AccessRead<'_>) -> Result<(), CodedError> {
-        let record = AccessRecord {
-            id: format!("acc_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            request_id: read.request_id.map(ToOwned::to_owned),
-            organisation: read.organisation.to_owned(),
-            principal: read.principal.to_owned(),
-            channel: read.channel,
-            method: read.method,
-            target: read.target,
-            rows: read.rows,
-        };
         let (kv, namespace): (&DurableKv, &str) = if read.operator {
-            (&self.operator_kv, OPERATOR_NAMESPACE)
+            (&self.operator_plane.kv, OPERATOR_NAMESPACE)
         } else {
             (&self.kv, NAMESPACE)
         };
-        kv.append(
-            namespace,
-            &format!("{}/{}", record.organisation, record.id),
-            &record,
-        )
-        .map_err(access_error)
+        record_kv_access(kv, namespace, read)
     }
 
     /// The organisation's access records, newest first.
@@ -103,6 +87,34 @@ impl AppState {
         records.sort_by(|a, b| b.id.cmp(&a.id));
         Ok(records)
     }
+}
+
+pub(crate) fn operator_access_namespace() -> &'static str {
+    OPERATOR_NAMESPACE
+}
+
+pub(crate) fn record_kv_access(
+    kv: &DurableKv,
+    namespace: &str,
+    read: AccessRead<'_>,
+) -> Result<(), CodedError> {
+    let record = AccessRecord {
+        id: format!("acc_{}", Uuid::now_v7().simple()),
+        timestamp: Timestamp::now(),
+        request_id: read.request_id.map(ToOwned::to_owned),
+        organisation: read.organisation.to_owned(),
+        principal: read.principal.to_owned(),
+        channel: read.channel,
+        method: read.method,
+        target: read.target,
+        rows: read.rows,
+    };
+    kv.append(
+        namespace,
+        &format!("{}/{}", record.organisation, record.id),
+        &record,
+    )
+    .map_err(access_error)
 }
 
 fn access_error(err: KvError) -> CodedError {

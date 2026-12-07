@@ -17,7 +17,7 @@ use grdr_proto::common::ErrorClass;
 use grdr_schema::limits::{LimitsConfig, ServerRpcLimits};
 use jiff::Timestamp;
 
-use crate::auth::{AuthContext, DEFAULT_TENANT};
+use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
 use super::AppState;
@@ -187,11 +187,7 @@ pub(crate) fn is_terminal(state: &JobState) -> bool {
 
 /// The journal organisation of a console organisation; the unnamed one is the default.
 pub(crate) fn journal_org(tenant_id: &str) -> &str {
-    if tenant_id.trim().is_empty() {
-        DEFAULT_TENANT
-    } else {
-        tenant_id
-    }
+    tenant_id.trim()
 }
 
 fn single_ctx(tenant_id: &str) -> Result<SingleCtx, ApiError> {

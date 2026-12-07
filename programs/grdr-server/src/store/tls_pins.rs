@@ -254,14 +254,16 @@ impl AppState {
                 .as_ref()
                 .is_some_and(|record| record.opens() == withdrawn)
         {
-            self.operator_kv
+            self.operator_plane
+                .kv
                 .delete(SERVER_TLS_ROTATION, SWITCH)
                 .map_err(coded)?;
             record = None;
         }
         match (self.tls_rotation.keys(), &record) {
             (Some(ServedKeys::Single(serving)), Some(record)) if record.from == serving.pin => {
-                self.operator_kv
+                self.operator_plane
+                    .kv
                     .delete(SERVER_TLS_ROTATION, SWITCH)
                     .map_err(coded)?;
                 self.tls_rotation.set_open(None);
@@ -282,7 +284,8 @@ impl AppState {
                         actor: None,
                         at: Timestamp::now(),
                     };
-                    self.operator_kv
+                    self.operator_plane
+                        .kv
                         .put(SERVER_TLS_ROTATION, SWITCH, Expect::Any, &opened)
                         .map_err(coded)?;
                     self.tls_rotation.set_open(Some(opened.opens()));
@@ -349,7 +352,8 @@ impl AppState {
             at: Timestamp::now(),
         };
         if let Err(err) = self
-            .operator_kv
+            .operator_plane
+            .kv
             .put(SERVER_TLS_ROTATION, SWITCH, expect, &record)
         {
             self.record_operator_abort(&intent).await;
@@ -366,7 +370,8 @@ impl AppState {
     }
 
     fn stored_switch(&self) -> Result<Option<Versioned<SwitchRecord>>, CodedError> {
-        self.operator_kv
+        self.operator_plane
+            .kv
             .get::<SwitchRecord>(SERVER_TLS_ROTATION, SWITCH)
             .map_err(coded)
     }

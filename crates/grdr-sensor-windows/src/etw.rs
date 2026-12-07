@@ -289,6 +289,7 @@ pub fn etw_degradation_finding(
     detected_at: Timestamp,
 ) -> Finding {
     Finding {
+        organisation: None,
         id: format!("fnd-etw-degraded-{}", detected_at.as_nanosecond()),
         title: "ETW collection degraded".into(),
         class: FindingClass::CoverageGap,

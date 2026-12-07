@@ -11,7 +11,7 @@ use grdr_model::{
     Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
 };
 
-use super::operator_ceiling::OperatorCeiling;
+use super::operator_ceiling::CeilingCell;
 use super::{surfaces_respond, surfaces_types, users};
 
 /// The person a device belongs to, as bound when the device was admitted. A device's own
@@ -54,7 +54,7 @@ pub struct StoreData {
     /// The operator plane's applied ceiling, read from the operator realm and never persisted
     /// with tenant state.
     #[serde(skip)]
-    pub operator_ceiling: OperatorCeiling,
+    pub operator_ceiling: CeilingCell,
 }
 
 #[derive(Debug, Clone)]
@@ -66,7 +66,7 @@ pub(crate) struct LiveStreamTicket {
 impl StoreData {
     /// The tenant's privacy settings narrowed by the operator ceiling.
     pub fn effective_privacy(&self) -> grdr_model::OrgPrivacyConfig {
-        self.operator_ceiling.privacy(&self.privacy)
+        self.operator_ceiling.get().privacy(&self.privacy)
     }
 
     /// The tenant's compliance settings narrowed by the operator ceiling.
@@ -74,7 +74,7 @@ impl StoreData {
         self.surfaces
             .compliance
             .as_ref()
-            .map(|c| self.operator_ceiling.compliance(c))
+            .map(|c| self.operator_ceiling.get().compliance(c))
     }
 
     /// Binds a device to the person it was admitted for. Only an admission does this; a check-in
@@ -114,7 +114,7 @@ impl Default for StoreData {
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
             respond: surfaces_respond::RespondOperationsState::default(),
             detections: super::detection_packs::DetectionPacksState::default(),
-            operator_ceiling: OperatorCeiling::default(),
+            operator_ceiling: CeilingCell::default(),
         }
     }
 }

@@ -172,7 +172,7 @@ impl Poller {
 impl AppState {
     /// The sources named by the operator's poller sources file, refused on a shared server.
     pub fn declared_poller_sources(&self) -> Result<Vec<PollerSourceSpec>, CodedError> {
-        let sources = declared_sources()?;
+        let sources = declared_sources(self.org_id())?;
         if !sources.is_empty() && self.outbox_mode() == crate::store::OutboxMode::Shared {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,

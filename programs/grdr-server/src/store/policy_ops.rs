@@ -140,6 +140,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.created".into(),
@@ -155,7 +156,7 @@ impl AppState {
         }
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             "policy:read",
             "policy.changed",
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
@@ -205,6 +206,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.mode_updated".into(),
@@ -227,7 +229,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             "policy:read",
             "policy.changed",
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
@@ -321,6 +323,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.updated".into(),
@@ -333,7 +336,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             "policy:read",
             "policy.changed",
             format!("Updated rule {}", updated.title),
@@ -375,6 +378,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.deleted".into(),
@@ -387,7 +391,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             "policy:read",
             "policy.changed",
             format!("Deleted rule {}", removed.title),

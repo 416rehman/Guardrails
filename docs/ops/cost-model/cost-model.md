@@ -1,6 +1,6 @@
 # Hosted Unit Economics Model (`OPS-01`, Assumptions `A1`..`A16`)
 
-This document pairs with [model.json](model.json) and `grdr_saas::compute_unit_economics` to verify hosted unit economics before launching paid commercial tiers (`OPS-27`).
+This document pairs with [model.json](model.json) to verify hosted unit economics before launching paid commercial tiers (`OPS-27`).
 
 ## Reference Formula
 

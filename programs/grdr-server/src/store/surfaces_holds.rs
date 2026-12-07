@@ -38,6 +38,7 @@ pub(crate) fn push_compliance_audit(
     guard.audit.insert(
         0,
         AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: kind.to_owned(),
@@ -101,7 +102,7 @@ impl AppState {
             format!("Proposed legal hold {hold_id} for {target_ref} (1/2 quorum)"),
             hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(LegalHoldEntry {
             hold_id,
@@ -134,7 +135,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling.get();
         let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
             CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
         })?;
@@ -256,7 +257,7 @@ impl AppState {
             ),
             hold.hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(LegalHoldEntry {
             hold_id: hold.hold_id,
@@ -304,7 +305,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling.get();
 
         let (profile, co_approver_group, existing_holds) = {
             let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
@@ -379,7 +380,7 @@ impl AppState {
             ),
             released.hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         let entry = LegalHoldEntry {
             hold_id: released.hold_id,

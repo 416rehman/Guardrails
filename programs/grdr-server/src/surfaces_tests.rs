@@ -25,16 +25,15 @@ use grdr_proto::api::overview::{
     IssueLiveTicketResponse,
 };
 use grdr_proto::api::surfaces::{
-    AdvanceProviderRingRequest, AdvanceProviderRingResponse, ApproveLegalHoldRequest,
-    ApproveLegalHoldResponse, ApproveReidentificationRequest, ApproveReidentificationResponse,
-    CompleteFirstRunRequest, CompleteFirstRunResponse, CreateLegalHoldRequest,
-    CreateLegalHoldResponse, DecideReviewClusterRequest, DecideReviewClusterResponse,
-    ExplainReceiptRequest, ExplainReceiptResponse, ExportComplianceArtifactRequest,
-    ExportComplianceArtifactResponse, GetComplianceWorkspaceRequest,
-    GetComplianceWorkspaceResponse, GetProviderWorkspaceRequest, GetProviderWorkspaceResponse,
-    ListReviewQueueRequest, ListReviewQueueResponse, PushGrcEvidenceRequest,
-    PushGrcEvidenceResponse, RequestReidentificationRequest, RequestReidentificationResponse,
-    SwitchProviderOrgRequest, SwitchProviderOrgResponse, UpdateCompliancePolicyRequest,
+    AdvanceProviderRingRequest, ApproveLegalHoldRequest, ApproveLegalHoldResponse,
+    ApproveReidentificationRequest, ApproveReidentificationResponse, CompleteFirstRunRequest,
+    CompleteFirstRunResponse, CreateLegalHoldRequest, CreateLegalHoldResponse,
+    DecideReviewClusterRequest, DecideReviewClusterResponse, ExplainReceiptRequest,
+    ExplainReceiptResponse, ExportComplianceArtifactRequest, ExportComplianceArtifactResponse,
+    GetComplianceWorkspaceRequest, GetComplianceWorkspaceResponse, GetProviderWorkspaceRequest,
+    GetProviderWorkspaceResponse, ListReviewQueueRequest, ListReviewQueueResponse,
+    PushGrcEvidenceRequest, PushGrcEvidenceResponse, RequestReidentificationRequest,
+    RequestReidentificationResponse, SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
 
 use crate::auth::{
@@ -279,7 +278,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_suffix, StatusCode::NOT_FOUND);
+    assert_eq!(st_suffix, StatusCode::FORBIDDEN);
 
     let (st, decided): (_, DecideReviewClusterResponse) = post_json(
         &console_app,
@@ -454,7 +453,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             .is_some()
     );
 
-    // First-run + per-principal Provider acting-as isolation + Ring promotion
+    // First-run and provider actions without a delegation.
     let (st, fr): (_, CompleteFirstRunResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
@@ -470,21 +469,19 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert!(fr.first_run.expect("first_run").confirmed);
 
-    let (st, switched): (_, SwitchProviderOrgResponse) = post_json(
+    let (st, _): (_, serde_json::Value) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         ALICE_TOK,
         true,
         &SwitchProviderOrgRequest {
-            org_id: Some("org-acme-core".into()),
-            reason: Some("Review queue drill".into()),
+            org_id: Some("org_other".into()),
+            reason: Some("Review queue".into()),
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(switched.acting_as_org_id.as_deref(), Some("org-acme-core"));
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Bob must NOT see Alice's acting-as session
     let (st, bob_ws): (_, GetProviderWorkspaceResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
@@ -494,9 +491,15 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(bob_ws.acting_as_org_id.is_none());
+    assert_eq!(
+        bob_ws.acting_as_org_id.as_deref(),
+        Some(state.org_id().as_str()),
+        "without a delegation the workspace is the caller's own organisation"
+    );
+    assert!(bob_ws.orgs.is_empty());
+    assert!(bob_ws.rings.is_empty());
 
-    let (st, promoted_ring): (_, AdvanceProviderRingResponse) = post_json(
+    let (st, _): (_, serde_json::Value) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         CONSOLE_TOK,
@@ -507,8 +510,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(promoted_ring.ring.expect("ring").target_version, "1.3.0");
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Live stream ticket (never puts api_token in URL)
     let (st, ticket): (_, IssueLiveTicketResponse) = post_json(
@@ -715,6 +717,38 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert!(otlp_restored.runtime_config.expect("cfg").otlp_enabled);
     let _ = (baseline_otlp, otlp_off_id);
 
+    let (st, reenable_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: true,
+            release_channel: "stable".into(),
+            summary: "Enable OTLP before closed breaker probe".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let reenable_id = reenable_staged
+        .revision
+        .expect("reenable staged")
+        .revision_id;
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: reenable_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
@@ -905,12 +939,27 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, denied) = post_raw_json(
+    let (status, auth_denied) = post_raw_json(
         &console_app,
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some(TENANT_B_TOK),
         false,
         &serde_json::json!({ "org_id": "org-default", "local_agi_id": "agi_cross" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        auth_denied.contains("requested organisation operation")
+            || auth_denied.contains("another tenant trust domain"),
+        "unexpected refusal body: {auth_denied}"
+    );
+
+    let (status, denied) = post_raw_json(
+        &console_app,
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some(CONSOLE_TOK),
+        false,
+        &serde_json::json!({ "org_id": "org-beta", "local_agi_id": "agi_cross" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -931,7 +980,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         .unwrap();
     assert_eq!(preflight_get.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-    // 4. AdvanceProviderRing rejects downward rollback (1.2.0 -> 0.0.1)
+    // 4. Console credentials cannot advance a provider ring without delegation.
     let (st_down, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
@@ -943,7 +992,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         },
     )
     .await;
-    assert_eq!(st_down, StatusCode::BAD_REQUEST);
+    assert_eq!(st_down, StatusCode::FORBIDDEN);
 
     // 5. Locked rule promotion via DecideReviewCluster is rejected explicitly
     let (_, queue): (_, ListReviewQueueResponse) = post_json(
@@ -1082,10 +1131,18 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         },
     )
     .await;
-    assert_eq!(st_cross_reid, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross_reid, StatusCode::FORBIDDEN);
 
+    let state_b = crate::store::organisation_tests::tenant("Organisation B", "admin@beta.example");
+    let mut security_b = test_security();
+    security_b
+        .principal_tokens
+        .get_mut(TENANT_B_TOK)
+        .unwrap()
+        .tenant_id = state_b.org_id().to_string();
+    let console_b = routes::build_console_router_with_security(state_b, None, security_b);
     let (st, comp_b): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -1123,7 +1180,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     assert_eq!(st, StatusCode::OK);
 
     let (st, queue_b): (_, ListReviewQueueResponse) = post_json(
-        &console_app,
+        &console_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
         TENANT_B_TOK,
         false,
@@ -1131,12 +1188,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let b_cluster = queue_b
-        .clusters
-        .iter()
-        .find(|c| c.id == locked_cluster.id)
-        .expect("tenant b cluster");
-    assert_eq!(b_cluster.status, 1);
+    assert!(!queue_b.clusters.iter().any(|c| c.id == locked_cluster.id));
 }
 
 #[tokio::test]
@@ -1204,7 +1256,9 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_ne!(ticket1.ticket, ticket2.ticket);
-    assert_eq!(ticket1.ticket.len(), 64);
+    let (org, nonce) = ticket1.ticket.split_once('.').unwrap();
+    assert_eq!(org, empty_state.org_id().as_str());
+    assert_eq!(nonce.len(), 64);
     assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_some());
     assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_none());
 
@@ -2555,12 +2609,15 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let conn = rusqlite::Connection::open_with_flags(
-        dir.join("relational.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .expect("open relational.sqlite3");
-    let mut stmt = conn
+    let read_only = |file: &str| {
+        rusqlite::Connection::open_with_flags(
+            dir.join(file),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap()
+    };
+    let directory = read_only("organisation.sqlite3");
+    let mut stmt = directory
         .prepare("SELECT DISTINCT namespace FROM operator_kv ORDER BY namespace")
         .unwrap();
     let op_namespaces: Vec<String> = stmt
@@ -2571,7 +2628,10 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     assert!(op_namespaces.iter().any(|n| n == "operator.governance"));
     assert!(op_namespaces.iter().any(|n| n == "operator.audit"));
     assert!(op_namespaces.iter().any(|n| n == "gitops.binding"));
+    drop(stmt);
+    drop(directory);
 
+    let conn = read_only("relational.sqlite3");
     let leaked_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM tenant_kv WHERE namespace LIKE 'operator.%' OR namespace LIKE 'bff.operator.%' OR namespace IN ('gitops.binding', 'gitops.operations')",
@@ -2580,8 +2640,13 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         )
         .unwrap();
     assert_eq!(leaked_count, 0);
-
-    drop(stmt);
+    let tenant_operator_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM operator_kv", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(
+        tenant_operator_rows, 0,
+        "operator state stays out of the tenant database"
+    );
     drop(conn);
 
     // The embedded store admits one server per directory, so a second instance sees operator

@@ -136,6 +136,8 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
 
     snapshot.approvals.push(LocalApproval {
         request: ApprovalRequest {
+            organisation: None,
+            requested_by: None,
             id: "apr-live".to_owned(),
             receipt_id: "rcpt-1".to_owned(),
             session_id: "sess-live".to_owned(),

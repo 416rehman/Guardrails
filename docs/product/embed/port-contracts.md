@@ -9,7 +9,6 @@ shapes:
 covers:
   - grdr-ports
   - grdr-compat
-  - grdr-saas
 owner_squad: platform
 stability: beta
 title: Port Contracts and Workspace Layers
@@ -34,6 +33,6 @@ External security and EDR vendors integrate through the output-only Agent Teleme
 
 ## Sole Cryptography Boundary
 
-`grdr-crypto` is the sole crate permitted to invoke Ed25519, SHA-256, HMAC, or ChaCha20-Poly1305 primitives directly. Higher layers (`grdr-saas`, `grdr-lake`, `grdr-server`) call `grdr-crypto` helpers exclusively.
+`grdr-crypto` is the sole crate permitted to invoke Ed25519, SHA-256, HMAC, or ChaCha20-Poly1305 primitives directly. Higher layers (`grdr-lake`, `grdr-server`) call `grdr-crypto` helpers exclusively.
 
 See [Adding a Port Adapter](../../extending/adding-a-port-adapter.md) for conformance harness requirements (`grdr-ports-testkit`).

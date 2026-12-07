@@ -388,6 +388,7 @@ mod tests {
     #[test]
     fn ocsf_export_surfaces_finding_class_other_label() {
         let finding = Finding {
+            organisation: None,
             id: "fnd-oth".into(),
             session_id: "s1".into(),
             device_id: "d1".into(),

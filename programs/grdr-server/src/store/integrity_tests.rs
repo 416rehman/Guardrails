@@ -60,7 +60,7 @@ async fn endpoint_audit_survives_a_writer_persisting_an_older_snapshot() {
         )
         .await
         .unwrap();
-    writer.persist_store(&stale).unwrap();
+    writer.persist_store_snapshot(&stale).unwrap();
     let audit = writer.audit_snapshot(&stale).unwrap();
     assert_eq!(audit.len(), 2);
     assert!(audit.iter().any(|event| event.kind == "device.revoked"));
@@ -111,7 +111,10 @@ async fn startup_quarantines_unverified_packs_and_receipts_once() {
     let endpoint = TestEndpoint::named(&state, "quarantine");
     endpoint.enrol(&app, &state, "store-test").await;
     drop(app);
-    let valid = state.evaluate_and_record(decision()).await.unwrap();
+    let valid = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = state.storage.as_ref().unwrap();
 
     let mut unsigned_pack = essentials_pack();
@@ -228,7 +231,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         verify_pack(pack, &state.trusted_keys()),
         SignatureStatus::Verified
     );
-    let receipt = state.evaluate_and_record(decision()).await.unwrap();
+    let receipt = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     assert_eq!(
         verify_receipt(&receipt, &state.trusted_keys()),
         SignatureStatus::Verified
@@ -254,7 +260,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     );
     drop(data);
 
-    let next = restored.evaluate_and_record(decision()).await.unwrap();
+    let next = restored
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = restored.storage.as_ref().unwrap();
     let mut entries: Vec<Value> = storage
         .kv_list("decision_audit")
@@ -305,7 +314,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
 
     let mut input = decision();
     input.device_id = Some(endpoint.id.clone());
-    let mut receipt = state.evaluate_and_record(input).await.unwrap();
+    let mut receipt = state.evaluate_and_record(input, "acc_test").await.unwrap();
     receipt.receipt_id = "rcp-device".into();
     endpoint.key.sign_receipt(&mut receipt).unwrap();
     let request = |receipt| {

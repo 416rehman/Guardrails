@@ -4,11 +4,13 @@
 use std::collections::{HashMap, HashSet};
 
 use grdr_model::{
-    ActionAttempt, BatchEventsInput, DecisionReceipt, ProvenanceSource, SignatureStatus,
-    TrustedKeyInfo, receipt_target_fingerprint, verify_receipt,
+    ActionAttempt, BatchEventsInput, DecisionReceipt, Grant, GrantScope, ProvenanceSource,
+    SignatureStatus, TrustedKeyInfo, receipt_target_fingerprint, verify_receipt,
 };
+use jiff::Timestamp;
 
 use super::StoreData;
+use super::device_inventory::grant_applies_to;
 
 type ReceiptsByAttempt<'a> = HashMap<&'a str, Vec<&'a DecisionReceipt>>;
 
@@ -126,4 +128,41 @@ fn verified_source(
 
 fn is_signed_by(receipt: &DecisionReceipt, keys: &[TrustedKeyInfo]) -> bool {
     verify_receipt(receipt, keys) == SignatureStatus::Verified
+}
+
+pub(super) fn receipt_matches_grant(
+    grant: &Grant,
+    receipt: &DecisionReceipt,
+    linked_attempt: Option<&ActionAttempt>,
+    max_skew_secs: u64,
+    now: Timestamp,
+) -> bool {
+    if !grant_applies_to(grant, &receipt.device_id)
+        || now.as_second().abs_diff(receipt.decided_at.as_second()) > max_skew_secs
+        || grant.action_class != receipt.action_class
+        || (matches!(grant.scope, GrantScope::Once | GrantScope::Session)
+            && grant.session_id != receipt.session_id)
+    {
+        return false;
+    }
+    if let Some(attempt) = linked_attempt {
+        return grant.matches(attempt, receipt.decided_at);
+    }
+    if grant.target_pattern.starts_with("sha256:") && receipt.target.starts_with("sha256:") {
+        return grant.is_active(receipt.decided_at) && grant.target_pattern == receipt.target;
+    }
+    let probe = ActionAttempt {
+        id: receipt.attempt_id.clone(),
+        session_id: receipt.session_id.clone(),
+        device_id: receipt.device_id.clone(),
+        device_name: String::new(),
+        agent_name: receipt.agent_name.clone(),
+        action_class: receipt.action_class,
+        control_point: receipt.control_point,
+        target: receipt.target.clone(),
+        summary: String::new(),
+        timestamp: receipt.decided_at,
+        ..Default::default()
+    };
+    grant.matches(&probe, receipt.decided_at)
 }

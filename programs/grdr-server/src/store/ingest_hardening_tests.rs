@@ -290,22 +290,20 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
 
     use grdr_integrations::outbox::ExportStream;
 
-    use crate::auth::DEFAULT_TENANT;
     use crate::feed::FeedSubscription;
     use crate::store::outbox::OutboxWorker;
-    use crate::store::outbox::bootstrap::resolve_org_id;
     use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
 
     let dir = std::env::temp_dir().join(format!("grdr-b1-feed-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&dir);
     let now = Timestamp::now();
 
-    let (spooled_attempt, spooled_receipt, dev_key, dev_id) = {
+    let (org, spooled_attempt, spooled_receipt, dev_key, dev_id) = {
         let mut state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
         state.ephemeral_outbox = true;
         state.start_event_feed().await.expect("feed");
         let worker = OutboxWorker::for_app_state(&state).expect("worker");
-        let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+        let org = state.org_id().clone();
         worker
             .register_local_destination(
                 &org,
@@ -372,14 +370,13 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
             0,
             "rolled-back batch must never queue outbox deliveries"
         );
-        (fail_attempt, fail_receipt, endpoint.key, endpoint.id)
+        (org, fail_attempt, fail_receipt, endpoint.key, endpoint.id)
     };
 
     let mut reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     reopened.ephemeral_outbox = true;
     reopened.start_event_feed().await.expect("reopen feed");
     let worker = OutboxWorker::for_app_state(&reopened).expect("reopen worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     let endpoint = TestEndpoint::with_key(&reopened, dev_key, dev_id.clone());
     let retry_proof =
         endpoint.endpoint_request(&reopened, grdr_wire::device_request::INGEST_PATH, b"{}");

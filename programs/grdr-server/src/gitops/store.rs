@@ -56,7 +56,7 @@ impl GitopsStore {
     pub fn new(state: &AppState) -> Self {
         Self::from_parts(
             state.kv.clone(),
-            state.operator_kv.clone(),
+            state.operator_plane.kv.clone(),
             Arc::clone(&state.limits),
             Arc::clone(&state.policy_gate),
         )
@@ -71,7 +71,7 @@ impl GitopsStore {
     ) -> Result<Self, grdr_model::CodedError> {
         Ok(Self::from_parts(
             DurableKv::new(storage.clone())?,
-            DurableKv::new_operator(storage)?,
+            DurableKv::operator_in_memory()?,
             limits,
             Arc::default(),
         ))

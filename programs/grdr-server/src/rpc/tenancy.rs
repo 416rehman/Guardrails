@@ -72,7 +72,10 @@ pub async fn get_user(State(state): State<AppState>, request: Request<Body>) -> 
                 CollectionKind::Users,
                 &format!("user={}", req.id),
             );
-            let detail = state.user_detail(&req.id).await?;
+            let detail = state
+                .user_detail(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((user_detail_to_proto(&detail, Some(rev.clone())), Some(rev)))
         },
     )

@@ -145,6 +145,15 @@ pub(super) async fn inference_hook(
     ) {
         return rejection(&err).into_response();
     }
+    if !state
+        .organisation_directory
+        .current(state.org_id())
+        .is_ok_and(|org| {
+            org.is_some_and(|o| o.state == crate::store::organisation::OrganisationState::Active)
+        })
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Some(frame) = parse_frame(&body, JsonBounds::request(&state.limits.server.rest)) else {
         return StatusCode::BAD_REQUEST.into_response();
     };

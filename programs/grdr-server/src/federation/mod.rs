@@ -35,69 +35,95 @@ mod workload_enrol;
 use axum::Router;
 use axum::routing::{get, post};
 
+pub(crate) use oidc::device_code_deployment_id;
 pub use persist::load_limits;
 pub use types::FederationState;
 
+const OIDC_DISCOVERY_ROUTE: &str = "/.well-known/openid-configuration";
+const JWKS_ROUTE: &str = "/.well-known/jwks.json";
+const PROTECTED_RESOURCE_ROUTE: &str = "/.well-known/oauth-protected-resource";
+const SSF_CONFIGURATION_ROUTE: &str = "/.well-known/ssf-configuration";
+const MCP_BROKER_CLIENT_ROUTE: &str = "/clients/mcp-broker";
+pub(crate) const DEVICE_AUTHORIZATION_ROUTE: &str = "/oauth2/device_authorization";
+pub(crate) const TOKEN_ROUTE: &str = "/oauth2/token";
+const STATUS_LIST_ROUTE: &str = "/oauth2/status-list";
+const DEVICE_AUTHORIZE_ROUTE: &str = "/oauth2/device_authorize";
+const TRANSACTION_TOKEN_ROUTE: &str = "/oauth2/transaction-token";
+const EVALUATION_ROUTE: &str = "/access/v1/evaluation";
+const SCIM_USERS_ROUTE: &str = "/scim/v2/Users";
+const SCIM_USER_ROUTE: &str = "/scim/v2/Users/{id}";
+const SCIM_GROUPS_ROUTE: &str = "/scim/v2/Groups";
+const SCIM_AGENTS_ROUTE: &str = "/scim/v2/Agents";
+const SSF_STREAMS_ROUTE: &str = "/ssf/streams";
+const SSF_POLL_ROUTE: &str = "/ssf/poll";
+const SSF_EVENTS_ROUTE: &str = "/ssf/events";
+/// The routes an organisation hint, rather than a credential, routes to an organisation.
+pub(crate) const HINTED_ROUTES: &[&str] = &[
+    OIDC_DISCOVERY_ROUTE,
+    JWKS_ROUTE,
+    PROTECTED_RESOURCE_ROUTE,
+    SSF_CONFIGURATION_ROUTE,
+    MCP_BROKER_CLIENT_ROUTE,
+    DEVICE_AUTHORIZATION_ROUTE,
+    TOKEN_ROUTE,
+    STATUS_LIST_ROUTE,
+    DEVICE_AUTHORIZE_ROUTE,
+    TRANSACTION_TOKEN_ROUTE,
+    EVALUATION_ROUTE,
+    SCIM_USERS_ROUTE,
+    SCIM_USER_ROUTE,
+    SCIM_GROUPS_ROUTE,
+    SCIM_AGENTS_ROUTE,
+    SSF_STREAMS_ROUTE,
+    SSF_POLL_ROUTE,
+    SSF_EVENTS_ROUTE,
+];
+
 pub fn public_routes(state: FederationState) -> Router<()> {
     Router::new()
+        .route(OIDC_DISCOVERY_ROUTE, get(oidc::get_oidc_discovery))
+        .route(JWKS_ROUTE, get(oidc::get_jwks))
+        .route(PROTECTED_RESOURCE_ROUTE, get(oidc::get_protected_resource))
+        .route(SSF_CONFIGURATION_ROUTE, get(ssf::get_ssf_configuration))
+        .route(MCP_BROKER_CLIENT_ROUTE, get(oidc::get_cimd_document))
         .route(
-            "/.well-known/openid-configuration",
-            get(oidc::get_oidc_discovery),
-        )
-        .route("/.well-known/jwks.json", get(oidc::get_jwks))
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(oidc::get_protected_resource),
-        )
-        .route(
-            "/.well-known/ssf-configuration",
-            get(ssf::get_ssf_configuration),
-        )
-        .route("/clients/mcp-broker", get(oidc::get_cimd_document))
-        .route(
-            "/oauth2/device_authorization",
+            DEVICE_AUTHORIZATION_ROUTE,
             post(oidc::post_device_authorization),
         )
-        .route("/oauth2/token", post(oauth_token::post_oauth_token))
+        .route(TOKEN_ROUTE, post(oauth_token::post_oauth_token))
         .with_state(state)
 }
 
 pub fn protected_routes(state: FederationState) -> Router<()> {
     Router::new()
-        .route("/oauth2/status-list", get(oidc::get_status_list))
+        .route(STATUS_LIST_ROUTE, get(oidc::get_status_list))
+        .route(DEVICE_AUTHORIZE_ROUTE, post(oidc::post_device_authorize))
         .route(
-            "/oauth2/device_authorize",
-            post(oidc::post_device_authorize),
-        )
-        .route(
-            "/oauth2/transaction-token",
+            TRANSACTION_TOKEN_ROUTE,
             post(oidc_authzen::post_transaction_token),
         )
+        .route(EVALUATION_ROUTE, post(oidc_authzen::post_authzen_evaluate))
         .route(
-            "/access/v1/evaluation",
-            post(oidc_authzen::post_authzen_evaluate),
-        )
-        .route(
-            "/scim/v2/Users",
+            SCIM_USERS_ROUTE,
             get(scim::list_scim_users).post(scim::create_scim_user),
         )
         .route(
-            "/scim/v2/Users/{id}",
+            SCIM_USER_ROUTE,
             get(scim::get_scim_user)
                 .patch(scim::patch_scim_user)
                 .delete(scim::delete_scim_user),
         )
         .route(
-            "/scim/v2/Groups",
+            SCIM_GROUPS_ROUTE,
             get(scim_resources::list_scim_groups).post(scim_resources::create_scim_group),
         )
-        .route("/scim/v2/Agents", get(scim_resources::list_scim_agents))
+        .route(SCIM_AGENTS_ROUTE, get(scim_resources::list_scim_agents))
         .route(
-            "/ssf/streams",
+            SSF_STREAMS_ROUTE,
             get(ssf::get_ssf_streams).post(ssf::post_ssf_streams),
         )
-        .route("/ssf/poll", post(ssf::post_ssf_poll))
-        .route("/ssf/events", post(ssf::post_ssf_event))
+        .route(SSF_POLL_ROUTE, post(ssf::post_ssf_poll))
+        .route(SSF_EVENTS_ROUTE, post(ssf::post_ssf_event))
         .route(
             "/grdr.api.identity.v1alpha1.IdentityService/ListInstances",
             get(instances::list_instances).post(instances::list_instances),

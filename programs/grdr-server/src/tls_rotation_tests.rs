@@ -739,7 +739,7 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
             .is_some()
     };
     assert!(
-        stored(&server.state.operator_kv),
+        stored(&server.state.operator_plane.kv),
         "the decision is operator state"
     );
     assert!(

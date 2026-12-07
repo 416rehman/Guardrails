@@ -249,7 +249,7 @@ fn handle_step_up_challenge(
     }
     let lifetime = state.limits.server.rest.step_up_challenge_secs;
     let kv = if auth.plane == AuthPlane::Operator {
-        &state.operator_kv
+        &state.operator_plane.kv
     } else {
         &state.kv
     };

@@ -91,7 +91,11 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
         .find(|c| c.name == "relational_schema")
         .unwrap();
     assert_eq!(check.outcome, CheckOutcome::Pass);
-    assert!(check.detail.contains("Applied: 0001_expand_core_tables"));
+    assert!(
+        check
+            .detail
+            .contains("Applied: 0001_expand_organisation_scoped_tables")
+    );
     assert!(check.detail.contains("Pending: none"));
     let _ = std::fs::remove_dir_all(&dir);
 }

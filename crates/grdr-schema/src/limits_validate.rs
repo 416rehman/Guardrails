@@ -127,6 +127,19 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.tenancy.structural_default_retention_days),
         ),
         (
+            "server.tenancy.deletion_cancel_window_days",
+            u64::from(s.tenancy.deletion_cancel_window_days),
+        ),
+        (
+            "server.tenancy.deletion_proposal_hours",
+            u64::from(s.tenancy.deletion_proposal_hours),
+        ),
+        ("server.tenancy.shred_fence_s", s.tenancy.shred_fence_s),
+        (
+            "server.tenancy.organisation_name_max_bytes",
+            u64::try_from(s.tenancy.organisation_name_max_bytes).unwrap_or(u64::MAX),
+        ),
+        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),
@@ -158,6 +171,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         ));
     }
     for (k, v, min, max) in [
+        (
+            "server.tenancy.deletion_approvers",
+            u64::from(s.tenancy.deletion_approvers),
+            1,
+            2,
+        ),
+        (
+            "server.tenancy.directory_copy_life_ms",
+            s.tenancy.directory_copy_life_ms,
+            100,
+            60_000,
+        ),
         (
             "server.preflight.backup_max_age_hours",
             u64::from(s.preflight.backup_max_age_hours),

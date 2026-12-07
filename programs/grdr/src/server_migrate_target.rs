@@ -10,11 +10,12 @@ use grdr_ports::{
     FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, ProfileKind, SingleCtx,
     TenantCtx,
 };
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
-use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
+use grdr_rel_postgres::{PostgresConfig, PostgresOrganisationDirectory, PostgresRelationalStore};
+use grdr_server_config::state_layout::{IMPORT_LEASE, event_store_lease};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::server_migrate::organisations::DirectoryTarget;
 use crate::server_migrate::{
     CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
     MigrateOptions,
@@ -48,6 +49,8 @@ pub(super) struct Marker {
 /// The cluster a migration writes into.
 pub(super) struct Targets {
     pub(super) relational: Arc<PostgresRelationalStore>,
+    /// The organisation directory, reached through the operator role.
+    pub(super) organisations: Arc<dyn DirectoryTarget>,
     /// The database's lease table, through which the import fences off cluster servers.
     pub(super) leases: Arc<dyn JobPort>,
     pub(super) bus: Option<NatsJetStreamBus>,
@@ -89,6 +92,19 @@ pub(super) fn required_targets(
     };
     if opts.postgres_dsn.is_none_or(|d| d.trim().is_empty()) {
         return Err(missing("--postgres-dsn", "GRDR_POSTGRES_DSN"));
+    }
+    if opts
+        .operator_postgres_dsn
+        .is_none_or(|d| d.trim().is_empty())
+    {
+        return Err(CodedError::new(
+            CODE_MIGRATE_INVALID_TARGET,
+            format!(
+                "Migrating to `{}` needs the directory-only database role.",
+                profile.as_str()
+            ),
+            "Set GRDR_OPERATOR_POSTGRES_DSN in the environment.",
+        ));
     }
     if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {
         return Err(missing("--nats-url", "GRDR_NATS_URL"));
@@ -142,6 +158,10 @@ pub(super) fn connect(
     let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
     let relational = Arc::new(PostgresRelationalStore::connect(config)?);
     relational.check_runtime_schema()?;
+    let operator_dsn = opts.operator_postgres_dsn.unwrap_or_default();
+    let organisations = Arc::new(PostgresOrganisationDirectory::connect(
+        PostgresConfig::parse_dsn_for_policy(operator_dsn, policy, opts.ca_pem)?,
+    )?);
     let bus = match profile {
         ProfileKind::Distributed => {
             let url = opts.nats_url.unwrap_or_default();
@@ -153,23 +173,29 @@ pub(super) fn connect(
     Ok(Targets {
         leases: relational.clone(),
         relational,
+        organisations,
         bus,
     })
 }
 
-/// Refuses a database a cluster server is writing: its event-store lease is held.
-pub(super) fn refuse_running_cluster(dst: &dyn JobPort) -> Result<(), CodedError> {
-    match dst
-        .inspect_lease(EVENT_STORE_LEASE, Timestamp::now().as_millisecond())?
-        .state
-    {
-        LeaseState::Held { holder, .. } => Err(CodedError::new(
-            CODE_MIGRATE_TARGET_UNREADY,
-            format!("A cluster server (`{holder}`) is running against this database."),
-            "Stop every cluster server that uses this database, then retry the migration.",
-        )),
-        LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
+/// Refuses a database a cluster server is writing: an event-store lease of a migrated
+/// organisation is held.
+pub(super) fn refuse_running_cluster(
+    dst: &dyn JobPort,
+    orgs: &[SingleCtx],
+) -> Result<(), CodedError> {
+    let now_ms = Timestamp::now().as_millisecond();
+    for org in orgs {
+        let lease = event_store_lease(org.organisation_id().as_str());
+        if let LeaseState::Held { holder, .. } = dst.inspect_lease(&lease, now_ms)?.state {
+            return Err(CodedError::new(
+                CODE_MIGRATE_TARGET_UNREADY,
+                format!("A cluster server (`{holder}`) is running against this database."),
+                "Stop every cluster server that uses this database, then retry the migration.",
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Takes the import lease for this source, or keeps it when an earlier run of the same

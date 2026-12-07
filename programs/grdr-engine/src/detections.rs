@@ -343,6 +343,7 @@ fn inspect_deterministic_content(
             }
         }
         outcome.findings.push(Finding {
+            organisation: None,
             id: format!("fnd_dlp_{}_{}", attempt.id, span.start_byte),
             session_id: attempt.session_id.clone(),
             device_id: attempt.device_id.clone(),

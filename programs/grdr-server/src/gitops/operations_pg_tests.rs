@@ -60,8 +60,17 @@ async fn operations_stay_inside_their_organisation_on_postgres() {
         holder: format!("grdr-server/test/{}", uuid::Uuid::now_v7()),
         ttl: std::time::Duration::from_secs(15),
         renew: std::time::Duration::from_secs(5),
+        start: crate::store::LeaseStart::AwaitExpiry,
     };
-    let storage = Arc::new(EmbeddedStorage::open_on_jobs(&dir, jobs, lease).unwrap());
+    let storage = Arc::new(
+        EmbeddedStorage::open_on_jobs(
+            &dir,
+            &grdr_ports::OrgId::new("org_gitops_pg").unwrap(),
+            jobs,
+            lease,
+        )
+        .unwrap(),
+    );
     let limits = Arc::new(grdr_schema::limits::load_embedded_limits().unwrap());
     let store = GitopsStore::over_storage(Some(storage.clone()), limits.clone()).unwrap();
     let suffix = uuid::Uuid::now_v7().simple().to_string();

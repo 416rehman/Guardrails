@@ -226,6 +226,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_rev_{}", sha256_prefix(&format!("{cluster_id}:{now}"))),
                 timestamp: now,
                 kind: format!("review.{decision_norm}"),
@@ -237,7 +238,7 @@ impl AppState {
                 target: existing.rule_id.clone(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         let updated = build_review_clusters(&guard, &auth.tenant_id)
             .into_iter()

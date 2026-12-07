@@ -29,7 +29,9 @@ use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, LifecycleClass, single_header, with_lifecycle,
+};
 use crate::auth_principals::parse_confirm_assertion;
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
@@ -72,7 +74,8 @@ pub(super) enum BrowserPlane {
 
 #[derive(Clone)]
 pub(crate) struct Bff {
-    app: AppState,
+    limits: Arc<grdr_schema::limits::LimitsConfig>,
+    console: Option<AppState>,
     kv: DurableKv,
     plane: BrowserPlane,
     origin: Url,
@@ -94,22 +97,6 @@ pub(crate) enum Error {
     BootstrapExpired,
     Forbidden,
     Unavailable,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Logout {
-    #[serde(default)]
-    all_sessions: bool,
-}
-
-#[derive(Serialize)]
-struct SessionInfo<'a> {
-    account: &'a Account,
-    sign_in_method: &'static str,
-    csrf_token: &'a str,
-    expires_at: i64,
-    idle_expires_at: i64,
 }
 
 // grdr:allow-s4 independent sign-in capability flags returned by /bff/auth-methods
@@ -154,17 +141,30 @@ impl SignIn {
 impl Bff {
     pub(crate) fn new(app: AppState, plane: AuthPlane, origin: Url) -> Result<Self, Error> {
         let plane = BrowserPlane::from_auth_plane(plane)?;
-        let (realm, cookie_name, kv) = match plane {
-            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE, app.kv.clone()),
-            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE, app.operator_kv.clone()),
+        let (realm, cookie_name) = match plane {
+            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE),
+            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE),
         };
         let origin_text = origin.origin().ascii_serialization();
         let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
+        let (key, kv, console) = match plane {
+            BrowserPlane::Console => (
+                app.signing_key.derive_aead_key(realm),
+                app.kv.clone(),
+                Some(app.clone()),
+            ),
+            BrowserPlane::Operator => (
+                app.operator_plane.cookie_key.clone(),
+                app.operator_plane.kv.clone(),
+                None,
+            ),
+        };
         Ok(Self {
-            key: app.signing_key.derive_aead_key(realm),
+            key,
             kv,
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
-            app,
+            limits: app.limits,
+            console,
             plane,
             authority: authority.to_owned(),
             origin_text,
@@ -178,14 +178,47 @@ impl Bff {
         })
     }
 
+    pub(crate) fn for_organisation(base: &Self, app: AppState) -> Result<Self, Error> {
+        if base.plane != BrowserPlane::Console {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            key: base.key.clone(),
+            kv: app.kv.clone(),
+            rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
+            limits: app.limits.clone(),
+            console: Some(app),
+            plane: BrowserPlane::Console,
+            authority: base.authority.clone(),
+            origin_text: base.origin_text.clone(),
+            origin: base.origin.clone(),
+            realm: base.realm,
+            cookie_name: base.cookie_name,
+            oidc: base.oidc.clone(),
+            saml: base.saml.clone(),
+            bootstrap: base.bootstrap.clone(),
+            configured_origin: base.configured_origin,
+        })
+    }
+
+    pub(crate) fn owns_session(&self, headers: &HeaderMap) -> bool {
+        let Ok(token) = self.session_token(headers) else {
+            return false;
+        };
+        let Ok(key) = self.open_session_key(token) else {
+            return false;
+        };
+        self.read_session(&key).is_ok()
+    }
+
     pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
         if self.plane.as_auth_plane() != plane {
             return Router::new();
         }
         let mut routes = Router::new()
             .route("/bff/auth-methods", get(auth_methods))
-            .route("/bff/session", get(session_info))
-            .route("/auth/logout", post(logout));
+            .route("/bff/session", get(session::session_info))
+            .route("/auth/logout", post(session::logout));
         if self.plane == BrowserPlane::Console {
             routes = routes.route("/bff/live", get(session::live));
         }
@@ -199,10 +232,20 @@ impl Bff {
         if let Some(sp) = &self.saml {
             router = router.merge(saml::router(self.clone(), sp.clone()));
         }
-        router.route_layer(axum::middleware::from_fn_with_state(
+        let console = self.console.clone();
+        let router = router.route_layer(axum::middleware::from_fn_with_state(
             self,
             pending::limit_ceremony_requests,
-        ))
+        ));
+        match console {
+            Some(app) => with_lifecycle(router, app, LifecycleClass::Read),
+            None => router,
+        }
+    }
+
+    /// The organisation a console-plane browser realm signs in to.
+    pub(crate) fn console(&self) -> Option<&AppState> {
+        self.console.as_ref()
     }
 
     pub(crate) fn has_sign_in(&self) -> bool {
@@ -273,11 +316,16 @@ impl Bff {
                     == Some(self.origin_text.as_str()))
     }
 
-    fn accepts_account(&self, account: &Account) -> bool {
+    pub(super) fn expected_tenant(&self) -> Option<&str> {
         match self.plane {
-            BrowserPlane::Console => account.tenant == DEFAULT_TENANT,
-            BrowserPlane::Operator => account.tenant == OPERATOR_TENANT,
+            BrowserPlane::Console => self.console.as_ref().map(|app| app.org_id().as_str()),
+            BrowserPlane::Operator => Some(OPERATOR_TENANT),
         }
+    }
+
+    fn accepts_account(&self, account: &Account) -> bool {
+        self.expected_tenant()
+            .is_some_and(|tenant| account.tenant == tenant)
     }
 
     fn accepts_sign_in(&self, account: &Account, source: &SignIn) -> bool {
@@ -380,32 +428,6 @@ async fn auth_methods(State(bff): State<Arc<Bff>>, request: Request) -> Result<R
         bootstrap_available,
         passkey_login,
     })))
-}
-
-async fn session_info(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
-    let session = bff.require_session(&request, true)?;
-    let session = &session.value;
-    Ok(private_response(Json(SessionInfo {
-        account: &session.account,
-        sign_in_method: session.source.label(),
-        csrf_token: &session.csrf,
-        expires_at: session.expires_at,
-        idle_expires_at: session.idle_expires_at,
-    })))
-}
-
-async fn logout(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
-    let session = bff.require_session(&request, false)?;
-    let token = bff.session_token(request.headers())?.to_owned();
-    let Json(input) = <Json<Logout> as axum::extract::FromRequest<()>>::from_request(request, &())
-        .await
-        .map_err(|_| Error::Forbidden)?;
-    bff.revoke(&token, &session.value.account, input.all_sessions)?;
-    let clear = bff.cookie_header(bff.cookie_name, "", "Lax", 0)?;
-    Ok(private_response((
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, clear)],
-    )))
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Error> {

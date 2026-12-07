@@ -1,23 +1,183 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde_json::Value;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_lake::LakeStore;
-use grdr_model::error::CODE_STORE_IO;
+use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
 use grdr_ports::{
-    BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, LakeBatch, LakeObservable,
-    LakeRecord, RetentionClass, SingleCtx,
+    BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, JobPort, KvSnapshotRepo, LakeBatch,
+    LakeObservable, LakeRecord, LeaseState, OrgId, RetentionClass, SingleCtx, TenantCtx,
 };
+#[cfg(test)]
+use grdr_ports::{LegalHold, LegalHoldRequest};
 
-use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+use super::{EmbeddedStorage, STORE_CONSUMER_GROUP};
+use crate::store::adapters::ServerRelational;
+use crate::store::organisation::{CODE_ORGANISATION_HELD, OrganisationDirectory};
+
+pub(crate) const LAKE_HOLDS_MIRROR_NS: &str = "lake_holds_mirror";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct LakeHoldMirrorReport {
+    pub(crate) holder: String,
+    pub(crate) fence: u64,
+    pub(crate) hold_ids: Vec<String>,
+}
+
+/// Merges mirrored lake hold IDs from every replica and refuses to shred if an expired lease
+/// holder never reported holds for its latest fencing token.
+pub(crate) fn collect_ha_lake_holds_from_ports(
+    kv: &dyn KvSnapshotRepo,
+    jobs: &dyn JobPort,
+    lease_name: &str,
+    org: &OrgId,
+    active_holder: Option<&str>,
+    now_ms: i64,
+    lake_ids: &mut BTreeSet<String>,
+) -> Result<(), CodedError> {
+    let rows = kv.list_kv(
+        &TenantCtx::Single(SingleCtx::new(org.clone())),
+        LAKE_HOLDS_MIRROR_NS,
+    )?;
+    let mut reports = BTreeMap::new();
+    for (holder, raw) in rows {
+        let report: LakeHoldMirrorReport = serde_json::from_str(&raw).map_err(|err| {
+            CodedError::new(
+                CODE_STORE_CORRUPT,
+                format!("Mirrored lake hold report for {holder} cannot be parsed: {err}"),
+                "Inspect tenant KV lake hold reports before deleting the organisation.",
+            )
+        })?;
+        if active_holder != Some(holder.as_str()) {
+            lake_ids.extend(report.hold_ids.iter().cloned());
+        }
+        reports.insert(holder, report);
+    }
+    if active_holder.is_none() {
+        let lease = jobs.inspect_lease(lease_name, now_ms)?;
+        if let LeaseState::Expired {
+            last_holder,
+            last_fence,
+            ..
+        } = lease.state
+            && !reports
+                .get(&last_holder)
+                .is_some_and(|r| r.fence >= last_fence.value())
+        {
+            return Err(CodedError::new(
+                CODE_ORGANISATION_HELD,
+                format!(
+                    "Store lease holder {last_holder} (fence {}) expired before reporting its lake hold count.",
+                    last_fence.value()
+                ),
+                "Bring that replica back to report or release holds before shredding.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks whether another replica still holds `lease_name` according to `directory.now()` (the
+/// calibrated database clock rather than unsynchronized replica wall time).
+pub(crate) fn served_elsewhere_via(
+    directory: &OrganisationDirectory,
+    jobs: &dyn JobPort,
+    lease_name: &str,
+    local_writer_active: bool,
+) -> Result<bool, CodedError> {
+    if local_writer_active {
+        return Ok(false);
+    }
+    let lease = jobs.inspect_lease(lease_name, directory.now().as_millisecond())?;
+    Ok(matches!(lease.state, LeaseState::Held { .. }))
+}
+
+pub(super) fn mirror_lake_holds_snapshot(
+    relational: &ServerRelational,
+    lake: &LakeStore<FilesystemBlobStore>,
+    org_ctx: &SingleCtx,
+    holder: &str,
+    fence: FencingToken,
+    now_ms: i64,
+) -> Result<(), CodedError> {
+    let hold_ids = lake.active_hold_ids(org_ctx.organisation_id(), now_ms)?;
+    let report = LakeHoldMirrorReport {
+        holder: holder.to_owned(),
+        fence: fence.value(),
+        hold_ids,
+    };
+    let json = serde_json::to_string(&report).map_err(|err| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("Failed encoding mirrored lake hold report: {err}"),
+            "Check lake hold identifiers and retry.",
+        )
+    })?;
+    relational.put_kv(org_ctx, LAKE_HOLDS_MIRROR_NS, holder, &json)
+}
 
 impl EmbeddedStorage {
+    pub(crate) fn writer_holder(&self) -> &str {
+        self.lease.holder()
+    }
+
+    pub(crate) fn active_lake_hold_ids(&self, now_ms: i64) -> Result<Vec<String>, CodedError> {
+        self.lake
+            .active_hold_ids(self.org_ctx.organisation_id(), now_ms)
+    }
+
+    pub(crate) fn report_lake_holds(&self, now_ms: i64) -> Result<(), CodedError> {
+        let fence = self.claim_store_writer()?;
+        mirror_lake_holds_snapshot(
+            &self.relational,
+            &self.lake,
+            &self.org_ctx,
+            self.lease.holder(),
+            fence,
+            now_ms,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn place_lake_hold(&self, hold: &LegalHoldRequest) -> Result<LegalHold, CodedError> {
+        let fence = self.claim_store_writer()?;
+        let placed = self.lake.place_hold(&self.org_ctx, hold)?;
+        mirror_lake_holds_snapshot(
+            &self.relational,
+            &self.lake,
+            &self.org_ctx,
+            self.lease.holder(),
+            fence,
+            Timestamp::now().as_millisecond(),
+        )?;
+        Ok(placed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_lake_hold(
+        &self,
+        hold_id: &str,
+        now_ms: i64,
+    ) -> Result<LegalHold, CodedError> {
+        let fence = self.claim_store_writer()?;
+        let released = self.lake.release_hold(&self.org_ctx, hold_id, now_ms)?;
+        mirror_lake_holds_snapshot(
+            &self.relational,
+            &self.lake,
+            &self.org_ctx,
+            self.lease.holder(),
+            fence,
+            now_ms,
+        )?;
+        Ok(released)
+    }
+
     pub(crate) fn append_and_commit_event(
         &self,
         device_id: &str,
@@ -68,7 +228,7 @@ impl EmbeddedStorage {
         let fence = super::WriterLease::fence(&writer)?;
         let range = self
             .bus
-            .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;
+            .append(&self.org_ctx, &self.events_stream, 0, &messages, now_ms)?;
         append_events_to_lake(
             &self.lake,
             &self.org_ctx,
@@ -80,7 +240,7 @@ impl EmbeddedStorage {
         )?;
         self.bus.commit(
             STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
+            &self.events_stream,
             0,
             range.last_offset,
             None,

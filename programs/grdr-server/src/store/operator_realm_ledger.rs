@@ -419,7 +419,7 @@ mod tests {
     fn stored_ledger_rollback_and_deletion_are_detected_by_the_high_water_mark() {
         let key = SigningKeypair::from_seed([3_u8; 32]);
         let pk = key.public_key_b64();
-        let kv = DurableKv::new_operator(None).unwrap();
+        let kv = DurableKv::operator_in_memory().unwrap();
         append_entry(&kv, &key, 10, &spec("one")).unwrap();
         let older = load_ledger(&kv).unwrap().unwrap();
         append_entry(&kv, &key, 10, &spec("two")).unwrap();

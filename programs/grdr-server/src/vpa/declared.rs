@@ -11,7 +11,6 @@ use grdr_model::{CodedError, OnFailure};
 use grdr_schema::limits::ServerIntegrationsLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
 
@@ -71,8 +70,12 @@ pub(crate) struct VpaInstance {
 }
 
 impl VpaInstanceSpec {
-    pub fn validate(&self, limits: &ServerIntegrationsLimits) -> Result<(), CodedError> {
-        let problem = if self.organisation_id != DEFAULT_TENANT {
+    pub fn validate(
+        &self,
+        limits: &ServerIntegrationsLimits,
+        org: &grdr_ports::OrgId,
+    ) -> Result<(), CodedError> {
+        let problem = if self.organisation_id != org.as_str() {
             Some("organisation_id must be the console tenant")
         } else if self.instance_id.is_empty()
             || self.instance_id.chars().count() > limits.identifier_max_chars
@@ -154,20 +157,77 @@ impl VpaInstanceSpec {
     }
 }
 
-pub fn declared_instances() -> Result<Vec<VpaInstanceSpec>, CodedError> {
+pub fn declared_instances_scoped(
+    org: &grdr_ports::OrgId,
+    filter_shared: bool,
+) -> Result<Vec<VpaInstanceSpec>, CodedError> {
     let Some(path) = std::env::var_os(INSTANCES_FILE_ENV) else {
         return Ok(Vec::new());
     };
     let limits = &tuning()?.integrations;
     let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-    parse_instances(&text, limits)
+    parse_instances_scoped(&text, limits, org, filter_shared)
 }
 
-pub(crate) fn parse_instances(
+pub fn declared_instance_orgs()
+-> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
+    let Some(path) = std::env::var_os(INSTANCES_FILE_ENV) else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    let limits = &tuning()?.integrations;
+    let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
+    let instances: Vec<VpaInstanceSpec> = serde_json::from_str(&text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The VPA instances file is not valid: {e}"),
+            "Fix the VPA instances file.",
+        )
+    })?;
+    instance_owners(
+        instances
+            .into_iter()
+            .map(|spec| (spec.instance_id, spec.organisation_id)),
+        "VPA instance",
+    )
+}
+
+/// Maps each declared webhook instance to its organisation. An instance id declared twice
+/// would route one organisation's webhooks to another, so it is refused anywhere in the file.
+pub(crate) fn instance_owners(
+    declared: impl IntoIterator<Item = (String, String)>,
+    kind: &str,
+) -> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
+    let mut owners = std::collections::BTreeMap::new();
+    for (instance_id, organisation_id) in declared {
+        let org = grdr_ports::OrgId::new(&organisation_id).map_err(|_| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("{kind} `{instance_id}` names an invalid organisation."),
+                "Set organisation_id to the organisation's org_ identifier.",
+            )
+        })?;
+        if owners.insert(instance_id.clone(), org).is_some() {
+            return Err(duplicate_instance(kind, &instance_id));
+        }
+    }
+    Ok(owners)
+}
+
+pub(crate) fn duplicate_instance(kind: &str, instance_id: &str) -> CodedError {
+    CodedError::new(
+        CODE_INVALID_INPUT,
+        format!("{kind} `{instance_id}` is declared twice."),
+        "Give each instance its own id across every organisation.",
+    )
+}
+
+pub(crate) fn parse_instances_scoped(
     text: &str,
     limits: &ServerIntegrationsLimits,
+    org: &grdr_ports::OrgId,
+    filter_shared: bool,
 ) -> Result<Vec<VpaInstanceSpec>, CodedError> {
-    let instances: Vec<VpaInstanceSpec> = serde_json::from_str(text).map_err(|e| {
+    let mut instances: Vec<VpaInstanceSpec> = serde_json::from_str(text).map_err(|e| {
         CodedError::new(
             CODE_INVALID_INPUT,
             format!("The VPA instances file is not valid: {e}"),
@@ -176,14 +236,15 @@ pub(crate) fn parse_instances(
     })?;
     let mut seen = BTreeSet::new();
     for instance in &instances {
-        instance.validate(limits)?;
         if !seen.insert(instance.instance_id.clone()) {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                format!("VPA instance `{}` is declared twice.", instance.instance_id),
-                "Give each instance its own id.",
-            ));
+            return Err(duplicate_instance("VPA instance", &instance.instance_id));
         }
+    }
+    if filter_shared {
+        instances.retain(|spec| spec.organisation_id == org.as_str());
+    }
+    for instance in &instances {
+        instance.validate(limits, org)?;
     }
     Ok(instances)
 }

@@ -7,12 +7,15 @@
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, LifecycleAdmission, ServerSecurityConfig,
+    bearer_token, lifecycle_admission,
+};
 use crate::federation::FederationState;
 
 use super::{
@@ -30,6 +33,10 @@ pub struct McpAuthState {
 #[derive(Clone)]
 pub(super) struct McpOrigin(pub String);
 
+/// The organisation's lifecycle allows reads only, so proposal tools are refused.
+#[derive(Clone, Copy)]
+pub(super) struct McpReadOnly;
+
 pub(super) fn canonical_resources(
     security: Option<&ServerSecurityConfig>,
     public_url: &str,
@@ -38,12 +45,6 @@ pub(super) fn canonical_resources(
         .into_iter()
         .map(|origin| format!("{origin}{MCP_PATH}"))
         .collect()
-}
-
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
-    let (scheme, token) = value.split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
 }
 
 pub(super) async fn require_mcp_bearer(
@@ -65,7 +66,35 @@ pub(super) async fn require_mcp_bearer(
         Ok(verified) => verified,
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
+    if verified.tenant_id != state.federation.app.org_id().as_str() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "insufficient_scope"})),
+        )
+            .into_response();
+    }
+    match lifecycle_admission(&state.federation.app) {
+        Ok(LifecycleAdmission::Full) => {}
+        Ok(LifecycleAdmission::ReadOnly) => {
+            request.extensions_mut().insert(McpReadOnly);
+        }
+        Ok(LifecycleAdmission::Closed) | Err(_) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "organisation_unavailable",
+                    "message": "This organisation is not available.",
+                })),
+            )
+                .into_response();
+        }
+    }
     request.extensions_mut().insert(McpOrigin(origin));
+    request
+        .extensions_mut()
+        .insert(grdr_ports::TenantCtx::single(
+            state.federation.app.org_id().clone(),
+        ));
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,

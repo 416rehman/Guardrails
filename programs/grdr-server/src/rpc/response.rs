@@ -27,7 +27,7 @@ use crate::aip::collections_ops::{
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::require_tenant_console;
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
 
@@ -70,11 +70,11 @@ pub async fn list_approvals(State(state): State<AppState>, request: Request<Body
 }
 
 pub async fn decide_approval(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
         state,
         request,
-        |state, req: DecideApprovalRequest| async move {
+        |state, auth, req: DecideApprovalRequest| async move {
             let approval = state
                 .decide_approval(
                     &req.id,
@@ -82,10 +82,11 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
                         approve: req.approve,
                         scope: req.scope.and_then(proto_to_grant_scope),
                         note: req.note,
-                        actor: req.actor,
                     },
+                    &auth,
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Approvals);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -138,11 +139,11 @@ pub async fn list_findings(State(state): State<AppState>, request: Request<Body>
 }
 
 pub async fn update_finding(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
         state,
         request,
-        |state, req: UpdateFindingRequest| async move {
+        |state, _auth, req: UpdateFindingRequest| async move {
             let lifecycle = proto_to_finding_lifecycle(req.lifecycle).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -159,7 +160,8 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
                         note: req.note,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Findings);
             state.bump_revision(CollectionKind::Incidents);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -233,11 +235,11 @@ pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Bod
 }
 
 pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         state,
         request,
-        |state, req: SetKillSwitchRequest| async move {
+        |state, _auth, req: SetKillSwitchRequest| async move {
             let action = proto_to_kill_action(req.action).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -282,7 +284,7 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: ListAuditEventsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let entries = {
                 let data = state.inner.read().await;
                 state.audit_snapshot(&data)?

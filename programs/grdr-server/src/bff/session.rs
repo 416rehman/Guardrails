@@ -5,8 +5,9 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::StreamExt as _;
@@ -26,6 +27,22 @@ pub(super) const SESSION_PREFIX: &str = "session/";
 const EPOCH_PREFIX: &str = "epoch/";
 const LIVE_RECHECK: Duration = Duration::from_secs(1);
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Logout {
+    #[serde(default)]
+    all_sessions: bool,
+}
+
+#[derive(Serialize)]
+struct SessionInfo<'a> {
+    account: &'a Account,
+    sign_in_method: &'static str,
+    csrf_token: &'a str,
+    expires_at: i64,
+    idle_expires_at: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Session {
     pub account: Account,
@@ -43,7 +60,7 @@ impl Bff {
     }
 
     #[cfg(test)]
-    pub(super) fn issue(&self, account: Account) -> Result<HeaderValue, Error> {
+    pub(crate) fn issue(&self, account: Account) -> Result<HeaderValue, Error> {
         self.issue_session(account, SignIn::Test)
     }
 
@@ -72,7 +89,7 @@ impl Bff {
         if !self.accepts_sign_in(&account, &source) {
             return Err(Error::Forbidden);
         }
-        let limits = &self.app.limits.server.rest;
+        let limits = &self.limits.server.rest;
         let lifetime = limits.console_session_secs;
         let now = Timestamp::now().as_second();
         let id = zeroize::Zeroizing::new(random()?);
@@ -86,14 +103,12 @@ impl Bff {
             idle_expires_at: expires_at.min(add_duration(now, limits.console_session_idle_secs)),
             authenticated_at: now,
         };
+        let payload = zeroize::Zeroizing::new(
+            format!("{}|{}", session.account.tenant, id.as_str()).into_bytes(),
+        );
         let token = zeroize::Zeroizing::new(
-            seal_token(
-                &self.key,
-                self.realm,
-                self.origin_text.as_bytes(),
-                id.as_bytes(),
-            )
-            .map_err(|_| Error::Unavailable)?,
+            seal_token(&self.key, self.realm, self.origin_text.as_bytes(), &payload)
+                .map_err(|_| Error::Unavailable)?,
         );
         let header = self.cookie_header(self.cookie_name, &token, "Lax", lifetime)?;
         self.kv
@@ -136,7 +151,7 @@ impl Bff {
             }
             let idle_expires_at = stored.value.expires_at.min(add_duration(
                 Timestamp::now().as_second(),
-                self.app.limits.server.rest.console_session_idle_secs,
+                self.limits.server.rest.console_session_idle_secs,
             ));
             if !touch || idle_expires_at <= stored.value.idle_expires_at {
                 return Ok(stored);
@@ -158,18 +173,43 @@ impl Bff {
         }
     }
 
-    fn open_session_key(&self, token: &str) -> Result<String, Error> {
-        if token.len() > 256 {
+    pub(crate) fn session_organisation(&self, headers: &HeaderMap) -> Option<grdr_ports::OrgId> {
+        let token = self.session_token(headers).ok()?;
+        let (tenant, _) = self.open_session_payload(token).ok()?;
+        grdr_ports::OrgId::new(tenant).ok()
+    }
+
+    fn open_session_payload(
+        &self,
+        token: &str,
+    ) -> Result<(String, zeroize::Zeroizing<Vec<u8>>), Error> {
+        if token.len() > 512 {
             return Err(Error::Invalid);
         }
-        let id = zeroize::Zeroizing::new(
+        let plain = zeroize::Zeroizing::new(
             open_token(&self.key, self.realm, self.origin_text.as_bytes(), token)
                 .map_err(|_| Error::Invalid)?,
         );
+        let text = std::str::from_utf8(&plain).map_err(|_| Error::Invalid)?;
+        let (tenant, id) = text.split_once('|').ok_or(Error::Invalid)?;
+        if tenant.is_empty() || id.is_empty() {
+            return Err(Error::Invalid);
+        }
+        Ok((
+            tenant.to_owned(),
+            zeroize::Zeroizing::new(id.as_bytes().to_vec()),
+        ))
+    }
+
+    pub(super) fn open_session_key(&self, token: &str) -> Result<String, Error> {
+        let (tenant, id) = self.open_session_payload(token)?;
+        if Some(tenant.as_str()) != self.expected_tenant() {
+            return Err(Error::Invalid);
+        }
         Ok(session_key(&id))
     }
 
-    fn read_session(&self, key: &str) -> Result<Versioned<Session>, Error> {
+    pub(super) fn read_session(&self, key: &str) -> Result<Versioned<Session>, Error> {
         let Some(stored) = self
             .kv
             .get::<Session>(self.realm, key)
@@ -230,7 +270,21 @@ pub(super) fn add_duration(epoch: i64, seconds: u64) -> i64 {
 pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     let session = bff.require_session(&request, false)?.value;
     let key = bff.open_session_key(bff.session_token(request.headers())?)?;
-    let rx = bff.app.live_tx.subscribe();
+    let Some(app) = bff.console.as_ref() else {
+        return Err(Error::Forbidden);
+    };
+    let check_org = app.org_id().clone();
+    let check_dir = app.organisation_directory.clone();
+    let org_stream_open = move || {
+        check_dir
+            .current(&check_org)
+            .is_ok_and(|org| org.is_some_and(|o| o.has_tenant_data()))
+    };
+    if !org_stream_open() {
+        return Err(Error::Forbidden);
+    }
+    let rx = app.live_tx.subscribe();
+    let mut lifecycle_rx = app.operator_plane.org_lifecycle_tx.subscribe();
     let auth = AuthContext {
         principal_id: session.account.id,
         tenant_id: session.account.tenant,
@@ -256,8 +310,11 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
         std::future::ready(event)
     });
     let stream = stream.take_until(async move {
-        while bff.read_session(&key).is_ok() {
-            tokio::time::sleep(LIVE_RECHECK).await;
+        while bff.read_session(&key).is_ok() && org_stream_open() {
+            tokio::select! {
+                _ = lifecycle_rx.recv() => {}
+                _ = tokio::time::sleep(LIVE_RECHECK) => {}
+            }
         }
     });
     Ok(private_response(
@@ -265,10 +322,42 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     ))
 }
 
+pub(super) async fn session_info(
+    State(bff): State<Arc<Bff>>,
+    request: Request,
+) -> Result<Response, Error> {
+    let session = bff.require_session(&request, true)?;
+    let session = &session.value;
+    Ok(private_response(Json(SessionInfo {
+        account: &session.account,
+        sign_in_method: session.source.label(),
+        csrf_token: &session.csrf,
+        expires_at: session.expires_at,
+        idle_expires_at: session.idle_expires_at,
+    })))
+}
+
+pub(super) async fn logout(
+    State(bff): State<Arc<Bff>>,
+    request: Request,
+) -> Result<Response, Error> {
+    let session = bff.require_session(&request, false)?;
+    let token = bff.session_token(request.headers())?.to_owned();
+    let Json(input) = <Json<Logout> as axum::extract::FromRequest<()>>::from_request(request, &())
+        .await
+        .map_err(|_| Error::Forbidden)?;
+    bff.revoke(&token, &session.value.account, input.all_sessions)?;
+    let clear = bff.cookie_header(bff.cookie_name, "", "Lax", 0)?;
+    Ok(private_response((
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, clear)],
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::DEFAULT_TENANT;
+    use crate::store::organisation_tests::FIXTURE_ID;
     use crate::store::{AppState, StorageBackend};
 
     #[test]
@@ -284,7 +373,7 @@ mod tests {
             let issued = bff
                 .issue(Account {
                     id: "acc_user".into(),
-                    tenant: DEFAULT_TENANT.into(),
+                    tenant: FIXTURE_ID.into(),
                     scopes: vec![],
                 })
                 .unwrap();

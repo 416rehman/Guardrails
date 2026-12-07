@@ -62,6 +62,7 @@ pub async fn post_oauth_token(
     Json(req): Json<OAuthTokenRequest>,
 ) -> Result<Json<OAuthTokenResponse>, FedError> {
     st.ensure_healthy()?;
+    st.ensure_org_active()?;
     let dpop_hdr = headers
         .get("DPoP")
         .and_then(|v| v.to_str().ok())
@@ -91,13 +92,12 @@ async fn handle_device_code_token(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| api_bad_request("client_id is required for device_code grant"))?;
+    super::oidc::ensure_device_code_loaded(st, code).await?;
     let device_id = normalize_optional_id(req.device_id.as_deref(), "device_id")?;
     let session_id = normalize_optional_id(req.session_id.as_deref(), "session_id")?
         .unwrap_or_else(|| format!("ses_{}", Uuid::now_v7().simple()));
     let requested_agi = normalize_optional_id(req.instance_agi_id.as_deref(), "instance_agi_id")?;
-    let now = Timestamp::now();
-    let now_sec = now.as_second();
-
+    let (now, now_sec) = (Timestamp::now(), Timestamp::now().as_second());
     let (
         verified_dpop,
         tenant_id,
@@ -206,6 +206,7 @@ async fn handle_device_code_token(
     }
     if let Some(rec) = rt.device_codes.remove(code) {
         rt.user_code_index.remove(&rec.user_code);
+        super::oidc::delete_device_code(st, &rec);
     }
 
     let lease_sponsor = registered_sponsor.unwrap_or_else(|| sub.clone());

@@ -18,13 +18,13 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
 use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::{OutboxEngineState, egress_policy_for};
 use super::secrets::{open_openbao, validate_secret_refs};
-use super::store::{OutboxStore, SharedMetadata};
+use super::store::{OrganisationSource, OutboxStore, SharedMetadata};
 use super::tuning::tuning;
+use super::{OutboxWorker, directory_organisations};
 use crate::store::{AppState, OutboxMode, StorageBackend};
 
 const DESTINATIONS_FILE_ENV: &str = "GRDR_OUTBOX_DESTINATIONS_FILE";
@@ -110,22 +110,39 @@ impl OutboxInputs {
             .cloned()
             .map(|pg| {
                 let metadata: Arc<dyn SharedMetadata> = pg.clone();
-                (pg, metadata)
+                let orgs = directory_organisations(Arc::clone(&state.organisation_directory));
+                (pg, metadata, orgs)
             });
-        self.open_with_shared(state, shared)
+        self.open_with_parts(state, shared)
     }
 
     pub(crate) fn open_with_shared(
         self,
         state: &AppState,
-        shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+        shared: Option<(
+            Arc<PostgresRelationalStore>,
+            Arc<dyn SharedMetadata>,
+            OrganisationSource,
+        )>,
+    ) -> Result<OpenedOutbox, CodedError> {
+        self.open_with_parts(state, shared)
+    }
+
+    fn open_with_parts(
+        self,
+        state: &AppState,
+        shared: Option<(
+            Arc<PostgresRelationalStore>,
+            Arc<dyn SharedMetadata>,
+            OrganisationSource,
+        )>,
     ) -> Result<OpenedOutbox, CodedError> {
         let (journal, store) = match shared_parts(shared, self.shared_key)? {
-            Some(((pg, metadata), key)) => {
+            Some(((pg, metadata, organisations), key)) => {
                 let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
                 (
                     journal,
-                    OutboxStore::shared_with_metadata(pg, metadata, key)?,
+                    OutboxStore::shared_with_metadata(pg, metadata, organisations, key)?,
                 )
             }
             None => open_journal_and_store(&state.backend)?,
@@ -208,6 +225,15 @@ impl AppState {
     /// still hold a worker, built for its pollers, vendor hooks or chat callbacks, that it does
     /// not start.
     pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
+        let has_data = self
+            .organisation_directory
+            .current(self.org_id())
+            .ok()
+            .flatten()
+            .is_some_and(|org| org.has_tenant_data());
+        if !has_data {
+            return;
+        }
         if self.outbox_mode() == OutboxMode::Disabled {
             tracing::warn!(
                 "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."

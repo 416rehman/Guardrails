@@ -25,7 +25,7 @@ use crate::store::{AppState, StorageBackend};
 mod hardening;
 
 const ALPHA_TOK: &str = "alpha-admin-token";
-const ALPHA_TENANT: &str = "org-alpha";
+const ALPHA_TENANT: &str = "org-default";
 const ALPHA_PRINCIPAL: &str = "admin@alpha.example";
 const BETA_TOK: &str = "beta-admin-token";
 const CONSOLE_TOK: &str = "contract-console-token";
@@ -76,6 +76,12 @@ fn app_with(state: AppState, max_body_bytes: usize) -> Router {
 fn app() -> (AppState, Router) {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     (state.clone(), app_with(state, 1024 * 1024))
+}
+
+fn beta_app() -> Router {
+    let state =
+        crate::store::organisation_tests::tenant_with_id("Beta", "admin@beta.example", "org-beta");
+    app_with(state, 1024 * 1024)
 }
 
 async fn call(app: &Router, token: &str, path: &str, body: Value, extra: &[(&str, &str)]) -> Reply {
@@ -195,8 +201,9 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
             .is_some()
     );
 
+    let beta = beta_app();
     let other_org = call(
-        &app,
+        &beta,
         BETA_TOK,
         &get,
         json!({"name": "operations/job_absent"}),
@@ -469,8 +476,9 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
         format!("operations/{older}")
     );
     assert_eq!(next.body["operations"].as_array().unwrap().len(), 1);
+    let beta = beta_app();
     let stolen = call(
-        &app,
+        &beta,
         BETA_TOK,
         &format!("{OPS}/ListOperations"),
         json!({"pageSize": 1, "pageToken": token}),
@@ -547,7 +555,7 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
     .await;
     assert_eq!(reason(&again), "INVALID_OPERATION_STATE");
     let cross = call(
-        &app,
+        &beta,
         BETA_TOK,
         &format!("{OPS}/CancelOperation"),
         json!({"name": newer}),

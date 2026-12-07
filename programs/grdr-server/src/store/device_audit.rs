@@ -104,6 +104,7 @@ impl AppState {
         summary: &str,
     ) -> Result<(), CodedError> {
         let entry = [AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: kind.to_owned(),

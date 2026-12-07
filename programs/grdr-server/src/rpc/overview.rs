@@ -17,7 +17,7 @@ use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
 use grdr_model::proto_conv::{
-    health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto, server_health_to_proto,
+    health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto,
 };
 use grdr_model::{HealthResponse, ServerHealth};
 use grdr_proto::api::overview::{
@@ -30,16 +30,35 @@ use grdr_proto::common::{CollectionKind, ErrorClass};
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
 use crate::device_auth::require_tenant_console;
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
+
+const LIVE_LIFECYCLE_RECHECK: Duration = Duration::from_millis(250);
 
 pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -> Response {
     let outbox_mode = state.outbox_mode().status();
-    let mut response = run_rpc(
+    let mut response = run_rpc_ctx(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
         state,
         request,
-        |state, _req: GetHealthRequest| async move {
+        |state, _auth, _req: GetHealthRequest| async move {
+            let org_available = state
+                .organisation_directory
+                .current(state.org_id())
+                .map_err(ApiError::from_coded)?
+                .is_some_and(|org| {
+                    matches!(
+                        org.state,
+                        crate::store::organisation::OrganisationState::Active
+                            | crate::store::organisation::OrganisationState::Suspended
+                    )
+                });
+            if !org_available {
+                return Err(crate::rpc::permission_denied_err(
+                    "This organisation is unavailable.",
+                    "Check the organisation's lifecycle state.",
+                ));
+            }
             let storage_mode = state.storage_mode().await.map_err(|_| {
                 ApiError::new(ApiErrorInner {
                     code: ConnectCode::Internal,
@@ -60,15 +79,6 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
         axum::http::HeaderValue::from_static(outbox_mode),
     );
     response
-}
-
-pub(super) fn deployment_health(_state: &AppState) -> GetHealthResponse {
-    GetHealthResponse {
-        status: server_health_to_proto(ServerHealth::Healthy),
-        version: env!("CARGO_PKG_VERSION").into(),
-        storage_mode: None,
-        timestamp: Timestamp::now().to_string(),
-    }
 }
 
 fn health_response_proto(storage_mode: grdr_model::StorageMode) -> GetHealthResponse {
@@ -121,7 +131,7 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, auth, _req: ExportOcsfRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let guard = state.inner.read().await;
             let events = build_ocsf_events(&guard);
             let payload = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
@@ -144,7 +154,7 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
         state,
         request,
         |state, auth, _req: ExportAuditJsonlRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let incidents = state.incidents().await;
             let guard = state.inner.read().await;
             let audit = state.audit_snapshot(&guard)?;
@@ -186,8 +196,15 @@ pub async fn live_stream(
     Extension(auth): Extension<crate::auth::AuthContext>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.live_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
+    let mut lifecycle_rx = state.operator_plane.org_lifecycle_tx.subscribe();
+    let check_state = state.clone();
+    let check_org = state.org_id().clone();
+    let stream_state = state.clone();
+    let events = BroadcastStream::new(rx).filter_map(move |msg| match msg {
         Ok(event) if event.tenant == auth.tenant_id && auth.allows_scope(event.scope) => {
+            if !is_org_stream_open(&stream_state, stream_state.org_id()) {
+                return None;
+            }
             let event = event.event;
             let topic = event.topic.clone();
             let proto_ev = live_event_to_proto(&event);
@@ -197,9 +214,42 @@ pub async fn live_stream(
         }
         _ => None,
     });
+    let stream = futures_util::StreamExt::take_until(events, async move {
+        loop {
+            if !is_org_stream_open(&check_state, &check_org) {
+                break;
+            }
+            tokio::select! {
+                changed = lifecycle_rx.recv() => {
+                    if let Ok(org_id) = changed
+                        && org_id == check_org
+                        && !is_org_stream_open(&check_state, &check_org)
+                    {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(LIVE_LIFECYCLE_RECHECK) => {}
+            }
+        }
+    });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("keepalive"),
     )
+}
+
+fn is_org_stream_open(state: &AppState, org_id: &grdr_ports::OrgId) -> bool {
+    state
+        .organisation_directory
+        .current(org_id)
+        .is_ok_and(|org| {
+            org.is_some_and(|org| {
+                matches!(
+                    org.state,
+                    crate::store::organisation::OrganisationState::Active
+                        | crate::store::organisation::OrganisationState::Suspended
+                )
+            })
+        })
 }

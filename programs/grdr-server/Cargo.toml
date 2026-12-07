@@ -17,6 +17,7 @@ fips = ["grdr-crypto/fips"]
 demo-seed = []
 
 [dependencies]
+dunce.workspace = true
 axum = { workspace = true, features = ["http2"] }
 base64 = { workspace = true }
 cedar-policy = { workspace = true }

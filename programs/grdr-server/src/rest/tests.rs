@@ -318,7 +318,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             assurance: ConfirmAssertion::StepUpVerified,
@@ -328,7 +328,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         "narrow-reader".into(),
         PrincipalIdentity {
             principal_id: "bob".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["overview:read".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -348,7 +348,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         "agent-tok".into(),
         PrincipalIdentity {
             principal_id: "agent:triage".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -631,7 +631,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             assurance: ConfirmAssertion::StepUpVerified,

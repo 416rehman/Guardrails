@@ -203,7 +203,7 @@ fn org_digest(org: &OrgId) -> String {
         .collect()
 }
 
-fn keystore_key(org: &OrgId, key: &str) -> String {
+pub(super) fn keystore_key(org: &OrgId, key: &str) -> String {
     format!("{}.{key}", org_digest(org))
 }
 
@@ -305,6 +305,36 @@ pub(crate) async fn provision_secret(
         })
 }
 
+/// Deletes the organisation's keystore and OpenBao secrets that `refs` name. `env` refs belong to
+/// the server's environment, which the operator owns, so they are left alone.
+pub(crate) async fn delete_refs(
+    stores: SecretStores<'_>,
+    org: &OrgId,
+    refs: &[&SecretRef],
+) -> Result<(), CodedError> {
+    for secret_ref in refs.iter().copied() {
+        let store: Option<&dyn SecretStore> = match secret_ref.store.as_str() {
+            KEYSTORE_REF_STORE => stores.keystore.map(|s| s as &dyn SecretStore),
+            OPENBAO_REF_STORE => stores.openbao.map(|s| s as &dyn SecretStore),
+            _ => None,
+        };
+        let Some(store) = store else {
+            continue;
+        };
+        store
+            .delete_secret(&keystore_key(org, &secret_ref.key))
+            .await
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Deleting an outbox secret failed: {e}"),
+                    "Check the secret store, then let the deletion sweep run again.",
+                )
+            })?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -381,6 +411,58 @@ mod tests {
             resolve_refs(without, &org, &[&by_ref], &BTreeMap::new())
                 .await
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_refs_removes_the_org_scoped_openbao_secret_only() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/v1/secret/metadata/{key}",
+            axum::routing::delete(move |Path(key): Path<String>| {
+                let log = Arc::clone(&log);
+                async move {
+                    log.lock().expect("lock").push(key);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let store = OpenBaoSecretStore::new(
+            &format!("http://{addr}"),
+            "secret",
+            None,
+            None,
+            "bao-token",
+            true,
+        )
+        .expect("store");
+        let org = OrgId::new("org_a").expect("org");
+        let bao = SecretRef {
+            key: "hec".to_owned(),
+            store: OPENBAO_REF_STORE.to_owned(),
+        };
+        let env = SecretRef {
+            key: "token".to_owned(),
+            store: ENV_REF_STORE.to_owned(),
+        };
+        let stores = SecretStores {
+            keystore: None,
+            openbao: Some(&store),
+        };
+        delete_refs(stores, &org, &[&bao, &env])
+            .await
+            .expect("delete");
+        assert_eq!(
+            seen.lock().expect("lock").clone(),
+            vec![keystore_key(&org, "hec")]
         );
     }
 

@@ -6,8 +6,13 @@
 //! reads resolve their effective setting as the narrower of their own and this ceiling; the
 //! operator never writes a tenant row to impose it.
 
+use std::sync::{Arc, Mutex, RwLock, Weak};
+
 use grdr_comply::{CaptureLevel, PrivacyCeilingProfile, RetentionPreset};
 use grdr_model::{IdentityMode, OrgPrivacyConfig};
+use grdr_proto::common::CollectionKind;
+
+use crate::aip::revision::RevisionTable;
 
 use super::surfaces_comply::ops::{capture_level_str, parse_capture_level};
 use super::surfaces_operator_helpers::parse_op_preset;
@@ -43,6 +48,15 @@ impl OperatorCeiling {
             telemetry_export: cfg.otlp_enabled,
             default_preset: parse_op_preset(&cfg.retention_preset)
                 .unwrap_or(RetentionPreset::Default),
+        }
+    }
+
+    fn most_private() -> Self {
+        Self {
+            works_council: true,
+            max_capture: CaptureLevel::MetadataOnly,
+            telemetry_export: false,
+            default_preset: RetentionPreset::Default,
         }
     }
 
@@ -96,6 +110,73 @@ impl OperatorCeiling {
             }
         }
         effective
+    }
+}
+
+/// Tenant collections whose effective value the ceiling narrows.
+const NARROWED_COLLECTIONS: [CollectionKind; 4] = [
+    CollectionKind::PrivacyConfig,
+    CollectionKind::ComplianceWorkspace,
+    CollectionKind::Users,
+    CollectionKind::ConnectConfig,
+];
+
+/// The applied ceiling, shared by the operator plane that sets it and every organisation that
+/// reads it, so a newly applied revision narrows every tenant read at once.
+#[derive(Debug, Clone, Default)]
+pub struct CeilingCell {
+    ceiling: Arc<RwLock<OperatorCeiling>>,
+    /// Each organisation's revision counters, bumped when the ceiling changes so cached ETags
+    /// of a narrowed collection go stale. Counters only: no tenant content is reachable.
+    readers: Arc<Mutex<Vec<Weak<RevisionTable>>>>,
+}
+
+impl CeilingCell {
+    pub(crate) fn new(ceiling: OperatorCeiling) -> Self {
+        Self {
+            ceiling: Arc::new(RwLock::new(ceiling)),
+            readers: Arc::default(),
+        }
+    }
+
+    /// The applied ceiling. A poisoned lock reads as the most private ceiling.
+    pub(crate) fn get(&self) -> OperatorCeiling {
+        self.ceiling
+            .read()
+            .map_or(OperatorCeiling::most_private(), |c| *c)
+    }
+
+    pub(crate) fn add_reader(&self, revisions: &Arc<RevisionTable>) {
+        if let Ok(mut readers) = self.readers.lock() {
+            readers.retain(|reader| reader.strong_count() > 0);
+            readers.push(Arc::downgrade(revisions));
+        }
+    }
+
+    /// Replaces the ceiling and, when it changed, tells every organisation's readers.
+    pub(crate) fn set(&self, ceiling: OperatorCeiling) {
+        let changed = match self.ceiling.write() {
+            Ok(mut current) => {
+                let changed = *current != ceiling;
+                *current = ceiling;
+                changed
+            }
+            Err(_) => false,
+        };
+        if !changed {
+            return;
+        }
+        if let Ok(mut readers) = self.readers.lock() {
+            readers.retain(|reader| match reader.upgrade() {
+                Some(revisions) => {
+                    for kind in NARROWED_COLLECTIONS {
+                        revisions.bump(kind);
+                    }
+                    true
+                }
+                None => false,
+            });
+        }
     }
 }
 

@@ -27,6 +27,7 @@ use super::types::{
 
 const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const USER_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const FED_DEVICE_CODE_NS: &str = "federation.device_codes.v1";
 
 #[derive(Debug, Deserialize)]
 pub struct DeviceAuthorizationRequest {
@@ -73,12 +74,14 @@ pub struct StatusListQuery {
 pub async fn get_oidc_discovery(
     State(st): State<FederationState>,
 ) -> Result<Json<OidcDiscoveryMetadata>, FedError> {
+    st.ensure_org_non_deleted()?;
     st.ensure_healthy()?;
     let rt = st.runtime.read().await;
     Ok(Json(discovery_metadata(&rt.issuer_url)))
 }
 
 pub async fn get_jwks(State(st): State<FederationState>) -> Result<Json<JwkSetDocument>, FedError> {
+    st.ensure_org_non_deleted()?;
     st.ensure_healthy()?;
     let rt = st.runtime.read().await;
     Ok(Json(rt.key_ring.jwk_set()))
@@ -156,8 +159,12 @@ pub async fn post_device_authorization(
     if req.client_id.trim().is_empty() {
         return Err(api_bad_request("client_id is required"));
     }
+    st.ensure_org_active()?;
     let now_sec = Timestamp::now().as_second();
-    let device_code = random_token_hex("dvc_", 24)?;
+    let device_code = random_token_hex(
+        &format!("dvc_{}_", st.app.fleet_replies.deployment_id()),
+        24,
+    )?;
     let user_code = random_user_code()?;
 
     let mut rt = st.runtime.write().await;
@@ -192,22 +199,21 @@ pub async fn post_device_authorization(
     let expires_in = i64::from(rt.limits.federation.device_expires_secs);
     let interval = u64::from(rt.limits.federation.device_poll_interval_secs);
     let issuer = rt.issuer_url.trim_end_matches('/').to_owned();
+    let record = DeviceCodeRecord {
+        device_code: device_code.clone(),
+        user_code: user_code.clone(),
+        client_id: req.client_id.trim().to_owned(),
+        scope: scopes.join(" "),
+        expires_at: now_sec.saturating_add(expires_in),
+        status: DeviceFlowStatus::AuthorizationPending,
+        tenant_id: None,
+        device_pseudonym: None,
+        pseudonym_sub: None,
+    };
+    persist_device_code(&st, &record)?;
     rt.user_code_index
         .insert(user_code.clone(), device_code.clone());
-    rt.device_codes.insert(
-        device_code.clone(),
-        DeviceCodeRecord {
-            device_code: device_code.clone(),
-            user_code: user_code.clone(),
-            client_id: req.client_id.trim().to_owned(),
-            scope: scopes.join(" "),
-            expires_at: now_sec.saturating_add(expires_in),
-            status: DeviceFlowStatus::AuthorizationPending,
-            tenant_id: None,
-            device_pseudonym: None,
-            pseudonym_sub: None,
-        },
-    );
+    rt.device_codes.insert(device_code.clone(), record);
     let verification_uri = format!("{issuer}/login");
     let verification_uri_complete = format!("{verification_uri}?user_code={user_code}");
     Ok(Json(DeviceAuthorizationResponse {
@@ -230,11 +236,13 @@ pub async fn post_device_authorize(
     if req.os_username.trim().is_empty() || req.idp_subject.trim().is_empty() {
         return Err(api_bad_request("os_username and idp_subject are required"));
     }
+    let normalized_user_code = req.user_code.trim().to_ascii_uppercase();
+    ensure_user_code_loaded(&st, &normalized_user_code).await?;
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let device_code = rt
         .user_code_index
-        .get(&req.user_code.trim().to_ascii_uppercase())
+        .get(&normalized_user_code)
         .cloned()
         .ok_or_else(|| api_not_found("unknown device user_code"))?;
     let org_key = *rt.org_hmac_key;
@@ -242,23 +250,30 @@ pub async fn post_device_authorize(
     let dev_pseud = derive_device_pseudonym(&dev_key, req.idp_subject.trim());
     let org_pseud = re_pseudonymize_for_org(&org_key, 1, &dev_pseud);
 
-    {
+    let updated = {
         let Some(record) = rt.device_codes.get_mut(&device_code) else {
             return Err(api_not_found("device_code record missing"));
         };
         if record.expires_at <= now.as_second() {
             record.status = DeviceFlowStatus::Expired;
+            let snapshot = record.clone();
+            drop(rt);
+            let _ = persist_device_code(&st, &snapshot);
             return Err(api_denied("device_code has expired"));
         }
         if req.approve == Some(false) {
             record.status = DeviceFlowStatus::Denied;
+            let snapshot = record.clone();
+            drop(rt);
+            let _ = persist_device_code(&st, &snapshot);
             return Err(api_denied("device authorization denied by user"));
         }
         record.status = DeviceFlowStatus::Authorized;
         record.tenant_id = Some(ctx.tenant_id.clone());
         record.device_pseudonym = Some(dev_pseud.clone());
         record.pseudonym_sub = Some(org_pseud.clone());
-    }
+        record.clone()
+    };
 
     {
         let tenant = rt.tenant_mut(&ctx.tenant_id);
@@ -271,6 +286,7 @@ pub async fn post_device_authorize(
             },
         );
     }
+    persist_device_code(&st, &updated)?;
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
@@ -312,4 +328,104 @@ fn random_user_code() -> Result<String, FedError> {
     let head: String = chars.iter().take(4).collect();
     let tail: String = chars.iter().skip(4).take(4).collect();
     Ok(format!("{head}-{tail}"))
+}
+
+pub(crate) fn device_code_deployment_id(code: &str) -> Option<&str> {
+    code.strip_prefix("dvc_")
+        .and_then(|rest| rest.rsplit_once('_'))
+        .map(|(dep_id, _)| dep_id)
+        .filter(|dep_id| !dep_id.is_empty())
+}
+
+pub(super) async fn ensure_device_code_loaded(
+    st: &FederationState,
+    code: &str,
+) -> Result<(), FedError> {
+    if st.runtime.read().await.device_codes.contains_key(code) {
+        return Ok(());
+    }
+    let Some(record) = load_device_code(st, code)? else {
+        return Ok(());
+    };
+    let mut rt = st.runtime.write().await;
+    rt.user_code_index
+        .insert(record.user_code.clone(), record.device_code.clone());
+    rt.device_codes
+        .entry(record.device_code.clone())
+        .or_insert(record);
+    Ok(())
+}
+
+async fn ensure_user_code_loaded(st: &FederationState, user_code: &str) -> Result<(), FedError> {
+    if st
+        .runtime
+        .read()
+        .await
+        .user_code_index
+        .contains_key(user_code)
+    {
+        return Ok(());
+    }
+    let Some(code) = st
+        .app
+        .kv
+        .get::<String>(FED_DEVICE_CODE_NS, &usr_key(user_code))
+        .map_err(|_| api_internal("failed loading device user_code"))?
+        .map(|entry| entry.value)
+    else {
+        return Ok(());
+    };
+    ensure_device_code_loaded(st, &code).await
+}
+
+fn persist_device_code(st: &FederationState, record: &DeviceCodeRecord) -> Result<(), FedError> {
+    st.app
+        .kv
+        .put(
+            FED_DEVICE_CODE_NS,
+            &dvc_key(&record.device_code),
+            crate::store::kv::Expect::Any,
+            record,
+        )
+        .map_err(|_| api_internal("failed persisting device_code"))?;
+    st.app
+        .kv
+        .put(
+            FED_DEVICE_CODE_NS,
+            &usr_key(&record.user_code),
+            crate::store::kv::Expect::Any,
+            &record.device_code,
+        )
+        .map_err(|_| api_internal("failed indexing device user_code"))?;
+    Ok(())
+}
+
+fn load_device_code(
+    st: &FederationState,
+    code: &str,
+) -> Result<Option<DeviceCodeRecord>, FedError> {
+    st.app
+        .kv
+        .get::<DeviceCodeRecord>(FED_DEVICE_CODE_NS, &dvc_key(code))
+        .map(|opt| opt.map(|entry| entry.value))
+        .map_err(|_| api_internal("failed reading device_code"))
+}
+
+pub(super) fn delete_device_code(st: &FederationState, record: &DeviceCodeRecord) {
+    let _ = st
+        .app
+        .kv
+        .delete(FED_DEVICE_CODE_NS, &dvc_key(&record.device_code));
+    let _ = st
+        .app
+        .kv
+        .delete(FED_DEVICE_CODE_NS, &usr_key(&record.user_code));
+}
+
+fn dvc_key(code: &str) -> String {
+    format!("dvc/{code}")
+}
+
+fn usr_key(code: &str) -> String {
+    format!("usr/{code}")
 }

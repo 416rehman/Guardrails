@@ -4,17 +4,38 @@
 use std::collections::BTreeMap;
 
 use grdr_model::{
-    ActionClass, ApprovalGrade, Device, DiscoveredAgent, Finding, FindingClass, FindingLifecycle,
-    FindingSeverity, InstallProfile, Mode, PolicyPack, PolicyRule, RuleMatch, SessionSummary,
+    ActionClass, ApprovalGrade, CodedError, Device, DiscoveredAgent, Finding, FindingClass,
+    FindingLifecycle, FindingSeverity, InstallProfile, Mode, PolicyPack, PolicyRule, RuleMatch,
+    SessionSummary,
 };
 use grdr_ports::{
-    BusAppendMessage, BusPort, CODE_BUS_BEYOND_LOG, CODE_BUS_STALE_FENCE, FencingToken, OrgId,
-    RelationalStorePort, SingleCtx, TenantCtx, TenantUserRecord,
+    BusAppendMessage, BusPort, CODE_BUS_BEYOND_LOG, CODE_BUS_STALE_FENCE,
+    CODE_TENANT_SCOPE_MISMATCH, FencingToken, OrgId, RelationalStorePort, SingleCtx, TenantCtx,
+    TenantUserRecord,
 };
 
 use crate::sample_timestamp;
 
+#[derive(Clone, Copy)]
+enum OrganisationScope {
+    Single,
+    Multiple,
+}
+
 pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Result<(), String> {
+    assert_relational_scope(store, OrganisationScope::Multiple)
+}
+
+pub fn assert_single_organisation_relational_store_contract(
+    store: &impl RelationalStorePort,
+) -> Result<(), String> {
+    assert_relational_scope(store, OrganisationScope::Single)
+}
+
+fn assert_relational_scope(
+    store: &impl RelationalStorePort,
+    scope: OrganisationScope,
+) -> Result<(), String> {
     let org_a = OrgId::new("org-contract-a").map_err(|e| e.to_string())?;
     let org_b = OrgId::new("org-contract-b").map_err(|e| e.to_string())?;
     let single_a = SingleCtx::new(org_a.clone());
@@ -64,9 +85,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     store
         .upsert_device(&single_a, &dev_a)
         .map_err(|e| e.to_string())?;
-    store
-        .upsert_device(&single_b, &dev_b)
-        .map_err(|e| e.to_string())?;
+    assert_foreign(scope, store.upsert_device(&single_b, &dev_b), |()| true)?;
 
     let got_a = store
         .get_device(&read_a, "dev-shared-id")
@@ -75,21 +94,14 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     if got_a.hostname != "laptop-alpha" {
         return Err("tenant isolation failed on device lookup".into());
     }
-    let got_b = store
-        .get_device(&read_b, "dev-shared-id")
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "missing dev_b".to_string())?;
-    if got_b.hostname != "laptop-beta" {
-        return Err("tenant B device overwritten by tenant A".into());
-    }
-    if store
-        .list_devices(&read_set)
-        .map_err(|e| e.to_string())?
-        .len()
-        != 2
-    {
-        return Err("SetCtx should see both org devices".into());
-    }
+    assert_foreign(
+        scope,
+        store.get_device(&read_b, "dev-shared-id"),
+        |device| device.is_some_and(|device| device.hostname == "laptop-beta"),
+    )?;
+    assert_foreign(scope, store.list_devices(&read_set), |devices| {
+        devices.len() == 2
+    })?;
 
     let summary = SessionSummary {
         id: "sess-1".into(),
@@ -112,15 +124,14 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     store
         .upsert_session_summary(&single_a, &summary)
         .map_err(|e| e.to_string())?;
-    if store
-        .get_session_summary(&read_b, "sess-1")
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
-        return Err("org B must not read org A session summary".into());
-    }
+    assert_foreign(
+        scope,
+        store.get_session_summary(&read_b, "sess-1"),
+        |session| session.is_none(),
+    )?;
 
     let finding = Finding {
+        organisation: None,
         id: "fnd-1".into(),
         session_id: "sess-1".into(),
         device_id: "dev-shared-id".into(),
@@ -144,13 +155,12 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
         .map_err(|e| e.to_string())?
         .len()
         != 1
-        || !store
-            .list_findings(&read_b)
-            .map_err(|e| e.to_string())?
-            .is_empty()
     {
         return Err("finding tenant isolation failed".into());
     }
+    assert_foreign(scope, store.list_findings(&read_b), |findings| {
+        findings.is_empty()
+    })?;
     store
         .delete_finding(&single_a, "fnd-1")
         .map_err(|e| e.to_string())?;
@@ -223,13 +233,9 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     store
         .upsert_user(&single_a, &user)
         .map_err(|e| e.to_string())?;
-    if store
-        .get_user(&read_b, "usr-1")
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
-        return Err("org B must not read org A user".into());
-    }
+    assert_foreign(scope, store.get_user(&read_b, "usr-1"), |user| {
+        user.is_none()
+    })?;
 
     store
         .put_kv(&single_a, "config", "privacy", "{\"mode\":\"named\"}")
@@ -280,12 +286,11 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     if !after.contains('2') {
         return Err("the losing conditional write must not change the entry".into());
     }
-    if store
-        .put_kv_if_unchanged(&single_b, "config", "cas", Some(&after), "{\"version\":4}")
-        .map_err(|e| e.to_string())?
-    {
-        return Err("a conditional update must stay inside its own organisation".into());
-    }
+    assert_foreign(
+        scope,
+        store.put_kv_if_unchanged(&single_b, "config", "cas", Some(&after), "{\"version\":4}"),
+        |updated| !updated,
+    )?;
 
     let search_hits = store
         .search_entities(&read_a, "laptop", 10)
@@ -293,14 +298,9 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     if search_hits.is_empty() {
         return Err("expected entity search hit for laptop".into());
     }
-    if store
-        .search_entities(&read_b, "Maya", 10)
-        .map_err(|e| e.to_string())?
-        .iter()
-        .any(|h| h.entity_id == "usr-1")
-    {
-        return Err("entity search leaked org A user into org B".into());
-    }
+    assert_foreign(scope, store.search_entities(&read_b, "Maya", 10), |hits| {
+        !hits.iter().any(|hit| hit.entity_id == "usr-1")
+    })?;
     if store
         .applied_migrations()
         .map_err(|e| e.to_string())?
@@ -345,6 +345,27 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
         return Err("operator_kv delete failed".into());
     }
     Ok(())
+}
+
+fn assert_foreign<T>(
+    scope: OrganisationScope,
+    outcome: Result<T, CodedError>,
+    verify: impl FnOnce(T) -> bool,
+) -> Result<(), String> {
+    match scope {
+        OrganisationScope::Single => match outcome {
+            Err(err) if err.code == CODE_TENANT_SCOPE_MISMATCH => Ok(()),
+            Err(err) => Err(err.to_string()),
+            Ok(_) => Err("embedded storage accepted a foreign or set witness".into()),
+        },
+        OrganisationScope::Multiple => {
+            if verify(outcome.map_err(|err| err.to_string())?) {
+                Ok(())
+            } else {
+                Err("multi-organisation storage returned incorrect scope results".into())
+            }
+        }
+    }
 }
 
 pub fn assert_bus_port_contract(bus: &impl BusPort) -> Result<(), String> {

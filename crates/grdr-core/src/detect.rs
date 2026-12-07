@@ -75,9 +75,9 @@ fn deterministic_receipt_finding_id(receipt: &DecisionReceipt) -> String {
     format!("fnd_{}", hex.get(..24).unwrap_or(&hex))
 }
 
-fn deterministic_incident_id(device_id: &str, session_id: &str) -> String {
+fn deterministic_incident_id(organisation: &str, device_id: &str, session_id: &str) -> String {
     let mut buf = Vec::new();
-    for part in [device_id.as_bytes(), session_id.as_bytes()] {
+    for part in [organisation, device_id, session_id].map(str::as_bytes) {
         let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
         buf.extend_from_slice(&len.to_le_bytes());
         buf.extend_from_slice(part);
@@ -97,6 +97,7 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
 
     match receipt.verdict {
         Verdict::Deny => Some(Finding {
+            organisation: None,
             id: finding_id,
             session_id: receipt.session_id.clone(),
             device_id: receipt.device_id.clone(),
@@ -125,6 +126,7 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
             detected_at: receipt.decided_at,
         }),
         Verdict::StepUp => Some(Finding {
+            organisation: None,
             id: finding_id,
             session_id: receipt.session_id.clone(),
             device_id: receipt.device_id.clone(),
@@ -148,6 +150,7 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
             if receipt.mode_applied == Some(Mode::Watch) && analysis.risk_score >= 40 =>
         {
             Some(Finding {
+                organisation: None,
                 id: finding_id,
                 session_id: receipt.session_id.clone(),
                 device_id: receipt.device_id.clone(),
@@ -173,13 +176,17 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
 }
 
 pub fn correlate_incidents(
+    organisation: &str,
     findings: &[Finding],
     session_states: &BTreeMap<String, SessionRuleState>,
 ) -> Vec<Incident> {
-    let mut grouped: BTreeMap<(String, String), IncidentAcc> = BTreeMap::new();
+    let mut grouped: BTreeMap<(&str, &str), IncidentAcc> = BTreeMap::new();
 
-    for finding in findings {
-        let key = (finding.device_id.clone(), finding.session_id.clone());
+    for finding in findings
+        .iter()
+        .filter(|finding| finding.organisation.as_deref() == Some(organisation))
+    {
+        let key = (finding.device_id.as_str(), finding.session_id.as_str());
         let acc = grouped.entry(key).or_insert_with(|| IncidentAcc {
             session_id: finding.session_id.clone(),
             device_id: finding.device_id.clone(),
@@ -224,7 +231,8 @@ pub fn correlate_incidents(
             };
             let title = format!("{} session incident ({finding_count})", acc.agent_name);
             Incident {
-                id: deterministic_incident_id(&acc.device_id, &acc.session_id),
+                organisation: Some(organisation.into()),
+                id: deterministic_incident_id(organisation, &acc.device_id, &acc.session_id),
                 session_id: acc.session_id,
                 device_id: acc.device_id,
                 device_name: acc.device_name,
@@ -276,8 +284,9 @@ mod tests {
     fn correlate_incidents_groups_findings_by_session_and_attaches_labels() {
         let t1 = Timestamp::from_second(1_700_000_010).unwrap();
         let t2 = Timestamp::from_second(1_700_000_050).unwrap();
-        let findings = vec![
+        let mut findings = vec![
             Finding {
+                organisation: Some("org_a".into()),
                 id: "f1".into(),
                 session_id: "sess-a".into(),
                 device_id: "dev-1".into(),
@@ -294,6 +303,7 @@ mod tests {
                 detected_at: t1,
             },
             Finding {
+                organisation: Some("org_a".into()),
                 id: "f2".into(),
                 session_id: "sess-a".into(),
                 device_id: "dev-1".into(),
@@ -310,24 +320,35 @@ mod tests {
                 detected_at: t2,
             },
         ];
+        findings.push(Finding {
+            organisation: Some("org_b".into()),
+            id: "f3".into(),
+            ..findings[0].clone()
+        });
 
         let mut state = SessionRuleState::new("sess-a");
         state.labels.insert(SessionLabel::CredentialAccessed);
         let mut states = BTreeMap::new();
         states.insert("sess-a".into(), state);
 
-        let incidents = correlate_incidents(&findings, &states);
+        let incidents = correlate_incidents("org_a", &findings, &states);
         assert_eq!(incidents.len(), 1);
         let inc = incidents.first().unwrap();
         assert_eq!(inc.finding_count, 2);
+        assert_eq!(inc.finding_ids, ["f1", "f2"]);
+        assert_eq!(inc.organisation.as_deref(), Some("org_a"));
+        let other = correlate_incidents("org_b", &findings, &BTreeMap::new());
+        let other = other.first().unwrap();
+        assert_eq!(other.finding_ids, ["f3"]);
+        assert_ne!(inc.id, other.id);
         assert_eq!(inc.severity, FindingSeverity::Critical);
         assert_eq!(inc.lifecycle, FindingLifecycle::Open);
         assert_eq!(inc.labels, vec![SessionLabel::CredentialAccessed]);
         assert_eq!(inc.first_seen, t1);
         assert_eq!(inc.last_seen, t2);
         assert_ne!(
-            deterministic_incident_id("a-b", "c"),
-            deterministic_incident_id("a", "b-c")
+            deterministic_incident_id("org_a", "a-b", "c"),
+            deterministic_incident_id("org_a", "a", "b-c")
         );
     }
 }

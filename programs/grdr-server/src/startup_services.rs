@@ -10,13 +10,13 @@ use tracing::{error, info};
 
 use crate::CODE_STARTUP_AUTH;
 use crate::bff::{Bff, Notice};
-use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::chat::ChatCallbackSpec;
 use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::OpenedOutbox;
-use crate::store::outbox::store::SharedMetadata;
-use crate::vpa::{VpaInstanceSpec, declared_instances};
+use crate::store::outbox::store::{OrganisationSource, SharedMetadata};
+use crate::vpa::VpaInstanceSpec;
 
 /// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
 /// loaded into memory, and the delivery store opened, before any port opens, so a malformed
@@ -50,6 +50,7 @@ impl RuntimeServices {
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
             state.clone(),
         ));
+        state.operator_plane.start_deletion_sweep();
         if let Some(pollers) = self.pollers {
             pollers.spawn();
         }
@@ -77,7 +78,11 @@ pub(super) fn prepare_integrations_with_shared(
     state: &AppState,
     operator: Option<&Bff>,
     enroll_token: Option<&str>,
-    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    shared: Option<(
+        Arc<PostgresRelationalStore>,
+        Arc<dyn SharedMetadata>,
+        OrganisationSource,
+    )>,
 ) -> Result<Integrations, ExitCode> {
     if let Some(operator) = operator
         && operator.check_bootstrap_record().is_err()
@@ -96,9 +101,12 @@ pub(super) fn prepare_integrations_with_shared(
     let poller_sources = state
         .declared_poller_sources()
         .map_err(failed("Invalid poller sources file"))?;
-    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
-    let chat_callbacks =
-        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let vpa_hooks = state
+        .declared_vpa_instances()
+        .map_err(failed("Invalid vendor hook instances file"))?;
+    let chat_callbacks = state
+        .declared_chat_callbacks()
+        .map_err(failed("Invalid chat callback instances file"))?;
     prepare_integrations_with_declarations(
         state,
         IntegrationDeclarations {
@@ -113,7 +121,11 @@ pub(super) fn prepare_integrations_with_shared(
 pub(super) fn prepare_integrations_with_declarations(
     state: &AppState,
     declared: IntegrationDeclarations,
-    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    shared: Option<(
+        Arc<PostgresRelationalStore>,
+        Arc<dyn SharedMetadata>,
+        OrganisationSource,
+    )>,
 ) -> Result<Integrations, ExitCode> {
     let IntegrationDeclarations {
         poller_sources,

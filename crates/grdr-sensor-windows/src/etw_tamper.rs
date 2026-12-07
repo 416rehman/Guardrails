@@ -22,6 +22,7 @@ impl TamperEvidence<'_> {
     fn into_finding(self) -> Finding {
         let record = self.record;
         Finding {
+            organisation: None,
             id: format!(
                 "fnd-etw-{}-{}-{}",
                 self.id_kind,

@@ -361,6 +361,7 @@ function checkContainersAndCompose(errors) {
     GRDR_PUBLIC_URL: "https://app.example.invalid",
     GRDR_OPERATOR_HOST: "operator.example.invalid",
     GRDR_POSTGRES_DSN: "postgresql://grdr_runtime@postgres:5432/grdr?sslmode=verify-full",
+    GRDR_OPERATOR_POSTGRES_DSN: "postgresql://grdr_operator@postgres:5432/grdr?sslmode=verify-full",
     GRDR_SCHEMA_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
     GRDR_OUTBOX_KEY_FILE: "/run/verify/grdr-outbox-key",
     GRDR_CA_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
@@ -381,8 +382,9 @@ function checkContainersAndCompose(errors) {
   );
   const schemaEnv = services["grdr-schema"]?.environment;
   if (schemaEnv?.GRDR_POSTGRES_DSN !== composeEnv.GRDR_POSTGRES_DSN ||
-      schemaEnv?.GRDR_SCHEMA_POSTGRES_DSN !== composeEnv.GRDR_SCHEMA_POSTGRES_DSN) {
-    errors.push("deploy/compose/ha.yml: the schema service must receive both database connections");
+      schemaEnv?.GRDR_SCHEMA_POSTGRES_DSN !== composeEnv.GRDR_SCHEMA_POSTGRES_DSN ||
+      schemaEnv?.GRDR_OPERATOR_POSTGRES_DSN !== undefined) {
+    errors.push("deploy/compose/ha.yml: the schema service must receive only runtime and schema database connections");
   }
   const servers = Object.keys(services).filter((name) => name.startsWith("grdr-server"));
   if (servers.length !== 1) {
@@ -391,8 +393,10 @@ function checkContainersAndCompose(errors) {
   for (const name of servers) {
     const server = services[name];
     if (server?.depends_on?.["grdr-schema"]?.condition !== "service_completed_successfully" ||
-        server?.environment?.GRDR_SCHEMA_POSTGRES_DSN !== undefined) {
-      errors.push(`deploy/compose/ha.yml: ${name} must wait for schema setup and use only the runtime credential`);
+        server?.environment?.GRDR_SCHEMA_POSTGRES_DSN !== undefined ||
+        server?.environment?.GRDR_OPERATOR_POSTGRES_DSN !== composeEnv.GRDR_OPERATOR_POSTGRES_DSN ||
+        server?.environment?.GRDR_OPERATOR_POSTGRES_DSN === server?.environment?.GRDR_POSTGRES_DSN) {
+      errors.push(`deploy/compose/ha.yml: ${name} must wait for schema setup and use distinct runtime and operator credentials`);
     }
   }
   if (!services.postgres?.volumes?.some((mount) => mount.target === "/var/lib/postgresql")) {

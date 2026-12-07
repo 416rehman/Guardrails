@@ -228,6 +228,17 @@ impl TransportKeyCertificate {
         Ok(STANDARD.encode(json))
     }
 
+    pub fn deployment_id_from_header_b64(b64: &str) -> Option<String> {
+        let raw = STANDARD.decode(b64.trim()).ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        parsed
+            .get("deployment_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
     pub fn canonical_payload(&self) -> Result<Vec<u8>, WireError> {
         let signable = (
             self.cert_version,

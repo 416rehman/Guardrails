@@ -148,7 +148,7 @@ pub async fn list_audit_events(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("audit:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("audit:read")) {
         return api_error_json_response(&err);
     }
     let rows = {

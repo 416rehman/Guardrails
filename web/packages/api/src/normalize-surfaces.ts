@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import {
   normMode,
   normVerdict,
@@ -126,7 +127,7 @@ export function normRetention(raw: RawRecord): RetentionStateSummary {
   const prof = str(raw.privacyProfile ?? raw.privacy_profile, "standard");
   const presets = strArr(raw.presets);
   return {
-    organisation: str(raw.organisation, "org-default"),
+    organisation: str(raw.organisation),
     privacy_profile: prof === "works-council" ? "works-council" : "standard",
     presets: presets.length > 0 ? presets : ["default"],
     content_days: num(raw.contentDays ?? raw.content_days, 30),

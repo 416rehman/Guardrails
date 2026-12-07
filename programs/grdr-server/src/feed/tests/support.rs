@@ -18,9 +18,9 @@ use grdr_ports::OrgId;
 use jiff::Timestamp;
 use tokio::net::TcpListener;
 
-use crate::auth::DEFAULT_TENANT;
 use crate::feed::FeedSubscription;
 use crate::feed::subscription::NotifyPreferences;
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::dispatch::{
@@ -79,6 +79,7 @@ pub(super) fn subscription(streams: &[ExportStream]) -> FeedSubscription {
 
 pub(super) fn finding(id: &str, severity: FindingSeverity) -> Finding {
     Finding {
+        organisation: Some(FIXTURE_ID.to_owned()),
         id: id.to_owned(),
         session_id: "sess-1".to_owned(),
         device_id: "dev-1".to_owned(),
@@ -98,6 +99,8 @@ pub(super) fn finding(id: &str, severity: FindingSeverity) -> Finding {
 
 pub(super) fn pending_approval(id: &str) -> ApprovalRequest {
     ApprovalRequest {
+        organisation: Some(FIXTURE_ID.to_owned()),
+        requested_by: Some("agent-session".to_owned()),
         id: id.to_owned(),
         receipt_id: "rcpt-1".to_owned(),
         session_id: "sess-1".to_owned(),
@@ -119,6 +122,7 @@ pub(super) fn pending_approval(id: &str) -> ApprovalRequest {
 
 pub(super) fn audit(id: &str) -> AuditEntry {
     AuditEntry {
+        organisation: Some(FIXTURE_ID.to_owned()),
         id: id.to_owned(),
         timestamp: Timestamp::now(),
         kind: "policy.updated".to_owned(),
@@ -199,7 +203,7 @@ pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
     state
         .apply_egress_declaration(
             vec![(
-                DEFAULT_TENANT,
+                FIXTURE_ID,
                 OrgEgressSettings {
                     allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
                     ..OrgEgressSettings::default()
@@ -215,7 +219,7 @@ pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
         .expect("console url");
     state.start_event_feed().await.expect("feed");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     (state, worker, org)
 }
 

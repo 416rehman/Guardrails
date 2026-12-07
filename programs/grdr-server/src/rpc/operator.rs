@@ -22,10 +22,10 @@ use grdr_proto::common::CollectionKind;
 use crate::aip::pagination::OrderSpec;
 use crate::bff::OperatorBrowser;
 use crate::connect_error::ApiError;
-use crate::rpc::{CollectionPageSpec, PageParams, page_collection_at, run_rpc, run_rpc_ctx};
+use crate::rpc::{CollectionPageSpec, PageParams, page_collection_at, run_rpc_ctx};
 use crate::store::kv::etag_mismatch;
 use crate::store::tls_pins::RotationProgress;
-use crate::store::{AppState, OperatorView};
+use crate::store::{AppState, OperatorPlaneState, OperatorView};
 
 const UNCONFIRMED_SORT: &[&str] = &["reported_at", "device_id"];
 const UNCONFIRMED_DEFAULT_ORDER: OrderSpec = OrderSpec {
@@ -44,17 +44,17 @@ fn extract_if_match(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
 }
 
 pub async fn get_deployment_health(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
         state,
         request,
-        |state, _req: GetDeploymentHealthRequest| async move {
+        |state, _auth, _req: GetDeploymentHealthRequest| async move {
             Ok((
                 GetDeploymentHealthResponse {
-                    health: Some(super::overview::deployment_health(&state)),
+                    health: Some(state.deployment_health()),
                 },
                 None,
             ))
@@ -64,7 +64,7 @@ pub async fn get_deployment_health(
 }
 
 pub async fn list_deployment_keys(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -72,13 +72,12 @@ pub async fn list_deployment_keys(
         state,
         request,
         |state, auth, _req: ListDeploymentKeysRequest| async move {
-            let rev = state.operator_revisions.meta_for(
-                CollectionKind::Keys,
-                &auth.tenant_id,
-                0,
-                "operator-keys",
-            );
-            let keys = state.trusted_keys().iter().map(key_to_proto).collect();
+            let rev = state.revision_for(&auth, CollectionKind::Keys, "keys");
+            let keys = state
+                .list_deployment_keys()?
+                .iter()
+                .map(key_to_proto)
+                .collect();
             Ok((
                 ListDeploymentKeysResponse {
                     keys,
@@ -91,7 +90,10 @@ pub async fn list_deployment_keys(
     .await
 }
 
-pub async fn get_operator_state(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn get_operator_state(
+    State(state): State<OperatorPlaneState>,
+    request: Request<Body>,
+) -> Response {
     let view = if request.extensions().get::<OperatorBrowser>().is_some() {
         OperatorView::Configuration
     } else {
@@ -110,7 +112,7 @@ pub async fn get_operator_state(State(state): State<AppState>, request: Request<
 }
 
 pub async fn stage_config_revision(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     let headers = request.headers().clone();
@@ -135,7 +137,7 @@ pub async fn stage_config_revision(
 }
 
 pub async fn apply_config_revision(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     let headers = request.headers().clone();
@@ -161,7 +163,7 @@ pub async fn apply_config_revision(
 }
 
 pub async fn rollback_config_revision(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     let headers = request.headers().clone();
@@ -192,7 +194,7 @@ pub async fn rollback_config_revision(
 }
 
 pub async fn run_upgrade_preflight(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     let headers = request.headers().clone();
@@ -212,7 +214,7 @@ pub async fn run_upgrade_preflight(
 }
 
 pub async fn reset_target_breaker(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     let headers = request.headers().clone();
@@ -236,7 +238,10 @@ pub async fn reset_target_breaker(
     .await
 }
 
-pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn run_backup_drill(
+    State(state): State<OperatorPlaneState>,
+    request: Request<Body>,
+) -> Response {
     let headers = request.headers().clone();
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",

@@ -99,6 +99,22 @@ impl FederationState {
         issuer_url: String,
         limits: FederationLimits,
     ) -> Result<Self, CodedError> {
+        Self::open(app, issuer_url, limits)
+    }
+
+    pub async fn for_organisation(&self, app: AppState) -> Result<Self, CodedError> {
+        let (issuer, limits) = {
+            let runtime = self.runtime.read().await;
+            (runtime.issuer_url.clone(), runtime.limits.clone())
+        };
+        Self::open(app, issuer, limits)
+    }
+
+    fn open(
+        app: AppState,
+        issuer_url: String,
+        limits: FederationLimits,
+    ) -> Result<Self, CodedError> {
         let state = build_federation_state(app, issuer_url, limits);
         match state.load_error {
             Some(err) => Err(err),
@@ -137,6 +153,39 @@ impl FederationState {
         Ok(())
     }
 
+    pub fn ensure_org_non_deleted(&self) -> Result<(), FedError> {
+        let state = self
+            .app
+            .organisation_directory
+            .current(self.app.org_id())
+            .map_err(|e| FedError(ApiError::from_coded(e)))?;
+        if state.as_ref().is_some_and(|org| org.has_tenant_data()) {
+            return Ok(());
+        }
+        Err(FedError(crate::rpc::permission_denied_err(
+            "This organisation is unavailable.",
+            "Check the organisation's lifecycle state.",
+        )))
+    }
+
+    pub fn ensure_org_active(&self) -> Result<(), FedError> {
+        let state = self
+            .app
+            .organisation_directory
+            .current(self.app.org_id())
+            .map_err(|e| FedError(ApiError::from_coded(e)))?;
+        if matches!(
+            state.as_ref().map(|o| o.state),
+            Some(crate::store::organisation::OrganisationState::Active)
+        ) {
+            return Ok(());
+        }
+        Err(FedError(crate::rpc::permission_denied_err(
+            "This organisation cannot issue new federation tokens in its current state.",
+            "Check the organisation's lifecycle state.",
+        )))
+    }
+
     pub fn persist_runtime(&self, rt: &FederationRuntime) -> Result<(), FedError> {
         self.ensure_healthy()?;
         let Some(dir) = &self.state_dir else {
@@ -156,6 +205,7 @@ impl FederationState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: kind.to_owned(),
                 actor: actor.to_owned(),
@@ -164,7 +214,7 @@ impl FederationState {
                 timestamp: Timestamp::now(),
             },
         );
-        self.app.persist_store(&guard).map_err(|err| {
+        self.app.persist_store(&mut guard).map_err(|err| {
             FedError(ApiError::from_coded(CodedError::new(
                 CODE_STORE_IO,
                 err.message,

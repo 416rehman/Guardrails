@@ -249,6 +249,7 @@ fn a_listen_name_bound_on_a_later_address_moves_its_issuer_and_launch_link_there
         fallback,
         crate::console_launch::LaunchCode::new(&app.limits.server.rest).unwrap(),
         None,
+        app.org_id().clone(),
         browser.console.clone(),
     )
     .unwrap();
@@ -289,8 +290,8 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         uuid::Uuid::now_v7().simple()
     ));
     crate::boot_config::create_private_scratch_dir(&dir);
-    let (credentials, tenant) = ("device_credentials", crate::auth::DEFAULT_TENANT);
     let (state, browser) = open_bootstrap_server(&dir);
+    let (credentials, tenant) = ("device_credentials", state.org_id().as_str());
     let operator = browser.operator.as_deref();
     let integrations = prepare_integrations(&state, operator, Some("enrol-token-878")).unwrap();
     // A record that becomes unreadable after the pre-bind check refuses the start after bind.
@@ -304,7 +305,8 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     assert!(failed.is_err());
     assert!(
         state
-            .operator_kv
+            .operator_plane
+            .kv
             .get::<serde_json::Value>(BFF_OPERATOR_REALM, "bootstrap")
             .unwrap()
             .is_none()
@@ -329,7 +331,8 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     };
     let token = std::fs::read_to_string(path).unwrap();
     let stored = state
-        .operator_kv
+        .operator_plane
+        .kv
         .get::<serde_json::Value>(BFF_OPERATOR_REALM, "bootstrap")
         .unwrap()
         .unwrap()
@@ -354,7 +357,8 @@ async fn an_unreadable_bootstrap_record_refuses_the_start_before_bind_writing_no
     let (state, browser) = open_bootstrap_server(&dir);
     let operator = browser.operator.as_deref();
     state
-        .operator_kv
+        .operator_plane
+        .kv
         .put(
             BFF_OPERATOR_REALM,
             "bootstrap",
@@ -370,7 +374,8 @@ async fn an_unreadable_bootstrap_record_refuses_the_start_before_bind_writing_no
     assert!(!outbox_db.exists());
 
     state
-        .operator_kv
+        .operator_plane
+        .kv
         .delete(BFF_OPERATOR_REALM, "bootstrap")
         .unwrap();
     // The refused start loaded no hook, so the next attempt can still load them.
@@ -388,8 +393,8 @@ async fn an_unreadable_device_credentials_record_refuses_the_start_before_bind_w
         uuid::Uuid::now_v7().simple()
     ));
     crate::boot_config::create_private_scratch_dir(&dir);
-    let (credentials, tenant) = ("device_credentials", crate::auth::DEFAULT_TENANT);
     let (state, browser) = open_bootstrap_server(&dir);
+    let (credentials, tenant) = ("device_credentials", state.org_id().as_str());
     let operator = browser.operator.as_deref();
     state
         .kv
@@ -410,9 +415,9 @@ async fn an_unreadable_device_credentials_record_refuses_the_start_before_bind_w
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn declared_poller() -> crate::pollers::PollerSourceSpec {
+fn declared_poller(org: &str) -> crate::pollers::PollerSourceSpec {
     crate::pollers::PollerSourceSpec {
-        organisation_id: crate::auth::DEFAULT_TENANT.to_owned(),
+        organisation_id: org.to_owned(),
         source_id: "registry-feed".to_owned(),
         kind: crate::pollers::PollerKind::McpRegistry,
         endpoint_url: "https://registry.example/v0/servers".to_owned(),
@@ -459,7 +464,8 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
     // A record that becomes unreadable after the check before bind refuses the start after it.
     if !bootstrap_readable {
         state
-            .operator_kv
+            .operator_plane
+            .kv
             .put(
                 BFF_OPERATOR_REALM,
                 "bootstrap",
@@ -468,7 +474,9 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
             )
             .unwrap();
     }
-    integrations.poller_sources.push(declared_poller());
+    integrations
+        .poller_sources
+        .push(declared_poller(state.org_id().as_str()));
     let idle = running_tasks();
 
     let prepared =
@@ -493,10 +501,10 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
             .load(std::sync::atomic::Ordering::SeqCst)
     );
 
-    // The outbox loop, the certificate pin gate and the poller.
+    // The outbox loop, the certificate pin gate, the deletion sweep and the poller.
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
-    assert_eq!(spawned, 3);
+    assert_eq!(spawned, 4);
 }
 
 struct FakeSeedStore {
@@ -511,26 +519,31 @@ impl FakeSeedStore {
             fail_organisations: std::sync::atomic::AtomicBool::new(false),
         }
     }
+
+    fn organisation_source(
+        self: &std::sync::Arc<Self>,
+    ) -> crate::store::outbox::store::OrganisationSource {
+        let store = std::sync::Arc::clone(self);
+        std::sync::Arc::new(move || {
+            if store
+                .fail_organisations
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(grdr_model::CodedError::new(
+                    grdr_model::error::CODE_STORE_IO,
+                    "injected shared metadata failure",
+                    "Retry",
+                ));
+            }
+            Ok(Vec::new())
+        })
+    }
 }
 
 impl crate::store::outbox::store::SharedMetadata for FakeSeedStore {
     fn outbox_signing_seed(&self, sealed: &str) -> Result<String, grdr_model::CodedError> {
         let mut guard = self.seed.lock().unwrap();
         Ok(guard.get_or_insert_with(|| sealed.to_owned()).clone())
-    }
-
-    fn outbox_organisations(&self) -> Result<Vec<grdr_ports::OrgId>, grdr_model::CodedError> {
-        if self
-            .fail_organisations
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(grdr_model::CodedError::new(
-                grdr_model::error::CODE_STORE_IO,
-                "injected shared metadata failure",
-                "Retry",
-            ));
-        }
-        Ok(Vec::new())
     }
 
     fn outbox_metadata(
@@ -572,7 +585,11 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
         &first,
         None,
         None,
-        Some((Arc::clone(&pg), seed_store.clone())),
+        Some((
+            Arc::clone(&pg),
+            seed_store.clone(),
+            seed_store.organisation_source(),
+        )),
     )
     .unwrap();
     assert!(seed_store.seed.lock().unwrap().is_some());
@@ -583,7 +600,11 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
             &mismatched,
             None,
             None,
-            Some((Arc::clone(&pg), seed_store.clone())),
+            Some((
+                Arc::clone(&pg),
+                seed_store.clone(),
+                seed_store.organisation_source(),
+            )),
         )
         .is_err()
     );
@@ -593,7 +614,11 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
         &matching,
         None,
         None,
-        Some((Arc::clone(&pg), seed_store.clone())),
+        Some((
+            Arc::clone(&pg),
+            seed_store.clone(),
+            seed_store.organisation_source(),
+        )),
     )
     .unwrap();
     let first_pub = first_integrations
@@ -612,12 +637,13 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
         .fail_organisations
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let broken_queue = replica_state("broken", [71; 32]);
+    let broken_orgs = seed_store.organisation_source();
     assert!(
         super::services::prepare_integrations_with_shared(
             &broken_queue,
             None,
             None,
-            Some((pg, seed_store)),
+            Some((pg, seed_store, broken_orgs)),
         )
         .is_err()
     );
@@ -632,8 +658,8 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
         uuid::Uuid::now_v7().simple()
     ));
     crate::boot_config::create_private_scratch_dir(&dir);
-    let vpa_spec = || crate::vpa::VpaInstanceSpec {
-        organisation_id: crate::auth::DEFAULT_TENANT.to_owned(),
+    let vpa_spec = |org: &str| crate::vpa::VpaInstanceSpec {
+        organisation_id: org.to_owned(),
         instance_id: "vendor-1".to_owned(),
         vendor: crate::vpa::VpaVendor::AnthropicInferenceHooks {
             signing_secret: grdr_integrations::manifest::SecretRef {
@@ -649,8 +675,8 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
         shadow_mode: false,
         callouts: Vec::new(),
     };
-    let chat_spec = || crate::chat::ChatCallbackSpec {
-        organisation_id: crate::auth::DEFAULT_TENANT.to_owned(),
+    let chat_spec = |org: &str| crate::chat::ChatCallbackSpec {
+        organisation_id: org.to_owned(),
         instance_id: "slack-1".to_owned(),
         signing_secret: grdr_integrations::manifest::SecretRef {
             store: "env".to_owned(),
@@ -669,13 +695,14 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
         state_dir: dir.clone(),
     };
     ha_state.outbox_key_file = Some(dir.join("missing.key"));
+    let ha_org = ha_state.org_id().as_str().to_owned();
     assert!(
         super::services::prepare_integrations_with_declarations(
             &ha_state,
             super::services::IntegrationDeclarations {
                 poller_sources: Vec::new(),
-                vpa_hooks: vec![vpa_spec()],
-                chat_callbacks: vec![chat_spec()],
+                vpa_hooks: vec![vpa_spec(&ha_org)],
+                chat_callbacks: vec![chat_spec(&ha_org)],
             },
             None,
         )
@@ -687,10 +714,10 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
     let disk_state = AppState::init(StorageBackend::Disk(dir.join("state")), false).unwrap();
     let (journal, store) =
         crate::store::outbox::bootstrap::open_journal_and_store(&disk_state.backend).unwrap();
-    let org_default = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
+    let org_default = disk_state.org_id().clone();
     journal
         .enqueue(
-            &grdr_ports::SingleCtx::new(org_default),
+            &grdr_ports::SingleCtx::new(org_default.clone()),
             &grdr_ports::JobEnqueueRequest {
                 kind: format!("{}.siem", grdr_rel_postgres::OUTBOX_JOB_KIND),
                 idempotency_key: "seed-1".to_owned(),
@@ -702,15 +729,15 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
     drop(store);
     drop(journal);
 
-    let mut other_poller = declared_poller();
-    other_poller.organisation_id = "org-other".to_owned();
+    let disk_org = org_default.as_str();
+    let other_poller = declared_poller("org-other");
     assert!(
         super::services::prepare_integrations_with_declarations(
             &disk_state,
             super::services::IntegrationDeclarations {
                 poller_sources: vec![other_poller],
-                vpa_hooks: vec![vpa_spec()],
-                chat_callbacks: vec![chat_spec()],
+                vpa_hooks: vec![vpa_spec(disk_org)],
+                chat_callbacks: vec![chat_spec(disk_org)],
             },
             None,
         )
@@ -722,9 +749,9 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
     super::services::prepare_integrations_with_declarations(
         &disk_state,
         super::services::IntegrationDeclarations {
-            poller_sources: vec![declared_poller()],
-            vpa_hooks: vec![vpa_spec()],
-            chat_callbacks: vec![chat_spec()],
+            poller_sources: vec![declared_poller(disk_org)],
+            vpa_hooks: vec![vpa_spec(disk_org)],
+            chat_callbacks: vec![chat_spec(disk_org)],
         },
         None,
     )
@@ -746,8 +773,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     use crate::store::outbox::bootstrap::{DeclaredOutbox, OutboxInputs};
     use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
 
-    let org = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
-    let declared = || DeclaredOutbox {
+    let declared = |org: &grdr_ports::OrgId| DeclaredOutbox {
         organisations: vec![(
             org.clone(),
             OrgEgressSettings {
@@ -772,7 +798,8 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
             },
         )],
     };
-    let finding = |id: &str| grdr_model::Finding {
+    let finding = |org: &grdr_ports::OrgId, id: &str| grdr_model::Finding {
+        organisation: Some(org.as_str().to_owned()),
         id: id.to_owned(),
         session_id: "sess-1".to_owned(),
         device_id: "dev-1".to_owned(),
@@ -816,10 +843,10 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     let (state, browser) = open_bootstrap_server(&egress_fail_dir);
     {
         let mut guard = state.inner.write().await;
-        guard.findings.insert(0, finding("fnd_old"));
-        state.persist_store(&guard).unwrap();
+        guard.findings.insert(0, finding(state.org_id(), "fnd_old"));
+        state.persist_store(&mut guard).unwrap();
     }
-    let opened = OutboxInputs::read(&state, declared())
+    let opened = OutboxInputs::read(&state, declared(state.org_id()))
         .unwrap()
         .open(&state)
         .unwrap();
@@ -869,15 +896,16 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     let (state, browser) = open_bootstrap_server(&bootstrap_fail_dir);
     {
         let mut guard = state.inner.write().await;
-        guard.findings.insert(0, finding("fnd_old"));
-        state.persist_store(&guard).unwrap();
+        guard.findings.insert(0, finding(state.org_id(), "fnd_old"));
+        state.persist_store(&mut guard).unwrap();
     }
-    let opened = OutboxInputs::read(&state, declared())
+    let opened = OutboxInputs::read(&state, declared(state.org_id()))
         .unwrap()
         .open(&state)
         .unwrap();
     state
-        .operator_kv
+        .operator_plane
+        .kv
         .put(
             BFF_OPERATOR_REALM,
             "bootstrap",
@@ -908,10 +936,10 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     let (state, browser) = open_bootstrap_server(&ok_dir);
     {
         let mut guard = state.inner.write().await;
-        guard.findings.insert(0, finding("fnd_old"));
-        state.persist_store(&guard).unwrap();
+        guard.findings.insert(0, finding(state.org_id(), "fnd_old"));
+        state.persist_store(&mut guard).unwrap();
     }
-    let opened = OutboxInputs::read(&state, declared())
+    let opened = OutboxInputs::read(&state, declared(state.org_id()))
         .unwrap()
         .open(&state)
         .unwrap();
@@ -932,8 +960,10 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     assert_eq!(sqlite_counts(&ok_db), (1, 0, 0, 0));
     {
         let mut guard = state.inner.write().await;
-        guard.findings.insert(0, finding("fnd_post_start"));
-        state.persist_store(&guard).unwrap();
+        guard
+            .findings
+            .insert(0, finding(state.org_id(), "fnd_post_start"));
+        state.persist_store(&mut guard).unwrap();
     }
     assert_eq!(sqlite_counts(&ok_db), (1, 1, 0, 1));
     drop(browser);

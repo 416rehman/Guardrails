@@ -35,7 +35,7 @@ fn realm(app: &AppState, plane: AuthPlane, host: &str) -> Arc<Bff> {
 fn console_account(id: &str) -> Account {
     Account {
         id: id.into(),
-        tenant: DEFAULT_TENANT.into(),
+        tenant: crate::store::organisation_tests::FIXTURE_ID.into(),
         scopes: vec!["overview:read".into(), "activity:read".into()],
     }
 }
@@ -643,6 +643,89 @@ async fn logout_all_invalidates_the_principals_other_sessions_only() {
     let _ = session_json(&reopened, cookie_value(&fresh)).await;
 }
 
+/// Sends `method path` with the session's CSRF token and returns the status and body text.
+async fn send_signed_in(
+    router: &Router,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    csrf: &str,
+) -> (StatusCode, String) {
+    let response = send(
+        router,
+        request(method, SHOP, path, cookie).header(CSRF_HEADER, csrf),
+        "{}",
+    )
+    .await;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn sign_in_and_passkey_routes_follow_the_organisation_lifecycle() {
+    use crate::store::organisation::{DeletionQuorum, LifecycleChange};
+
+    let app = app();
+    let org = app.org_id().clone();
+    let console = realm(&app, AuthPlane::Console, SHOP);
+    let cookie = console.issue(console_account("acc_anna")).unwrap();
+    let cookie = cookie_value(&cookie).to_owned();
+    let router = console.clone().router(AuthPlane::Console);
+    let info = session_json(&router, &cookie).await;
+    let csrf = info["csrf_token"].as_str().unwrap().to_owned();
+    let refused = "unavailable for the organisation's current state";
+    let changes = [
+        (Method::POST, "/auth/webauthn/register/start"),
+        (Method::POST, "/auth/webauthn/register/finish"),
+        (Method::DELETE, "/auth/webauthn/credentials/cred-1"),
+    ];
+
+    let (_, body) =
+        send_signed_in(&router, changes[0].0.clone(), changes[0].1, &cookie, &csrf).await;
+    assert!(
+        !body.contains(refused),
+        "an active organisation registers passkeys: {body}"
+    );
+
+    app.organisation_directory
+        .change(&org, LifecycleChange::Suspend, "opr")
+        .unwrap();
+    let _ = session_json(&router, &cookie).await;
+    for (method, path) in changes.clone() {
+        let (status, body) = send_signed_in(&router, method, path, &cookie, &csrf).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "suspended {path}: {body}");
+        assert!(body.contains(refused), "{body}");
+    }
+
+    let past = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    app.organisation_directory
+        .change(
+            &org,
+            LifecycleChange::RequestDeletion {
+                shred_after: past,
+                quorum: DeletionQuorum::One,
+            },
+            "opr",
+        )
+        .unwrap();
+    for (method, path) in [
+        (Method::GET, "/bff/session"),
+        (Method::GET, "/bff/auth-methods"),
+        (Method::POST, "/auth/logout"),
+        (Method::POST, "/auth/webauthn/step-up/start"),
+    ]
+    .into_iter()
+    .chain(changes)
+    {
+        let (status, body) = send_signed_in(&router, method, path, &cookie, &csrf).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "fenced {path}: {body}");
+        assert!(body.contains(refused), "{body}");
+    }
+}
+
 #[test]
 fn pending_ceremonies_are_consumed_once_across_reopened_listeners() {
     let app = app();
@@ -687,14 +770,14 @@ async fn live_events_apply_tenant_and_scope_before_serializing() {
         None,
     );
     app.emit_live(
-        DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         "audit:read",
         "audit",
         "outside-scope".into(),
         None,
     );
     app.emit_live(
-        DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         "activity:read",
         "activity",
         "allowed-event".into(),
@@ -1373,7 +1456,7 @@ mod security_audit_e2e {
     async fn cedar_person_proof_age_and_cli_bearer_step_up_work_with_operator_bff() {
         let step_up_ctx = AuthContext {
             principal_id: "op_cli".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Operator,
             scopes: vec!["operator:write".into()],
             confirmation: ConfirmAssertion::StepUpVerified,
@@ -1393,18 +1476,18 @@ mod security_audit_e2e {
         let cli_kp = SigningKeypair::from_seed(sha256_digest(b"operator-cli-step-up"));
         let cli_auth = AuthContext {
             principal_id: "op_cli".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Operator,
             scopes: vec!["operator:read".into(), "operator:write".into()],
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
-        let challenge = issue_challenge(&app.operator_kv, 60, &cli_auth).unwrap();
+        let challenge = issue_challenge(&app.operator_plane.kv, 60, &cli_auth).unwrap();
         let mut principals = BTreeMap::new();
         principals.insert(
             "cli-op-token".into(),
             PrincipalIdentity {
                 principal_id: "op_cli".into(),
-                tenant_id: DEFAULT_TENANT.into(),
+                tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
                 plane: AuthPlane::Operator,
                 scopes: vec!["operator:read".into(), "operator:write".into()],
                 assurance: ConfirmAssertion::ConfirmedIntent,
@@ -1844,7 +1927,7 @@ mod security_audit_e2e {
             "sub-empty".into(),
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec![],
             },
         )]);
@@ -1853,17 +1936,17 @@ mod security_audit_e2e {
         for bad_console in [
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["policy:*".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["policy: read".into()],
             },
         ] {
@@ -1874,7 +1957,7 @@ mod security_audit_e2e {
             "sub-admin".into(),
             Account {
                 id: crate::auth::CONSOLE_ADMIN_ID.to_ascii_uppercase(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["overview:read".into()],
             },
         )]);

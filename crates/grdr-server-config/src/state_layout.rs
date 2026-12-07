@@ -22,6 +22,12 @@ pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
 pub const JOBS_FILE: &str = "jobs.sqlite3";
 pub const OUTBOX_JOBS_FILE: &str = "outbox-jobs.sqlite3";
 pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
+pub const ORGANISATION_FILE: &str = "organisation.sqlite3";
+pub const OPERATOR_JOBS_FILE: &str = "operator-jobs.sqlite3";
+pub const OPERATOR_KEY_FILE: &str = "operator.key";
+/// Written once this server has removed a deleted initial organisation's local state, so the
+/// deletion sweep does not purge it again.
+pub const ORGANISATION_DELETED_FILE: &str = "organisation.deleted";
 /// Locked by the running server ([`crate::dir_lock::DirLock`]).
 pub const SERVER_LOCK_FILE: &str = "server.lock";
 /// Outbox tables holding operator state that a cluster outbox cannot take over yet.
@@ -34,6 +40,13 @@ pub const CLUSTER_OBJECTS_SUBDIR: &str = "blobs";
 /// The lease held by the one server process that writes the event store: in `jobs.sqlite3`
 /// for the embedded profile, in the database lease table for the cluster profiles.
 pub const EVENT_STORE_LEASE: &str = "event-store";
+
+/// The event-store writer lease of one organisation, so organisations sharing a cluster
+/// database never contend for one writer.
+pub fn event_store_lease(organisation: &str) -> String {
+    format!("{EVENT_STORE_LEASE}/{organisation}")
+}
+
 /// The deployment-scoped lease `grdr server migrate` holds in the target database until the
 /// import completes; a cluster server refuses to start while it is held.
 pub const IMPORT_LEASE: &str = "server-migrate-import";
@@ -73,6 +86,8 @@ pub enum Migration {
     Outbox,
     /// Secrets sealed to this host's keystore; they cannot be opened on another machine.
     HostBound,
+    /// The organisation directory; clusters keep it in PostgreSQL behind the operator role.
+    Organisations,
     /// Jobs and their steps, copied through the job port into the cluster database, whose
     /// fence sequence is then raised past every fence the embedded install issued.
     Jobs,
@@ -121,7 +136,27 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(JOBS_FILE, EntryKind::Sqlite, Migration::Jobs),
     entry(OUTBOX_JOBS_FILE, EntryKind::Sqlite, Migration::Outbox),
     entry(OUTBOX_SECRETS_DIR, EntryKind::Dir, Migration::HostBound),
+    entry(
+        ORGANISATION_FILE,
+        EntryKind::Sqlite,
+        Migration::Organisations,
+    ),
+    entry(
+        OPERATOR_JOBS_FILE,
+        EntryKind::Sqlite,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        OPERATOR_KEY_FILE,
+        EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
     entry(SERVER_LOCK_FILE, EntryKind::File, Migration::Runtime),
+    entry(
+        ORGANISATION_DELETED_FILE,
+        EntryKind::File,
+        Migration::Runtime,
+    ),
 ];
 
 const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> LayoutEntry {

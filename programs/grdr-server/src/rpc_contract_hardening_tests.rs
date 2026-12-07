@@ -135,11 +135,12 @@ async fn two_writers_with_one_etag_never_both_succeed() {
 #[tokio::test]
 async fn an_etag_belongs_to_its_organisation_and_survives_another_organisations_write() {
     let (_state, app) = app();
+    let beta = beta_app();
     let alpha = call(&app, ALPHA_TOK, PRIVACY_GET, json!({}), &[]).await;
     let alpha_etag = alpha.body["revision"]["etag"].as_str().unwrap().to_owned();
 
     let borrowed = call(
-        &app,
+        &beta,
         BETA_TOK,
         PRIVACY_UPDATE,
         json!({"userRiskScoring": false}),
@@ -149,7 +150,7 @@ async fn an_etag_belongs_to_its_organisation_and_survives_another_organisations_
     assert_eq!(reason(&borrowed), "ETAG_MISMATCH", "{}", borrowed.body);
 
     let beta_write = call(
-        &app,
+        &beta,
         BETA_TOK,
         PRIVACY_UPDATE,
         json!({"userRiskScoring": false}),

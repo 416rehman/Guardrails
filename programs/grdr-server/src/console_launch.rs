@@ -20,14 +20,14 @@ use grdr_schema::limits::ServerRestLimits;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::auth::{DEFAULT_TENANT, single_header};
+use crate::auth::{LifecycleClass, single_header, with_lifecycle};
 use crate::bff::{Account, Bff, SignIn, private_response};
 
 #[cfg(test)]
 #[path = "console_launch_tests.rs"]
 mod tests;
 
-const LAUNCH_PATH: &str = "/_grdr/console/launch";
+pub(crate) const LAUNCH_PATH: &str = "/_grdr/console/launch";
 pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "acc_local_console";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
@@ -97,6 +97,7 @@ pub struct LaunchCode {
 }
 
 pub struct ConsoleLaunch {
+    organisation: grdr_ports::OrgId,
     host: String,
     origin: String,
     bff: Arc<Bff>,
@@ -107,6 +108,7 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
+        organisation: grdr_ports::OrgId,
         code: LaunchCode,
         overview: Option<String>,
         bff: Arc<Bff>,
@@ -118,6 +120,7 @@ impl ConsoleLaunch {
         let host = origin.strip_prefix("http://")?.to_owned();
         Some((
             Self {
+                organisation,
                 host,
                 origin,
                 bff,
@@ -147,6 +150,7 @@ impl ConsoleLaunch {
         address: SocketAddr,
         code: LaunchCode,
         web_dir: Option<&std::path::Path>,
+        organisation: grdr_ports::OrgId,
         bff: Option<Arc<Bff>>,
     ) -> Option<(Arc<Self>, Zeroizing<String>)> {
         let overview = if web_dir.is_some_and(crate::routes::has_web_index) {
@@ -161,15 +165,17 @@ impl ConsoleLaunch {
             ))
         };
         let bff = bff?;
-        let (launch, token) = Self::new(address, code, overview, bff)?;
+        let (launch, token) = Self::new(address, organisation, code, overview, bff)?;
         let link = launch.link(&token);
         Some((Arc::new(launch), link))
     }
 
     pub fn router(self: Arc<Self>) -> Router {
-        Router::new()
-            .route(LAUNCH_PATH, get(launch_page).post(exchange_launch))
-            .with_state(self)
+        let mut router = Router::new().route(LAUNCH_PATH, get(launch_page).post(exchange_launch));
+        if let Some(app) = self.bff.console() {
+            router = with_lifecycle(router, app.clone(), LifecycleClass::Read);
+        }
+        router.with_state(self)
     }
 
     fn on_listener(&self, request: &Request) -> bool {
@@ -214,7 +220,7 @@ impl ConsoleLaunch {
             .issue_session(
                 Account {
                     id: LAUNCH_PRINCIPAL_ID.into(),
-                    tenant: DEFAULT_TENANT.into(),
+                    tenant: self.organisation.to_string(),
                     scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
                 },
                 SignIn::LocalConsole,

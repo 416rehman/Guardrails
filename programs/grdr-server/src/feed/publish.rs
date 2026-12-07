@@ -11,9 +11,7 @@ use jiff::Timestamp;
 
 use super::dispatch::{Dispatcher, DroppedRange, GapReason};
 use super::record::changes_since;
-use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::OutboxWorker;
-use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::dispatch::OutboxDestinationSpec;
 use crate::store::outbox::tuning::tuning;
 use crate::store::{AppState, StoreData};
@@ -96,7 +94,7 @@ impl EventFeed {
             return Ok(());
         };
         let worker = OutboxWorker::for_app_state(state)?;
-        let org = resolve_org_id(DEFAULT_TENANT)?;
+        let org = state.org_id().clone();
         let (fresh, keys) = changes_since(data, known);
         let dispatcher = self.dispatcher(&worker, &org)?;
         let destinations = dispatcher.subscribed_destinations()?;
@@ -139,7 +137,7 @@ impl EventFeed {
         backlog_max: Option<usize>,
     ) -> Result<(), CodedError> {
         let worker = OutboxWorker::for_app_state(state)?;
-        let org = resolve_org_id(DEFAULT_TENANT)?;
+        let org = state.org_id().clone();
         let mut dispatcher = self.dispatcher(&worker, &org)?;
         if let Some(max) = backlog_max {
             dispatcher.backlog_max = max;
@@ -232,6 +230,7 @@ impl AppState {
         &self,
         dropped: &[DroppedRange],
     ) -> Result<(), CodedError> {
+        let org = self.org_id().to_string();
         let mut guard = self.inner.write().await;
         for range in dropped {
             let id = format!(
@@ -241,13 +240,13 @@ impl AppState {
             if guard.findings.iter().any(|f| f.id == id) {
                 continue;
             }
-            guard.findings.insert(0, gap_finding(id, range));
+            guard.findings.insert(0, gap_finding(&org, id, range));
         }
-        self.persist_store(&guard)
+        self.persist_store(&mut guard)
     }
 }
 
-fn gap_finding(id: String, range: &DroppedRange) -> Finding {
+fn gap_finding(organisation: &str, id: String, range: &DroppedRange) -> Finding {
     let (title, cause) = match range.reason {
         GapReason::FellBehind => (
             format!(
@@ -265,6 +264,7 @@ fn gap_finding(id: String, range: &DroppedRange) -> Finding {
         ),
     };
     Finding {
+        organisation: Some(organisation.to_owned()),
         id,
         session_id: "event-feed".to_owned(),
         device_id: "server".to_owned(),

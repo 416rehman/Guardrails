@@ -226,6 +226,35 @@ pub(crate) fn load_or_create_deployment_id(dir: Option<&Path>) -> Result<String,
     }
 }
 
+/// Synchronizes a replica's local deployment id file with the cluster's canonical deployment id.
+pub(crate) fn write_deployment_id(dir: &Path, deployment_id: &str) -> Result<(), CodedError> {
+    if !is_valid_rfc9421_token(deployment_id) {
+        return Err(CodedError::new(
+            CODE_STORE_IO,
+            "Canonical deployment id is not a valid token.",
+            "Inspect the operator deployment mapping.",
+        ));
+    }
+    let path = dir.join(DEPLOYMENT_ID_FILE);
+    let staged = dir.join(format!("{DEPLOYMENT_ID_FILE}.{}", Uuid::now_v7().simple()));
+    std::fs::write(&staged, deployment_id.as_bytes()).map_err(|e| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("Failed writing fleet deployment id: {e}"),
+            "Verify write permissions in the data or state directory.",
+        )
+    })?;
+    if let Err(err) = std::fs::rename(&staged, &path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(CodedError::new(
+            CODE_STORE_IO,
+            format!("Failed replacing fleet deployment id: {err}"),
+            "Verify write permissions in the data or state directory.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn sign_checkin_response(
     state: &AppState,
     binding: &RequestBinding,

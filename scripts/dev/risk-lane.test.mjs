@@ -81,3 +81,9 @@ test("a markdown-only change inside a crate touches no crate and needs no archit
   assert.equal(res.needsArchCheck, false);
   assert.deepEqual(classifyLane(["crates/grdr-export/src/lib.rs"], { cwd: dir }).touchedCrates, ["grdr-export"]);
 });
+
+test("a crate the change deletes is not built or tested", (t) => {
+  const dir = makeFixtureRepo(t);
+  const res = classifyLane(["crates/grdr-gone/src/lib.rs", "crates/grdr-export/src/lib.rs"], { cwd: dir });
+  assert.deepEqual(res.touchedCrates, ["grdr-export"]);
+});

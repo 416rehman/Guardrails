@@ -141,6 +141,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
         let mut g = state.inner.write().await;
         let now = Timestamp::now();
         g.findings.push(Finding {
+            organisation: None,
             id: open_fnd_id.clone(),
             session_id: "sess-drill-open".into(),
             device_id: "dev-drill".into(),
@@ -157,6 +158,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             detected_at: now,
         });
         g.findings.push(Finding {
+            organisation: None,
             id: resolved_fnd_id.clone(),
             session_id: "sess-drill-closed".into(),
             device_id: "dev-drill".into(),
@@ -172,6 +174,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             target: ".env".into(),
             detected_at: now,
         });
+        state.persist_store(&mut g).unwrap();
     }
     let live_incidents = state.incidents().await;
     let open_inc = live_incidents
@@ -315,6 +318,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             signature_verified: None,
         });
         g.approvals.push(ApprovalRequest {
+            organisation: None,
+            requested_by: None,
             id: "apr-eva-1".into(),
             receipt_id: "rcp-eva-1".into(),
             session_id: "sess-eva-01".into(),
@@ -352,6 +357,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             signature: None,
         });
         g.findings.push(Finding {
+            organisation: None,
             id: "fnd-eva-1".into(),
             session_id: "sess-eva-01".into(),
             device_id: "dev-eva".into(),
@@ -1012,17 +1018,19 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
 
     // Reset back to Standard cleanly to verify D-70 isolation between Operator runtime config and
     // customer Compliance co-approver quorum.
-    {
+    let (audit_before_operator, otlp_before_operator) = {
         let mut g = state.inner.write().await;
         g.privacy.identity_mode = IdentityMode::Named;
         let comp = g.surfaces.compliance.as_mut().unwrap();
         comp.privacy_profile = PrivacyCeilingProfile::Standard;
         comp.pending_capture_change = None;
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
-    }
+        (g.audit.len(), g.otlp_config.enabled)
+    };
 
     // 3. Operator config revisions stay strictly isolated from customer privacy and Compliance state (D-70).
     let op_rev_eu = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
@@ -1040,12 +1048,13 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
 
     let wc_rev = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
                 privacy_profile: "works-council".into(),
                 retention_preset: "default".into(),
-                otlp_enabled: false,
+                otlp_enabled: !otlp_before_operator,
                 release_channel: "stable".into(),
                 summary: "Operator works-council profile".into(),
             },
@@ -1055,16 +1064,20 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .await
         .unwrap();
     state
+        .operator_plane
         .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
         .await
         .unwrap();
     {
+        // The operator's works-council profile and OTLP switch never touch tenant state or audit.
         let g = state.inner.read().await;
         assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
         assert_eq!(
             g.surfaces.compliance.as_ref().unwrap().privacy_profile,
             PrivacyCeilingProfile::Standard
         );
+        assert_eq!(g.audit.len(), audit_before_operator);
+        assert_eq!(g.otlp_config.enabled, otlp_before_operator);
     }
 
     // Customer Compliance enforces its own WorksCouncil -> Standard co-approver quorum.
@@ -1120,6 +1133,10 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             PrivacyCeilingProfile::Standard
         );
     }
+    assert!(
+        state.operator_plane.operator_audit_entries().is_ok(),
+        "the signed operator ledger verifies across operator actions"
+    );
 
     // 4. H4: OSCAL exports validate against strict structural validator.
     let comp_export = state

@@ -6,10 +6,10 @@ use std::path::Path;
 
 use grdr_crypto::{Sha256Hasher, sha256_hex};
 use grdr_model::CodedError;
-use grdr_ports::operator_namespaces::{OPERATOR_ONLY_NAMESPACES, is_operator_only_namespace};
+use grdr_ports::operator_namespaces::is_operator_only_namespace;
 use grdr_ports::{
-    DeviceRepo, FindingRepo, KvSnapshotRepo, OperatorKvRepo, OrgId, PolicyRepo,
-    SQLITE_CORE_TABLES_SQL, SessionSummaryRepo, SingleCtx, TenantCtx, UserRepo,
+    DeviceRepo, FindingRepo, KvSnapshotRepo, OrgId, PolicyRepo, SQLITE_CORE_TABLES_SQL,
+    SessionSummaryRepo, SingleCtx, TenantCtx, UserRepo,
 };
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_rel_sqlite::SqliteRelationalStore;
@@ -22,8 +22,9 @@ use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT
 /// The schema ledger; the target keeps its own.
 const SCHEMA_LEDGER_TABLE: &str = "schema_migrations";
 const KV_TABLE: &str = "tenant_kv";
-/// The operator realm (`D-70`) has no organisation, so it is copied once, outside every tenant.
-const OPERATOR_KV_TABLE: &str = "operator_kv";
+/// Binds an embedded store to its one organisation; a cluster separates organisations with
+/// row-level security instead, and the organisation itself moves with the directory.
+const STORE_BINDING_TABLE: &str = "embedded_organisation";
 
 /// Per-row sha256 digests of a stage's source and target, so parity ignores row order and
 /// memory grows by one digest per row rather than by the row itself.
@@ -50,7 +51,7 @@ impl RowLedger {
             .collect()
     }
 
-    fn add(&mut self, item: &str, source: Vec<String>, target: Vec<String>) {
+    pub(super) fn add(&mut self, item: &str, source: Vec<String>, target: Vec<String>) {
         let entry = self.tables.entry(item.to_string()).or_default();
         entry.0.extend(source);
         entry.1.extend(target);
@@ -73,6 +74,11 @@ pub(super) fn copies_table(table: &str) -> bool {
         table,
         "device" | "session_summary" | "finding" | "policy_pack" | "user_profile" | KV_TABLE
     )
+}
+
+/// Whether the migration accounts for `table`: it copies it, or a cluster has no use for it.
+fn migrates_table(table: &str) -> bool {
+    copies_table(table) || table == STORE_BINDING_TABLE
 }
 
 /// Refuses a relational store holding rows in a table the migration would not move. The
@@ -99,8 +105,7 @@ pub(super) fn check_source_tables(rel_path: &Path) -> Result<(), CodedError> {
         let is_index = virtual_tables
             .iter()
             .any(|vt| name == vt || name.starts_with(&format!("{vt}_")));
-        let moved =
-            (core.contains(&name.as_str()) && copies_table(name)) || name == OPERATOR_KV_TABLE;
+        let moved = core.contains(&name.as_str()) && migrates_table(name);
         if is_index || moved || name == SCHEMA_LEDGER_TABLE {
             continue;
         }
@@ -174,33 +179,6 @@ pub(super) fn ensure_target_org_empty(
     ))
 }
 
-/// Fails when the target's operator realm already holds rows: a cluster that has started seeds
-/// its own governance and audit chain, and an import must never replace them.
-pub(super) fn ensure_target_operator_empty(
-    dst: &PostgresRelationalStore,
-    rel_path: &Path,
-) -> Result<(), CodedError> {
-    let mut namespaces: BTreeSet<String> = operator_namespaces(rel_path)?.into_iter().collect();
-    namespaces.extend(OPERATOR_ONLY_NAMESPACES.iter().map(|ns| (*ns).to_string()));
-    let mut occupied = Vec::new();
-    for ns in namespaces {
-        if !dst.list_operator_kv(&ns)?.is_empty() {
-            occupied.push(ns);
-        }
-    }
-    if occupied.is_empty() {
-        return Ok(());
-    }
-    Err(CodedError::new(
-        CODE_MIGRATE_TARGET_NOT_EMPTY,
-        format!(
-            "The target database already holds operator realm state ({}).",
-            occupied.join(", ")
-        ),
-        "Migrate into a database no cluster server has started against, or pass --resume to finish a run this tool started.",
-    ))
-}
-
 /// Copies one organisation's relational rows and key-value entries, then reads them back.
 pub(super) fn copy_org(
     src: &SqliteRelationalStore,
@@ -261,30 +239,6 @@ pub(super) fn copy_org(
     Ok(())
 }
 
-/// Copies the operator realm's key-value rows into the target's `operator_kv`, never through a
-/// tenant context, then reads them back.
-pub(super) fn copy_operator(
-    src: &SqliteRelationalStore,
-    dst: Option<&PostgresRelationalStore>,
-    rel_path: &Path,
-    ledger: &mut RowLedger,
-) -> Result<(), CodedError> {
-    for ns in operator_namespaces(rel_path)? {
-        let entries = src.list_operator_kv(&ns)?;
-        let target = match dst {
-            Some(dst) => {
-                for (key, value) in &entries {
-                    dst.put_operator_kv(&ns, key, value)?;
-                }
-                kv_digests(&dst.list_operator_kv(&ns)?)
-            }
-            None => Vec::new(),
-        };
-        ledger.add(&format!("operator_kv:{ns}"), kv_digests(&entries), target);
-    }
-    Ok(())
-}
-
 /// Row digests per parity item: one item per table, and one per key-value namespace.
 fn read_rows<S>(
     store: &S,
@@ -340,20 +294,6 @@ fn kv_namespaces(rel_path: &Path, org: &SingleCtx) -> Result<Vec<String>, CodedE
     .map_err(migrate_sql_err)
 }
 
-fn operator_namespaces(rel_path: &Path) -> Result<Vec<String>, CodedError> {
-    let conn = open_sqlite_readonly(rel_path)?;
-    if !table_exists(&conn, OPERATOR_KV_TABLE)? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT namespace FROM operator_kv ORDER BY namespace")
-        .map_err(migrate_sql_err)?;
-    stmt.query_map([], |r| r.get::<_, String>(0))
-        .map_err(migrate_sql_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(migrate_sql_err)
-}
-
 fn json_digests<T: Serialize>(items: &[T]) -> Result<Vec<String>, CodedError> {
     items
         .iter()
@@ -374,7 +314,7 @@ fn json_digests<T: Serialize>(items: &[T]) -> Result<Vec<String>, CodedError> {
 /// PostgreSQL keeps values as `JSONB`, which drops whitespace and reorders keys, so values are
 /// digested in a canonical form. Numbers pass through `serde_json`'s `f64`/`u64` model, which
 /// loses nothing for values the server itself serialised.
-fn kv_digests(entries: &[(String, String)]) -> Vec<String> {
+pub(super) fn kv_digests(entries: &[(String, String)]) -> Vec<String> {
     entries
         .iter()
         .map(|(k, v)| sha256_hex(format!("{k}\u{1f}{}", canonical_json(v)).as_bytes()))
@@ -429,7 +369,7 @@ mod tests {
         );
         for table in tables {
             assert!(
-                copies_table(table),
+                migrates_table(table),
                 "core table `{table}` has no migration copier"
             );
         }

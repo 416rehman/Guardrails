@@ -69,6 +69,13 @@ impl OutboxWorker {
             .collect())
     }
 
+    pub(super) fn forget_cached_secrets(&self, org_id: &OrgId) -> Result<(), CodedError> {
+        self.lock_secret_cache()?
+            .entries
+            .retain(|(org, _, _), _| org != org_id.as_str());
+        Ok(())
+    }
+
     fn lock_secret_cache(&self) -> Result<std::sync::MutexGuard<'_, SecretCache>, CodedError> {
         self.secret_cache.lock().map_err(|_| {
             CodedError::new(

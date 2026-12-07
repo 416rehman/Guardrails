@@ -59,6 +59,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 kind: "browser.policy.updated".into(),
                 actor: "console-operator".into(),
@@ -70,7 +71,7 @@ impl AppState {
                 timestamp: now,
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(updated)
     }
 
@@ -103,7 +104,7 @@ impl AppState {
             res
         };
 
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(response)
     }
 }

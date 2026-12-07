@@ -215,9 +215,25 @@ writer_lease_renew_ms = 5000
 
 [server.tenancy]
 confirm_interval_s = 300
+# How long a replica trusts its copy of the organisation directory before reading it again
+# (design 21 `tenancy.copy-life`, SR-58): a suspension or deletion on any replica applies on
+# every other replica within this time.
+directory_copy_life_ms = 5000
 copy_life_days = 35
 pitr_window_days = 35
 erasure_cancel_window_days = 30
+# An organisation in `deleting` can be exported and cancelled for this long before it is shredded (design 21 s13).
+deletion_cancel_window_days = 30
+# 2 makes a deletion need a second operator to confirm the first one's request (design 32:
+# tenant deletion needs two people); 1 lets a single operator delete. No other value is valid.
+deletion_approvers = 2
+# A first operator's deletion request lapses if no second operator confirms it within this time.
+deletion_proposal_hours = 72
+# After the cancel window ends every replica refuses the organisation's writes; the shred waits
+# this much longer so requests already admitted finish before rows are purged.
+shred_fence_s = 120
+# Longest organisation name, in UTF-8 bytes.
+organisation_name_max_bytes = 128
 payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90

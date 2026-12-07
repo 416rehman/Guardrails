@@ -180,6 +180,23 @@ impl ApiError {
         })
     }
 
+    pub fn unavailable(
+        grdr_code: impl Into<String>,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Self {
+        Self::new(ApiErrorInner {
+            code: ConnectCode::Unavailable,
+            grdr_code: grdr_code.into(),
+            reason: reason.into(),
+            class: ErrorClass::Internal,
+            message: message.into(),
+            fix: fix.into(),
+            metadata: BTreeMap::new(),
+        })
+    }
+
     pub fn rate_limited(
         message: impl Into<String>,
         fix: impl Into<String>,
@@ -213,6 +230,12 @@ impl ApiError {
                     "UNAUTHENTICATED",
                     ErrorClass::Auth,
                 )
+            } else if err.code == crate::store::organisation::CODE_ORGANISATION_DEFERRED {
+                (
+                    ConnectCode::Unavailable,
+                    "ORGANISATION_INGEST_DEFERRED",
+                    ErrorClass::Internal,
+                )
             } else if err.code == CODE_STORE_WRITER_STANDBY {
                 (
                     ConnectCode::Unavailable,
@@ -224,6 +247,23 @@ impl ApiError {
                     ConnectCode::FailedPrecondition,
                     "PRECONDITION_CONFLICT",
                     ErrorClass::Conflict,
+                )
+            } else if matches!(
+                err.code.as_str(),
+                crate::store::organisation::CODE_ORGANISATION_SHRED_EARLY
+                    | crate::store::organisation::CODE_ORGANISATION_HELD
+                    | crate::store::organisation::CODE_ORGANISATION_SECOND_OPERATOR
+            ) {
+                (
+                    ConnectCode::FailedPrecondition,
+                    "ORGANISATION_LIFECYCLE_PRECONDITION",
+                    ErrorClass::Conflict,
+                )
+            } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
+                (
+                    ConnectCode::PermissionDenied,
+                    "PERMISSION_DENIED",
+                    ErrorClass::Permission,
                 )
             } else if matches!(
                 err.code.as_str(),

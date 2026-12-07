@@ -226,6 +226,7 @@ pub async fn apply_packs_to_store(
     store.audit.insert(
         0,
         AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: "policy.gitops.applied".into(),
@@ -237,7 +238,7 @@ pub async fn apply_packs_to_store(
     if drift {
         store.findings.insert(0, drift_finding(&after));
     }
-    if let Err(err) = app_state.persist_store(&store) {
+    if let Err(err) = app_state.persist_store(&mut store) {
         store.packs = previous_packs;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
@@ -262,6 +263,7 @@ pub async fn apply_packs_to_store(
 /// enforced policy no longer matches the Git source.
 fn drift_finding(effective_hash_after: &str) -> Finding {
     Finding {
+        organisation: None,
         id: format!("fnd_{}", Uuid::now_v7().simple()),
         session_id: "gitops-drift".into(),
         device_id: "control-plane".into(),

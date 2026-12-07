@@ -16,12 +16,14 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::store::AppState;
 use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
 
 const CALLBACKS_FILE_ENV: &str = "GRDR_CHAT_CALLBACKS_FILE";
+const CALLBACK_ROUTE: &str = "/v1/adapters/chat/{instance}/callback";
+/// The callback route, routed to the organisation that declared its `{instance}`.
+pub(crate) const INSTANCE_ROUTES: &[&str] = &[CALLBACK_ROUTE];
 
 /// One chat integration whose buttons may approve a pending Ask, declared by the operator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,23 +66,93 @@ impl ChatCallbacks {
 }
 
 impl AppState {
+    /// Reads the chat callbacks named by the operator's callbacks file for this organisation.
+    pub(crate) fn declared_chat_callbacks(&self) -> Result<Vec<ChatCallbackSpec>, CodedError> {
+        let Some(path) = std::env::var_os(CALLBACKS_FILE_ENV) else {
+            return Ok(Vec::new());
+        };
+        let limits = &tuning()?.integrations;
+        let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
+        if self.outbox_mode() == crate::store::OutboxMode::Shared {
+            parse_callbacks_for_org(&text, self.org_id().as_str())
+        } else {
+            parse_callbacks(&text, self.org_id().as_str())
+        }
+    }
+
     /// Starts answering the chat callbacks the operator declared.
     pub fn start_chat_callbacks(&self, specs: Vec<ChatCallbackSpec>) -> Result<usize, CodedError> {
         self.chat.load(specs)
     }
+
+    pub(crate) fn chat_instance_ids(&self) -> Vec<String> {
+        self.chat
+            .instances
+            .get()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
 }
 
-/// Reads the chat callbacks named by the operator's callbacks file, or none when no file is named.
-pub fn declared_callbacks() -> Result<Vec<ChatCallbackSpec>, CodedError> {
+pub(crate) fn declared_chat_instance_orgs()
+-> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
     let Some(path) = std::env::var_os(CALLBACKS_FILE_ENV) else {
-        return Ok(Vec::new());
+        return Ok(std::collections::BTreeMap::new());
     };
     let limits = &tuning()?.integrations;
     let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-    parse_callbacks(&text)
+    let specs: Vec<ChatCallbackSpec> = serde_json::from_str(&text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The chat callbacks file is not valid: {e}"),
+            "Fix the chat callbacks file.",
+        )
+    })?;
+    crate::vpa::instance_owners(
+        specs
+            .into_iter()
+            .map(|spec| (spec.instance_id, spec.organisation_id)),
+        "Chat callback",
+    )
 }
 
-pub(crate) fn parse_callbacks(text: &str) -> Result<Vec<ChatCallbackSpec>, CodedError> {
+pub(crate) fn parse_callbacks_for_org(
+    text: &str,
+    expected_org: &str,
+) -> Result<Vec<ChatCallbackSpec>, CodedError> {
+    let mut specs: Vec<ChatCallbackSpec> = serde_json::from_str(text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The chat callbacks file is not valid: {e}"),
+            "Fix the chat callbacks file.",
+        )
+    })?;
+    let mut seen = BTreeSet::new();
+    for spec in &specs {
+        if !seen.insert(spec.instance_id.clone()) {
+            return Err(crate::vpa::duplicate_instance(
+                "Chat callback",
+                &spec.instance_id,
+            ));
+        }
+    }
+    specs.retain(|spec| spec.organisation_id == expected_org);
+    for spec in &specs {
+        if spec.instance_id.is_empty() {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Chat callback `{}` is not valid.", spec.instance_id),
+                "Use the console tenant and a unique non-empty instance id.",
+            ));
+        }
+    }
+    Ok(specs)
+}
+
+pub(crate) fn parse_callbacks(
+    text: &str,
+    expected_org: &str,
+) -> Result<Vec<ChatCallbackSpec>, CodedError> {
     let specs: Vec<ChatCallbackSpec> = serde_json::from_str(text).map_err(|e| {
         CodedError::new(
             CODE_INVALID_INPUT,
@@ -90,7 +162,7 @@ pub(crate) fn parse_callbacks(text: &str) -> Result<Vec<ChatCallbackSpec>, Coded
     })?;
     let mut seen = BTreeSet::new();
     for spec in &specs {
-        if spec.organisation_id != DEFAULT_TENANT
+        if spec.organisation_id != expected_org
             || spec.instance_id.is_empty()
             || !seen.insert(spec.instance_id.clone())
         {
@@ -107,8 +179,5 @@ pub(crate) fn parse_callbacks(text: &str) -> Result<Vec<ChatCallbackSpec>, Coded
 /// The route a chat vendor calls when someone presses an approve button. The call carries no
 /// console token: the handler checks the vendor's signature before it reads anything.
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/v1/adapters/chat/{instance}/callback",
-        post(handler::callback),
-    )
+    Router::new().route(CALLBACK_ROUTE, post(handler::callback))
 }
