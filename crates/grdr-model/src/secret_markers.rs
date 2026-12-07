@@ -7,14 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use grdr_core::analyze::content::{FindingDetectorKind, scan_deterministic_content_with_catalog};
-use grdr_core::analyze::pack_lists::{ContentRecogniserCatalog, default_content_recognisers};
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
-
-use crate::ExportError;
+use crate::content_recognisers::{
+    ContentRecogniserCatalog, FindingDetectorKind, content_max_scan_bytes,
+    default_content_recognisers, scan_layer_recogniser_matches,
+};
 use crate::secret_spans::{
     append_auth_scheme_spans, append_key_separator_spans, merge_spans, url_userinfo_spans,
 };
+use crate::yaml::{YamlValue, parse_yaml};
 
 const EMBEDDED_SECRET_MARKERS_YAML: &str = include_str!("../../../packs/lists/secret-markers.yaml");
 
@@ -22,6 +22,7 @@ const SECRET_MARKERS_FORMAT: &str = "grdr.secret-markers.v1";
 const MIN_MARKER_CHARS: usize = 3;
 const MAX_MARKERS_PER_LIST: usize = 256;
 const MAX_REDACTED_CHARS_BOUND: usize = 65_536;
+pub const CODE_SECRET_MARKERS: &str = "GRDR-MODEL-0002";
 const KNOWN_KEYS: &[&str] = &[
     "format",
     "pack_id",
@@ -33,7 +34,12 @@ const KNOWN_KEYS: &[&str] = &[
     "key_separators",
 ];
 
-static DEFAULT_SECRET_MARKERS: OnceLock<Result<SecretMarkerPack, ExportError>> = OnceLock::new();
+static DEFAULT_SECRET_MARKERS: OnceLock<Result<SecretMarkerPack, SecretMarkerError>> =
+    OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("GRDR-MODEL-0002: secret marker list rejected: {0}")]
+pub struct SecretMarkerError(pub String);
 
 /// What outbound text is checked against before it leaves: the product's secret recognisers and
 /// the marker list. Built only from validated content, so a pack that exists is safe to use.
@@ -49,12 +55,19 @@ pub struct SecretMarkerPack {
 }
 
 /// Where secret material sits in a text. `Unlocated` means a secret was found that has no span
-/// in the original text (inside an encoded layer or past the scan bound), so the whole text goes.
+/// in the original text (or past the scan bound), so the whole text goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretSpans {
     None,
     Located(Vec<(usize, usize)>),
     Unlocated,
+}
+
+impl SecretMarkerError {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        CODE_SECRET_MARKERS
+    }
 }
 
 impl SecretMarkerPack {
@@ -63,8 +76,8 @@ impl SecretMarkerPack {
     pub fn from_marker_list(
         markers_yaml: &str,
         recognisers: ContentRecogniserCatalog,
-    ) -> Result<Self, ExportError> {
-        let doc = parse_yaml(markers_yaml).map_err(|e| marker_err(&e.to_string()))?;
+    ) -> Result<Self, SecretMarkerError> {
+        let doc = parse_yaml(markers_yaml).map_err(|e| marker_err(&e))?;
         let map = doc
             .as_map()
             .ok_or_else(|| marker_err("the list must be a mapping"))?;
@@ -109,23 +122,15 @@ impl SecretMarkerPack {
     /// after a key separator, and the user information in a URL.
     #[must_use]
     pub fn find_secret_spans(&self, text: &str) -> SecretSpans {
-        let report =
-            scan_deterministic_content_with_catalog(text.as_bytes(), None, &self.recognisers);
-        if report.facts.iter().any(|f| f.key == "content.truncated") {
+        if text.len() > content_max_scan_bytes() {
             return SecretSpans::Unlocated;
         }
         let mut spans = Vec::new();
-        for m in report
-            .matches
-            .iter()
+        for m in scan_layer_recogniser_matches(text.as_bytes(), 0, &self.recognisers)
+            .into_iter()
             .filter(|m| m.detector_kind == FindingDetectorKind::Secret)
         {
-            if m.decoded_layer != 0 {
-                return SecretSpans::Unlocated;
-            }
-            let start = usize::try_from(m.span.start).unwrap_or(0);
-            let end = usize::try_from(m.span.end).unwrap_or(text.len());
-            spans.push((start, end));
+            spans.push((m.start, m.end));
         }
         let lower = text.to_ascii_lowercase();
         append_auth_scheme_spans(
@@ -175,31 +180,31 @@ impl SecretMarkerPack {
 
 /// The shipped marker list with the product's recogniser catalogue. An `Err` means redaction
 /// cannot tell secrets apart, and callers must send no field content.
-pub fn default_secret_markers() -> Result<&'static SecretMarkerPack, ExportError> {
+pub fn default_secret_markers() -> Result<&'static SecretMarkerPack, SecretMarkerError> {
     DEFAULT_SECRET_MARKERS
         .get_or_init(|| {
-            let catalogue = default_content_recognisers()
-                .map_err(|e| ExportError::SecretMarkers(e.to_owned()))?;
+            let catalogue =
+                default_content_recognisers().map_err(|e| SecretMarkerError(e.to_owned()))?;
             SecretMarkerPack::from_marker_list(EMBEDDED_SECRET_MARKERS_YAML, catalogue.clone())
         })
         .as_ref()
         .map_err(Clone::clone)
 }
 
-fn marker_err(detail: &str) -> ExportError {
-    ExportError::SecretMarkers(detail.to_owned())
+fn marker_err(detail: &str) -> SecretMarkerError {
+    SecretMarkerError(detail.to_owned())
 }
 
 fn required_str<'a>(
     map: &'a BTreeMap<String, YamlValue>,
     key: &str,
-) -> Result<&'a str, ExportError> {
+) -> Result<&'a str, SecretMarkerError> {
     map.get(key)
         .and_then(YamlValue::as_str)
         .ok_or_else(|| marker_err(&format!("`{key}` must be a string")))
 }
 
-fn bounded_count(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<usize, ExportError> {
+fn bounded_count(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<usize, SecretMarkerError> {
     map.get(key)
         .and_then(YamlValue::as_i64)
         .and_then(|v| usize::try_from(v).ok())
@@ -215,7 +220,7 @@ fn marker_list(
     map: &BTreeMap<String, YamlValue>,
     key: &str,
     replacement: &str,
-) -> Result<Vec<String>, ExportError> {
+) -> Result<Vec<String>, SecretMarkerError> {
     let items = map
         .get(key)
         .and_then(YamlValue::as_seq)

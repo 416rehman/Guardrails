@@ -28,7 +28,10 @@ pub fn parse_l0_vars_yaml(yaml_src: &str) -> Result<BTreeMap<String, Vec<String>
         .ok_or_else(|| DetectError::InvalidRule("L0 vars YAML missing `vars` mapping".into()))?;
     let mut out = BTreeMap::new();
     for (k, v) in vars {
-        out.insert(k.clone(), v.try_to_string_list()?);
+        out.insert(
+            k.clone(),
+            v.try_to_string_list().map_err(DetectError::InvalidRule)?,
+        );
     }
     Ok(out)
 }
@@ -53,7 +56,10 @@ pub fn parse_catalogue_agent_binaries_yaml(
             continue;
         }
         if let Some(bins_val) = entry.get("routes").and_then(|r| r.get("binaries")) {
-            for bin in bins_val.try_to_string_list()? {
+            for bin in bins_val
+                .try_to_string_list()
+                .map_err(DetectError::InvalidRule)?
+            {
                 if !bin.is_empty() && !out.contains(&bin) {
                     out.push(bin);
                 }

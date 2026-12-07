@@ -464,6 +464,11 @@ fn redaction_p8_and_syslog_escaping_prevent_secret_and_log_injection() {
     assert!(rfc.contains("\\]"));
     assert!(!rfc.contains("2026-11-10T00:00:00Z"));
     assert!(rfc.starts_with("<134>1 - h1 "));
+    assert!(
+        ExportError::from(grdr_model::SecretMarkerError("x".to_owned()))
+            .to_string()
+            .starts_with("GRDR-EXP-0006")
+    );
 }
 
 #[tokio::test]

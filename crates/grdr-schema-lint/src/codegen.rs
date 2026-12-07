@@ -34,6 +34,8 @@ pub struct GeneratedFieldRow {
     pub commitment_class: String,
     pub policy_readable: bool,
     pub sealable: bool,
+    pub type_name: Option<String>,
+    pub repeated: bool,
 }
 
 fn check_safe_ident(val: &str, label: &str) -> Result<(), LintError> {
@@ -110,6 +112,8 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
     let _ = writeln!(out, "    pub commitment_class: CommitmentClass,");
     let _ = writeln!(out, "    pub policy_readable: bool,");
     let _ = writeln!(out, "    pub sealable: bool,");
+    let _ = writeln!(out, "    pub type_name: Option<&'static str>,");
+    let _ = writeln!(out, "    pub repeated: bool,");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
     let _ = writeln!(
@@ -128,6 +132,9 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
         check_safe_ident(&row.package, "field.package")?;
         check_safe_ident(&row.message, "field.message")?;
         check_safe_ident(&row.field, "field.field")?;
+        if let Some(ref tn) = row.type_name {
+            check_safe_ident(tn, "field.type_name")?;
+        }
         let dc_expr = match row.data_class.as_str() {
             "identifier" => "DataClass::Identifier",
             "structural" => "DataClass::Structural",
@@ -164,6 +171,10 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
                 });
             }
         };
+        let tn_expr = match row.type_name.as_deref() {
+            Some(tn) => format!("Some({tn:?})"),
+            None => "None".to_owned(),
+        };
         let _ = writeln!(out, "    RegistryFieldSpec {{");
         let _ = writeln!(out, "        path: {:?},", row.path);
         let _ = writeln!(out, "        package: {:?},", row.package);
@@ -175,6 +186,8 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
         let _ = writeln!(out, "        commitment_class: {cc_expr},");
         let _ = writeln!(out, "        policy_readable: {},", row.policy_readable);
         let _ = writeln!(out, "        sealable: {},", row.sealable);
+        let _ = writeln!(out, "        type_name: {tn_expr},");
+        let _ = writeln!(out, "        repeated: {},", row.repeated);
         let _ = writeln!(out, "    }},");
     }
     let _ = writeln!(out, "];");
@@ -497,6 +510,12 @@ fn write_generated_header(out: &mut String) {
 }
 
 fn snapshot_to_row(f: &FieldSnapshot) -> GeneratedFieldRow {
+    let type_name = if f.wire_type == 11 {
+        let trimmed = f.type_name.trim_start_matches('.');
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    } else {
+        None
+    };
     GeneratedFieldRow {
         path: f.path.clone(),
         package: f.package.clone(),
@@ -508,5 +527,7 @@ fn snapshot_to_row(f: &FieldSnapshot) -> GeneratedFieldRow {
         commitment_class: f.commitment_class.clone(),
         policy_readable: f.policy_readable,
         sealable: f.sealable,
+        type_name,
+        repeated: f.label == "repeated",
     }
 }

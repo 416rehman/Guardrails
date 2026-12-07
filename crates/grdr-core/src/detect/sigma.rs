@@ -244,11 +244,11 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
             .map(str::to_owned),
         atlas: match x_grdr.get("atlas") {
             None => Vec::new(),
-            Some(v) => v.try_to_string_list()?,
+            Some(v) => v.try_to_string_list().map_err(DetectError::InvalidRule)?,
         },
         owasp_asi: match x_grdr.get("owasp_asi") {
             None => Vec::new(),
-            Some(v) => v.try_to_string_list()?,
+            Some(v) => v.try_to_string_list().map_err(DetectError::InvalidRule)?,
         },
         logsource,
         selections,

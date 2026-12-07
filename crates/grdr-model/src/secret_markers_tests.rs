@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use grdr_core::analyze::content::FindingDetectorKind;
-use grdr_core::analyze::pack_lists::{ContentRecogniserCatalog, default_content_recognisers};
-
+use crate::content_recognisers::{
+    ContentRecogniserCatalog, FindingDetectorKind, default_content_recognisers,
+};
 use crate::redaction::redact_with_loaded_markers;
 use crate::*;
 
@@ -16,7 +16,7 @@ fn catalogue() -> ContentRecogniserCatalog {
     default_content_recognisers().expect("recognisers").clone()
 }
 
-fn pack_from(markers_yaml: &str) -> Result<SecretMarkerPack, ExportError> {
+fn pack_from(markers_yaml: &str) -> Result<SecretMarkerPack, SecretMarkerError> {
     SecretMarkerPack::from_marker_list(markers_yaml, catalogue())
 }
 
@@ -282,7 +282,7 @@ fn empty_quoted_literals_nested_json_and_already_scrubbed_values_are_preserved()
 
 #[test]
 fn an_unavailable_marker_list_sends_no_field_content() {
-    let failed = Err(ExportError::SecretMarkers("unreadable".to_owned()));
+    let failed = Err(SecretMarkerError("unreadable".to_owned()));
     let out = redact_with_loaded_markers(
         "Bearer opaque-token-123 and other text",
         RedactionPolicy::StrictP8,
@@ -290,9 +290,9 @@ fn an_unavailable_marker_list_sends_no_field_content() {
     );
     assert_eq!(out, "[redacted len=38]");
     assert!(
-        ExportError::SecretMarkers("x".to_owned())
+        SecretMarkerError("x".to_owned())
             .to_string()
-            .starts_with("GRDR-EXP-0006")
+            .starts_with("GRDR-MODEL-0002")
     );
 }
 
@@ -346,9 +346,9 @@ fn malformed_marker_lists_are_rejected() {
         );
         let detail = pack_from(&yaml).expect_err(expected).to_string();
         let has_expected = detail.contains(expected);
-        let has_code = detail.starts_with("GRDR-EXP-0006");
+        let has_code = detail.starts_with("GRDR-MODEL-0002");
         assert!(has_expected, "missing expected detail `{expected}`");
-        assert!(has_code, "missing GRDR-EXP-0006 for `{expected}`");
+        assert!(has_code, "missing GRDR-MODEL-0002 for `{expected}`");
     }
 }
 

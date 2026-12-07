@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use grdr_core::analyze::pack_lists::ContentRecogniserCatalog;
-use grdr_export::SecretMarkerPack;
+use grdr_model::SecretMarkerPack;
+use grdr_model::content_recognisers::ContentRecogniserCatalog;
 use grdr_schema_lint::VocabularyRegistry;
 
 use crate::ConformanceError;
