@@ -37,8 +37,10 @@ pub(crate) type UnixPreFacts = Option<Vec<grdr_wire::endpoint::PathComponentFact
 #[cfg(not(unix))]
 pub(crate) struct UnixPreFacts;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IpcCallError {
+    InvalidUsage(String),
+    Refused(String),
     Unreachable(String),
     FailClosed(String),
 }
@@ -63,6 +65,26 @@ pub(crate) struct BrandPaths {
     pub(crate) linux_protected_dirs: [PathBuf; 2],
     #[cfg(target_os = "macos")]
     pub(crate) macos_protected_dirs: [PathBuf; 2],
+}
+
+impl IpcCallError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::InvalidUsage(msg)
+            | Self::Refused(msg)
+            | Self::Unreachable(msg)
+            | Self::FailClosed(msg) => msg,
+        }
+    }
+
+    pub(crate) const fn exit_status(&self) -> crate::cli_term::ExitStatusCode {
+        match self {
+            Self::InvalidUsage(_) => crate::cli_term::ExitStatusCode::Usage,
+            Self::Refused(_) => crate::cli_term::ExitStatusCode::Refused,
+            Self::Unreachable(_) => crate::cli_term::ExitStatusCode::Unreachable,
+            Self::FailClosed(_) => crate::cli_term::ExitStatusCode::NegativeAnswer,
+        }
+    }
 }
 
 pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
@@ -213,11 +235,48 @@ pub(crate) fn sanitize_endpoint_override(raw: Option<&str>) -> Result<Option<Str
     Ok(Some(trimmed.to_owned()))
 }
 
+pub(crate) const fn endpoint_env_name(service: EndpointServiceKind) -> &'static str {
+    match service {
+        EndpointServiceKind::Local => "GRDR_LOCAL_ENDPOINT",
+        _ => "GRDR_DECIDE_ENDPOINT",
+    }
+}
+
+pub(crate) fn validate_endpoint_override_with_env(
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    env_override: Option<&str>,
+) -> Result<Option<String>, IpcCallError> {
+    let candidate = endpoint_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| env_override.map(str::trim).filter(|s| !s.is_empty()));
+    let Some(clean) = sanitize_endpoint_override(candidate).map_err(IpcCallError::InvalidUsage)?
+    else {
+        return Ok(None);
+    };
+    if profile == Profile::Protected {
+        return Err(IpcCallError::Refused(
+            "GRDR-CLI-0005: Protected profile prohibits daemon endpoint overrides.".to_owned(),
+        ));
+    }
+    Ok(Some(clean))
+}
+
+pub(crate) fn resolve_endpoint_override(
+    service: EndpointServiceKind,
+    profile: Profile,
+    endpoint_override: Option<&str>,
+) -> Result<Option<String>, IpcCallError> {
+    let env_raw = std::env::var(endpoint_env_name(service)).ok();
+    validate_endpoint_override_with_env(profile, endpoint_override, env_raw.as_deref())
+}
+
 pub(crate) fn resolve_service_address(
     service: EndpointServiceKind,
     profile: Profile,
     endpoint_override: Option<&str>,
-) -> Result<LocalEndpointAddress, String> {
+) -> Result<LocalEndpointAddress, IpcCallError> {
     let mut overrides = EndpointOverrides {
         home_dir: std::env::var_os("HOME").map(PathBuf::from),
         xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
@@ -228,25 +287,7 @@ pub(crate) fn resolve_service_address(
             .flatten(),
         ..EndpointOverrides::default()
     };
-    let env_name = match service {
-        EndpointServiceKind::Local => "GRDR_LOCAL_ENDPOINT",
-        _ => "GRDR_DECIDE_ENDPOINT",
-    };
-    let raw = endpoint_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            std::env::var(env_name)
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        });
-    if let Some(ep) = raw
-        && let Some(clean) = sanitize_endpoint_override(Some(&ep))?
-    {
-        if profile == Profile::Protected {
-            return Err("endpoint overrides prohibited in Protected profile".to_owned());
-        }
+    if let Some(clean) = resolve_endpoint_override(service, profile, endpoint_override)? {
         if cfg!(windows) {
             overrides.env_override_pipe_name = Some(clean);
         } else {
@@ -260,8 +301,8 @@ pub(crate) fn resolve_service_address(
     } else {
         PlatformKind::Linux
     };
-    let resolved =
-        resolve_endpoint(service, profile, &overrides, plat).map_err(|e| e.to_string())?;
+    let resolved = resolve_endpoint(service, profile, &overrides, plat)
+        .map_err(|e| IpcCallError::FailClosed(e.to_string()))?;
     if let Some(ref p) = resolved.unix_path {
         return Ok(LocalEndpointAddress::UnixSocket { path: p.clone() });
     }
@@ -271,7 +312,9 @@ pub(crate) fn resolve_service_address(
         .map(|pipe| LocalEndpointAddress::WindowsPipe {
             pipe_name: pipe.clone(),
         })
-        .ok_or_else(|| "resolved endpoint has neither unix_path nor pipe_name".to_owned())
+        .ok_or_else(|| {
+            IpcCallError::FailClosed("resolved endpoint has neither unix_path nor pipe_name".into())
+        })
 }
 
 pub(crate) fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, String> {
@@ -506,5 +549,45 @@ mod tests {
         assert!(limits.max_frame_bytes >= 65_536);
         let (ack_ms, total_ms) = ipc_budget_ms().expect("ipc budget");
         assert!(ack_ms > 0 && total_ms >= ack_ms);
+    }
+
+    #[test]
+    fn endpoint_override_validation_handles_env_http_and_protected_profile() {
+        assert_eq!(
+            endpoint_env_name(EndpointServiceKind::Local),
+            "GRDR_LOCAL_ENDPOINT"
+        );
+        assert_eq!(
+            endpoint_env_name(EndpointServiceKind::Decide),
+            "GRDR_DECIDE_ENDPOINT"
+        );
+        assert!(matches!(
+            validate_endpoint_override_with_env(Profile::User, None, Some("http://127.0.0.1:8788")),
+            Err(IpcCallError::InvalidUsage(_))
+        ));
+        assert!(matches!(
+            validate_endpoint_override_with_env(
+                Profile::Protected,
+                None,
+                Some("https://127.0.0.1:8788")
+            ),
+            Err(IpcCallError::InvalidUsage(_))
+        ));
+        assert!(matches!(
+            validate_endpoint_override_with_env(Profile::Protected, None, Some("custom-pipe")),
+            Err(IpcCallError::Refused(_))
+        ));
+        assert_eq!(
+            validate_endpoint_override_with_env(Profile::Protected, Some("  "), Some("")),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_endpoint_override_with_env(
+                Profile::User,
+                Some("  /run/user/decide.sock  "),
+                Some("http://127.0.0.1:8788")
+            ),
+            Ok(Some("/run/user/decide.sock".to_owned()))
+        );
     }
 }

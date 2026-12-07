@@ -8,12 +8,13 @@ The endpoint launcher `grdr-run` on Windows, and the native components in [`plat
 
 ## What it does
 
-- **Event tracing** (`etw`, `win_etw`): sets up Event Tracing for Windows sessions and providers, within a limit on how many sessions it opens.
-- **Firewall** (`wfp`, `win_wfp`): builds, applies and removes Windows Filtering Platform filters.
+- **Event tracing** (`etw`, `win_etw`): sets up Event Tracing for Windows sessions and providers, within a limit on how many sessions it opens. Each provider is enabled only for the event keywords listed in `manifest/etw-providers.json`, so busy providers such as Kernel-File do not flood the session.
+- **Firewall** (`wfp`, `win_wfp`): builds, applies and removes Windows Filtering Platform filters. A contained session can reach only the local proxy (TCP to `127.0.0.1` or `::1`) and accepts no inbound connections. `WfpFenceRegistry` keeps session filters in force: it re-creates any that are missing at start and after the Base Filtering Engine restarts, which `WfpBfeWatch` reports.
+- **AMSI support**: the pipe server that evaluates script content streamed by `grdr_amsi.dll`, and the shared table of agent processes (`AmsiLineageWriter`), keyed on process id and creation time.
 - **Log parsing**: reads Sysmon events and PowerShell script block events (4104) from their XML and normalises them, with a capture level that controls how much text is kept.
 - **Driver protocol** (`driver_seam`): the message format, deadlines and boot guard for the optional kernel driver. When no driver is present a user-mode fallback is used (`FallbackUserModeDriverSeam`).
 - **Containment plans** (`plan_tool_containment`): job object, write-restricted token and deny-ACE plans for a tool's process.
-- **Dev Drive probe**: detects Dev Drive volumes and whether the antivirus filter covers them.
+- **Dev Drive probe**: finds every volume, including ones mounted on a folder, reads its Dev Drive state with native Windows calls and reports which file-system filters a trusted Dev Drive detaches. A volume it cannot read reports coverage `unknown`.
 
 ## Use it
 

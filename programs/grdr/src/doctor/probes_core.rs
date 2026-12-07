@@ -7,10 +7,10 @@
 
 use grdr_agents::{AgentCatalogue, HookDialectTable, HookFormatState, HookHealthState};
 use grdr_model::InstallProfile;
-use grdr_wire::messages::LocalCommandKind;
+use grdr_wire::messages::{EndpointServiceKind, LocalCommandKind};
 use grdr_wire::peer_auth::Profile;
 
-use crate::brand::{IpcCallError, ipc_budget_ms, sanitize_endpoint_override};
+use crate::brand::{IpcCallError, ipc_budget_ms, resolve_endpoint_override};
 use crate::doctor::codes::{
     CODE_DOC_DAEMON_DEGRADED, CODE_DOC_DAEMON_REACHABLE, CODE_DOC_DAEMON_UNREACHABLE,
     CODE_DOC_DAEMON_VERIFY_FAILED, CODE_DOC_HOOKS_FORMATS_UNAVAILABLE, CODE_DOC_HOOKS_HEALTHY,
@@ -450,15 +450,18 @@ fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) ->
         InstallProfile::Protected => Profile::Protected,
         InstallProfile::User => Profile::User,
     };
-    let sanitized = match sanitize_endpoint_override(endpoint_override) {
+    let sanitized = match resolve_endpoint_override(
+        EndpointServiceKind::Local,
+        wire_profile,
+        endpoint_override,
+    ) {
         Ok(val) => val,
-        Err(err) => return DaemonProbeResult::VerificationFailed { detail: err },
+        Err(err) => {
+            return DaemonProbeResult::VerificationFailed {
+                detail: err.into_message(),
+            };
+        }
     };
-    if wire_profile == Profile::Protected && sanitized.is_some() {
-        return DaemonProbeResult::VerificationFailed {
-            detail: "Protected profile prohibits daemon endpoint overrides.".to_owned(),
-        };
-    }
     let (_, timeout_ms) = match ipc_budget_ms() {
         Ok(budget) => budget,
         Err(err) => return DaemonProbeResult::VerificationFailed { detail: err },
@@ -503,7 +506,11 @@ fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) ->
             detail: resp.message,
         },
         Err(IpcCallError::Unreachable(detail)) => DaemonProbeResult::Unreachable { detail },
-        Err(IpcCallError::FailClosed(detail)) => DaemonProbeResult::VerificationFailed { detail },
+        Err(
+            IpcCallError::InvalidUsage(detail)
+            | IpcCallError::Refused(detail)
+            | IpcCallError::FailClosed(detail),
+        ) => DaemonProbeResult::VerificationFailed { detail },
     }
 }
 

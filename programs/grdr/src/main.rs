@@ -167,7 +167,7 @@ pub(crate) enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_LOCAL_ENDPOINT")]
         endpoint: Option<String>,
     },
     /// Evaluate an action attempt via local daemon OS IPC or offline Essentials policy.
@@ -188,7 +188,7 @@ pub(crate) enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
     },
     /// Inspect, install, or uninstall agent hooks.
@@ -231,7 +231,7 @@ pub(crate) enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
 
         #[arg(trailing_var_arg = true, required = true)]
@@ -251,7 +251,7 @@ pub(crate) enum Command {
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
 
         #[arg(long = "allow-env")]
@@ -444,5 +444,30 @@ mod tests {
             Effect::Mutate
         );
         assert_eq!(gate(Effect::Mutate, &Caller::Agent), Gate::Refuse);
+    }
+
+    #[test]
+    fn endpoint_flags_bind_expected_environment_variables() {
+        let cmd = Cli::command();
+        let expected = [
+            ("status", "GRDR_LOCAL_ENDPOINT"),
+            ("check", "GRDR_DECIDE_ENDPOINT"),
+            ("mcp-proxy", "GRDR_DECIDE_ENDPOINT"),
+            ("run", "GRDR_DECIDE_ENDPOINT"),
+        ];
+        for (subcommand, env_name) in expected {
+            let sub = cmd
+                .find_subcommand(subcommand)
+                .expect("subcommand must exist");
+            let arg = sub
+                .get_arguments()
+                .find(|a| a.get_id() == "endpoint")
+                .expect("endpoint argument must exist");
+            assert_eq!(
+                arg.get_env().and_then(|s| s.to_str()),
+                Some(env_name),
+                "unexpected env binding for `{subcommand} --endpoint`"
+            );
+        }
     }
 }
