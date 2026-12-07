@@ -69,6 +69,9 @@ const REQUIRED_FILES = [
   "deploy/packaging/macos-pkg/scripts/postinstall",
   "deploy/packaging/wix/Package.wxs",
   "deploy/packaging/wix/Package.wixproj",
+  "platform/macos/ContainerApp/GuardrailsADR.entitlements",
+  "platform/macos/NetworkExtension/NetworkExtension.entitlements",
+  "platform/macos/EndpointSecurityExtension/EndpointSecurity.entitlements",
 ];
 
 const SECRET_PATTERNS = [
@@ -239,6 +242,33 @@ for chart in ["grdr-server", "grdr-node-sensor"]:
 for plist in Path("deploy/packaging").rglob("*.plist"):
     with plist.open("rb") as fh:
         plistlib.load(fh)
+for ent in sorted(Path("platform/macos").rglob("*.entitlements")):
+    with ent.open("rb") as fh:
+        plist_data = plistlib.load(fh)
+    groups = plist_data.get("com.apple.security.application-groups")
+    assert groups == ["$(TeamIdentifierPrefix)com.guardrailshq.grdr"], (
+        f"{ent}: must declare $(TeamIdentifierPrefix)com.guardrailshq.grdr app group, got {groups!r}"
+    )
+for ne_ent in [
+    Path("platform/macos/ContainerApp/GuardrailsADR.entitlements"),
+    Path("platform/macos/NetworkExtension/NetworkExtension.entitlements"),
+]:
+    with ne_ent.open("rb") as fh:
+        ne_data = plistlib.load(fh)
+    assert ne_data.get("com.apple.developer.networking.networkextension") == [
+        "content-filter-provider-systemextension",
+        "dns-proxy-systemextension",
+        "app-proxy-provider-systemextension",
+    ], f"{ne_ent}: NetworkExtension entitlements must use -systemextension suffixes"
+
+wxs_root = ET.parse("deploy/packaging/wix/Package.wxs").getroot()
+features = {f.attrib.get("Id"): f for f in wxs_root.iter() if f.tag.endswith("}Feature") or f.tag == "Feature"}
+assert "Core" in features and features["Core"].attrib.get("Level") == "1" and features["Core"].attrib.get("AllowAbsent") == "no"
+for opt_id in ["Proxy", "Tray", "Desktop"]:
+    assert opt_id in features, f"missing WiX Feature {opt_id}"
+    lvl = int(features[opt_id].attrib.get("Level", "0"))
+    assert lvl > 1, f"Package.wxs: optional feature {opt_id} must be opt-in (Level > 1), got Level={lvl}"
+
 for mc in Path("deploy/packaging").rglob("*.mobileconfig"):
     with mc.open("rb") as fh:
         plistlib.load(fh)
@@ -841,6 +871,56 @@ function checkPackagingUnits(errors) {
   const wxs = readRel("deploy/packaging/wix/Package.wxs");
   if (!wxs.includes('Hidden="yes"') || wxs.includes("MsiHiddenProperties") || !wxs.includes("Administrators")) {
     errors.push("deploy/packaging/wix/Package.wxs: missing Hidden properties, no duplicate MsiHiddenProperties, or DataDir ACLs");
+  }
+  if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
+    errors.push('deploy/packaging/wix/Package.wxs: Feature Core must require Level="1" AllowAbsent="no"');
+  }
+  const features = new Map();
+  for (const [, attrs] of wxs.matchAll(/<Feature\b([^>]*)>/g)) {
+    const id = attrs.match(/\bId="([^"]+)"/)?.[1];
+    const level = attrs.match(/\bLevel="(\d+)"/)?.[1];
+    if (id && level !== undefined) features.set(id, Number(level));
+  }
+  for (const opt of ["Proxy", "Tray", "Desktop"]) {
+    const level = features.get(opt);
+    if (level === undefined || level <= 1) {
+      errors.push(`deploy/packaging/wix/Package.wxs: optional feature ${opt} must use opt-in Level > 1`);
+    }
+  }
+  const installLayoutRs = readRel("crates/grdr-wire/src/install_layout.rs");
+  const daemonLoopsRs = readRel("programs/grdr-daemon/src/runtime_loops/worker_discovery.rs");
+  if (!installLayoutRs.includes('"/usr/libexec"') || !daemonLoopsRs.includes("discover_trusted_worker_with_layout")) {
+    errors.push("daemon worker lookup: missing /usr/libexec layout integration");
+  }
+  for (const nfpmPath of ["deploy/packaging/deb/nfpm.yaml", "deploy/packaging/rpm/nfpm.yaml"]) {
+    const txt = readRel(nfpmPath);
+    for (const worker of ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-updater", "grdr-proxy", "grdr-infer"]) {
+      const m = txt.match(new RegExp(`src:\\s*"\\$\\{GRDR_BIN_DIR\\}/${worker}"\\s*\\n\\s*dst:\\s*"([^"]+)"`));
+      if (!m) {
+        errors.push(`${nfpmPath}: missing ${worker} packaging entry`);
+      } else if (m[1] !== `/usr/bin/${worker}` && m[1] !== `/usr/libexec/grdr/${worker}`) {
+        errors.push(`${nfpmPath}: ${worker} dst ${m[1]} is outside daemon search layout`);
+      }
+    }
+  }
+  const rpmPre = readRel("deploy/packaging/rpm/scripts/preremove.sh");
+  const rpmPreCode = rpmPre.replace(/^\s*#.*$/gm, "");
+  if (!rpmPreCode.includes("-eq 0") || rpmPreCode.includes("-ge 1")) {
+    errors.push("deploy/packaging/rpm/scripts/preremove.sh: must only stop/disable on erase ($1 -eq 0), never on upgrade");
+  }
+  for (const postPath of ["deploy/packaging/deb/scripts/postinstall.sh", "deploy/packaging/rpm/scripts/postinstall.sh"]) {
+    const postTxt = readRel(postPath);
+    for (const req of [
+      "systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service",
+      "systemctl restart grdr-daemon.service",
+      "--prepare-handover",
+      "install.toml",
+      "start",
+    ]) {
+      if (!postTxt.includes(req)) {
+        errors.push(`${postPath}: missing lifecycle requirement ${req}`);
+      }
+    }
   }
   const launchdDaemon = readRel("deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist");
   if (launchdDaemon.includes("--config")) {
