@@ -56,7 +56,11 @@ pub(crate) fn merge_cedar_with_session(
         content_sha256,
     );
 
-    if command_status == CommandParseStatus::Unresolved {
+    if matches!(
+        attempt.action_class,
+        ActionClass::Exec | ActionClass::Elevate
+    ) && command_status == CommandParseStatus::Unresolved
+    {
         let opaque = opaque_command_escalation();
         let take_opaque = sess_esc
             .as_ref()

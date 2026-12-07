@@ -4,7 +4,6 @@
 //! MITM response framing, SSE keepalive/delta enforcement, AWS EventStream inspection,
 //! and unary JSON decompression + tool_calls enforcement (`B4`).
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -14,10 +13,8 @@ use hyper::body::{Frame, Incoming};
 
 use tokio::time::timeout;
 
-use grdr_llm_proto::bedrock_stream::decode_aws_eventstream_frames;
 use grdr_llm_proto::compression::ContentEncodingKind;
 use grdr_llm_proto::stream::LlmStreamInspector;
-use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, parse_strict_json_bytes};
 
 use crate::mitm_body::{
     BufferedBody, Direction, buffer_failure_response, decode_charged, read_bounded_incoming,
@@ -27,13 +24,14 @@ use crate::mitm_delivery::{DeadlineStart, DeliveryWatch, charged_body};
 use crate::mitm_http::is_this_session_cut;
 use crate::mitm_http::{MitmBoxBody, mitm_denial_response};
 use crate::mitm_stream_out::{StreamCharge, StreamOut};
-use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
-use crate::streaming::{
-    DEFAULT_SSE_KEEPALIVE_INTERVAL, MAX_SSE_FRAME_BUFFER_BYTES, find_sse_event_boundary,
+use crate::response_scan::{
+    ResponseMarkdownTracker, find_sse_event_boundary, inspect_aws_eventstream_buffer,
 };
+use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
+use crate::streaming::{DEFAULT_SSE_KEEPALIVE_INTERVAL, MAX_SSE_FRAME_BUFFER_BYTES};
 use crate::streaming_policy::{
-    collect_json_tool_names, enforce_sse_deltas, enforce_streamed_tool_calls,
-    enforce_uncompressed_unary_json, first_non_ascii_ws_byte, is_json_leading_byte,
+    enforce_sse_deltas_with_tracker, enforce_uncompressed_unary_json, first_non_ascii_ws_byte,
+    is_json_leading_byte,
 };
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -61,9 +59,11 @@ pub(crate) enum MitmStreamFlavor {
     Sse {
         inspector: Box<LlmStreamInspector>,
         raw_event_buf: Vec<u8>,
+        markdown: ResponseMarkdownTracker,
     },
     AwsEventStream {
         buf: Vec<u8>,
+        markdown: ResponseMarkdownTracker,
     },
 }
 
@@ -299,12 +299,13 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
         MitmStreamFlavor::Sse {
             inspector,
             raw_event_buf,
+            markdown,
         } => {
             if !raw_event_buf.is_empty() {
                 let deltas = inspector
                     .push_sse_chunk(raw_event_buf)
                     .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
-                enforce_sse_deltas(state, session_id, route_id, &deltas)
+                enforce_sse_deltas_with_tracker(state, session_id, route_id, &deltas, markdown)
                     .await
                     .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
             }
@@ -312,7 +313,7 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
                 .finish_sse()
                 .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?
             {
-                enforce_sse_deltas(state, session_id, route_id, &[delta])
+                enforce_sse_deltas_with_tracker(state, session_id, route_id, &[delta], markdown)
                     .await
                     .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
             }
@@ -322,7 +323,7 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
                 Ok(Some(Bytes::from(std::mem::take(raw_event_buf))))
             }
         }
-        MitmStreamFlavor::AwsEventStream { buf } if !buf.is_empty() => {
+        MitmStreamFlavor::AwsEventStream { buf, .. } if !buf.is_empty() => {
             Err(ProxyError::Sr39Rejected(
                 "GRDR-PROXY-0006: truncated AWS EventStream frame at EOF".into(),
             ))
@@ -384,6 +385,7 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
         MitmStreamFlavor::Sse {
             inspector,
             raw_event_buf,
+            markdown,
         } => {
             let next_len = raw_event_buf
                 .len()
@@ -412,14 +414,14 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
                         "GRDR-PROXY-0006: MITM SSE inspector retained unflushed state".into(),
                     ));
                 }
-                enforce_sse_deltas(state, session_id, route_id, &deltas)
+                enforce_sse_deltas_with_tracker(state, session_id, route_id, &deltas, markdown)
                     .await
                     .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
                 ready.push(Frame::data(Bytes::from(event_bytes)));
             }
             Ok(ready)
         }
-        MitmStreamFlavor::AwsEventStream { buf } => {
+        MitmStreamFlavor::AwsEventStream { buf, markdown } => {
             if buf
                 .len()
                 .checked_add(chunk.len())
@@ -428,37 +430,18 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
                 return Err(ProxyError::Sr39Rejected("EventStream overflow".into()));
             }
             charge.extend(buf, chunk, MAX_AWS_BUFFER_BYTES)?;
-            let (frames, consumed) = decode_aws_eventstream_frames(buf, MAX_AWS_BUFFER_BYTES)
-                .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
-            if consumed == 0 {
+            let Some(validated_bytes) = inspect_aws_eventstream_buffer(
+                state,
+                session_id,
+                route_id,
+                buf,
+                MAX_AWS_BUFFER_BYTES,
+                markdown,
+            )
+            .await?
+            else {
                 return Ok(Vec::new());
-            }
-            let validated_bytes: Vec<u8> = buf.drain(..consumed).collect();
-            let mut names = BTreeSet::new();
-            for frame in frames {
-                let trim = frame.payload.trim_ascii_start();
-                let is_json = frame.content_type.contains("json")
-                    || trim.starts_with(b"{")
-                    || trim.starts_with(b"[");
-                if is_json && !frame.payload.is_empty() {
-                    let val = parse_strict_json_bytes(
-                        &frame.payload,
-                        MAX_SSE_EVENT_BYTES,
-                        MAX_JSON_DEPTH,
-                    )
-                    .map_err(|e| {
-                        ProxyError::Sr39Rejected(format!(
-                            "GRDR-PROXY-0006: MITM AWS EventStream JSON rejected: {e}"
-                        ))
-                    })?;
-                    collect_json_tool_names(&val, 0, &mut names)?;
-                }
-            }
-            if !names.is_empty() {
-                enforce_streamed_tool_calls(state, session_id, route_id, &names)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
-            }
+            };
             Ok(vec![Frame::data(Bytes::from(validated_bytes))])
         }
     }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_core::policy::{ActorKind, CryptoEntropy, EngineInput, EngineOutput, RequestBuildOptions};
-use grdr_model::{ApprovalGrade, IdentityMode, Verdict};
+use grdr_core::policy::{
+    ActorKind, CryptoEntropy, EngineInput, EngineOutput, RequestBuildOptions, VerificationHints,
+};
+use grdr_model::{ApprovalGrade, ControlPoint, IdentityMode, ProvenanceSource, Verdict};
 use grdr_wire::messages::{EngineForwardFrame, EngineResultFrame};
 use jiff::Timestamp;
 
@@ -60,6 +62,20 @@ impl StatelessEngine {
             attribution_grade: ApprovalGrade::G2,
             min_attribution_grade: ApprovalGrade::G1,
             eligible_grant_ids: Some(fwd.eligible_grant_ids.iter().cloned().collect()),
+            verification: VerificationHints {
+                llm_tenant_verified: attempt.control_point == ControlPoint::Proxy
+                    && attempt.provenance == ProvenanceSource::Mediated
+                    && fwd
+                        .attributes
+                        .get("tenant.verified")
+                        .is_some_and(|v| v == "true"),
+                cloud_verified: attempt.control_point == ControlPoint::Proxy
+                    && attempt.provenance == ProvenanceSource::Mediated
+                    && fwd
+                        .attributes
+                        .get("cloud.verified")
+                        .is_some_and(|v| v == "true"),
+            },
             ..RequestBuildOptions::default()
         };
 

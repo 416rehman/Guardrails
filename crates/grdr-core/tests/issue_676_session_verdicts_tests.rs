@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use grdr_core::analyze::path::{OsKind, VolumeCase};
 use grdr_core::policy::{
-    DeterministicEntropy, Engine, EngineInput, EngineOutput, PolicyError, RequestBuildOptions,
-    VerifiedBundle, build_cedar_request_with_options, essentials_pack, evaluate_with_session,
+    DeterministicEntropy, ESSENTIALS_PARITY_CEDAR, Engine, EngineInput, EngineOutput, PolicyError,
+    RequestBuildOptions, VerifiedBundle, build_cedar_request_with_options, essentials_pack,
+    evaluate, evaluate_with_session,
 };
 use grdr_core::session::SessionRuleState;
 use grdr_core::session::baseline::{MASS_CHANGE_THRESHOLD_DEFAULT, WorkspaceBaselineFile};
@@ -1165,4 +1166,155 @@ fn snapshot_persists_taint_baseline_written_files_and_rejects_extended_tamper() 
         Some("grdr.destructive.mass-change")
     );
     assert_eq!(g_ws, Some(ApprovalGrade::G3));
+}
+
+#[test]
+fn issue_676_unresolved_file_paths_do_not_trigger_opaque_command_and_match_evaluate() {
+    let mut ess_parity = essentials_pack();
+    if let Some(first) = ess_parity.rules.first_mut() {
+        first.cedar = Some(ESSENTIALS_PARITY_CEDAR.into());
+    }
+    let packs = vec![ess_parity];
+    let hash = VerifiedBundle::compute_bundle_hash(
+        &packs,
+        &[],
+        IdentityMode::Named,
+        InstallProfile::Protected,
+        false,
+        ApprovalGrade::G3,
+    );
+    let bundle = VerifiedBundle::new_verified(
+        "bundle-parity".into(),
+        hash,
+        "1.0.0".into(),
+        packs.clone(),
+        Vec::new(),
+        IdentityMode::Named,
+        InstallProfile::Protected,
+        false,
+        ApprovalGrade::G3,
+        Vec::new(),
+    )
+    .unwrap();
+    let mut engine = Engine::load(bundle, SNAP_KEY, Timestamp::UNIX_EPOCH).unwrap();
+    let mut entropy = DeterministicEntropy::from_seed_bytes(b"issue-676-1052");
+
+    // Exact ClusterFuzzLite reproducer: FileRead("~~") must stay Allow in both evaluate() and Engine::step().
+    let mut fuzz_attempt = attempt(
+        "fuzz-tilde",
+        "fuzz-session",
+        ActionClass::FileRead,
+        ControlPoint::Hook,
+        "~~",
+        Timestamp::UNIX_EPOCH,
+    );
+    fuzz_attempt.user_id = Some("fuzz_user".into());
+
+    for (idx, (class, target)) in [
+        (ActionClass::FileRead, "~~"),
+        (ActionClass::FileRead, "~alice/notes.txt"),
+        (ActionClass::FileWrite, "../notes.txt"),
+        (ActionClass::NetRequest, "not-a-valid-host-url"),
+        (ActionClass::Exec, "echo $(id)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut att = fuzz_attempt.clone();
+        att.id = format!("fuzz-parity-{idx}");
+        att.action_class = class;
+        att.target = target.into();
+        att.summary = target.into();
+
+        let eval_out = evaluate(
+            &att,
+            &packs,
+            &[],
+            &KillSwitchState::Inactive,
+            Timestamp::UNIX_EPOCH,
+        );
+        let EngineOutput::Evaluated { receipt, .. } = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: att,
+                    options: Box::new(RequestBuildOptions {
+                        identity_mode: IdentityMode::Pseudonymous,
+                        ..Default::default()
+                    }),
+                    host_deadline_ms: None,
+                },
+                &mut entropy,
+                Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(
+            receipt.verdict, eval_out.verdict,
+            "Engine::step verdict must match evaluate() on {class:?}({target:?}) [rule={:?}]",
+            receipt.rule_id
+        );
+        if class == ActionClass::FileRead && target == "~~" {
+            assert_eq!(receipt.verdict, Verdict::Allow);
+        }
+    }
+
+    // Confirm real opaque shell commands still trigger session.opaque-command on essentials_pack()
+    // while unresolved file paths do not.
+    let ess_bundle = build_bundle(Vec::new(), ApprovalGrade::G3).unwrap();
+    let mut ess_engine = Engine::load(ess_bundle, SNAP_KEY, Timestamp::UNIX_EPOCH).unwrap();
+
+    let EngineOutput::Evaluated {
+        receipt: file_r, ..
+    } = ess_engine
+        .step(
+            EngineInput::Evaluate {
+                attempt: fuzz_attempt,
+                options: Box::new(RequestBuildOptions {
+                    identity_mode: IdentityMode::Pseudonymous,
+                    ..Default::default()
+                }),
+                host_deadline_ms: None,
+            },
+            &mut entropy,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap()
+    else {
+        panic!("expected Evaluated");
+    };
+    assert_eq!(file_r.verdict, Verdict::Allow);
+    assert_ne!(file_r.rule_id.as_deref(), Some("session.opaque-command"));
+
+    let mut exec_att = attempt(
+        "ess-opaque-exec",
+        "fuzz-session",
+        ActionClass::Exec,
+        ControlPoint::Hook,
+        "echo $(id)",
+        Timestamp::UNIX_EPOCH,
+    );
+    exec_att.user_id = Some("fuzz_user".into());
+    let EngineOutput::Evaluated {
+        receipt: exec_r, ..
+    } = ess_engine
+        .step(
+            EngineInput::Evaluate {
+                attempt: exec_att,
+                options: Box::new(RequestBuildOptions {
+                    identity_mode: IdentityMode::Pseudonymous,
+                    ..Default::default()
+                }),
+                host_deadline_ms: None,
+            },
+            &mut entropy,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap()
+    else {
+        panic!("expected Evaluated");
+    };
+    assert_eq!(exec_r.verdict, Verdict::StepUp);
+    assert_eq!(exec_r.rule_id.as_deref(), Some("session.opaque-command"));
 }

@@ -22,7 +22,7 @@ use jiff::Timestamp;
 
 use crate::codec::{
     build_compiled_down_payload, build_verified_bundle, decode_and_verify_grants,
-    decode_and_verify_packs, decode_hex_32, grants_require_scrub, resolve_bundle_detect_mode,
+    decode_and_verify_packs, decode_hex_32, grants_require_scrub, resolve_bundle_detect_modes,
     scrub_grants_bundle,
 };
 use crate::detections::DetectorBridge;
@@ -302,9 +302,9 @@ impl StatelessEngine {
                 .map_err(|err| EngineError::InvalidBundle(format!("issue grant `{gid}`: {err}")))?;
         }
 
-        let detect_mode =
-            resolve_bundle_detect_mode(self.detector.default_mode(), self.bundle.packs());
-        self.detector.reload_mode(detect_mode)?;
+        let (detect_mode, detect_overrides) =
+            resolve_bundle_detect_modes(self.detector.default_mode(), self.bundle.packs());
+        self.detector.reload_modes(detect_mode, detect_overrides)?;
 
         self.epoch = bundle.epoch;
         self.latest_snapshot = self.policy.snapshot();

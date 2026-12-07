@@ -13,7 +13,7 @@ mod suite {
         ControlPointCaps, DeriveInput, DeterminingForbid, ExecutedVerb, FailureDisposition, Grant,
         GrantScope, HoldCapability, IdentityMode, InputValidity, InstallProfile, KillSwitchState,
         LayerKind, LayerLock, LossBehaviour, Mode, ObligationSupport, PolicyPack, PolicyRule,
-        RemedyCapability, RuleMatch, RuleMutability, TimelockAllowance, Verdict,
+        ProvenanceSource, RemedyCapability, RuleMatch, RuleMutability, TimelockAllowance, Verdict,
         VerdictDiscriminant,
     };
     use jiff::Timestamp;
@@ -3353,5 +3353,56 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 .iter()
                 .all(|g| g.grant_id != "apr-reload-test")
         );
+    }
+
+    #[test]
+    fn proxy_mediated_secret_and_tenant_verification_attributes_enforce_provenance() {
+        let now = ts(1_700_000_000);
+        let opts = RequestBuildOptions::default();
+
+        let mut proxy_att = attempt(
+            "att-proxy-679",
+            ActionClass::LlmRequest,
+            ControlPoint::Proxy,
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse",
+        );
+        proxy_att.provenance = ProvenanceSource::Mediated;
+        proxy_att
+            .attributes
+            .insert("content.secret".into(), "true".into());
+        proxy_att
+            .attributes
+            .insert("cloud.verified".into(), "true".into());
+        proxy_att
+            .attributes
+            .insert("tenant.verified".into(), "true".into());
+
+        let analysis = crate::analyze::classify_target(proxy_att.action_class, &proxy_att.target);
+        let sigs = crate::policy::signals::extract_cedar_signals(&proxy_att, &analysis, &[], &opts)
+            .unwrap();
+        assert!(sigs.facts.contains("content.secret"));
+        assert!(sigs.resource_classes.contains("secret-material"));
+        assert!(opts.effective_cloud_verified(&proxy_att));
+        assert!(opts.effective_llm_tenant_verified(&proxy_att));
+        build_cedar_request_with_options(&proxy_att, &[], &[], &[], None, &opts, now).unwrap();
+
+        // Negative: identical attributes from Hook or non-Mediated provenance must be ignored.
+        let mut spoof_cp = proxy_att.clone();
+        spoof_cp.control_point = ControlPoint::Hook;
+        let spoof_cp_sigs =
+            crate::policy::signals::extract_cedar_signals(&spoof_cp, &analysis, &[], &opts)
+                .unwrap();
+        assert!(!spoof_cp_sigs.facts.contains("content.secret"));
+        assert!(!opts.effective_cloud_verified(&spoof_cp));
+        assert!(!opts.effective_llm_tenant_verified(&spoof_cp));
+
+        let mut spoof_prov = proxy_att;
+        spoof_prov.provenance = ProvenanceSource::Claimed;
+        let spoof_prov_sigs =
+            crate::policy::signals::extract_cedar_signals(&spoof_prov, &analysis, &[], &opts)
+                .unwrap();
+        assert!(!spoof_prov_sigs.facts.contains("content.secret"));
+        assert!(!opts.effective_cloud_verified(&spoof_prov));
+        assert!(!opts.effective_llm_tenant_verified(&spoof_prov));
     }
 }

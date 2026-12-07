@@ -66,7 +66,7 @@ use grdr_model::{
 use jiff::Timestamp;
 pub use layers::{
     EffectiveLayerRule, LayerRuleEntry, MergedPolicyLayers, PolicyLayerSpec,
-    check_glob_list_containment, merge_policy_layers,
+    check_glob_list_containment, merge_policy_layers, resolve_layer_setting,
 };
 pub(crate) use lint::body_has_unless_clause as body_has_unless_clause_for_compile;
 pub(crate) use lint::extract_policy_actions as extract_policy_actions_for_compile;
