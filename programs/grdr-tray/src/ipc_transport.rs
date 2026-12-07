@@ -2,14 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
 use grdr_ui_model::OsKind;
 use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
 #[cfg(unix)]
@@ -84,53 +83,20 @@ pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     if let Some(p) = explicit {
         return p;
     }
-    #[cfg(windows)]
-    {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
-            .into_iter()
-            .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
-        {
-            return Profile::Protected;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
-            return Profile::Protected;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
-            return Profile::Protected;
-        }
-    }
-    Profile::User
-}
-
-fn trusted_protected_dir_exists(path: &Path) -> bool {
-    if check_no_ancestor_symlinks(path).is_err() {
-        return false;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.uid() == 0 && (meta.mode() & 0o022) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
+    match grdr_wire::data_dirs::resolve_service_install_profile(
+        current_platform(),
+        |path| {
+            grdr_peer_os::fs_open::read_trusted_file_bounded(
+                path,
+                true,
+                grdr_wire::data_dirs::INSTALL_MODE_MAX_BYTES,
+            )
+            .ok()
+        },
+        grdr_peer_os::fs_open::protected_endpoint_or_service_present,
+    ) {
+        grdr_model::InstallProfile::Protected => Profile::Protected,
+        grdr_model::InstallProfile::User => Profile::User,
     }
 }
 

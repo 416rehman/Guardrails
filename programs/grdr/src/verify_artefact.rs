@@ -101,11 +101,23 @@ pub struct VerifyArtefactRequest<'a> {
     pub require_platform_signature: bool,
 }
 
+pub(crate) fn embedded_release_identity() -> Result<ReleaseIdentity, AirgapCliError> {
+    let signing = load_embedded_dist_manifest()
+        .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
+        .signing;
+    Ok(ReleaseIdentity {
+        issuer: signing.oidc_issuer,
+        repository: signing.repository,
+        workflow_path: signing.workflow_path,
+        source_ref: signing.source_ref,
+        builder_id: signing.slsa_builder_id,
+        build_type: signing.slsa_build_type,
+    })
+}
+
 impl VerifyArtefactCliArgs {
     fn release_identity(&self) -> Result<ReleaseIdentity, AirgapCliError> {
-        let signing = load_embedded_dist_manifest()
-            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
-            .signing;
+        let base = embedded_release_identity()?;
         let pick = |name: &str, over: &Option<String>, pinned: String| match over {
             Some(value) if value.trim().is_empty() => Err(AirgapCliError::InvalidInput(format!(
                 "--{name} must not be empty"
@@ -114,31 +126,27 @@ impl VerifyArtefactCliArgs {
             None => Ok(pinned),
         };
         Ok(ReleaseIdentity {
-            issuer: pick(
-                "expected-issuer",
-                &self.expected_issuer,
-                signing.oidc_issuer,
-            )?,
+            issuer: pick("expected-issuer", &self.expected_issuer, base.issuer)?,
             repository: pick(
                 "expected-repository",
                 &self.expected_repository,
-                signing.repository,
+                base.repository,
             )?,
             workflow_path: pick(
                 "expected-workflow",
                 &self.expected_workflow,
-                signing.workflow_path,
+                base.workflow_path,
             )?,
-            source_ref: pick("expected-ref", &self.expected_ref, signing.source_ref)?,
+            source_ref: pick("expected-ref", &self.expected_ref, base.source_ref)?,
             builder_id: pick(
                 "expected-builder-id",
                 &self.expected_builder_id,
-                signing.slsa_builder_id,
+                base.builder_id,
             )?,
             build_type: pick(
                 "expected-build-type",
                 &self.expected_build_type,
-                signing.slsa_build_type,
+                base.build_type,
             )?,
         })
     }

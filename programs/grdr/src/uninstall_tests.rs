@@ -139,10 +139,9 @@ fn install_claude_hook(machine: &Machine) -> (PathBuf, Vec<u8>) {
     (settings, before)
 }
 
-fn write_enrolment(machine: &Machine, key: &SigningKeypair, profile: InstallProfile) {
+fn write_enrolment(machine: &Machine, key: &SigningKeypair) {
     let state = DeviceLifecycleState::Enrolled {
         server_url: "https://grdr.example.com".into(),
-        profile,
         capture_level: grdr_model::enrolment::CaptureLevel::Metadata,
         local_org_alias: "org_local".into(),
         server_org_id: "org_1".into(),
@@ -219,7 +218,7 @@ fn full_removal_deletes_the_device_key_and_the_protected_data() {
 fn an_enrolled_protected_machine_refuses_removal_without_authorisation() {
     let m = machine(true);
     let key = SigningKeypair::generate().unwrap();
-    write_enrolment(&m, &key, InstallProfile::Protected);
+    write_enrolment(&m, &key);
     let (settings, _) = install_claude_hook(&m);
     let hooked = std::fs::read(&settings).unwrap();
     let host = FakeHost::new();
@@ -248,7 +247,7 @@ fn an_enrolled_protected_machine_refuses_removal_without_authorisation() {
 fn an_enrolled_protected_machine_removes_with_a_valid_authorisation() {
     let m = machine(true);
     let key = SigningKeypair::generate().unwrap();
-    write_enrolment(&m, &key, InstallProfile::Protected);
+    write_enrolment(&m, &key);
     let file = m.root.join("authorisation.json");
     std::fs::write(&file, valid_document(&key)).unwrap();
 
@@ -261,7 +260,7 @@ fn an_enrolled_protected_machine_removes_with_a_valid_authorisation() {
 fn an_authorisation_for_another_device_is_refused() {
     let m = machine(true);
     let key = SigningKeypair::generate().unwrap();
-    write_enrolment(&m, &key, InstallProfile::Protected);
+    write_enrolment(&m, &key);
     let file = m.root.join("authorisation.json");
     std::fs::write(&file, valid_document(&key)).unwrap();
     let host = FakeHost {

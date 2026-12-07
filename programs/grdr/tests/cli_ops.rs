@@ -940,7 +940,45 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         ],
         &dir,
     )?;
-    check(protect.status.success(), "protect failed")?;
+    check(
+        !protect.status.success(),
+        "packs-only bundle without OS package must fail protect",
+    )?;
+    let protect_err = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&protect.stdout),
+        String::from_utf8_lossy(&protect.stderr)
+    );
+    check(
+        protect_err.contains("GRDR-ENROL-0007"),
+        "packs-only protect refusal must report GRDR-ENROL-0007",
+    )?;
+
+    let no_src_dir = dir.join("protect-no-source");
+    fs::create_dir_all(&no_src_dir)?;
+    let no_src = run_cli(
+        &["protect", "--state-dir", p_str(&no_src_dir)?, "--json"],
+        &dir,
+    )?;
+    check(
+        !no_src.status.success(),
+        "protect with no package source must exit non-zero",
+    )?;
+    let no_src_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&no_src.stdout),
+        String::from_utf8_lossy(&no_src.stderr)
+    );
+    check(
+        no_src_out.contains("GRDR-ENROL-0006")
+            && no_src_out.contains("--package")
+            && no_src_out.contains("--from"),
+        "protect with no source must emit GRDR-ENROL-0006 naming package sources",
+    )?;
+    check(
+        fs::read_dir(&no_src_dir)?.next().is_none(),
+        "protect with no source must write no files",
+    )?;
 
     #[cfg(unix)]
     {

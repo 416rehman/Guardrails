@@ -284,6 +284,14 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
+        let require_priv_owner = matches!(dir_trust, crate::dir_guard::DirTrust::PrivilegedOwned);
+        let _ = crate::install_mode::write_install_mode_record(
+            &state_dir,
+            profile,
+            &device_id,
+            require_priv_owner,
+        )
+        .map_err(|e| format!("write install-mode record: {e}"))?;
         let mut data = DaemonData {
             device_id,
             hostname,

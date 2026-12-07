@@ -190,7 +190,6 @@ fn clean_opt(raw: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) mod fixtures {
-    use grdr_model::InstallProfile;
     use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
     use jiff::Timestamp;
 
@@ -201,7 +200,6 @@ pub(crate) mod fixtures {
     pub(crate) fn enrolled(server_url: &str, fleet_trust: FleetTrust) -> DeviceLifecycleState {
         DeviceLifecycleState::Enrolled {
             server_url: server_url.to_owned(),
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local_standalone".to_owned(),
             server_org_id: "org_test".to_owned(),
@@ -219,7 +217,6 @@ pub(crate) mod fixtures {
 
     pub(crate) fn standalone() -> DeviceLifecycleState {
         DeviceLifecycleState::Standalone {
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_id: "org_local_standalone".to_owned(),
             history_preserved_entries: 0,

@@ -348,7 +348,6 @@ pub fn load_enrolment_readonly(
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
-                profile,
                 capture_level: CaptureLevel::Metadata,
                 local_org_id: "org_local_standalone".to_owned(),
                 history_preserved_entries: 0,
@@ -517,7 +516,6 @@ mod tests {
             detail: "pipe missing".into(),
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_id: "org_local_standalone".into(),
             history_preserved_entries: 0,
@@ -641,7 +639,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local".into(),
             server_org_id: "org_acme".into(),
@@ -755,7 +752,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.outside.example:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local".into(),
             server_org_id: "org_acme".into(),

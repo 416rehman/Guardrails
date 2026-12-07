@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use grdr_model::InstallProfile;
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
 use grdr_peer_os::OsLocalFs;
 use grdr_wire::data_dirs::{DataDirs, current_platform, data_dirs};
@@ -31,6 +30,7 @@ const UNINSTALL_TYPE: &str = "uninstall";
 const API_VERSION: &str = "grdr.cli.v1alpha1";
 const REFUSED_EXIT: u8 = 4;
 
+// grdr:allow-s4 clap CLI flags represent independent switches
 #[derive(Debug, Clone, Args)]
 pub struct UninstallCliArgs {
     /// Keep this device's state and identity, so a reinstall finds the same device.
@@ -247,11 +247,7 @@ fn enrolled_protected_trust(state_dir: &Path) -> Result<Option<FleetTrust>, Auth
     let state: DeviceLifecycleState = serde_json::from_slice(&raw)
         .map_err(|err| AuthorisationError::RecordUnreadable(err.to_string()))?;
     Ok(match state {
-        DeviceLifecycleState::Enrolled {
-            profile: InstallProfile::Protected,
-            fleet_trust,
-            ..
-        } => Some(*fleet_trust),
+        DeviceLifecycleState::Enrolled { fleet_trust, .. } => Some(*fleet_trust),
         _ => None,
     })
 }

@@ -6,6 +6,11 @@
 
 use std::path::PathBuf;
 
+#[cfg(feature = "json-envelope")]
+use grdr_model::InstallProfile;
+use grdr_model::enrolment::INSTALL_MODE_RECORD_FILE;
+#[cfg(feature = "json-envelope")]
+use grdr_model::enrolment::InstallModeRecord;
 use grdr_schema::BrandDataDirs;
 pub use grdr_schema::brand_data_dirs;
 
@@ -21,6 +26,8 @@ const WINDOWS_PROTECTED_ROOT: &str = r"C:\ProgramData";
 const WINDOWS_USER_LEAF: &str = "data";
 const UNIX_USER_ROOT: [&str; 2] = [".local", "state"];
 const UNIX_USER_LEAF: &str = "data";
+#[cfg(feature = "json-envelope")]
+pub const INSTALL_MODE_MAX_BYTES: u64 = 16_384;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirEnv {
@@ -98,6 +105,37 @@ pub fn state_dir(profile: Profile) -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Service-owned install-mode record path for `profile`, or `None` when brand metadata omits dirs.
+#[must_use]
+pub fn install_mode_record_path(profile: Profile) -> Option<PathBuf> {
+    data_dirs(profile).map(|dirs| dirs.state_dir.join(INSTALL_MODE_RECORD_FILE))
+}
+
+#[cfg(feature = "json-envelope")]
+pub fn parse_install_mode_record(bytes: &[u8]) -> Result<InstallModeRecord, String> {
+    let record: InstallModeRecord =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid install-mode record: {e}"))?;
+    record.validate().map_err(str::to_owned)?;
+    Ok(record)
+}
+
+#[cfg(feature = "json-envelope")]
+pub fn encode_install_mode_record(record: &InstallModeRecord) -> Result<Vec<u8>, String> {
+    record.validate().map_err(str::to_owned)?;
+    serde_json::to_vec_pretty(record).map_err(|e| format!("serialize install-mode record: {e}"))
+}
+
+#[cfg(feature = "json-envelope")]
+#[must_use]
+pub fn install_profile_from_status_payload(payload: &[u8]) -> Option<InstallProfile> {
+    if payload.is_empty() {
+        return None;
+    }
+    let doc: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let raw = doc.get("install_profile").and_then(|v| v.as_str())?;
+    raw.parse::<InstallProfile>().ok()
+}
+
 /// The protected profile ignores the environment: its directories are fixed and root-owned. The
 /// user profile honours `GRDR_DATA_DIR` and `GRDR_STATE_DIR`, then the per-user location.
 #[must_use]
@@ -156,6 +194,42 @@ fn user_data_dir(platform: PlatformKind, env: &DirEnv, names: &BrandDataDirs) ->
             )
         }
     }
+}
+
+/// Resolves the active install profile from the Protected service-owned `install-mode.json`
+/// record or, when absent, a platform service/socket presence check.
+#[cfg(feature = "json-envelope")]
+pub fn resolve_service_install_profile<R, P>(
+    platform: crate::endpoint::PlatformKind,
+    mut read_protected_file: R,
+    mut probe_service_or_socket: P,
+) -> InstallProfile
+where
+    R: FnMut(&std::path::Path) -> Option<Vec<u8>>,
+    P: FnMut(&str, Option<&std::path::Path>) -> bool,
+{
+    if let Some(path) = install_mode_record_path(Profile::Protected)
+        && let Some(bytes) = read_protected_file(&path)
+        && let Ok(record) = parse_install_mode_record(&bytes)
+        && record.install_profile == InstallProfile::Protected
+    {
+        return InstallProfile::Protected;
+    }
+    let daemon_service = grdr_schema::brand::load_embedded_brand_windows()
+        .map(|b| b.daemon_service)
+        .unwrap_or_default();
+    let protected_socket = crate::endpoint::resolve_endpoint(
+        crate::messages::EndpointServiceKind::Local,
+        Profile::Protected,
+        &crate::endpoint::EndpointOverrides::default(),
+        platform,
+    )
+    .ok()
+    .and_then(|ep| ep.unix_path);
+    if probe_service_or_socket(&daemon_service, protected_socket.as_deref()) {
+        return InstallProfile::Protected;
+    }
+    InstallProfile::User
 }
 
 #[cfg(test)]
@@ -247,5 +321,78 @@ mod tests {
         let dirs = data_dirs(Profile::Protected).expect("brand names the directories");
         assert!(dirs.state_dir.ends_with("state"));
         assert!(dirs.data_dir.to_string_lossy().contains("grdr"));
+        let mode_path = install_mode_record_path(Profile::Protected).expect("mode record path");
+        assert!(mode_path.ends_with(INSTALL_MODE_RECORD_FILE));
+    }
+
+    #[cfg(feature = "json-envelope")]
+    #[test]
+    fn install_mode_record_and_status_payload_helpers_round_trip() {
+        let record = InstallModeRecord {
+            schema_version: grdr_model::enrolment::INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+            install_profile: InstallProfile::Protected,
+            device_id: "dev_1".to_owned(),
+            daemon_version: "0.1.0".to_owned(),
+            updated_at: jiff::Timestamp::UNIX_EPOCH,
+        };
+        let bytes = encode_install_mode_record(&record).expect("encode");
+        let decoded = parse_install_mode_record(&bytes).expect("decode");
+        assert_eq!(decoded, record);
+
+        let payload = br#"{"install_profile":"protected","epoch":1}"#;
+        assert_eq!(
+            install_profile_from_status_payload(payload),
+            Some(InstallProfile::Protected)
+        );
+        assert_eq!(
+            install_profile_from_status_payload(br#"{"install_profile":"user"}"#),
+            Some(InstallProfile::User)
+        );
+        assert_eq!(
+            install_profile_from_status_payload(br#"{"install_profile":"other"}"#),
+            None
+        );
+    }
+
+    #[cfg(feature = "json-envelope")]
+    #[test]
+    fn resolve_service_install_profile_prefers_trusted_record_then_service_probe() {
+        let protected_bytes = encode_install_mode_record(&InstallModeRecord {
+            schema_version: grdr_model::enrolment::INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+            install_profile: InstallProfile::Protected,
+            device_id: "dev-1".to_owned(),
+            daemon_version: "0.1.0".to_owned(),
+            updated_at: jiff::Timestamp::UNIX_EPOCH,
+        })
+        .expect("encode");
+
+        let from_record = resolve_service_install_profile(
+            crate::endpoint::PlatformKind::Linux,
+            |_| Some(protected_bytes.clone()),
+            |_, _| false,
+        );
+        assert_eq!(from_record, InstallProfile::Protected);
+
+        let downgraded_bytes = encode_install_mode_record(&InstallModeRecord {
+            schema_version: grdr_model::enrolment::INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+            install_profile: InstallProfile::User,
+            device_id: "dev-2".to_owned(),
+            daemon_version: "0.1.0".to_owned(),
+            updated_at: jiff::Timestamp::UNIX_EPOCH,
+        })
+        .expect("encode user");
+        let from_probe_fallback = resolve_service_install_profile(
+            crate::endpoint::PlatformKind::Windows,
+            |_| Some(downgraded_bytes.clone()),
+            |svc, _| !svc.is_empty(),
+        );
+        assert_eq!(from_probe_fallback, InstallProfile::Protected);
+
+        let default_user = resolve_service_install_profile(
+            crate::endpoint::PlatformKind::Linux,
+            |_| Some(b"not-json".to_vec()),
+            |_, _| false,
+        );
+        assert_eq!(default_user, InstallProfile::User);
     }
 }

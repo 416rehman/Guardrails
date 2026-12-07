@@ -362,6 +362,7 @@ fn handle_local_status(
                 "device_id": g.device_id,
                 "hostname": g.hostname,
                 "install_profile": g.install_profile,
+                "daemon_version": env!("CARGO_PKG_VERSION"),
                 "uplink": uplink,
                 "kill_switch": g.kill_switch,
                 "packs_count": g.packs.len(),
@@ -538,6 +539,59 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn protected_daemon_writes_install_mode_record_and_status_reports_protected() {
+        let dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-prot-mode-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data_dir: PathBuf = dir.join("data");
+        let state_dir: PathBuf = dir.join("state");
+        let state = DaemonState::initialize_with_keystore(
+            data_dir,
+            state_dir.clone(),
+            InstallProfile::Protected,
+            crate::dir_guard::key_scope_for_profile(InstallProfile::User),
+            crate::dir_guard::DirTrust::UserOwned,
+            None,
+        )
+        .expect("Protected DaemonState init with user test dir trust");
+        let principal = default_principal();
+
+        let status_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-prot-1".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &state,
+            false,
+            &principal,
+        );
+        assert!(status_resp.ok, "{status_resp:?}");
+        let doc: serde_json::Value =
+            serde_json::from_slice(&status_resp.payload).expect("status JSON");
+        assert_eq!(
+            doc.get("install_profile").and_then(|v| v.as_str()),
+            Some("protected")
+        );
+        assert_eq!(
+            doc.get("daemon_version").and_then(|v| v.as_str()),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+
+        let mode_raw =
+            std::fs::read(state_dir.join(grdr_model::enrolment::INSTALL_MODE_RECORD_FILE))
+                .expect("read protected install-mode.json");
+        let mode = grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse mode");
+        assert_eq!(mode.install_profile, InstallProfile::Protected);
+        assert_eq!(mode.device_id, state.device_id());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn privileged_local_dispatch_handles_status_discovery_grants_killswitch_and_history() {
         let dir = private_ephemeral_base_dir().join(format!(
             "grdr-daemon-dispatch-{}",
@@ -597,6 +651,23 @@ mod tests {
             doc.get("identity_signing_custody").and_then(|v| v.as_str()),
             Some("software-file")
         );
+        assert_eq!(
+            doc.get("install_profile").and_then(|v| v.as_str()),
+            Some("user")
+        );
+        assert_eq!(
+            doc.get("daemon_version").and_then(|v| v.as_str()),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let mode_raw = std::fs::read(
+            dir.join("state")
+                .join(grdr_model::enrolment::INSTALL_MODE_RECORD_FILE),
+        )
+        .expect("read user install-mode.json");
+        let mode =
+            grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse user mode");
+        assert_eq!(mode.install_profile, InstallProfile::User);
+        assert_eq!(mode.device_id, state.device_id());
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.
         let dreq = DecideRequestFrame {

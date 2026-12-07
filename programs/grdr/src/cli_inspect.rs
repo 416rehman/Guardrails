@@ -93,31 +93,38 @@ pub struct SessionSummaryItem {
 
 #[must_use]
 pub fn default_data_dir() -> PathBuf {
-    if detect_install_profile() != InstallProfile::Protected
+    let wire_profile = match detect_install_profile() {
+        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
+        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
+    };
+    if wire_profile != grdr_wire::peer_auth::Profile::Protected
         && let Ok(env_dir) = std::env::var("GRDR_STATE_DIR")
         && !env_dir.trim().is_empty()
     {
         return PathBuf::from(env_dir);
     }
+    if let Some(dirs) = grdr_wire::data_dirs::data_dirs(wire_profile) {
+        return dirs.data_dir;
+    }
     #[cfg(windows)]
     {
-        if detect_install_profile() != InstallProfile::Protected
+        if wire_profile != grdr_wire::peer_auth::Profile::Protected
             && let Ok(local) = std::env::var("LOCALAPPDATA")
             && !local.trim().is_empty()
         {
-            return PathBuf::from(local).join("Guardrails").join("data");
+            return PathBuf::from(local).join("grdr").join("data");
         }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
+        PathBuf::from(r"C:\ProgramData\grdr\data")
     }
     #[cfg(not(windows))]
     {
-        if detect_install_profile() != InstallProfile::Protected
+        if wire_profile != grdr_wire::peer_auth::Profile::Protected
             && let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
         {
-            return PathBuf::from(home).join(".local/state/guardrails/data");
+            return PathBuf::from(home).join(".local/state/grdr/data");
         }
-        PathBuf::from("/var/lib/guardrails")
+        PathBuf::from("/var/lib/grdr")
     }
 }
 

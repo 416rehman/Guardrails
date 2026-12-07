@@ -197,6 +197,83 @@ pub fn check_no_ancestor_symlinks(path: &Path) -> Result<(), PeerError> {
     Ok(())
 }
 
+/// Reads up to `max_bytes` from `path` after verifying ancestry, parent directory trust,
+/// nofollow open, and file owner/ACL trust for `protected`.
+pub fn read_trusted_file_bounded(
+    path: &Path,
+    protected: bool,
+    max_bytes: u64,
+) -> Result<Vec<u8>, PeerError> {
+    use std::io::Read as _;
+
+    check_no_ancestor_symlinks(path)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let dir_handle = open_nofollow_dir(parent)?;
+        verify_open_dir_trust(&dir_handle, parent, protected)?;
+    }
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)?;
+    verify_open_file_trust(&file, protected)?;
+    let mut out = Vec::new();
+    let cap = max_bytes.saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut out)
+        .map_err(|e| PeerError::PathUnsafe(format!("read {} failed: {e}", path.display())))?;
+    if u64::try_from(out.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(PeerError::PathUnsafe(format!(
+            "file {} exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    Ok(out)
+}
+
+/// Reports whether the privileged Protected service or its verified Protected socket is present.
+#[must_use]
+pub fn protected_endpoint_or_service_present(
+    windows_daemon_service: &str,
+    protected_unix_socket: Option<&Path>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = protected_unix_socket;
+        !windows_daemon_service.trim().is_empty()
+            && crate::win_peer::probe_scm_services(&[windows_daemon_service])
+                .into_iter()
+                .any(|probe| probe.is_some())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+
+        let _ = windows_daemon_service;
+        let Some(socket_path) = protected_unix_socket else {
+            return false;
+        };
+        if check_no_ancestor_symlinks(socket_path).is_err() {
+            return false;
+        }
+        if let Some(parent) = socket_path.parent() {
+            let Ok(dir) = open_nofollow_dir(parent) else {
+                return false;
+            };
+            if verify_open_dir_trust(&dir, parent, true).is_err() {
+                return false;
+            }
+        }
+        let Ok(meta) = fs::symlink_metadata(socket_path) else {
+            return false;
+        };
+        !meta.file_type().is_symlink() && meta.file_type().is_socket() && (meta.mode() & 0o002) == 0
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (windows_daemon_service, protected_unix_socket);
+        false
+    }
+}
+
 pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
     check_no_ancestor_symlinks(dir)?;
     create_dir_all_with_mode(dir)?;

@@ -29,6 +29,7 @@ mod fleet_trust;
 mod floor_compiler;
 mod grant_ops;
 mod grant_signer;
+mod install_mode;
 mod intel_packs;
 mod ipc_server;
 mod ladder_codec;

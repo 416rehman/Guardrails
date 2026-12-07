@@ -13,8 +13,8 @@ use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
-    ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, InstallProfile, KillSwitchState,
-    LocalApproval, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
+    ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, KillSwitchState, LocalApproval,
+    Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
@@ -759,6 +759,25 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
         );
 
         let (status, health) = query_status_json_and_health(&local_ep, 1).expect("query status");
+        assert_eq!(
+            status
+                .get("install_profile")
+                .and_then(serde_json::Value::as_str),
+            Some("user")
+        );
+        assert_eq!(
+            status
+                .get("daemon_version")
+                .and_then(serde_json::Value::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let mode_raw =
+            std::fs::read(state_dir.join(grdr_model::enrolment::INSTALL_MODE_RECORD_FILE))
+                .expect("live daemon writes install-mode.json");
+        let mode =
+            grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse mode record");
+        assert_eq!(mode.install_profile, grdr_model::InstallProfile::User);
+        assert_eq!(mode.daemon_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(
             status.get("lifecycle").and_then(serde_json::Value::as_str),
             Some("safe_recovery")
@@ -1551,7 +1570,6 @@ const FLEET_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 fn enrolled_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Enrolled {
         server_url: FLEET_SERVER.to_owned(),
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: "org_local_standalone".to_owned(),
         server_org_id: "org_test".to_owned(),
@@ -1569,7 +1587,6 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
 
 fn standalone_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Standalone {
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_id: "org_local_standalone".to_owned(),
         history_preserved_entries: 0,

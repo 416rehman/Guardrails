@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::{InstallProfile, TrustedKeyInfo};
 
 pub const ENROLMENT_RECORD_FILE: &str = "enrolment-state.json";
+pub const INSTALL_MODE_RECORD_FILE: &str = "install-mode.json";
+pub const INSTALL_MODE_SCHEMA_VERSION: &str = "grdr.install-mode.v1alpha1";
 
 const HTTPS_SCHEME: &str = "https://";
 const SPKI_PIN_HEX_LEN: usize = 64;
@@ -36,10 +38,18 @@ pub struct FleetTrust {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallModeRecord {
+    pub schema_version: String,
+    pub install_profile: InstallProfile,
+    pub device_id: String,
+    pub daemon_version: String,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DeviceLifecycleState {
     Standalone {
-        profile: InstallProfile,
         capture_level: CaptureLevel,
         local_org_id: String,
         history_preserved_entries: usize,
@@ -47,7 +57,6 @@ pub enum DeviceLifecycleState {
     },
     Enrolled {
         server_url: String,
-        profile: InstallProfile,
         capture_level: CaptureLevel,
         local_org_alias: String,
         server_org_id: String,
@@ -82,6 +91,18 @@ pub enum EnrolmentRecordError {
     PinnedKeysWithoutDeployment,
     #[error("server_tls_anchors must be non-empty UTF-8 PEM within size limits")]
     InvalidTlsAnchors,
+}
+
+impl InstallModeRecord {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema_version != INSTALL_MODE_SCHEMA_VERSION {
+            return Err("unknown install-mode schema_version");
+        }
+        if self.device_id.trim().is_empty() || self.daemon_version.trim().is_empty() {
+            return Err("install-mode record missing device_id or daemon_version");
+        }
+        Ok(())
+    }
 }
 
 impl DeviceLifecycleState {
@@ -174,7 +195,6 @@ mod tests {
     fn enrolled(server_url: &str, fleet_trust: FleetTrust) -> DeviceLifecycleState {
         DeviceLifecycleState::Enrolled {
             server_url: server_url.to_owned(),
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local_standalone".to_owned(),
             server_org_id: "org_test".to_owned(),
@@ -294,5 +314,32 @@ mod tests {
                 Err(EnrolmentRecordError::InvalidTlsAnchors)
             );
         }
+    }
+
+    #[test]
+    fn install_mode_record_validates_schema_and_non_empty_fields() {
+        let valid = InstallModeRecord {
+            schema_version: INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+            install_profile: InstallProfile::Protected,
+            device_id: "dev_1".to_owned(),
+            daemon_version: "0.1.0".to_owned(),
+            updated_at: Timestamp::UNIX_EPOCH,
+        };
+        assert_eq!(valid.validate(), Ok(()));
+        let roundtrip: InstallModeRecord =
+            serde_json::from_value(serde_json::to_value(&valid).expect("json")).expect("parse");
+        assert_eq!(roundtrip, valid);
+
+        let wrong_schema = InstallModeRecord {
+            schema_version: "wrong".to_owned(),
+            ..valid.clone()
+        };
+        assert!(wrong_schema.validate().is_err());
+
+        let empty_device = InstallModeRecord {
+            device_id: "   ".to_owned(),
+            ..valid
+        };
+        assert!(empty_device.validate().is_err());
     }
 }

@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use grdr_model::InstallProfile;
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
+use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust, InstallModeRecord};
 use jiff::Timestamp;
 
 use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
@@ -19,10 +18,13 @@ use crate::enrol_state::{
     discover_final_policy_rules, load_enrolled_server, load_or_init_state, resolve_state_dir,
     save_state,
 };
-use crate::fs_safe::reject_symlinks_on_existing_prefixes;
+use crate::protect_install::{OsProtectHost, ProtectHost};
+use crate::protect_source::resolve_verified_protect_package;
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
-const CODE_PROTECT_UNVERIFIED: &str = "GRDR-UPD-0002";
+const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0006";
+const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
+const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0008";
 
 #[derive(Debug, Clone)]
 pub struct JoinOptions {
@@ -38,12 +40,30 @@ pub struct JoinOptions {
 
 #[derive(Debug, Clone)]
 pub struct ProtectOptions {
+    pub package: Option<PathBuf>,
     pub from: Option<PathBuf>,
+    pub bundle: Option<PathBuf>,
+    pub trusted_root: Option<PathBuf>,
+    pub trusted_root_sha256: Option<String>,
     pub accept_terms: Option<String>,
     pub expected_fingerprint: Option<String>,
     pub root: Option<PathBuf>,
-    pub apply: bool,
+    pub tuf_timestamp: Option<PathBuf>,
+    pub tuf_snapshot: Option<PathBuf>,
+    pub tuf_targets: Option<PathBuf>,
+    pub platform_sig: Option<PathBuf>,
+    pub network_mode: NetworkMode,
+    pub allow: Vec<String>,
     pub state_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectOutcome {
+    pub install_mode: InstallModeRecord,
+    pub source_label: &'static str,
+    pub source_display: String,
+    pub package_sha256: String,
+    pub verification_detail: String,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -78,13 +98,33 @@ pub struct LeaveCliArgs {
 #[derive(Debug, Clone, Args)]
 pub struct ProtectCliArgs {
     #[arg(long)]
+    pub package: Option<PathBuf>,
+    #[arg(long)]
     pub from: Option<PathBuf>,
+    #[arg(long)]
+    pub bundle: Option<PathBuf>,
+    #[arg(long)]
+    pub trusted_root: Option<PathBuf>,
+    #[arg(long)]
+    pub trusted_root_sha256: Option<String>,
     #[arg(long)]
     pub accept_terms: Option<String>,
     #[arg(long)]
     pub expected_fingerprint: Option<String>,
     #[arg(long)]
     pub root: Option<PathBuf>,
+    #[arg(long)]
+    pub tuf_timestamp: Option<PathBuf>,
+    #[arg(long)]
+    pub tuf_snapshot: Option<PathBuf>,
+    #[arg(long)]
+    pub tuf_targets: Option<PathBuf>,
+    #[arg(long)]
+    pub platform_sig: Option<PathBuf>,
+    #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
+    pub network_mode: NetworkMode,
+    #[arg(long = "allow")]
+    pub allow: Vec<String>,
     #[arg(long, default_value_t = false)]
     pub apply: bool,
     #[arg(long)]
@@ -99,10 +139,36 @@ pub enum EnrolCliError {
     Io { path: String, detail: String },
     #[error("{CODE_ENROL_INVALID}: {0}")]
     Invalid(String),
-    #[error("{CODE_PROTECT_UNVERIFIED}: {0}")]
-    UnverifiedArtifact(String),
+    #[error("{CODE_ENROL_PROTECT_NO_SOURCE}: {0}")]
+    ProtectSourceUnavailable(String),
+    #[error("{CODE_ENROL_PROTECT_VERIFY}: {0}")]
+    ProtectVerificationFailed(String),
+    #[error("{CODE_ENROL_PROTECT_ACTIVATE}: {0}")]
+    ProtectActivationFailed(String),
     #[error("{0}")]
     Egress(#[from] crate::egress::EgressError),
+}
+
+impl Default for ProtectOptions {
+    fn default() -> Self {
+        Self {
+            package: None,
+            from: None,
+            bundle: None,
+            trusted_root: None,
+            trusted_root_sha256: None,
+            accept_terms: None,
+            expected_fingerprint: None,
+            root: None,
+            tuf_timestamp: None,
+            tuf_snapshot: None,
+            tuf_targets: None,
+            platform_sig: None,
+            network_mode: NetworkMode::Standard,
+            allow: Vec::new(),
+            state_dir: None,
+        }
+    }
 }
 
 pub fn handle_join_args(args: JoinCliArgs) -> ExitCode {
@@ -126,13 +192,23 @@ pub fn handle_leave_args(args: LeaveCliArgs) -> ExitCode {
 }
 
 pub fn handle_protect_args(args: ProtectCliArgs) -> ExitCode {
+    let _ = args.apply;
     run_protect_command(
         &ProtectOptions {
+            package: args.package,
             from: args.from,
+            bundle: args.bundle,
+            trusted_root: args.trusted_root,
+            trusted_root_sha256: args.trusted_root_sha256,
             accept_terms: args.accept_terms,
             expected_fingerprint: args.expected_fingerprint,
             root: args.root,
-            apply: args.apply,
+            tuf_timestamp: args.tuf_timestamp,
+            tuf_snapshot: args.tuf_snapshot,
+            tuf_targets: args.tuf_targets,
+            platform_sig: args.platform_sig,
+            network_mode: args.network_mode,
+            allow: args.allow,
             state_dir: args.state_dir,
         },
         args.json,
@@ -159,22 +235,27 @@ pub fn run_leave_command(state_dir: Option<&Path>, json: bool) -> ExitCode {
 
 pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
     match execute_protect(opts) {
-        Ok((state, applied, bundle_digest)) => {
+        Ok(outcome) => {
             if json {
                 println!(
                     "{}",
                     serde_json::json!({
                         "apiVersion": "grdr.cli.v1alpha1",
                         "type": "enrol.protect",
-                        "applied": applied,
-                        "verified_bundle_sha256": bundle_digest,
-                        "lifecycle": state,
+                        "install_profile": outcome.install_mode.install_profile,
+                        "service_confirmed": true,
+                        "source": outcome.source_label,
+                        "source_location": outcome.source_display,
+                        "package_sha256": outcome.package_sha256,
+                        "verification": outcome.verification_detail,
+                        "device_id": outcome.install_mode.device_id,
+                        "daemon_version": outcome.install_mode.daemon_version,
                     })
                 );
             } else {
                 println!(
-                    "Protect profile (applied={applied}, verified_bundle={:?}): {:?}",
-                    bundle_digest, state
+                    "Protected mode is active (verified from {}; daemon confirms Protected).",
+                    outcome.source_label
                 );
             }
             ExitCode::SUCCESS
@@ -208,22 +289,15 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
     let history_count = count_local_audit_entries(&dir);
     let now = Timestamp::now();
 
-    let (profile, local_org_id) = match current {
-        DeviceLifecycleState::Standalone {
-            profile,
-            local_org_id,
-            ..
-        } => (profile, local_org_id),
+    let local_org_id = match current {
+        DeviceLifecycleState::Standalone { local_org_id, .. } => local_org_id,
         DeviceLifecycleState::Enrolled {
-            profile,
-            local_org_alias,
-            ..
-        } => (profile, local_org_alias),
+            local_org_alias, ..
+        } => local_org_alias,
     };
 
     let next = DeviceLifecycleState::Enrolled {
         server_url: server,
-        profile,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: local_org_id,
         server_org_id: consumed.server_org_id,
@@ -257,21 +331,14 @@ pub fn execute_leave(state_dir: Option<&Path>) -> Result<DeviceLifecycleState, E
     let history_count = count_local_audit_entries(&dir);
     let now = Timestamp::now();
 
-    let (profile, local_org_id) = match current {
+    let local_org_id = match current {
         DeviceLifecycleState::Enrolled {
-            profile,
-            local_org_alias,
-            ..
-        } => (profile, local_org_alias),
-        DeviceLifecycleState::Standalone {
-            profile,
-            local_org_id,
-            ..
-        } => (profile, local_org_id),
+            local_org_alias, ..
+        } => local_org_alias,
+        DeviceLifecycleState::Standalone { local_org_id, .. } => local_org_id,
     };
 
     let next = DeviceLifecycleState::Standalone {
-        profile,
         capture_level: CaptureLevel::Metadata,
         local_org_id,
         history_preserved_entries: history_count,
@@ -281,143 +348,76 @@ pub fn execute_leave(state_dir: Option<&Path>) -> Result<DeviceLifecycleState, E
     Ok(next)
 }
 
-pub fn execute_protect(
-    opts: &ProtectOptions,
-) -> Result<(DeviceLifecycleState, bool, Option<String>), EnrolCliError> {
-    let verified_sha = match opts.from.as_deref() {
-        Some(src) => Some(verify_protect_source(
-            src,
-            opts.root.as_deref(),
-            opts.expected_fingerprint.as_deref(),
-            opts.state_dir.as_deref(),
-            opts.accept_terms.as_deref(),
-        )?),
-        None => None,
-    };
-
-    let dir = resolve_state_dir(opts.state_dir.as_deref())?;
-    let current = load_or_init_state(&dir)?;
-    let now = Timestamp::now();
-    let history_count = count_local_audit_entries(&dir);
-
-    let next = match current {
-        DeviceLifecycleState::Standalone {
-            capture_level,
-            local_org_id,
-            ..
-        } => DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
-            capture_level,
-            local_org_id,
-            history_preserved_entries: history_count,
-            updated_at: now,
-        },
-        DeviceLifecycleState::Enrolled {
-            server_url,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            backfill_audit,
-            enrolled_user,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-            ..
-        } => DeviceLifecycleState::Enrolled {
-            server_url,
-            profile: InstallProfile::Protected,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            backfill_audit,
-            enrolled_user,
-            history_preserved_entries: history_count,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-        },
-    };
-
-    if opts.apply {
-        save_state(&dir, &next)?;
-    }
-    Ok((next, opts.apply, verified_sha))
+pub fn execute_protect(opts: &ProtectOptions) -> Result<ProtectOutcome, EnrolCliError> {
+    execute_protect_with_host(opts, &OsProtectHost)
 }
 
-fn verify_protect_bundle(
+pub fn execute_protect_with_host(
+    opts: &ProtectOptions,
+    host: &dyn ProtectHost,
+) -> Result<ProtectOutcome, EnrolCliError> {
+    let verified = resolve_verified_protect_package(opts)?;
+    host.run_package_installer(&verified)?;
+    let install_mode = host.confirm_service_protected()?;
+    Ok(ProtectOutcome {
+        install_mode,
+        source_label: verified.source_label,
+        source_display: verified.source_display,
+        package_sha256: verified.package_sha256,
+        verification_detail: verified.verification_detail,
+    })
+}
+
+pub(crate) fn verify_protect_bundle_extracted(
     bundle: &Path,
     override_root: Option<&Path>,
     expected_fp: Option<&str>,
     state_dir: Option<&Path>,
     accept_terms: Option<&str>,
-) -> Result<String, EnrolCliError> {
-    let (_, manifest_sha) = verify_airgap_tar(&AirgapVerifyRequest {
+    extract_dir: &Path,
+) -> Result<(String, Vec<String>), EnrolCliError> {
+    let (outcome, _manifest_sha) = verify_airgap_tar(&AirgapVerifyRequest {
         override_root,
         expected_fingerprint: expected_fp,
         state_dir,
         accept_terms_digest: accept_terms,
+        extract_dir: Some(extract_dir),
         ..AirgapVerifyRequest::new(bundle, "local-operator")
     })
-    .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
-    Ok(manifest_sha)
+    .map_err(|e| EnrolCliError::ProtectVerificationFailed(e.to_string()))?;
+    let rel_paths = collect_regular_rel_paths(extract_dir, extract_dir)?;
+    Ok((outcome.bundle_id, rel_paths))
 }
 
-fn verify_protect_source(
-    src: &Path,
-    override_root: Option<&Path>,
-    expected_fp: Option<&str>,
-    state_dir: Option<&Path>,
-    accept_terms: Option<&str>,
-) -> Result<String, EnrolCliError> {
-    reject_symlinks_on_existing_prefixes(src).map_err(|e| EnrolCliError::Io {
-        path: src.display().to_string(),
+fn collect_regular_rel_paths(root: &Path, current: &Path) -> Result<Vec<String>, EnrolCliError> {
+    let mut found = Vec::new();
+    let entries = fs::read_dir(current).map_err(|e| EnrolCliError::Io {
+        path: current.display().to_string(),
         detail: e.to_string(),
     })?;
-    let meta = fs::symlink_metadata(src).map_err(|e| EnrolCliError::Io {
-        path: src.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(EnrolCliError::UnverifiedArtifact(
-            "symlinks are forbidden for --from protect source".into(),
-        ));
-    }
-    if meta.is_file() {
-        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "tar" {
-            return Err(EnrolCliError::UnverifiedArtifact(
-                "bare package files without DSSE envelope and TUF metadata cannot be verified under project root".into(),
-            ));
+    for entry in entries {
+        let entry = entry.map_err(|e| EnrolCliError::Io {
+            path: current.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| EnrolCliError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        if meta.file_type().is_symlink() {
+            continue;
         }
-        return verify_protect_bundle(src, override_root, expected_fp, state_dir, accept_terms);
-    }
-    if meta.is_dir() {
-        let tar_candidate = src.join("grdr-airgap.tar");
-        if let Ok(cand_meta) = fs::symlink_metadata(&tar_candidate)
-            && !cand_meta.file_type().is_symlink()
-            && cand_meta.is_file()
+        if meta.is_dir() {
+            found.extend(collect_regular_rel_paths(root, &path)?);
+        } else if meta.is_file()
+            && let Ok(rel) = path.strip_prefix(root)
         {
-            return verify_protect_bundle(
-                &tar_candidate,
-                override_root,
-                expected_fp,
-                state_dir,
-                accept_terms,
-            );
+            found.push(rel.to_string_lossy().replace('\\', "/"));
         }
-        return Err(EnrolCliError::UnverifiedArtifact(
-            "mirror directory lacks verified TUF/DSSE air-gap bundle".into(),
-        ));
     }
-    Err(EnrolCliError::UnverifiedArtifact(
-        "unsupported --from artifact type".into(),
-    ))
+    found.sort();
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -490,15 +490,12 @@ mod tests {
         fs::write(&bare_deb, b"bare-package").unwrap();
         let bad_protect = execute_protect(&ProtectOptions {
             from: Some(bare_deb),
-            accept_terms: None,
-            expected_fingerprint: None,
-            root: None,
-            apply: true,
             state_dir: Some(dir.clone()),
+            ..ProtectOptions::default()
         });
         assert!(matches!(
             bad_protect,
-            Err(EnrolCliError::UnverifiedArtifact(_))
+            Err(EnrolCliError::ProtectVerificationFailed(_))
         ));
 
         let _ = fs::remove_dir_all(&dir);
@@ -532,7 +529,6 @@ mod tests {
 
         let DeviceLifecycleState::Enrolled {
             server_url,
-            profile,
             capture_level,
             local_org_alias,
             server_org_id,
@@ -551,7 +547,6 @@ mod tests {
         };
         let pinned = DeviceLifecycleState::Enrolled {
             server_url,
-            profile,
             capture_level,
             local_org_alias,
             server_org_id,
@@ -582,6 +577,400 @@ mod tests {
             serde_json::from_value::<DeviceLifecycleState>(doc).unwrap(),
             pinned
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct FakeProtectHost {
+        installed: std::cell::RefCell<Vec<PathBuf>>,
+        confirmed: std::cell::Cell<usize>,
+        install_err: Option<EnrolCliError>,
+        confirm_res: Result<grdr_model::enrolment::InstallModeRecord, EnrolCliError>,
+    }
+
+    impl FakeProtectHost {
+        fn succeeding() -> Self {
+            Self {
+                installed: std::cell::RefCell::new(Vec::new()),
+                confirmed: std::cell::Cell::new(0),
+                install_err: None,
+                confirm_res: Ok(grdr_model::enrolment::InstallModeRecord {
+                    schema_version: grdr_model::enrolment::INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+                    install_profile: grdr_model::InstallProfile::Protected,
+                    device_id: "dev-protect-test".to_owned(),
+                    daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    updated_at: Timestamp::now(),
+                }),
+            }
+        }
+    }
+
+    impl ProtectHost for FakeProtectHost {
+        fn run_package_installer(
+            &self,
+            package: &crate::protect_source::VerifiedProtectPackage,
+        ) -> Result<(), EnrolCliError> {
+            self.installed
+                .borrow_mut()
+                .push(package.installer_path.clone());
+            match &self.install_err {
+                Some(err) => Err(err.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn confirm_service_protected(
+            &self,
+        ) -> Result<grdr_model::enrolment::InstallModeRecord, EnrolCliError> {
+            self.confirmed.set(self.confirmed.get().saturating_add(1));
+            self.confirm_res.clone()
+        }
+    }
+
+    fn build_test_tuf_pkg_dir(
+        dir: &Path,
+        pkg_name: &str,
+        pkg_bytes: &[u8],
+    ) -> (PathBuf, String, PathBuf) {
+        use std::collections::BTreeMap;
+
+        use grdr_crypto::SigningKeypair;
+        use grdr_update::mirror::consistent_target_path;
+        use grdr_update::{
+            SnapshotMetadata, SnapshotTargetRef, TargetDescriptor, TargetsMetadata,
+            TimestampMetadata, TufRole, TufRootKind, canonical_sha256, sign_metadata,
+        };
+
+        let tuf_dir = dir.join("tuf");
+        fs::create_dir_all(&tuf_dir).unwrap();
+        let key = SigningKeypair::generate().unwrap();
+        let exp =
+            Timestamp::from_second(Timestamp::now().as_second().saturating_add(86_400)).unwrap();
+        let root_meta =
+            crate::airgap::airgap_s31_extended::mk_s31_root(TufRootKind::Project, &key, exp)
+                .unwrap();
+        let root_fp =
+            crate::airgap::airgap_bundle_tuf::root_fingerprint(&root_meta.signed).unwrap();
+        let root_path = tuf_dir.join("root.json");
+        fs::write(&root_path, serde_json::to_vec(&root_meta).unwrap()).unwrap();
+
+        let pkg_sha = canonical_sha256(pkg_bytes);
+        let target_rel = format!("packages/{pkg_name}");
+        let consistent = consistent_target_path(&target_rel, &pkg_sha).unwrap();
+        let pkg_on_disk = dir.join("targets").join(consistent);
+        fs::create_dir_all(pkg_on_disk.parent().unwrap()).unwrap();
+        fs::write(&pkg_on_disk, pkg_bytes).unwrap();
+
+        let mut targets_map = BTreeMap::new();
+        targets_map.insert(
+            target_rel,
+            TargetDescriptor {
+                role: TufRole::Targets,
+                pack_kind: grdr_update::PackKind::SchemaPolicy,
+                signer_class: grdr_update::SignerClass::ProjectContent,
+                version: "0.1.0".into(),
+                generation: 1,
+                sha256: pkg_sha,
+                length: u64::try_from(pkg_bytes.len()).unwrap(),
+            },
+        );
+        let targets = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Targets,
+                version: 1,
+                expires: exp,
+                targets: targets_map,
+            },
+            &[&key],
+        )
+        .unwrap();
+        let tgt_raw = serde_json::to_vec(&targets.signed).unwrap();
+        let mut snap_meta = BTreeMap::new();
+        snap_meta.insert(
+            TufRole::Targets,
+            SnapshotTargetRef {
+                version: 1,
+                sha256: canonical_sha256(&tgt_raw),
+                length: u64::try_from(tgt_raw.len()).unwrap(),
+            },
+        );
+        let snap = sign_metadata(
+            SnapshotMetadata {
+                version: 1,
+                expires: exp,
+                meta: snap_meta,
+            },
+            &[&key],
+        )
+        .unwrap();
+        let snap_raw = serde_json::to_vec(&snap.signed).unwrap();
+        let ts = sign_metadata(
+            TimestampMetadata {
+                version: 1,
+                expires: exp,
+                snapshot: SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&snap_raw),
+                    length: u64::try_from(snap_raw.len()).unwrap(),
+                },
+            },
+            &[&key],
+        )
+        .unwrap();
+
+        fs::write(
+            tuf_dir.join("targets.json"),
+            serde_json::to_vec(&targets).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            tuf_dir.join("snapshot.json"),
+            serde_json::to_vec(&snap).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            tuf_dir.join("timestamp.json"),
+            serde_json::to_vec(&ts).unwrap(),
+        )
+        .unwrap();
+        (root_path, root_fp, pkg_on_disk)
+    }
+
+    #[test]
+    fn protect_without_source_returns_coded_error_naming_three_ways_and_changes_no_file() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-nosrc-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let err = execute_protect(&ProtectOptions {
+            state_dir: Some(dir.clone()),
+            ..ProtectOptions::default()
+        })
+        .expect_err("missing source must fail");
+        let text = err.to_string();
+        assert!(matches!(err, EnrolCliError::ProtectSourceUnavailable(_)));
+        assert!(text.contains(CODE_ENROL_PROTECT_NO_SOURCE), "{text}");
+        assert!(text.contains("--package"), "{text}");
+        assert!(text.contains("--from"), "{text}");
+        assert!(text.contains("install.toml"), "{text}");
+        assert!(
+            fs::read_dir(&dir).unwrap().next().is_none(),
+            "no file may be created on missing source"
+        );
+
+        let install_toml = dir.join("install.toml");
+        fs::write(&install_toml, "[updates]\nenabled = false\n").unwrap();
+        let disabled_err = execute_protect(&ProtectOptions {
+            state_dir: Some(dir.clone()),
+            ..ProtectOptions::default()
+        })
+        .expect_err("updates.enabled = false with no package/from must fail");
+        assert!(matches!(
+            disabled_err,
+            EnrolCliError::ProtectSourceUnavailable(_)
+        ));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protect_verifies_tuf_dir_configured_source_and_package_and_refuses_tampering() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-flow-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let mirror = dir.join("mirror");
+        let state_dir = dir.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let host_ext =
+            crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let pkg_name = format!("grdr-test{host_ext}");
+        let pkg_bytes = b"verified-installer-payload".to_vec();
+        let (root_path, root_fp, pkg_path) = build_test_tuf_pkg_dir(&mirror, &pkg_name, &pkg_bytes);
+
+        let host_from = FakeProtectHost::succeeding();
+        let ok_from = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(mirror.clone()),
+                root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
+                state_dir: Some(state_dir.clone()),
+                ..ProtectOptions::default()
+            },
+            &host_from,
+        )
+        .expect("--from TUF mirror dir must succeed");
+        assert_eq!(
+            ok_from.install_mode.install_profile,
+            grdr_model::InstallProfile::Protected
+        );
+        assert_eq!(host_from.installed.borrow().len(), 1);
+        assert_eq!(host_from.confirmed.get(), 1);
+
+        fs::write(
+            state_dir.join("install.toml"),
+            format!(
+                "[updates]\nenabled = true\nsource = \"{}\"\nroot_fingerprint = \"{root_fp}\"\n",
+                mirror.display().to_string().replace('\\', "\\\\")
+            ),
+        )
+        .unwrap();
+        let host_cfg = FakeProtectHost::succeeding();
+        let ok_cfg = execute_protect_with_host(
+            &ProtectOptions {
+                root: Some(root_path.clone()),
+                state_dir: Some(state_dir.clone()),
+                ..ProtectOptions::default()
+            },
+            &host_cfg,
+        )
+        .expect("configured update source must succeed");
+        assert_eq!(
+            ok_cfg.install_mode.install_profile,
+            grdr_model::InstallProfile::Protected
+        );
+        assert_eq!(host_cfg.installed.borrow().len(), 1);
+
+        let host_pkg = FakeProtectHost::succeeding();
+        let ok_pkg = execute_protect_with_host(
+            &ProtectOptions {
+                package: Some(pkg_path.clone()),
+                root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
+                tuf_timestamp: Some(mirror.join("tuf/timestamp.json")),
+                tuf_snapshot: Some(mirror.join("tuf/snapshot.json")),
+                tuf_targets: Some(mirror.join("tuf/targets.json")),
+                state_dir: Some(state_dir.clone()),
+                ..ProtectOptions::default()
+            },
+            &host_pkg,
+        )
+        .expect("--package with TUF targets proof must succeed");
+        assert_eq!(
+            ok_pkg.install_mode.install_profile,
+            grdr_model::InstallProfile::Protected
+        );
+        assert_eq!(host_pkg.installed.borrow().len(), 1);
+
+        let wrong_ext_pkg = dir.join(if cfg!(windows) {
+            "wrong.pkg"
+        } else {
+            "wrong.msi"
+        });
+        fs::write(&wrong_ext_pkg, b"wrong-os").unwrap();
+        let wrong_host = FakeProtectHost::succeeding();
+        let wrong_err = execute_protect_with_host(
+            &ProtectOptions {
+                package: Some(wrong_ext_pkg),
+                ..ProtectOptions::default()
+            },
+            &wrong_host,
+        )
+        .expect_err("wrong OS package must be refused");
+        assert!(matches!(
+            wrong_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
+        assert!(wrong_host.installed.borrow().is_empty());
+
+        fs::write(&pkg_path, b"tampered-installer-payload").unwrap();
+        let tampered_host = FakeProtectHost::succeeding();
+        let tampered_err = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(mirror.clone()),
+                root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
+                ..ProtectOptions::default()
+            },
+            &tampered_host,
+        )
+        .expect_err("tampered TUF target must be refused");
+        assert!(matches!(
+            tampered_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
+        assert!(tampered_host.installed.borrow().is_empty());
+
+        let ssrf_dir = dir.join("ssrf-state");
+        fs::create_dir_all(&ssrf_dir).unwrap();
+        fs::write(
+            ssrf_dir.join("install.toml"),
+            "[updates]\nenabled = true\nsource = \"https://169.254.169.254/update\"\n",
+        )
+        .unwrap();
+        let ssrf_host = FakeProtectHost::succeeding();
+        let ssrf_err = execute_protect_with_host(
+            &ProtectOptions {
+                state_dir: Some(ssrf_dir),
+                ..ProtectOptions::default()
+            },
+            &ssrf_host,
+        )
+        .expect_err("SSRF update source must be refused");
+        assert!(matches!(
+            ssrf_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
+        assert!(ssrf_host.installed.borrow().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protect_fails_closed_on_installer_error_or_unconfirmed_daemon_mode() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-actfail-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let host_ext =
+            crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let (root_path, root_fp, _pkg) =
+            build_test_tuf_pkg_dir(&dir, &format!("grdr-test{host_ext}"), b"installer");
+
+        let mut fail_install = FakeProtectHost::succeeding();
+        fail_install.install_err = Some(EnrolCliError::ProtectActivationFailed(
+            "UAC cancelled".into(),
+        ));
+        let err1 = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(dir.clone()),
+                root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
+                ..ProtectOptions::default()
+            },
+            &fail_install,
+        )
+        .expect_err("failed installer must error");
+        assert!(matches!(err1, EnrolCliError::ProtectActivationFailed(_)));
+        assert_eq!(fail_install.confirmed.get(), 0);
+
+        let mut fail_confirm = FakeProtectHost::succeeding();
+        fail_confirm.confirm_res = Err(EnrolCliError::ProtectActivationFailed(
+            "service reported user mode".into(),
+        ));
+        let err2 = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(dir.clone()),
+                root: Some(root_path),
+                expected_fingerprint: Some(root_fp),
+                ..ProtectOptions::default()
+            },
+            &fail_confirm,
+        )
+        .expect_err("unconfirmed protected service must fail");
+        assert!(matches!(err2, EnrolCliError::ProtectActivationFailed(_)));
+        assert_eq!(fail_confirm.installed.borrow().len(), 1);
+        assert_eq!(fail_confirm.confirmed.get(), 1);
+
+        let rec = crate::protect_install::extract_install_mode_from_status_and_disk(
+            br#"{"install_profile":"protected","device_id":"dev-x","daemon_version":"0.9.9"}"#,
+        );
+        assert_eq!(rec.install_profile, grdr_model::InstallProfile::Protected);
+        assert_eq!(rec.device_id, "dev-x");
+        assert_eq!(rec.daemon_version, "0.9.9");
 
         let _ = fs::remove_dir_all(&dir);
     }

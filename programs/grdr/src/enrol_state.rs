@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::verify_bytes;
-use grdr_model::InstallProfile;
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_update::canonical_sha256;
 use grdr_wire::data_dirs::data_dirs;
@@ -366,9 +365,8 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
                 .map_err(|e| io_err(&path, &e.to_string()))?;
             serde_json::from_str(&raw).map_err(|e| EnrolCliError::Invalid(e.to_string()))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Ok(DeviceLifecycleState::Standalone {
-                profile: InstallProfile::User,
                 capture_level: CaptureLevel::Metadata,
                 local_org_id: "org_local_standalone".into(),
                 history_preserved_entries: count_local_audit_entries(dir),

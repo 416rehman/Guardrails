@@ -187,6 +187,8 @@ pub struct LocalInstallConfig {
     pub network_mode: Option<NetworkMode>,
     pub network_allow: Vec<String>,
     pub updates_enabled: Option<bool>,
+    pub updates_source: Option<String>,
+    pub updates_root_fingerprint: Option<String>,
     pub config_path: Option<String>,
 }
 
@@ -511,6 +513,16 @@ fn apply_install_kv(cfg: &mut LocalInstallConfig, section: &str, key: &str, val:
             "false" => cfg.updates_enabled = Some(false),
             _ => {}
         },
+        ("updates", "source") | ("" | "install", "updates.source") => {
+            if let Some(s) = unquote_toml(val).filter(|s| !s.is_empty()) {
+                cfg.updates_source = Some(s);
+            }
+        }
+        ("updates", "root_fingerprint") | ("" | "install", "updates.root_fingerprint") => {
+            if let Some(s) = unquote_toml(val).filter(|s| !s.is_empty()) {
+                cfg.updates_root_fingerprint = Some(s);
+            }
+        }
         _ => {}
     }
 }
@@ -538,18 +550,38 @@ fn strip_toml_comment(line: &str) -> &str {
 
 fn unquote_toml(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(unescape_basic_toml(inner.trim()));
+    }
     if let Some(inner) = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| {
-            trimmed
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-        })
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
     {
         return Some(inner.trim().to_owned());
     }
     None
+}
+
+fn unescape_basic_toml(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(next) = chars.next()
+        {
+            match next {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn parse_toml_string_array(raw: &str) -> Vec<String> {
