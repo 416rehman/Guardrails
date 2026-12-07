@@ -39,7 +39,7 @@ fn current_daemon_exe() -> Option<PathBuf> {
     let raw = std::env::current_exe().ok()?;
     #[cfg(unix)]
     {
-        return Some(std::fs::canonicalize(&raw).unwrap_or(raw));
+        Some(std::fs::canonicalize(&raw).unwrap_or(raw))
     }
     #[cfg(not(unix))]
     {
