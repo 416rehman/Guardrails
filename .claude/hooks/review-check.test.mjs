@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE } from "../../scripts/brand-literals.mjs";
 import { evaluateGitHook } from "./git-commit-gate.mjs";
 import {
   evaluateReviewCommand,
@@ -38,6 +39,10 @@ function initTempRepo(t, branch = "feat/test-review") {
   mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
   writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "pub fn base() {}\n", "utf8");
   writeFileSync(join(dir, "crates/grdr-core/src/other.rs"), "pub fn other() {}\n", "utf8");
+  for (const file of [BRAND_LITERALS_FILE, BRAND_ALLOW_FILE]) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file)));
+  }
   git("add", ".");
   git("commit", "-m", "chore: base");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
