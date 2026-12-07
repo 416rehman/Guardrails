@@ -487,6 +487,13 @@ mod tests {
         }
     }
 
+    fn check(cond: bool, msg: &str) -> Result<(), Box<dyn Error>> {
+        if !cond {
+            return Err(msg.into());
+        }
+        Ok(())
+    }
+
     fn setup_project_draft(
         base: &Path,
         ceremony_id: &str,
@@ -512,7 +519,10 @@ mod tests {
                 .contribution_sha256
                 .ok_or("contribute must emit contribution_sha256")?;
             let parsed: CeremonyContribution = read_json(&out, max_bytes)?;
-            assert_eq!(emitted, parsed.sha256()?);
+            check(
+                emitted == parsed.sha256()?,
+                "contribute sha256 must match canonical contribution digest",
+            )?;
             digests.insert(key.role.to_owned(), emitted);
             contrib_paths.push(out);
         }
@@ -549,9 +559,7 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn contribute_emits_canonical_sha256_and_sign_accepts_contribution_digest()
-    -> Result<(), Box<dyn Error>> {
+    fn verify_contribute_and_digest_sign() -> Result<(), Box<dyn Error>> {
         let base = private_test_base_dir()
             .join(format!("grdr-cer-unit-{}", uuid::Uuid::now_v7().simple()));
         let (draft_path, digests) = setup_project_draft(&base, "ceremony-unit")?;
@@ -566,16 +574,17 @@ mod tests {
         sign_args.contribution_digests = signer_digest_bindings(&digests, true)?;
 
         let outcome = run_keys_ceremony(&sign_args)?;
-        assert_eq!(outcome.phase, CeremonyPhase::Sign);
-        assert!(outcome.contribution_sha256.is_none());
+        check(outcome.phase == CeremonyPhase::Sign, "expected sign phase")?;
+        check(
+            outcome.contribution_sha256.is_none(),
+            "sign outcome must not carry contribution_sha256",
+        )?;
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
 
-    #[test]
-    fn sign_requires_kind_and_rejects_malformed_or_conflicting_digests()
-    -> Result<(), Box<dyn Error>> {
+    fn verify_sign_kind_and_digest_refusals() -> Result<(), Box<dyn Error>> {
         let base =
             private_test_base_dir().join(format!("grdr-cer-neg-{}", uuid::Uuid::now_v7().simple()));
         let (project_draft, digests) = setup_project_draft(&base, "ceremony-unit")?;
@@ -624,12 +633,18 @@ mod tests {
         let mut missing_kind = base_sign.clone();
         missing_kind.kind = None;
         missing_kind.contribution_digests = valid_digests.clone();
-        assert!(run_keys_ceremony(&missing_kind).is_err());
+        check(
+            run_keys_ceremony(&missing_kind).is_err(),
+            "missing --kind must fail",
+        )?;
 
         let mut wrong_kind = base_sign.clone();
         wrong_kind.kind = Some(CeremonyKindCli::Deployment);
         wrong_kind.contribution_digests = valid_digests.clone();
-        assert!(run_keys_ceremony(&wrong_kind).is_err());
+        check(
+            run_keys_ceremony(&wrong_kind).is_err(),
+            "mismatched --kind must fail",
+        )?;
 
         let mut dep_as_project = base_sign.clone();
         dep_as_project.ceremony_id = "dep-unit".into();
@@ -637,12 +652,18 @@ mod tests {
         dep_as_project.environment = Some("env-dep".into());
         dep_as_project.key_dir = Some(base.join("dep/keys/c1"));
         dep_as_project.draft = Some(dep_draft);
-        assert!(run_keys_ceremony(&dep_as_project).is_err());
+        check(
+            run_keys_ceremony(&dep_as_project).is_err(),
+            "deployment draft with --kind project must fail",
+        )?;
 
         let mut wrong_id = base_sign.clone();
         wrong_id.ceremony_id = "other-ceremony".into();
         wrong_id.contribution_digests = valid_digests.clone();
-        assert!(run_keys_ceremony(&wrong_id).is_err());
+        check(
+            run_keys_ceremony(&wrong_id).is_err(),
+            "mismatched --ceremony-id must fail",
+        )?;
 
         let zeros = "0".repeat(SHA256_HEX_LEN);
         for bad in [
@@ -654,8 +675,11 @@ mod tests {
             format!("release-signer-targets={}g", "a".repeat(SHA256_HEX_LEN - 1)),
         ] {
             let mut malformed = base_sign.clone();
-            malformed.contribution_digests = vec![bad];
-            assert!(run_keys_ceremony(&malformed).is_err());
+            malformed.contribution_digests = vec![bad.clone()];
+            check(
+                run_keys_ceremony(&malformed).is_err(),
+                &format!("malformed digest `{bad}` must fail"),
+            )?;
         }
 
         let mut conflict_env_key = base_sign.clone();
@@ -665,28 +689,52 @@ mod tests {
                 .display()
         )];
         conflict_env_key.contribution_digests = replace_targets_digest(&zeros);
-        assert!(run_keys_ceremony(&conflict_env_key).is_err());
+        check(
+            run_keys_ceremony(&conflict_env_key).is_err(),
+            "conflicting --env-key and --contribution-digest must fail",
+        )?;
 
         let mut conflict_own = base_sign.clone();
         conflict_own.contribution_digests = valid_digests.clone();
         conflict_own
             .contribution_digests
             .push(format!("release-signer-root={zeros}"));
-        assert!(run_keys_ceremony(&conflict_own).is_err());
+        check(
+            run_keys_ceremony(&conflict_own).is_err(),
+            "conflicting digest for own role must fail",
+        )?;
 
         let mut conflict_dup = base_sign.clone();
-        conflict_dup.contribution_digests = valid_digests.clone();
+        conflict_dup.contribution_digests = valid_digests;
         conflict_dup.contribution_digests.push(format!(
             "release-signer-targets={}",
             "f".repeat(SHA256_HEX_LEN)
         ));
-        assert!(run_keys_ceremony(&conflict_dup).is_err());
+        check(
+            run_keys_ceremony(&conflict_dup).is_err(),
+            "conflicting duplicate --contribution-digest must fail",
+        )?;
 
         let mut wrong_digest = base_sign;
         wrong_digest.contribution_digests = replace_targets_digest(&zeros);
-        assert!(run_keys_ceremony(&wrong_digest).is_err());
+        check(
+            run_keys_ceremony(&wrong_digest).is_err(),
+            "wrong --contribution-digest must fail",
+        )?;
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn contribute_emits_canonical_sha256_and_sign_accepts_contribution_digest() {
+        let res = verify_contribute_and_digest_sign();
+        assert!(res.is_ok(), "{res:?}");
+    }
+
+    #[test]
+    fn sign_requires_kind_and_rejects_malformed_or_conflicting_digests() {
+        let res = verify_sign_kind_and_digest_refusals();
+        assert!(res.is_ok(), "{res:?}");
     }
 }
