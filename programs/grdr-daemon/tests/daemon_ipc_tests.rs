@@ -50,6 +50,33 @@ impl Drop for ChildGuard {
     }
 }
 
+struct TempDirGuard {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            cleanup: true,
+        }
+    }
+
+    fn disarm(mut self) -> PathBuf {
+        self.cleanup = false;
+        self.path.clone()
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 /// A test directory and endpoint id unique to one run. Pids are reused quickly on
 /// Windows, so a pid-derived directory can inherit an earlier run's files.
 /// Removed when the test passes; kept with the daemon logs when it fails.
@@ -255,6 +282,8 @@ fn pending_approval_is_removed_after_a_live_deny() {
 fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
     let pid = std::process::id().saturating_add(557_000);
     let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let target = "/work/approval-review.txt";
@@ -454,6 +483,10 @@ fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
     let id = std::process::id().saturating_add(700_000);
     let root = test_root_dir(id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let bin_dir = staged_bin_dir(id);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let (decide, local, ingest) = test_endpoints(&root, id);
@@ -483,13 +516,13 @@ fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
         return Err(format!("expected ChannelMismatch on Decide hello, got {mismatch:?}").into());
     }
 
-    let agent = root.join(if cfg!(windows) {
+    let agent_name = if cfg!(windows) {
         "claude.exe"
     } else {
         "claude"
-    });
+    };
     let test_exe = std::env::current_exe()?;
-    std::fs::copy(&test_exe, &agent)?;
+    let agent = stage_trusted_test_bin_as(&bin_dir, &test_exe, agent_name)?;
     let refused = Command::new(&agent)
         .args(["--ignored", "--exact", "sensor_ingest_agent_parent"])
         .env("TEST_SENSOR_INGEST_ENDPOINT", &ingest)
@@ -700,6 +733,7 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
     let pid = std::process::id().saturating_add(300_000);
     let root = test_root_dir(pid);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let snap_dir = data_dir.join("snapshot-store");
@@ -1108,6 +1142,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
     let base_id = std::process::id().saturating_add(650_000);
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
 
@@ -1236,9 +1271,13 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let base_id = std::process::id().saturating_add(720_000);
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let bin_dir = staged_bin_dir(base_id);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
-    let staged_engine = stage_trusted_test_bin(&root.join("bin"), &engine_exe)
+    let staged_engine = stage_trusted_test_bin(&bin_dir, &engine_exe)
         .expect("stage trusted grdr-engine test binary");
     let (d1, l1, s1) = test_endpoints(&root, base_id);
 
@@ -1552,6 +1591,7 @@ struct FleetStatus {
 
 struct EnrolmentFixture {
     root: PathBuf,
+    bin_root: PathBuf,
     uplink_exe: PathBuf,
     decide_ep: String,
     local_ep: String,
@@ -1564,11 +1604,16 @@ impl EnrolmentFixture {
         let base_id = std::process::id().saturating_add(base_offset);
         let root = test_root_dir(base_id);
         let _ = std::fs::remove_dir_all(&root);
-        let uplink_exe = stage_trusted_test_bin(&root.join("bin"), &uplink_src)?;
+        let root_guard = TempDirGuard::new(root.clone());
+        let bin_root = staged_bin_dir(base_id);
+        let _ = std::fs::remove_dir_all(&bin_root);
+        let bin_guard = TempDirGuard::new(bin_root.clone());
+        let uplink_exe = stage_trusted_test_bin(&bin_root, &uplink_src)?;
         std::fs::create_dir_all(root.join("state"))?;
         let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
         Ok(Self {
-            root,
+            root: root_guard.disarm(),
+            bin_root: bin_guard.disarm(),
             uplink_exe,
             decide_ep,
             local_ep,
@@ -1690,6 +1735,7 @@ fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
 impl Drop for EnrolmentFixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.bin_root);
     }
 }
 
@@ -1836,11 +1882,15 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .map(|p| p.join(format!("grdr-updater{}", std::env::consts::EXE_SUFFIX)))
         .filter(|p| p.is_file());
 
-    let root = test_root_dir(std::process::id());
+    let id = std::process::id();
+    let root = test_root_dir(id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
-    let test_bin_dir = root.join("bin");
+    let test_bin_dir = staged_bin_dir(id);
+    let _ = std::fs::remove_dir_all(&test_bin_dir);
+    let _bin_guard = TempDirGuard::new(test_bin_dir.clone());
 
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, std::process::id());
     let grant_signer = grdr_crypto::SigningKeypair::generate()?;
@@ -2611,7 +2661,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     drop(ov_chan);
     drop(_ov_daemon);
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -2619,14 +2668,26 @@ fn stage_trusted_test_bin(
     bin_dir: &std::path::Path,
     src: &std::path::Path,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(parent) = bin_dir.parent() {
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("missing binary filename")?;
+    stage_trusted_test_bin_as(bin_dir, src, name)
+}
+
+fn stage_trusted_test_bin_as(
+    bin_dir: &std::path::Path,
+    src: &std::path::Path,
+    target_name: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(parent) = bin_dir.parent()
+        && !parent.exists()
+    {
         let _ = grdr_peer_os::fs_open::create_private_dir_all(parent)?;
     }
     let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
-    let name = src.file_name().ok_or("missing binary filename")?;
-    let dst = bin_dir.join(name);
-    let bytes = std::fs::read(src)?;
-    std::fs::write(&dst, bytes)?;
+    let dst = bin_dir.join(target_name);
+    std::fs::copy(src, &dst)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -2708,32 +2769,86 @@ fn open_service_channel(
     Ok(res)
 }
 
+#[cfg(unix)]
+fn unix_platform_kind() -> grdr_wire::endpoint::PlatformKind {
+    if cfg!(target_os = "macos") {
+        grdr_wire::endpoint::PlatformKind::MacOs
+    } else {
+        grdr_wire::endpoint::PlatformKind::Linux
+    }
+}
+
+#[cfg(unix)]
+fn unix_base_candidates(keys: &[&str]) -> Vec<PathBuf> {
+    keys.iter()
+        .filter_map(|key| std::env::var_os(key).filter(|raw| !raw.is_empty()))
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(unix)]
+fn pick_trusted_unix_dir(
+    candidates: &[PathBuf],
+    dir_name: &str,
+    sample_sock_name: Option<&str>,
+    platform: grdr_wire::endpoint::PlatformKind,
+) -> Option<PathBuf> {
+    for candidate in candidates {
+        if !candidate.is_absolute() {
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(candidate) else {
+            continue;
+        };
+        if grdr_peer_os::fs_open::check_no_ancestor_symlinks(&canon).is_err() {
+            continue;
+        }
+        let Ok(handle) = grdr_peer_os::fs_open::open_nofollow_dir(&canon) else {
+            continue;
+        };
+        if grdr_peer_os::fs_open::verify_open_dir_trust(&handle, &canon, false).is_err() {
+            continue;
+        }
+        let dir = canon.join(dir_name);
+        if let Some(sock) = sample_sock_name
+            && grdr_wire::endpoint::validate_unix_endpoint_path(&dir.join(sock), platform).is_err()
+        {
+            continue;
+        }
+        return Some(dir);
+    }
+    None
+}
+
+fn staged_bin_dir(pid: u32) -> PathBuf {
+    #[cfg(unix)]
+    {
+        let candidates = unix_base_candidates(&["HOME", "XDG_RUNTIME_DIR"]);
+        if let Some(dir) = pick_trusted_unix_dir(
+            &candidates,
+            &format!(".grdr-it-bin-{pid}"),
+            None,
+            unix_platform_kind(),
+        ) {
+            return dir;
+        }
+    }
+    test_root_dir(pid).join("bin")
+}
+
 fn test_root_dir(pid: u32) -> PathBuf {
     #[cfg(unix)]
     {
-        let platform = if cfg!(target_os = "macos") {
-            grdr_wire::endpoint::PlatformKind::MacOs
-        } else {
-            grdr_wire::endpoint::PlatformKind::Linux
-        };
-        for key in ["XDG_RUNTIME_DIR", "HOME"] {
-            if let Some(raw) = std::env::var_os(key)
-                && !raw.is_empty()
-            {
-                let candidate = PathBuf::from(raw);
-                if candidate.is_absolute()
-                    && let Ok(canon) = std::fs::canonicalize(&candidate)
-                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&canon).is_ok()
-                {
-                    let dir = canon.join(format!(".grdr-it-{pid}"));
-                    let sample_sock = dir.join(format!("s-{pid}.sock"));
-                    if grdr_wire::endpoint::validate_unix_endpoint_path(&sample_sock, platform)
-                        .is_ok()
-                    {
-                        return dir;
-                    }
-                }
-            }
+        let candidates = unix_base_candidates(&["HOME", "XDG_RUNTIME_DIR"]);
+        let dir_name = format!(".grdr-it-{pid}");
+        let sample_sock = format!("s-{pid}.sock");
+        if let Some(dir) = pick_trusted_unix_dir(
+            &candidates,
+            &dir_name,
+            Some(&sample_sock),
+            unix_platform_kind(),
+        ) {
+            return dir;
         }
     }
     #[cfg(windows)]
@@ -2747,6 +2862,45 @@ fn test_root_dir(pid: u32) -> PathBuf {
         }
     }
     std::env::temp_dir().join(format!("grdr-daemon-live-{pid}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_test_dir_selection_skips_untrusted_and_sun_path_overflow_and_keeps_disk_for_bins() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base = test_root_dir(std::process::id().saturating_add(980_000));
+    let _ = std::fs::remove_dir_all(&base);
+    let _base_guard = TempDirGuard::new(base.clone());
+    grdr_peer_os::fs_open::create_private_dir_all(&base).expect("base trusted dir");
+
+    let untrusted = base.join("untrusted");
+    std::fs::create_dir_all(&untrusted).expect("create untrusted dir");
+    std::fs::set_permissions(&untrusted, std::fs::Permissions::from_mode(0o777))
+        .expect("set world-writable mode");
+
+    let short = base.join("a");
+    let long = base.join("long_directory_prefix_for_unix_domain_socket_limit_0123456789abcdef0123456789abcdef0123456789abcdef");
+    grdr_peer_os::fs_open::create_private_dir_all(&short).expect("short trusted dir");
+    grdr_peer_os::fs_open::create_private_dir_all(&long).expect("long trusted dir");
+
+    let platform = unix_platform_kind();
+    let rel = PathBuf::from("relative");
+    let picked_sock = pick_trusted_unix_dir(
+        &[rel.clone(), untrusted.clone(), long.clone(), short.clone()],
+        ".grdr-it-1",
+        Some("s-1.sock"),
+        platform,
+    );
+    assert_eq!(picked_sock, Some(short.join(".grdr-it-1")));
+
+    let picked_bin = pick_trusted_unix_dir(
+        &[rel, untrusted, long.clone(), short],
+        ".grdr-it-bin-1",
+        None,
+        platform,
+    );
+    assert_eq!(picked_bin, Some(long.join(".grdr-it-bin-1")));
 }
 
 fn test_endpoints(root: &std::path::Path, pid: u32) -> (String, String, String) {

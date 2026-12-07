@@ -72,7 +72,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::auth::{AuthPlane, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
-use crate::store::{AppState, SeedMode, StorageBackend};
+use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 
 pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
@@ -258,8 +258,11 @@ async fn main() -> ExitCode {
         profile,
         backend,
         seed_mode,
-        ca_pem.as_deref(),
-        bus_credentials.as_deref().map(String::as_str),
+        BackendTrust {
+            ca_pem: ca_pem.as_deref(),
+            bus_credentials: bus_credentials.as_deref().map(String::as_str),
+            object_store_endpoint: boot.object_store.endpoint.as_deref(),
+        },
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -589,7 +592,7 @@ mod tests {
     use clap::Parser;
 
     use super::Args;
-    use crate::store::{AppState, SeedMode, StorageBackend};
+    use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 
     #[cfg(not(feature = "demo-seed"))]
     #[test]
@@ -610,8 +613,7 @@ mod tests {
             grdr_ports::ProfileKind::Embedded,
             StorageBackend::Memory,
             SeedMode::Empty,
-            None,
-            None,
+            BackendTrust::default(),
         )
         .expect("state");
         let data = state.inner.blocking_read();
@@ -627,8 +629,7 @@ mod tests {
             grdr_ports::ProfileKind::Embedded,
             StorageBackend::Memory,
             SeedMode::Demo,
-            None,
-            None,
+            BackendTrust::default(),
         )
         .expect("state");
         let data = state.inner.blocking_read();
