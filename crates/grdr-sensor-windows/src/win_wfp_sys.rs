@@ -24,7 +24,7 @@ use crate::win_wfp::{AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, Wfp
 use crate::win_wfp_filters::{encode_utf16_nul, install_single_filter, validate_wfp_sid_str};
 
 const MAX_ENUM_PROVIDERS: u32 = 64;
-const GRDR_WFP_PROVIDER_DYNAMIC_GUID: GUID =
+pub(crate) const GRDR_WFP_PROVIDER_DYNAMIC_GUID: GUID =
     GUID::from_u128(0x6772_6472_0001_4000_8000_0000_0000_0001);
 const GRDR_WFP_SUBLAYER_DYNAMIC_GUID: GUID =
     GUID::from_u128(0x6772_6472_0001_4000_8000_0000_0000_0002);
@@ -46,8 +46,8 @@ trait WfpTxOps {
     fn abort_tx(&self) -> u32;
 }
 
-struct WfpEngineGuard {
-    handle: HANDLE,
+pub(crate) struct WfpEngineGuard {
+    pub(crate) handle: HANDLE,
 }
 
 struct WfpEnumGuard<'a> {
@@ -86,7 +86,7 @@ impl From<WfpCallError> for WindowsSensorError {
 }
 
 impl WfpEngineGuard {
-    fn open() -> Result<Self, u32> {
+    pub(crate) fn open() -> Result<Self, u32> {
         let mut handle: HANDLE = null_mut();
         #[allow(
             unsafe_code,
@@ -563,7 +563,7 @@ pub(crate) mod tests {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     use super::*;
-    use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpLayer};
+    use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpLayer, WfpTraffic};
 
     struct FakeTxOps {
         commit_rc: u32,
@@ -732,7 +732,9 @@ pub(crate) mod tests {
             weight: 100,
             persistent: false,
             remote_port: None,
-            loopback_only: false,
+            traffic: WfpTraffic::Any,
+            protocol: None,
+            remote_address: None,
         };
 
         let mut nul_rule = base_rule.clone();

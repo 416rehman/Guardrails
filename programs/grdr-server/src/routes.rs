@@ -361,6 +361,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::operations::routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
@@ -375,6 +376,7 @@ pub fn build_console_router_with_federation(
         state.signing_key.derive_aead_key(WEBHOOK_SEAL_DOMAIN),
     );
     let mcp_proposals = mcp_server::McpProposalStore::new(state.kv.clone(), state.limits.clone());
+    let rpc_contract = rpc::RpcContract::new(&state);
     let launch = security.console_launch.clone();
     let bff = security.bff.clone();
     let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
@@ -399,6 +401,7 @@ pub fn build_console_router_with_federation(
         .layer(Extension(gitops_store))
         .layer(Extension(idempotency_cache))
         .layer(Extension(rate_limiter))
+        .layer(Extension(rpc_contract))
         .layer(Extension(webhook_store))
         .layer(Extension(mcp_proposals))
         .layer(Extension(security.clone()))
@@ -490,10 +493,13 @@ pub fn build_operator_router_with_security(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
 
+    let op_rpc_contract = rpc::RpcContract::new(&state);
+
     let api = Router::new()
         .merge(operator_routes)
         .merge(rest::operator_v1_router(auth_state))
         .with_state(state)
+        .layer(Extension(op_rpc_contract))
         .layer(Extension(op_idempotency))
         .layer(Extension(op_limiter))
         .layer(Extension(op_gitops))

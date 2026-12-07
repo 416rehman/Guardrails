@@ -33,6 +33,12 @@ pub(crate) struct WinEtwHandle {
     _shared: Arc<EtwSharedQueue>,
 }
 
+/// One provider to enable on the session.
+struct ProviderEnable {
+    guid: ParsedGuid,
+    match_any_keyword: u64,
+}
+
 struct EtwPropertiesBuf {
     words: Vec<u64>,
 }
@@ -165,11 +171,8 @@ pub(crate) fn start_win_etw_session(
         )));
     }
 
-    let mut parsed_providers = Vec::with_capacity(provider_specs.len());
-    for spec in provider_specs {
-        parsed_providers.push(parse_guid_str(&spec.provider_guid)?);
-    }
-    let (enabled, failed) = enable_etw_providers(handle.Value, &parsed_providers);
+    let requests = provider_enable_requests(provider_specs)?;
+    let (enabled, failed) = enable_etw_providers(handle.Value, &requests);
     let context_ptr = Arc::as_ptr(&shared) as *mut core::ffi::c_void;
 
     #[allow(unsafe_code, reason = "Open real-time ETW trace consumer handle.")]
@@ -307,7 +310,22 @@ fn stop_trace_handle(trace_handle: u64, session_name: &str) {
     }
 }
 
-fn enable_etw_providers(trace_handle: u64, guids: &[ParsedGuid]) -> (usize, usize) {
+/// The GUID and `MatchAnyKeyword` each provider is enabled with, taken from its spec.
+fn provider_enable_requests(
+    provider_specs: &[crate::etw::EtwProviderSpec],
+) -> Result<Vec<ProviderEnable>, WindowsSensorError> {
+    provider_specs
+        .iter()
+        .map(|spec| {
+            Ok(ProviderEnable {
+                guid: parse_guid_str(&spec.provider_guid)?,
+                match_any_keyword: spec.match_any_keyword,
+            })
+        })
+        .collect()
+}
+
+fn enable_etw_providers(trace_handle: u64, requests: &[ProviderEnable]) -> (usize, usize) {
     let params = ENABLE_TRACE_PARAMETERS {
         Version: 2,
         EnableProperty: 0,
@@ -318,8 +336,8 @@ fn enable_etw_providers(trace_handle: u64, guids: &[ParsedGuid]) -> (usize, usiz
     };
     let mut enabled = 0usize;
     let mut failed = 0usize;
-    for guid in guids {
-        let win_guid = to_win_guid(*guid);
+    for request in requests {
+        let win_guid = to_win_guid(request.guid);
         #[allow(unsafe_code, reason = "Enable ETW provider on active trace session.")]
         // SAFETY: trace_handle is valid and win_guid/params point to initialized stack structs.
         let rc = unsafe {
@@ -330,7 +348,7 @@ fn enable_etw_providers(trace_handle: u64, guids: &[ParsedGuid]) -> (usize, usiz
                 &win_guid,
                 EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                 4,
-                u64::MAX,
+                request.match_any_keyword,
                 0,
                 0,
                 &params,
@@ -398,5 +416,27 @@ const fn to_win_guid(g: ParsedGuid) -> windows_sys::core::GUID {
         data2: g.data2,
         data3: g.data3,
         data4: g.data4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn providers_are_enabled_with_manifest_scoped_keyword_masks() {
+        let descriptor = crate::etw::default_etw_session_descriptor().expect("ETW manifest");
+        let requests = provider_enable_requests(&descriptor.providers).expect("requests");
+        assert_eq!(requests.len(), descriptor.providers.len());
+        for (request, spec) in requests.iter().zip(&descriptor.providers) {
+            assert_eq!(request.match_any_keyword, spec.match_any_keyword);
+            assert_ne!(
+                request.match_any_keyword,
+                u64::MAX,
+                "{}",
+                spec.provider_name
+            );
+            assert_ne!(request.match_any_keyword, 0, "{}", spec.provider_name);
+        }
     }
 }

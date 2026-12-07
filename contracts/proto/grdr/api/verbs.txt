@@ -43,3 +43,5 @@ EnrolDevice
 RotateDeviceKey
 AllowDeviceReenrolment
 ApproveServerCertificateSwitch
+Cancel
+Wait

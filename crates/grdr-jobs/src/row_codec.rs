@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::CodedError;
-use grdr_ports::{CODE_JOBS_IO, JobRecord, OrgId};
+use grdr_ports::{CODE_JOBS_IO, JobRecord, OrgId, TenantCtx};
 
 pub(crate) type JobTuple = (
     String,
@@ -53,6 +54,44 @@ pub(crate) fn fetch_job_by_id(
         .optional()
         .map_err(jobs_sql_err)?;
     row.map(decode_job_tuple).transpose()
+}
+
+pub(crate) fn list_jobs_newest_first(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    before_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<JobRecord>, CodedError> {
+    let orgs = ctx.organisation_ids();
+    if orgs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = (0..orgs.len())
+        .map(|i| format!("?{}", i.saturating_add(3)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT organisation_id, id, kind, idempotency_key, delegation_id, delegation_epoch, state_json, payload_json, not_before_ms, attempts
+         FROM job
+         WHERE (?1 IS NULL OR id < ?1) AND organisation_id IN ({placeholders})
+         ORDER BY id DESC LIMIT ?2"
+    );
+    let mut params = vec![
+        Value::from(before_id.map(str::to_string)),
+        Value::from(i64::try_from(limit).unwrap_or(i64::MAX)),
+    ];
+    for org in orgs {
+        params.push(Value::from(org.as_str().to_string()));
+    }
+    let mut stmt = conn.prepare(&sql).map_err(jobs_sql_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(params), map_job_row)
+        .map_err(jobs_sql_err)?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(decode_job_tuple(row.map_err(jobs_sql_err)?)?);
+    }
+    Ok(jobs)
 }
 
 pub(crate) fn jobs_sql_err(err: rusqlite::Error) -> CodedError {

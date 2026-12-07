@@ -648,7 +648,7 @@ message GetProviderWorkspaceResponse {
 // SwitchProviderOrgRequest record.
 message SwitchProviderOrgRequest {
   // Field org_id.
-  optional string org_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  optional string org_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   // Field reason.
   optional string reason = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   reserved 900 to 999;

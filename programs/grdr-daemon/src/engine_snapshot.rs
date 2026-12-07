@@ -5,15 +5,14 @@
 //! Encrypted `engine.snapshot` persistence with monotonic signed HWM and control-plane
 //! `snapshot_sync`/`trust_keys_sync` spawn sequencing.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, open_token, seal_token, sha256_hex, verify_bytes};
-use grdr_model::{KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo, keys_without_kernel_object};
-use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
-    verify_open_dir_trust, verify_open_file_trust,
+use grdr_crypto::{
+    SigningKeypair, encode_lower_hex, open_token, random_bytes_16, seal_token, sha256_hex,
+    verify_bytes,
 };
+use grdr_model::{KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo, keys_without_kernel_object};
+use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
 use grdr_store_local::daemon_codecs::encode_pack_json;
 use grdr_store_local::fs_hardening::{
     atomic_write_private_in_verified_dir, is_symlink_or_reparse, redact_path_label,
@@ -22,6 +21,7 @@ use grdr_wire::messages::EngineAuthoredRecord;
 use serde::{Deserialize, Serialize};
 
 use crate::dir_guard::{DirTrust, ensure_dir_secure};
+pub(crate) use crate::dir_guard::{read_verified_private_text, verify_private_dir_if_exists};
 pub(crate) use crate::engine_findings::append_daemon_finding;
 use crate::intel_packs::sync_org_intel_packs;
 use crate::p8_scrub::scrub_p8_json_bytes;
@@ -29,8 +29,8 @@ use crate::state::{DaemonData, DaemonState};
 use crate::supervisor::child_link::ChildLink;
 
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
-const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
-const SNAPSHOT_HWM_FILE_NAME: &str = "engine-snapshot-hwm.sig";
+pub(crate) const ENGINE_SNAPSHOT_FILE: &str = "engine.snapshot";
+pub(crate) const ENGINE_SNAPSHOT_HWM_FILE: &str = "engine-snapshot-hwm.sig";
 const COMPILED_DOWN_FILE_NAME: &str = "compiled-down.json";
 const SNAPSHOT_AEAD_DOMAIN: &str = "grdr.daemon.engine-snapshot.v2";
 const SNAPSHOT_HWM_DOMAIN: &str = "grdr.daemon.engine-snapshot-hwm.v1";
@@ -40,7 +40,7 @@ const ENGINE_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 const ENGINE_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 const ENGINE_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
+pub(crate) const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SnapshotRestoreWire {
@@ -60,6 +60,7 @@ struct TrustKeysSyncWire {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct EngineSnapshotHwm {
     device_id: String,
+    lineage_id: String,
     epoch: u64,
     seq: u64,
     snapshot_sha256: String,
@@ -94,8 +95,15 @@ pub(crate) fn persist_encrypted_engine_snapshot(
     ensure_dir_secure(&eng_dir, false, dir_trust)?;
 
     let prev_hwm = read_and_verify_hwm(data_dir, signing_key, device_id)?;
+    let lineage_id = match prev_hwm.as_ref() {
+        Some(hwm) => hwm.lineage_id.clone(),
+        None => encode_lower_hex(
+            &random_bytes_16()
+                .map_err(|e| format!("generate engine snapshot lineage id failed: {e}"))?,
+        ),
+    };
     let next_seq = prev_hwm.as_ref().map_or(1, |h| h.seq.saturating_add(1));
-    let aad = format!("{device_id}\0{epoch}\0{next_seq}");
+    let aad = format!("{device_id}\0{lineage_id}\0{epoch}\0{next_seq}");
     let aead_key = signing_key.derive_aead_key(SNAPSHOT_AEAD_DOMAIN);
     let token = seal_token(
         &aead_key,
@@ -104,22 +112,23 @@ pub(crate) fn persist_encrypted_engine_snapshot(
         plaintext_snapshot_json,
     )
     .map_err(|err| format!("seal engine.snapshot failed: {err}"))?;
-    let body = format!("{SNAPSHOT_FILE_PREFIX}{epoch}:{next_seq}:{token}");
+    let body = format!("{SNAPSHOT_FILE_PREFIX}{lineage_id}:{epoch}:{next_seq}:{token}");
     let snapshot_sha256 = sha256_hex(body.as_bytes());
 
-    let snap_path = eng_dir.join(SNAPSHOT_FILE_NAME);
+    let snap_path = eng_dir.join(ENGINE_SNAPSHOT_FILE);
     atomic_write_private_in_verified_dir(&snap_path, body.as_bytes())?;
 
-    let hwm_msg = format!("{device_id}\0{epoch}\0{next_seq}\0{snapshot_sha256}");
+    let hwm_msg = format!("{device_id}\0{lineage_id}\0{epoch}\0{next_seq}\0{snapshot_sha256}");
     let hwm = EngineSnapshotHwm {
         device_id: device_id.to_owned(),
+        lineage_id,
         epoch,
         seq: next_seq,
         snapshot_sha256,
         signature: signing_key.sign_bytes(SNAPSHOT_HWM_DOMAIN, hwm_msg.as_bytes()),
     };
     let hwm_json = serde_json::to_vec(&hwm).map_err(|e| format!("serialize snapshot HWM: {e}"))?;
-    atomic_write_private_in_verified_dir(&data_dir.join(SNAPSHOT_HWM_FILE_NAME), &hwm_json)
+    atomic_write_private_in_verified_dir(&data_dir.join(ENGINE_SNAPSHOT_HWM_FILE), &hwm_json)
 }
 
 pub(crate) fn load_encrypted_engine_snapshot(
@@ -133,7 +142,7 @@ pub(crate) fn load_encrypted_engine_snapshot(
     verify_private_dir_if_exists(&eng_dir)?;
 
     let hwm_opt = read_and_verify_hwm(data_dir, signing_key, device_id)?;
-    let snap_path = eng_dir.join(SNAPSHOT_FILE_NAME);
+    let snap_path = eng_dir.join(ENGINE_SNAPSHOT_FILE);
     check_no_ancestor_symlinks(&snap_path).map_err(|e| {
         format!(
             "unsafe snapshot path {}: {e}",
@@ -167,29 +176,56 @@ pub(crate) fn load_encrypted_engine_snapshot(
     }
 
     let raw = read_verified_private_text(&snap_path, MAX_SNAPSHOT_FILE_BYTES)?;
-    let (epoch, seq, token) = parse_snapshot_wire_line(&raw)?;
-    if let Some(hwm) = hwm_opt {
-        if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
-            return Err(format!(
-                "GRDR-DAEM-0001: engine.snapshot rollback rejected ({epoch}:{seq} < {}:{})",
-                hwm.epoch, hwm.seq
-            ));
+    let (lineage_id, epoch, seq, token) = parse_snapshot_wire_line(&raw)?;
+    let restorable = match hwm_opt {
+        Some(hwm) => {
+            if lineage_id != hwm.lineage_id {
+                return Err(
+                    "GRDR-DAEM-0001: engine.snapshot lineage mismatch against signed HWM (rollback refused)"
+                        .to_owned(),
+                );
+            }
+            if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
+                return Err(format!(
+                    "GRDR-DAEM-0001: engine.snapshot rollback rejected ({epoch}:{seq} < {}:{})",
+                    hwm.epoch, hwm.seq
+                ));
+            }
+            if epoch == hwm.epoch
+                && seq == hwm.seq
+                && sha256_hex(raw.as_bytes()) != hwm.snapshot_sha256
+            {
+                return Err(
+                    "GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned(),
+                );
+            }
+            if seq != hwm.seq && hwm.seq.checked_add(1) != Some(seq) {
+                return Err(format!(
+                    "GRDR-DAEM-0001: engine.snapshot sequence {seq} ahead of signed HWM {}",
+                    hwm.seq
+                ));
+            }
+            true
         }
-        if epoch == hwm.epoch && seq == hwm.seq && sha256_hex(raw.as_bytes()) != hwm.snapshot_sha256
-        {
+        // A crash between the first save and its mark leaves sequence 1 alone, and so does a first
+        // snapshot put back after its later marks were deleted. Neither is restored: the engine
+        // rebuilds its state, as when both files are gone. Its seal must still open below.
+        None if seq == 1 => false,
+        None => {
             return Err(
-                "GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned(),
+                "GRDR-DAEM-0001: engine.snapshot present without its signed HWM (rollback refused)"
+                    .to_owned(),
             );
         }
-    }
+    };
 
-    let aad = format!("{device_id}\0{epoch}\0{seq}");
+    let aad = format!("{device_id}\0{lineage_id}\0{epoch}\0{seq}");
     let aead_key = signing_key.derive_aead_key(SNAPSHOT_AEAD_DOMAIN);
     let plain = open_token(&aead_key, SNAPSHOT_AEAD_DOMAIN, aad.as_bytes(), token)
         .map_err(|err| format!("GRDR-DAEM-0001: decrypt engine.snapshot failed: {err}"))?;
     let decoded: serde_json::Value = serde_json::from_slice(&plain)
         .map_err(|err| format!("GRDR-DAEM-0001: decode engine.snapshot JSON failed: {err}"))?;
-    Ok(Some(decoded))
+    Ok(restorable.then_some(decoded))
 }
 
 pub(crate) fn initialize_engine_child(
@@ -381,63 +417,12 @@ pub(crate) fn persist_auxiliary_authored_record(
     }
 }
 
-pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
-    check_no_ancestor_symlinks(dir)
-        .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(dir)))?;
-    match std::fs::symlink_metadata(dir) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("stat dir {}: {err}", redact_path_label(dir))),
-        Ok(meta) => {
-            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-                return Err(format!(
-                    "refusing symlink or non-dir at {}",
-                    redact_path_label(dir)
-                ));
-            }
-        }
-    }
-    let handle =
-        open_nofollow_dir(dir).map_err(|e| format!("open dir {}: {e}", redact_path_label(dir)))?;
-    verify_open_dir_trust(&handle, dir, false)
-        .map_err(|e| format!("untrusted dir {}: {e}", redact_path_label(dir)))
-}
-
-pub(crate) fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let mut file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
-        .map_err(|e| format!("open {}: {e}", redact_path_label(path)))?;
-    verify_open_file_trust(&file, false)
-        .map_err(|e| format!("trust check {}: {e}", redact_path_label(path)))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("metadata {}: {e}", redact_path_label(path)))?;
-    if meta.len() > max_bytes {
-        return Err(format!(
-            "file {} exceeds {} byte cap",
-            redact_path_label(path),
-            max_bytes
-        ));
-    }
-    let mut buf = String::new();
-    (&mut file)
-        .take(max_bytes.saturating_add(1))
-        .read_to_string(&mut buf)
-        .map_err(|e| format!("read {}: {e}", redact_path_label(path)))?;
-    if u64::try_from(buf.len()).map_or(true, |len| len > max_bytes) {
-        return Err(format!(
-            "file {} grew past the {} byte cap while reading",
-            redact_path_label(path),
-            max_bytes
-        ));
-    }
-    Ok(buf)
-}
-
 fn read_and_verify_hwm(
     data_dir: &Path,
     signing_key: &SigningKeypair,
     device_id: &str,
 ) -> Result<Option<EngineSnapshotHwm>, String> {
-    let hwm_path = data_dir.join(SNAPSHOT_HWM_FILE_NAME);
+    let hwm_path = data_dir.join(ENGINE_SNAPSHOT_HWM_FILE);
     check_no_ancestor_symlinks(&hwm_path).map_err(|e| e.to_string())?;
     match std::fs::symlink_metadata(&hwm_path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -454,9 +439,12 @@ fn read_and_verify_hwm(
     if hwm.device_id != device_id {
         return Err("GRDR-DAEM-0001: snapshot HWM device_id mismatch".to_owned());
     }
+    if hwm.lineage_id.is_empty() || !hwm.lineage_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("GRDR-DAEM-0001: snapshot HWM lineage_id invalid".to_owned());
+    }
     let msg = format!(
-        "{}\0{}\0{}\0{}",
-        hwm.device_id, hwm.epoch, hwm.seq, hwm.snapshot_sha256
+        "{}\0{}\0{}\0{}\0{}",
+        hwm.device_id, hwm.lineage_id, hwm.epoch, hwm.seq, hwm.snapshot_sha256
     );
     verify_bytes(
         &signing_key.public_key_b64(),
@@ -468,12 +456,18 @@ fn read_and_verify_hwm(
     Ok(Some(hwm))
 }
 
-fn parse_snapshot_wire_line(raw: &str) -> Result<(u64, u64, &str), String> {
+fn parse_snapshot_wire_line(raw: &str) -> Result<(&str, u64, u64, &str), String> {
     let rest = raw
         .trim()
         .strip_prefix(SNAPSHOT_FILE_PREFIX)
         .ok_or_else(|| "GRDR-DAEM-0001: engine.snapshot missing grdrsnap1 prefix".to_owned())?;
-    let (epoch_str, after_epoch) = rest
+    let (lineage_id, after_lineage) = rest
+        .split_once(':')
+        .ok_or_else(|| "GRDR-DAEM-0001: malformed engine.snapshot lineage".to_owned())?;
+    if lineage_id.is_empty() || !lineage_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("GRDR-DAEM-0001: invalid engine.snapshot lineage".to_owned());
+    }
+    let (epoch_str, after_epoch) = after_lineage
         .split_once(':')
         .ok_or_else(|| "GRDR-DAEM-0001: malformed engine.snapshot epoch".to_owned())?;
     let (seq_str, token) = after_epoch
@@ -488,7 +482,7 @@ fn parse_snapshot_wire_line(raw: &str) -> Result<(u64, u64, &str), String> {
     if token.is_empty() {
         return Err("GRDR-DAEM-0001: empty engine.snapshot token".to_owned());
     }
-    Ok((epoch, seq, token))
+    Ok((lineage_id, epoch, seq, token))
 }
 
 fn engine_verification_keys(guard: &crate::types::DaemonData) -> Vec<TrustedKeyInfo> {
@@ -501,3 +495,7 @@ fn engine_verification_keys(guard: &crate::types::DaemonData) -> Vec<TrustedKeyI
     keys.extend(guard.grant_signer.verifier().cloned());
     keys
 }
+
+#[cfg(test)]
+#[path = "engine_snapshot_tests.rs"]
+mod tests;

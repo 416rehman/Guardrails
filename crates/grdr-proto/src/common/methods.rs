@@ -26,6 +26,8 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// The collection a read returns, or the one a mutation writes: its revision is the etag an
+    /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
 }
 
@@ -177,7 +179,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -189,7 +191,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -201,7 +203,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -213,7 +215,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Packs)
     ),
     rpc!(
         POLICY_SVC,
@@ -249,7 +251,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::BrowserPolicies)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -297,7 +299,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::Devices)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -309,7 +311,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::Devices)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -381,7 +383,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Keys)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -393,7 +395,7 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::Keys)
     ),
     rpc!(
         INVENTORY_SVC,

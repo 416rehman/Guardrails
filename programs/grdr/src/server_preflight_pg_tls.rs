@@ -21,6 +21,28 @@ use crate::server_preflight::schema_probes::schema_check;
 
 const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F];
 
+/// Database time with the host clock read just before the query and just after
+/// the reply. The database time is correct when it falls inside that window, so
+/// a slow round trip is never reported as clock skew.
+#[derive(Clone, Copy)]
+struct PgClockSample {
+    db_time: i64,
+    host_before: i64,
+    host_after: i64,
+}
+
+impl PgClockSample {
+    fn skew_s(self) -> u64 {
+        if self.db_time < self.host_before {
+            self.host_before.saturating_sub(self.db_time).unsigned_abs()
+        } else if self.db_time > self.host_after {
+            self.db_time.saturating_sub(self.host_after).unsigned_abs()
+        } else {
+            0
+        }
+    }
+}
+
 pub(super) fn probe_postgres(
     cfg: &PostgresConfig,
     clock_probe: PgClockProbe,
@@ -184,28 +206,6 @@ fn pg_res(
         err_slot,
         detail,
         remedy,
-    }
-}
-
-/// Database time with the host clock read just before the query and just after
-/// the reply. The database time is correct when it falls inside that window, so
-/// a slow round trip is never reported as clock skew.
-#[derive(Clone, Copy)]
-struct PgClockSample {
-    db_time: i64,
-    host_before: i64,
-    host_after: i64,
-}
-
-impl PgClockSample {
-    fn skew_s(self) -> u64 {
-        if self.db_time < self.host_before {
-            self.host_before.saturating_sub(self.db_time).unsigned_abs()
-        } else if self.db_time > self.host_after {
-            self.db_time.saturating_sub(self.host_after).unsigned_abs()
-        } else {
-            0
-        }
     }
 }
 

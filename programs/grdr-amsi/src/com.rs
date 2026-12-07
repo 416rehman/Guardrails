@@ -14,14 +14,13 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemAlloc;
 use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
 use crate::config::AmsiConfig;
 use crate::faults::{circuit_is_open, close_circuit, handle_provider_fault};
-use crate::lineage::pid_in_agent_lineage;
+use crate::lineage::{current_process_instance, process_in_agent_lineage};
 use crate::registration::{register, unregister};
-use crate::scan::{AMSI_RESULT_NOT_DETECTED, PipeForwarder, content_size_in_bounds, verdict_for};
+use crate::scan::{AMSI_RESULT_NOT_DETECTED, ContentSource, PipeForwarder, scan_content};
 
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 const IID_ICLASSFACTORY: GUID = GUID::from_u128(0x00000001_0000_0000_c000_000000000046);
@@ -249,59 +248,64 @@ fn scan_stream(stream: *mut c_void) -> i32 {
     let Some(config) = AmsiConfig::current() else {
         return AMSI_RESULT_NOT_DETECTED;
     };
-    #[allow(unsafe_code, reason = "Read the id of this process.")]
-    // SAFETY: GetCurrentProcessId has no preconditions.
-    let pid = unsafe { GetCurrentProcessId() };
-    if !pid_in_agent_lineage(&config.lineage_map_name, pid) {
-        return AMSI_RESULT_NOT_DETECTED;
-    }
-    let Some(content) = read_stream_content(stream) else {
+    let Some(instance) = current_process_instance() else {
         return AMSI_RESULT_NOT_DETECTED;
     };
-    verdict_for(&PipeForwarder { config }, pid, &content)
+    if !process_in_agent_lineage(&config.lineage_map_name, config.lineage_slots, instance) {
+        return AMSI_RESULT_NOT_DETECTED;
+    }
+    scan_content(
+        &HostStream(stream),
+        &mut PipeForwarder::new(config),
+        instance.pid,
+        config.stream,
+    )
 }
 
-fn read_stream_content(stream: *mut c_void) -> Option<Vec<u8>> {
-    #[allow(
-        unsafe_code,
-        reason = "Locate the vtable of the host-provided IAmsiStream."
-    )]
-    // SAFETY: stream is a non-null IAmsiStream whose first word is its vtable pointer.
-    let vtbl = unsafe { &**(stream as *const *const AmsiStreamVtbl) };
-    let mut size_bytes = [0u8; 8];
-    let mut returned: u32 = 0;
-    #[allow(unsafe_code, reason = "Ask the stream for the content size.")]
-    // SAFETY: size_bytes has the 8 bytes requested and returned is a stack u32.
-    let hr = (vtbl.get_attribute)(
-        stream,
-        AMSI_ATTRIBUTE_CONTENT_SIZE,
-        8,
-        size_bytes.as_mut_ptr(),
-        &mut returned,
-    );
-    if hr < 0 || returned != 8 {
-        return None;
+/// The host-provided `IAmsiStream`, read through its own vtable.
+struct HostStream(*mut c_void);
+
+impl HostStream {
+    fn vtbl(&self) -> &AmsiStreamVtbl {
+        #[allow(
+            unsafe_code,
+            reason = "Locate the vtable of the host-provided IAmsiStream."
+        )]
+        // SAFETY: self.0 is a non-null IAmsiStream whose first word is its vtable pointer.
+        unsafe {
+            &**(self.0 as *const *const AmsiStreamVtbl)
+        }
     }
-    let size = content_size_in_bounds(u64::from_le_bytes(size_bytes))?;
-    let mut content = vec![0u8; size];
-    let mut actual: u32 = 0;
-    #[allow(
-        unsafe_code,
-        reason = "Copy the content through the stream's own Read method."
-    )]
-    // SAFETY: content has size writable bytes and actual is a stack u32.
-    let hr = (vtbl.read)(
-        stream,
-        0,
-        u32::try_from(size).ok()?,
-        content.as_mut_ptr(),
-        &mut actual,
-    );
-    if hr < 0 {
-        return None;
+}
+
+impl ContentSource for HostStream {
+    fn size(&self) -> Option<u64> {
+        let mut size_bytes = [0u8; 8];
+        let mut returned: u32 = 0;
+        let hr = (self.vtbl().get_attribute)(
+            self.0,
+            AMSI_ATTRIBUTE_CONTENT_SIZE,
+            8,
+            size_bytes.as_mut_ptr(),
+            &mut returned,
+        );
+        (hr >= 0 && returned == 8).then(|| u64::from_le_bytes(size_bytes))
     }
-    content.truncate(usize::try_from(actual).ok()?);
-    (!content.is_empty()).then_some(content)
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Option<usize> {
+        let mut actual: u32 = 0;
+        let hr = (self.vtbl().read)(
+            self.0,
+            offset,
+            u32::try_from(buf.len()).ok()?,
+            buf.as_mut_ptr(),
+            &mut actual,
+        );
+        if hr < 0 {
+            return None;
+        }
+        usize::try_from(actual).ok().map(|n| n.min(buf.len()))
+    }
 }
 
 extern "system" fn factory_query_interface(
@@ -530,10 +534,52 @@ mod tests {
             vtbl: &FAKE_STREAM_VTBL,
             content: b"Invoke-Expression 'whoami'".to_vec(),
         };
-        let content =
-            read_stream_content((&mut stream as *mut FakeStream).cast()).expect("content");
+        let host = HostStream((&mut stream as *mut FakeStream).cast());
+        assert_eq!(host.size(), Some(26));
+        let mut content = vec![0u8; 26];
+        assert_eq!(host.read_at(0, &mut content), Some(26));
         assert_eq!(content, b"Invoke-Expression 'whoami'");
+        let mut tail = vec![0u8; 8];
+        assert_eq!(host.read_at(18, &mut tail), Some(8));
+        assert_eq!(&tail, b"'whoami'");
         assert!(!stream.vtbl.is_null());
+    }
+
+    struct NeedleDaemon(Vec<usize>);
+
+    impl crate::scan::ChunkSink for NeedleDaemon {
+        fn send(
+            &mut self,
+            _pid: u32,
+            chunk: &[u8],
+            _position: grdr_windows_wire::amsi_frame::AmsiChunkPosition,
+        ) -> Option<u32> {
+            self.0.push(chunk.len());
+            let hit = chunk.windows(11).any(|w| w == b"Invoke-Evil");
+            Some(u32::from(hit))
+        }
+    }
+
+    #[test]
+    fn host_stream_larger_than_256_kib_is_scanned_through_read_in_chunks() {
+        let limit = grdr_windows_wire::amsi_frame::AMSI_MAX_PAYLOAD_BYTES;
+        let mut content = vec![b' '; limit + 4096];
+        content[limit + 100..limit + 111].copy_from_slice(b"Invoke-Evil");
+        let mut stream = FakeStream {
+            vtbl: &FAKE_STREAM_VTBL,
+            content,
+        };
+        let host = HostStream((&mut stream as *mut FakeStream).cast());
+        let mut daemon = NeedleDaemon(Vec::new());
+        let budget = crate::scan::StreamBudget {
+            max_stream_bytes: 16 * 1024 * 1024,
+            overlap_bytes: 4096,
+        };
+        assert_eq!(
+            crate::scan::scan_content(&host, &mut daemon, 7, budget),
+            crate::scan::AMSI_RESULT_DETECTED
+        );
+        assert_eq!(daemon.0.len(), 2);
     }
 
     #[test]

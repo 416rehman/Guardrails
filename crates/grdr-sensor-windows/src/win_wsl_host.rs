@@ -485,7 +485,7 @@ mod tests {
             r"\\.\pipe\grdr-wsl-enroll-test-{tag}-{}",
             std::process::id()
         );
-        let sid = crate::win_amsi_bitmap::current_process_owner_sid().expect("owner sid");
+        let sid = crate::win_amsi_lineage::current_process_owner_sid().expect("owner sid");
         (
             WslEnrollPipeServer::bind_user_pipe(&name, &sid).expect("bind test pipe"),
             name,

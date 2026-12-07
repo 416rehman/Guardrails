@@ -97,8 +97,22 @@ impl JobPort for SqliteJobJournal {
         )
     }
 
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError> {
+        self.cancel_impl(ctx, job_id, now_ms)
+    }
+
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError> {
         self.get_job_impl(ctx, job_id)
+    }
+
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
+        let conn = self.lock_conn()?;
+        crate::row_codec::list_jobs_newest_first(&conn, ctx, before_id, limit)
     }
 
     fn reschedule(

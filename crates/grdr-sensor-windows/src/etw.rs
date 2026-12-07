@@ -43,6 +43,9 @@ pub struct EtwProviderSpec {
     pub agent_lineage_only: bool,
     /// The payload carries the emitting process id, which must equal the header's.
     pub carries_claimed_pid: bool,
+    /// `MatchAnyKeyword` the session enables the provider with: the union of the keywords
+    /// the manifest says Guardrails consumes.
+    pub match_any_keyword: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,69 +212,13 @@ impl EtwSource for NoopEtwSource {
     }
 }
 
-pub fn default_etw_session_descriptor() -> EtwSessionDescriptor {
-    EtwSessionDescriptor {
+/// The sensor's ETW session with the providers of the embedded manifest.
+pub fn default_etw_session_descriptor() -> Result<EtwSessionDescriptor, WindowsSensorError> {
+    Ok(EtwSessionDescriptor {
         session_name: ETW_SESSION_NAME.into(),
         max_os_sessions_limit: MAX_OS_ETW_SESSIONS,
-        providers: vec![
-            EtwProviderSpec {
-                kind: EtwProviderKind::KernelProcess,
-                provider_name: "Microsoft-Windows-Kernel-Process".into(),
-                provider_guid: "22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716".into(),
-                grade: EtwProvenanceGrade::ObservedKernel,
-                agent_lineage_only: false,
-                carries_claimed_pid: true,
-            },
-            EtwProviderSpec {
-                kind: EtwProviderKind::KernelNetwork,
-                provider_name: "Microsoft-Windows-Kernel-Network".into(),
-                provider_guid: "7dd42a49-5329-4832-8dfd-43d979153a88".into(),
-                grade: EtwProvenanceGrade::ObservedKernel,
-                agent_lineage_only: true,
-                carries_claimed_pid: false,
-            },
-            EtwProviderSpec {
-                kind: EtwProviderKind::KernelFile,
-                provider_name: "Microsoft-Windows-Kernel-File".into(),
-                provider_guid: "edd08927-9cc4-4e65-b970-c2560fb5c289".into(),
-                grade: EtwProvenanceGrade::ObservedKernel,
-                agent_lineage_only: true,
-                carries_claimed_pid: false,
-            },
-            EtwProviderSpec {
-                kind: EtwProviderKind::KernelRegistry,
-                provider_name: "Microsoft-Windows-Kernel-Registry".into(),
-                provider_guid: "70eb4f03-c1de-4f73-a051-33d13d5413bd".into(),
-                grade: EtwProvenanceGrade::ObservedKernel,
-                agent_lineage_only: false,
-                carries_claimed_pid: false,
-            },
-            EtwProviderSpec {
-                kind: EtwProviderKind::DnsClient,
-                provider_name: "Microsoft-Windows-DNS-Client".into(),
-                provider_guid: "1c95126e-7eea-49a9-a3fe-a378b03ddb4d".into(),
-                grade: EtwProvenanceGrade::ObservedUser,
-                agent_lineage_only: true,
-                carries_claimed_pid: false,
-            },
-            EtwProviderSpec {
-                kind: EtwProviderKind::PowerShellScriptBlock,
-                provider_name: "Microsoft-Windows-PowerShell".into(),
-                provider_guid: "a0c1853b-5c40-4b15-8766-3cf1c58f985a".into(),
-                grade: EtwProvenanceGrade::ObservedUser,
-                agent_lineage_only: true,
-                carries_claimed_pid: false,
-            },
-            EtwProviderSpec {
-                kind: EtwProviderKind::WfpDrop,
-                provider_name: "Microsoft-Windows-WFP".into(),
-                provider_guid: "0c478c5b-0351-41b1-8c58-4a6737da3203".into(),
-                grade: EtwProvenanceGrade::ObservedKernel,
-                agent_lineage_only: true,
-                carries_claimed_pid: false,
-            },
-        ],
-    }
+        providers: crate::etw_manifest::manifest_providers()?,
+    })
 }
 
 pub fn normalize_etw_record(
@@ -506,7 +453,7 @@ mod tests {
 
     #[test]
     fn default_providers_declare_a_claimed_pid_only_where_the_payload_has_one() {
-        let descriptor = default_etw_session_descriptor();
+        let descriptor = default_etw_session_descriptor().expect("ETW manifest");
         for spec in &descriptor.providers {
             assert_eq!(
                 spec.carries_claimed_pid,

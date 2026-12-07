@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn a_user_owned_pipe_server_is_not_trusted() {
-        use crate::win_amsi_bitmap::current_process_owner_sid;
+        use crate::win_amsi_lineage::current_process_owner_sid;
         use crate::win_amsi_sys::AmsiPipeServer;
 
         let pipe_name = format!(r"\\.\pipe\grdr-untrusted-{}", std::process::id());

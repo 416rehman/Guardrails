@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::BTreeSet;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::null_mut;
+use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
@@ -23,18 +23,21 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use grdr_windows_wire::amsi_frame::{lineage_bit, lineage_bit_index};
+use grdr_windows_wire::amsi_lineage::{
+    AMSI_LINEAGE_SLOT_WORDS, LineageTable, ProcessInstance, lineage_table_bytes,
+};
 
 use crate::WindowsSensorError;
 use crate::brand_config::load_windows_brand_config;
-use crate::win_amsi_host::{AMSI_LINEAGE_BITMAP_BITS, AMSI_LINEAGE_BITMAP_BYTES, AmsiTamperState};
+use crate::sensor_limits::windows_sensor_limits;
+use crate::win_amsi_host::AmsiTamperState;
 
-pub struct AmsiLineageBitmapWriter {
+/// The daemon's writable view of the shared agent-lineage table the AMSI provider reads.
+pub struct AmsiLineageWriter {
     map_name: String,
     _mapping: OwnedHandle,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
-    active_pids: BTreeSet<u32>,
-    slot_refs: Vec<u16>,
+    slots: usize,
 }
 
 pub(crate) struct LocalSdGuard(pub(crate) PSECURITY_DESCRIPTOR);
@@ -52,10 +55,10 @@ impl Drop for LocalSdGuard {
     }
 }
 
-impl Drop for AmsiLineageBitmapWriter {
+impl Drop for AmsiLineageWriter {
     fn drop(&mut self) {
         if !self.view.Value.is_null() {
-            #[allow(unsafe_code, reason = "Unmap Win32 shared memory AMSI lineage bitmap.")]
+            #[allow(unsafe_code, reason = "Unmap Win32 shared memory AMSI lineage table.")]
             // SAFETY: self.view came from MapViewOfFile and is unmapped once in Drop.
             unsafe {
                 let _ = UnmapViewOfFile(self.view);
@@ -67,13 +70,13 @@ impl Drop for AmsiLineageBitmapWriter {
 
 #[allow(
     unsafe_code,
-    reason = "AmsiLineageBitmapWriter enforces synchronized exclusive writes through &mut self."
+    reason = "AmsiLineageWriter enforces exclusive writes through &mut self."
 )]
-// SAFETY: AmsiLineageBitmapWriter owns an exclusive Win32 section handle and mapped view;
-// concurrent access requires &mut self.
-unsafe impl Send for AmsiLineageBitmapWriter {}
+// SAFETY: AmsiLineageWriter owns an exclusive Win32 section handle and mapped view; writes
+// require &mut self and the slot words are atomics.
+unsafe impl Send for AmsiLineageWriter {}
 
-impl AmsiLineageBitmapWriter {
+impl AmsiLineageWriter {
     pub fn create_default() -> Result<Self, WindowsSensorError> {
         let brand = load_windows_brand_config()?;
         Self::create_named(&brand.amsi_lineage_map_name)
@@ -87,13 +90,18 @@ impl AmsiLineageBitmapWriter {
             format!("O:{sid}D:P(A;;GA;;;{sid})(A;;FR;;;{sid})")
         } else {
             return Err(WindowsSensorError::Containment(format!(
-                "AMSI bitmap name `{map_name}` must use Global\\ or Local\\ namespace"
+                "AMSI lineage table name `{map_name}` must use Global\\ or Local\\ namespace"
             )));
         };
-        Self::create_named_with_sddl(map_name, &sddl)
+        let slots = windows_sensor_limits()?.amsi_lineage_max_processes;
+        Self::create_named_with_sddl(map_name, &sddl, slots)
     }
 
-    fn create_named_with_sddl(map_name: &str, sddl: &str) -> Result<Self, WindowsSensorError> {
+    fn create_named_with_sddl(
+        map_name: &str,
+        sddl: &str,
+        slots: usize,
+    ) -> Result<Self, WindowsSensorError> {
         let wide = encode_utf16_nul(map_name)?;
         let sd_guard = parse_sddl_descriptor(sddl, map_name)?;
         let sa = SECURITY_ATTRIBUTES {
@@ -101,10 +109,16 @@ impl AmsiLineageBitmapWriter {
             lpSecurityDescriptor: sd_guard.0,
             bInheritHandle: 0,
         };
-        let len_u32 = u32::try_from(AMSI_LINEAGE_BITMAP_BYTES).unwrap_or(8_192);
+        let too_large = || {
+            WindowsSensorError::Limits(format!(
+                "amsi_lineage_max_processes={slots} does not fit one section"
+            ))
+        };
+        let table_bytes = lineage_table_bytes(slots).ok_or_else(too_large)?;
+        let len_u32 = u32::try_from(table_bytes).map_err(|_| too_large())?;
         #[allow(
             unsafe_code,
-            reason = "Create Win32 file mapping with explicit SECURITY_ATTRIBUTES for AMSI PID bitmap."
+            reason = "Create Win32 file mapping with explicit SECURITY_ATTRIBUTES for the AMSI lineage table."
         )]
         // SAFETY: wide is NUL-terminated UTF-16 and sa references live descriptor sd_guard.0.
         let raw_map = unsafe {
@@ -130,13 +144,13 @@ impl AmsiLineageBitmapWriter {
         let mapping = unsafe { OwnedHandle::from_raw_handle(raw_map as RawHandle) };
         if create_err == ERROR_ALREADY_EXISTS {
             return Err(WindowsSensorError::Containment(format!(
-                "AMSI bitmap `{map_name}` already exists (squatting rejected)"
+                "AMSI lineage table `{map_name}` already exists (squatting rejected)"
             )));
         }
-        #[allow(unsafe_code, reason = "Map writable view of AMSI lineage bitmap.")]
+        #[allow(unsafe_code, reason = "Map writable view of the AMSI lineage table.")]
         let view = {
-            // SAFETY: mapping is a fresh PAGE_READWRITE section of size AMSI_LINEAGE_BITMAP_BYTES.
-            unsafe { MapViewOfFile(raw_map, FILE_MAP_WRITE, 0, 0, AMSI_LINEAGE_BITMAP_BYTES) }
+            // SAFETY: mapping is a fresh PAGE_READWRITE section of table_bytes bytes.
+            unsafe { MapViewOfFile(raw_map, FILE_MAP_WRITE, 0, 0, table_bytes) }
         };
         if view.Value.is_null() {
             return Err(WindowsSensorError::Containment(format!(
@@ -148,8 +162,7 @@ impl AmsiLineageBitmapWriter {
             map_name: map_name.to_string(),
             _mapping: mapping,
             view,
-            active_pids: BTreeSet::new(),
-            slot_refs: vec![0u16; AMSI_LINEAGE_BITMAP_BITS],
+            slots,
         })
     }
 
@@ -157,58 +170,33 @@ impl AmsiLineageBitmapWriter {
         &self.map_name
     }
 
-    pub fn set_pid_active(&mut self, pid: u32, active: bool) {
-        let bit_idx = lineage_bit_index(pid);
-        let Some(ref_slot) = self.slot_refs.get_mut(bit_idx) else {
-            return;
-        };
-        if active {
-            if !self.active_pids.insert(pid) {
-                return;
-            }
-            *ref_slot = ref_slot.saturating_add(1);
-            if *ref_slot != 1 {
-                return;
-            }
-        } else {
-            if !self.active_pids.remove(&pid) {
-                return;
-            }
-            *ref_slot = ref_slot.saturating_sub(1);
-            if *ref_slot > 0 {
-                return;
-            }
-        }
-        let byte_idx = bit_idx / 8;
-        let bit_mask = 1u8 << (bit_idx % 8);
-        #[allow(
-            unsafe_code,
-            reason = "Update ref-counted bit in exclusive mapped AMSI lineage bitmap slice."
-        )]
-        // SAFETY: self.view.Value points to AMSI_LINEAGE_BITMAP_BYTES mapped writable bytes.
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(self.view.Value.cast::<u8>(), AMSI_LINEAGE_BITMAP_BYTES)
-        };
-        if let Some(slot) = bytes.get_mut(byte_idx) {
-            if active {
-                *slot |= bit_mask;
-            } else {
-                *slot &= !bit_mask;
-            }
-        }
+    /// Marks one process instance as part of an agent lineage.
+    pub fn mark_active(&mut self, instance: ProcessInstance) -> Result<(), WindowsSensorError> {
+        self.table()
+            .insert(instance)
+            .map_err(|err| WindowsSensorError::Containment(err.to_string()))
     }
 
-    pub fn is_pid_active(&self, pid: u32) -> bool {
-        let (byte_idx, bit_mask) = lineage_bit(pid);
+    /// Clears one process instance; returns whether it was marked.
+    pub fn mark_ended(&mut self, instance: ProcessInstance) -> bool {
+        self.table().remove(instance)
+    }
+
+    pub fn is_active(&self, instance: ProcessInstance) -> bool {
+        self.table().contains(instance)
+    }
+
+    fn table(&self) -> LineageTable<'_> {
+        let words = self.slots.saturating_mul(AMSI_LINEAGE_SLOT_WORDS);
         #[allow(
             unsafe_code,
-            reason = "Inspect bit in mapped AMSI lineage bitmap slice."
+            reason = "View the mapped lineage table as atomic words shared with provider readers."
         )]
-        // SAFETY: self.view.Value points to AMSI_LINEAGE_BITMAP_BYTES mapped bytes.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(self.view.Value.cast::<u8>(), AMSI_LINEAGE_BITMAP_BYTES)
-        };
-        bytes.get(byte_idx).is_some_and(|b| (*b & bit_mask) != 0)
+        // SAFETY: the view maps slots * AMSI_LINEAGE_SLOT_BYTES zero-initialised, page-aligned
+        // bytes that live as long as self, and every access goes through AtomicU64.
+        let slice =
+            unsafe { std::slice::from_raw_parts(self.view.Value.cast::<AtomicU64>(), words) };
+        LineageTable::new(slice)
     }
 }
 

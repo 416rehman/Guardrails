@@ -13,20 +13,19 @@ use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Verdict,
 };
 use grdr_wire::messages::{
-    LocalCommandKind, LocalResponseFrame, RuleModeAppliedFrame, SetRuleModeFrame,
+    EndpointServiceKind, LocalCommandKind, LocalResponseFrame, RuleModeAppliedFrame,
+    SetRuleModeFrame,
 };
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::brand::{brand_paths, ipc_budget_ms, user_proposals_dir};
+use crate::brand::{brand_paths, ipc_budget_ms, resolve_endpoint_override, user_proposals_dir};
 use crate::cli_term::ExitStatusCode;
 use crate::fs_safe::atomic_write_bytes;
 pub(crate) use crate::lineage::{caller_in_agent_lineage, refuse_mutating_command_from_agent};
-use crate::status::{
-    CliEnvelope, IpcCallError, call_decide_ipc, query_local_command, sanitize_endpoint_override,
-};
+use crate::status::{CliEnvelope, IpcCallError, call_decide_ipc, query_local_command};
 
 const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
 
@@ -92,15 +91,11 @@ pub(crate) fn active_default_profile() -> Profile {
 
 pub(crate) fn evaluate_via_daemon_or_offline(
     attempt: &ActionAttempt,
+    profile: Profile,
     endpoint_override: Option<&str>,
-) -> Result<(DecisionReceipt, &'static str), String> {
-    let profile = active_default_profile();
-    let override_opt = sanitize_endpoint_override(endpoint_override)?;
-    if profile == Profile::Protected && override_opt.is_some() {
-        return Err(
-            "GRDR-CLI-0005: Protected profile prohibits daemon endpoint overrides.".to_owned(),
-        );
-    }
+) -> Result<(DecisionReceipt, &'static str), IpcCallError> {
+    let override_opt =
+        resolve_endpoint_override(EndpointServiceKind::Decide, profile, endpoint_override)?;
     match call_decide_ipc(attempt, profile, override_opt.as_deref()) {
         Ok(receipt) => Ok((receipt, "daemon")),
         Err(IpcCallError::Unreachable(_)) if profile == Profile::User => {
@@ -116,9 +111,13 @@ pub(crate) fn evaluate_via_daemon_or_offline(
                 "offline-essentials",
             ))
         }
-        Err(IpcCallError::Unreachable(err) | IpcCallError::FailClosed(err)) => {
-            Err(format!("GRDR-CLI-0005: daemon decide failed closed: {err}"))
-        }
+        Err(IpcCallError::Unreachable(err)) => Err(IpcCallError::Unreachable(format!(
+            "GRDR-CLI-0005: Protected daemon unreachable for decide: {err}"
+        ))),
+        Err(IpcCallError::FailClosed(err)) => Err(IpcCallError::FailClosed(format!(
+            "GRDR-CLI-0005: daemon decide failed closed: {err}"
+        ))),
+        Err(other @ (IpcCallError::InvalidUsage(_) | IpcCallError::Refused(_))) => Err(other),
     }
 }
 
@@ -172,16 +171,12 @@ pub(crate) fn run_check_with_host_profile(
             return ExitCode::from(4);
         }
     };
-    let sanitized = match sanitize_endpoint_override(endpoint_override) {
-        Ok(val) => val,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
-        }
-    };
-    if profile == Profile::Protected && sanitized.is_some() {
-        eprintln!("GRDR-CLI-0005: Protected profile prohibits daemon endpoint overrides.");
-        return ExitCode::from(4);
+    if let Err(err) =
+        resolve_endpoint_override(EndpointServiceKind::Decide, profile, endpoint_override)
+    {
+        let code = err.exit_status().into_exit_code();
+        eprintln!("{}", err.into_message());
+        return code;
     }
 
     let device_name = detect_hostname();
@@ -199,28 +194,15 @@ pub(crate) fn run_check_with_host_profile(
         ..Default::default()
     };
 
-    let (receipt, source) = match call_decide_ipc(&attempt, profile, sanitized.as_deref()) {
-        Ok(receipt) => (receipt, "daemon"),
-        Err(IpcCallError::Unreachable(_)) if profile == Profile::User => {
-            let packs = vec![policy::essentials_pack()];
-            let r = policy::evaluate(
-                &attempt,
-                &packs,
-                &[],
-                &KillSwitchState::Inactive,
-                attempt.timestamp,
-            );
-            (r, "offline-essentials")
-        }
-        Err(IpcCallError::Unreachable(err)) => {
-            eprintln!("GRDR-CLI-0005: Protected daemon unreachable for decide: {err}");
-            return ExitStatusCode::Unreachable.into_exit_code();
-        }
-        Err(IpcCallError::FailClosed(err)) => {
-            eprintln!("GRDR-CLI-0005: daemon decide failed closed: {err}");
-            return ExitStatusCode::NegativeAnswer.into_exit_code();
-        }
-    };
+    let (receipt, source) =
+        match evaluate_via_daemon_or_offline(&attempt, profile, endpoint_override) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let code = err.exit_status().into_exit_code();
+                eprintln!("{}", err.into_message());
+                return code;
+            }
+        };
 
     if json {
         let env = CliEnvelope {
@@ -335,6 +317,11 @@ pub(crate) fn handle_proposal_command(
                     return ExitCode::from(4);
                 }
                 return daemon_refusal_exit_code(&resp);
+            }
+            Err(err @ (IpcCallError::InvalidUsage(_) | IpcCallError::Refused(_))) => {
+                let code = err.exit_status().into_exit_code();
+                eprintln!("{}", err.into_message());
+                return code;
             }
             Err(IpcCallError::FailClosed(err)) => {
                 eprintln!("GRDR-CLI-0005: daemon IPC verification failed for `{kind}`: {err}");
@@ -461,13 +448,36 @@ mod tests {
             timestamp: Timestamp::UNIX_EPOCH,
             ..Default::default()
         };
-        assert!(evaluate_via_daemon_or_offline(&attempt, Some("http://127.0.0.1:8788")).is_err());
+        assert!(matches!(
+            evaluate_via_daemon_or_offline(&attempt, Profile::User, Some("http://127.0.0.1:8788")),
+            Err(IpcCallError::InvalidUsage(_))
+        ));
+        assert!(matches!(
+            evaluate_via_daemon_or_offline(&attempt, Profile::Protected, Some("custom-pipe")),
+            Err(IpcCallError::Refused(_))
+        ));
+        assert!(matches!(
+            evaluate_via_daemon_or_offline(&attempt, Profile::Protected, None),
+            Err(IpcCallError::Unreachable(_))
+        ));
 
         // B-5: Protected host must refuse explicit `--profile user` downgrade fail-closed.
         assert!(resolve_requested_profile(Some(Profile::User), Profile::Protected).is_err());
         assert_eq!(
             resolve_requested_profile(None, Profile::Protected).expect("default protected"),
             Profile::Protected
+        );
+        assert_eq!(
+            run_check_with_host_profile(
+                "exec",
+                "echo ok",
+                "claude-code",
+                true,
+                None,
+                None,
+                Profile::Protected,
+            ),
+            ExitCode::from(5)
         );
         assert_eq!(
             run_check_with_host_profile(

@@ -313,6 +313,43 @@ impl DurableKv {
         }
     }
 
+    /// Writes an append-only record under a fresh key from any replica, leader or standby; the
+    /// key must not exist yet.
+    pub(crate) fn append<T: Serialize>(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &T,
+    ) -> Result<(), KvError> {
+        self.admit(namespace)?;
+        let raw = serde_json::to_string(&Versioned { version: 1, value })
+            .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
+        let inserted = match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Tenant) => store
+                .kv_insert(namespace, key, &raw)
+                .map_err(KvError::Storage)?,
+            (KvBackend::Relational(store), KvRealm::Operator) => store
+                .operator_kv_put_if_unchanged(namespace, key, None, &raw)
+                .map_err(KvError::Storage)?,
+            (KvBackend::Process { map, .. }, _) => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                match guard.entry(slot) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(raw);
+                        true
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => false,
+                }
+            }
+        };
+        if inserted {
+            Ok(())
+        } else {
+            Err(KvError::Mismatch { current: Some(1) })
+        }
+    }
+
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         self.admit(namespace)?;
         match (&self.backend, self.realm) {
@@ -557,6 +594,10 @@ mod tests {
             assert!(tenant.get::<String>(ns, "k").is_err());
             assert!(tenant.list::<String>(ns, "").is_err());
             assert!(tenant.delete(ns, "k").is_err());
+            assert!(matches!(
+                tenant.append(ns, "k", &"x"),
+                Err(KvError::Storage(ref e)) if e.code == CODE_POLICY_DENIED
+            ));
             operator.put(ns, "k", Expect::Any, &"x").unwrap();
             assert!(operator.get::<String>(ns, "k").unwrap().is_some());
         }

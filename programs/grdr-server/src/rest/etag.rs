@@ -19,16 +19,21 @@ use crate::store::kv::etag_mismatch;
 
 /// The etag of a collection-backed resource, as the matching GET returns it.
 pub fn source_etag(state: &AppState, auth: &AuthContext, source: EtagSource) -> String {
-    let (kind, seed) = match source {
+    let (kind, seed) = source_collection(source);
+    let rev = revision_for_ctx(state, auth, kind, seed);
+    format!("\"{}\"", rev.etag.trim_matches('"'))
+}
+
+/// The collection a REST resource belongs to, and the seed of its etag.
+pub fn source_collection(source: EtagSource) -> (CollectionKind, &'static str) {
+    match source {
         EtagSource::Packs => (CollectionKind::Packs, "packs"),
         EtagSource::KillSwitch => (CollectionKind::KillSwitch, "kill-switch"),
         EtagSource::BrowserPolicies => (CollectionKind::BrowserPolicies, "browser-policies"),
         EtagSource::Findings => (CollectionKind::Findings, "findings"),
         EtagSource::Approvals => (CollectionKind::Approvals, "approvals"),
         EtagSource::Keys => (CollectionKind::Keys, "keys"),
-    };
-    let rev = revision_for_ctx(state, auth, kind, seed);
-    format!("\"{}\"", rev.etag.trim_matches('"'))
+    }
 }
 
 pub fn with_tag(mut response: Response, tag: &str) -> Response {

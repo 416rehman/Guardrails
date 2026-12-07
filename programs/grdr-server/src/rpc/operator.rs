@@ -75,6 +75,7 @@ pub async fn list_deployment_keys(
             let rev = state.operator_revisions.meta_for(
                 CollectionKind::Keys,
                 &auth.tenant_id,
+                0,
                 "operator-keys",
             );
             let keys = state.trusted_keys().iter().map(key_to_proto).collect();

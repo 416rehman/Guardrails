@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use serde::{Deserialize, Serialize};
+//! Whether file-system filters, ours included, attach to a Dev Drive.
+//!
+//! The state comes from native sources only, so it reads the same on every OS language: the
+//! volume's persistent state flags (`FSCTL_QUERY_PERSISTENT_VOLUME_STATE`) say whether it is
+//! a Dev Drive and whether it is trusted, and the Filter Manager policy values say whether
+//! antivirus filters may attach and which other filters are allowed. A volume that cannot be
+//! queried reports `Unknown`, never full coverage.
 
-use crate::WindowsSensorError;
+use serde::{Deserialize, Serialize};
 
 pub const AV_ALTITUDE_MIN: u32 = 320_000;
 pub const AV_ALTITUDE_MAX: u32 = 329_999;
+/// `PERSISTENT_VOLUME_STATE_DEV_VOLUME` from `winioctl.h`.
+pub const PERSISTENT_VOLUME_STATE_DEV_VOLUME: u32 = 0x0000_2000;
+/// `PERSISTENT_VOLUME_STATE_TRUSTED_VOLUME` from `winioctl.h`.
+pub const PERSISTENT_VOLUME_STATE_TRUSTED_VOLUME: u32 = 0x0000_4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,12 +32,27 @@ pub enum DevDriveFilterPolicy {
     DisallowAntivirus,
 }
 
+/// The machine-wide Dev Drive filter policy of the Filter Manager.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevDriveAttachPolicy {
+    pub filter_policy: DevDriveFilterPolicy,
+    pub allowed_filters: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevDriveVolume {
     pub volume_root: String,
     pub trust: DevDriveTrust,
     pub filter_policy: DevDriveFilterPolicy,
     pub allowed_filters: Vec<String>,
+}
+
+/// Why a volume's Dev Drive state could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VolumeQueryError {
+    AccessDenied,
+    Failed { win32: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,61 +64,77 @@ pub enum DevDriveCoverageProbe {
         reason: &'static str,
         detached_filters: Vec<String>,
     },
+    /// The volume could not be queried, so coverage is not known.
+    Unknown {
+        volume_root: String,
+        reason: VolumeQueryError,
+    },
 }
 
-pub fn parse_fsutil_devdrv_output(
-    volume_root: &str,
-    raw: &str,
-) -> Result<DevDriveVolume, WindowsSensorError> {
-    let mut seen_trust_marker: Option<DevDriveTrust> = None;
-    let mut filter_policy = DevDriveFilterPolicy::AllowAll;
-    let mut allowed_filters = Vec::new();
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some((_, rest)) = trimmed.split_once(':')
-            && lower.starts_with("filters allowed")
-        {
-            for item in rest.split([',', ';']) {
-                let name = item.trim();
-                if !name.is_empty() && !name.eq_ignore_ascii_case("none") {
-                    allowed_filters.push(name.to_string());
-                }
-            }
-            continue;
-        }
-
-        if lower.contains("antivirus") && lower.contains("disallowed") {
-            filter_policy = DevDriveFilterPolicy::DisallowAntivirus;
-        }
-        if lower.contains("is not trusted")
-            || lower.contains("is not a trusted developer volume")
-            || lower.contains("trusted: false")
-            || lower.contains("untrusted")
-        {
-            seen_trust_marker = Some(DevDriveTrust::Untrusted);
-        } else if lower.contains("is a trusted developer volume")
-            || lower.contains("trusted: true")
-            || lower.ends_with("is trusted")
-            || lower.ends_with("is trusted.")
-        {
-            seen_trust_marker = Some(DevDriveTrust::Trusted);
+impl DevDriveAttachPolicy {
+    /// Builds the policy from the Filter Manager values. A missing
+    /// `FltmgrDevDriveAllowAntivirusFilter` means the Windows default: antivirus allowed.
+    pub fn from_registry(allow_antivirus: Option<u32>, attach_policy: &[String]) -> Self {
+        Self {
+            filter_policy: match allow_antivirus {
+                Some(0) => DevDriveFilterPolicy::DisallowAntivirus,
+                _ => DevDriveFilterPolicy::AllowAll,
+            },
+            allowed_filters: attach_policy
+                .iter()
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect(),
         }
     }
+}
 
-    let trust = seen_trust_marker.ok_or_else(|| {
-        WindowsSensorError::DevDrive(format!(
-            "unrecognized fsutil devdrv output for `{volume_root}`"
-        ))
-    })?;
+/// The Dev Drive state of a volume from its persistent state flags, or `None` when the
+/// volume is not a Dev Drive.
+pub fn dev_drive_trust_from_flags(volume_flags: u32) -> Option<DevDriveTrust> {
+    if volume_flags & PERSISTENT_VOLUME_STATE_DEV_VOLUME == 0 {
+        return None;
+    }
+    Some(
+        if volume_flags & PERSISTENT_VOLUME_STATE_TRUSTED_VOLUME != 0 {
+            DevDriveTrust::Trusted
+        } else {
+            DevDriveTrust::Untrusted
+        },
+    )
+}
 
-    Ok(DevDriveVolume {
+/// Coverage of one volume from the outcome of its native query.
+pub fn assess_volume(
+    volume_root: &str,
+    query: Result<u32, VolumeQueryError>,
+    policy: &DevDriveAttachPolicy,
+    expected_filters: &[(&str, u32)],
+) -> (Option<DevDriveVolume>, DevDriveCoverageProbe) {
+    let flags = match query {
+        Ok(flags) => flags,
+        Err(reason) => {
+            return (
+                None,
+                DevDriveCoverageProbe::Unknown {
+                    volume_root: volume_root.to_string(),
+                    reason,
+                },
+            );
+        }
+    };
+    let Some(trust) = dev_drive_trust_from_flags(flags) else {
+        return (None, DevDriveCoverageProbe::FullCoverage);
+    };
+    let volume = DevDriveVolume {
         volume_root: volume_root.to_string(),
         trust,
-        filter_policy,
-        allowed_filters,
-    })
+        filter_policy: policy.filter_policy,
+        allowed_filters: policy.allowed_filters.clone(),
+    };
+    let probe = probe_dev_drive_coverage(&volume, expected_filters);
+    (Some(volume), probe)
 }
 
 pub fn probe_dev_drive_coverage(
@@ -136,13 +177,18 @@ pub fn probe_dev_drive_coverage(
 mod tests {
     use super::*;
 
+    const FILTERS: &[(&str, u32)] = &[("MsSecFlt", 328_010), ("GrdrFilter", 370_500)];
+    const TRUSTED_DEV: u32 =
+        PERSISTENT_VOLUME_STATE_DEV_VOLUME | PERSISTENT_VOLUME_STATE_TRUSTED_VOLUME;
+
+    fn default_policy() -> DevDriveAttachPolicy {
+        DevDriveAttachPolicy::from_registry(None, &[])
+    }
+
     #[test]
     fn detects_detached_filters_on_trusted_dev_drive() {
-        let sample = "Volume D:\\ is a trusted developer volume.\nAntivirus filters are allowed.\nFilters allowed on this volume: None\n";
-        let vol = parse_fsutil_devdrv_output(r"D:\", sample).unwrap();
-        assert_eq!(vol.trust, DevDriveTrust::Trusted);
-
-        let probe = probe_dev_drive_coverage(&vol, &[("MsSecFlt", 328010), ("GrdrFilter", 370500)]);
+        let (vol, probe) = assess_volume(r"D:\", Ok(TRUSTED_DEV), &default_policy(), FILTERS);
+        assert_eq!(vol.map(|v| v.trust), Some(DevDriveTrust::Trusted));
         assert_eq!(
             probe,
             DevDriveCoverageProbe::FileFilterDetached {
@@ -154,28 +200,57 @@ mod tests {
     }
 
     #[test]
-    fn does_not_misclassify_not_trusted_or_filter_names_as_trusted() {
-        let not_trusted =
-            "Volume E:\\ is not trusted.\nFilters allowed on this volume: TrustedFilter\n";
-        let vol = parse_fsutil_devdrv_output(r"E:\", not_trusted).unwrap();
-        assert_eq!(vol.trust, DevDriveTrust::Untrusted);
-        assert_eq!(vol.allowed_filters, vec!["TrustedFilter"]);
-
-        assert!(matches!(
-            parse_fsutil_devdrv_output(r"F:\", "Error: Access is denied."),
-            Err(WindowsSensorError::DevDrive(_))
-        ));
-        assert!(matches!(
-            parse_fsutil_devdrv_output(r"F:\", ""),
-            Err(WindowsSensorError::DevDrive(_))
-        ));
+    fn untrusted_and_ordinary_volumes_keep_every_filter() {
+        let (vol, probe) = assess_volume(
+            r"E:\",
+            Ok(PERSISTENT_VOLUME_STATE_DEV_VOLUME),
+            &default_policy(),
+            FILTERS,
+        );
+        assert_eq!(vol.map(|v| v.trust), Some(DevDriveTrust::Untrusted));
+        assert_eq!(probe, DevDriveCoverageProbe::FullCoverage);
+        let (vol, probe) = assess_volume(r"C:\", Ok(0), &default_policy(), FILTERS);
+        assert_eq!(vol, None);
+        assert_eq!(probe, DevDriveCoverageProbe::FullCoverage);
     }
 
     #[test]
-    fn allowlisted_filter_reports_full_coverage() {
-        let sample = "Volume D:\\ is a trusted developer volume.\nFilters allowed on this volume: GrdrFilter, MsSecFlt\n";
-        let vol = parse_fsutil_devdrv_output(r"D:\", sample).unwrap();
-        let probe = probe_dev_drive_coverage(&vol, &[("MsSecFlt", 328010), ("GrdrFilter", 370500)]);
+    fn unreadable_volumes_report_unknown_never_full_coverage() {
+        for reason in [
+            VolumeQueryError::AccessDenied,
+            VolumeQueryError::Failed { win32: 1 },
+        ] {
+            let mount = r"C:\mnt\devdrive\";
+            let (vol, probe) =
+                assess_volume(mount, Err(reason.clone()), &default_policy(), FILTERS);
+            assert_eq!(vol, None);
+            assert_eq!(
+                probe,
+                DevDriveCoverageProbe::Unknown {
+                    volume_root: mount.into(),
+                    reason,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn allowlisted_filter_and_antivirus_policy_come_from_the_filter_manager_values() {
+        let allow = DevDriveAttachPolicy::from_registry(
+            Some(1),
+            &[" GrdrFilter ".into(), String::new(), "MsSecFlt".into()],
+        );
+        assert_eq!(allow.allowed_filters, vec!["GrdrFilter", "MsSecFlt"]);
+        let (_, probe) = assess_volume(r"D:\", Ok(TRUSTED_DEV), &allow, FILTERS);
         assert_eq!(probe, DevDriveCoverageProbe::FullCoverage);
+
+        let no_av = DevDriveAttachPolicy::from_registry(Some(0), &["GrdrFilter".into()]);
+        assert_eq!(no_av.filter_policy, DevDriveFilterPolicy::DisallowAntivirus);
+        let (_, probe) = assess_volume(r"D:\", Ok(TRUSTED_DEV), &no_av, FILTERS);
+        assert!(matches!(
+            probe,
+            DevDriveCoverageProbe::FileFilterDetached { detached_filters, .. }
+                if detached_filters == vec!["MsSecFlt".to_string()]
+        ));
     }
 }

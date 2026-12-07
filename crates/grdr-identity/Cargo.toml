@@ -10,6 +10,11 @@ privilege = "privileged"
 surface = "internal"
 renders = "none"
 
+[features]
+default = []
+# Test-only snapshot sealing key removal helper; never part of a release build.
+test-support = []
+
 [dependencies]
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }

@@ -9,6 +9,10 @@ use crate::sensor_limits::windows_sensor_limits;
 pub const WFP_PROVIDER_KEY: &str = "grdr.wfp.provider.v1";
 pub const WFP_SUBLAYER_KEY: &str = "grdr.wfp.sublayer.v1";
 
+const APPCONTAINER_PACKAGE_SID_PREFIX: &str = "S-1-15-2-";
+const CAPABILITY_SID_PREFIX: &str = "S-1-15-3-";
+const SERVICE_SID_PREFIX: &str = "S-1-5-80-";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WfpLayer {
@@ -33,6 +37,41 @@ pub enum WfpFilterAction {
     AllowLoopbackProxyOnly,
 }
 
+/// Which flows a rule matches by the ALE loopback flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WfpTraffic {
+    Any,
+    LoopbackOnly,
+}
+
+/// IP protocol a rule is limited to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WfpProtocol {
+    Tcp,
+}
+
+/// Exact remote address a rule is limited to. `LoopbackHost` is `127.0.0.1` on IPv4
+/// layers and `::1` on IPv6 layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WfpRemoteAddress {
+    LoopbackHost,
+}
+
+/// How the Base Filtering Engine recognises a principal's traffic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "condition", rename_all = "snake_case")]
+pub enum WfpPrincipalMatch {
+    /// `FWPM_CONDITION_ALE_PACKAGE_ID`: the AppContainer package SID of the process.
+    PackageId { package_sid: String },
+    /// `FWPM_CONDITION_ALE_USER_ID`: an access check of the socket's token against a
+    /// descriptor granting the SID, which passes when the SID is the token user or an
+    /// enabled group (a service SID, a dedicated sandbox account).
+    TokenUser { sid: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WfpFilterRule {
     pub rule_name: String,
@@ -42,7 +81,9 @@ pub struct WfpFilterRule {
     pub weight: u64,
     pub persistent: bool,
     pub remote_port: Option<u16>,
-    pub loopback_only: bool,
+    pub traffic: WfpTraffic,
+    pub protocol: Option<WfpProtocol>,
+    pub remote_address: Option<WfpRemoteAddress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,53 +122,56 @@ pub fn plan_session_wfp_filters(
         ));
     }
 
+    let block = |rule_name: String, layer: WfpLayer, weight: u64| WfpFilterRule {
+        rule_name,
+        layer,
+        principal: principal.clone(),
+        action: WfpFilterAction::HardBlock,
+        weight,
+        persistent: false,
+        remote_port: None,
+        traffic: WfpTraffic::Any,
+        protocol: None,
+        remote_address: None,
+    };
     let mut rules = Vec::new();
     for layer in [WfpLayer::AleAuthConnectV4, WfpLayer::AleAuthConnectV6] {
-        rules.push(WfpFilterRule {
-            rule_name: format!("session-egress-block-{layer:?}"),
+        rules.push(block(
+            format!("session-egress-block-{layer:?}"),
             layer,
-            principal: principal.clone(),
-            action: WfpFilterAction::HardBlock,
-            weight: limits.wfp_weight_block_all,
-            persistent: false,
-            remote_port: None,
-            loopback_only: false,
-        });
+            limits.wfp_weight_block_all,
+        ));
         rules.push(WfpFilterRule {
-            rule_name: format!("session-proxy-permit-{layer:?}"),
-            layer,
-            principal: principal.clone(),
             action: WfpFilterAction::AllowLoopbackProxyOnly,
-            weight: limits.wfp_weight_allow_proxy,
-            persistent: false,
             remote_port: Some(proxy_port),
-            loopback_only: true,
+            protocol: Some(WfpProtocol::Tcp),
+            remote_address: Some(WfpRemoteAddress::LoopbackHost),
+            ..block(
+                format!("session-proxy-permit-{layer:?}"),
+                layer,
+                limits.wfp_weight_allow_proxy,
+            )
         });
         if let Some(c_port) = console_port {
             rules.push(WfpFilterRule {
-                rule_name: format!("session-console-loopback-block-{layer:?}"),
-                layer,
-                principal: principal.clone(),
-                action: WfpFilterAction::HardBlock,
-                weight: limits.wfp_weight_block_console_loopback,
-                persistent: false,
                 remote_port: Some(c_port),
-                loopback_only: true,
+                traffic: WfpTraffic::LoopbackOnly,
+                ..block(
+                    format!("session-console-loopback-block-{layer:?}"),
+                    layer,
+                    limits.wfp_weight_block_console_loopback,
+                )
             });
         }
     }
 
+    // Inbound accepts are blocked from loopback receivers and from the network alike.
     for recv_layer in [WfpLayer::AleAuthRecvAcceptV4, WfpLayer::AleAuthRecvAcceptV6] {
-        rules.push(WfpFilterRule {
-            rule_name: format!("session-loopback-recv-block-{recv_layer:?}"),
-            layer: recv_layer,
-            principal: principal.clone(),
-            action: WfpFilterAction::HardBlock,
-            weight: limits.wfp_weight_block_console_loopback,
-            persistent: false,
-            remote_port: None,
-            loopback_only: true,
-        });
+        rules.push(block(
+            format!("session-inbound-block-{recv_layer:?}"),
+            recv_layer,
+            limits.wfp_weight_block_console_loopback,
+        ));
     }
 
     Ok(WfpSublayerPlan {
@@ -157,7 +201,9 @@ pub fn plan_service_wfp_filters(
                 weight: limits.wfp_weight_block_all,
                 persistent: true,
                 remote_port: None,
-                loopback_only: false,
+                traffic: WfpTraffic::Any,
+                protocol: None,
+                remote_address: None,
             });
         }
     }
@@ -176,12 +222,43 @@ pub fn validate_sid_syntax(raw_sid: &str) -> Result<(), WindowsSensorError> {
 }
 
 fn validate_principal(principal: &WfpPrincipalKey) -> Result<(), WindowsSensorError> {
-    let sid = match principal {
-        WfpPrincipalKey::SandboxSid { sid } => sid,
-        WfpPrincipalKey::AppContainerPackageSid { package_sid } => package_sid,
-        WfpPrincipalKey::ServiceSid { service_sid } => service_sid,
+    principal_match(principal).map(|_| ())
+}
+
+/// The WFP condition that matches `principal`'s traffic.
+///
+/// An AppContainer package SID only ever appears as the package identity of a process, so
+/// it is matched with `ALE_PACKAGE_ID` whichever key carries it; a token access check on it
+/// would never pass. A service SID must be a real `S-1-5-80-` service SID. A capability SID
+/// names a right, not a principal, and is refused.
+pub fn principal_match(
+    principal: &WfpPrincipalKey,
+) -> Result<WfpPrincipalMatch, WindowsSensorError> {
+    let (sid, kind) = match principal {
+        WfpPrincipalKey::SandboxSid { sid } => (sid, "sandbox"),
+        WfpPrincipalKey::AppContainerPackageSid { package_sid } => (package_sid, "AppContainer"),
+        WfpPrincipalKey::ServiceSid { service_sid } => (service_sid, "service"),
     };
-    validate_sid_syntax(sid)
+    validate_sid_syntax(sid)?;
+    let is_package = sid.starts_with(APPCONTAINER_PACKAGE_SID_PREFIX);
+    let refuse = |why: &str| {
+        Err(WindowsSensorError::Wfp(format!(
+            "{kind} principal `{sid}` cannot key a WFP filter: {why}"
+        )))
+    };
+    match principal {
+        WfpPrincipalKey::AppContainerPackageSid { .. } if !is_package => {
+            refuse("not an AppContainer package SID")
+        }
+        WfpPrincipalKey::ServiceSid { .. } if !sid.starts_with(SERVICE_SID_PREFIX) => {
+            refuse("not a service SID")
+        }
+        _ if sid.starts_with(CAPABILITY_SID_PREFIX) => refuse("capability SIDs are not principals"),
+        _ if is_package => Ok(WfpPrincipalMatch::PackageId {
+            package_sid: sid.clone(),
+        }),
+        _ => Ok(WfpPrincipalMatch::TokenUser { sid: sid.clone() }),
+    }
 }
 
 #[cfg(test)]
@@ -201,20 +278,32 @@ mod tests {
         )
         .unwrap();
         assert!(plan.rules.iter().all(|r| !r.persistent));
-        assert!(
-            plan.rules
+        let permits: Vec<_> = plan
+            .rules
+            .iter()
+            .filter(|r| r.action == WfpFilterAction::AllowLoopbackProxyOnly)
+            .collect();
+        assert_eq!(permits.len(), 2, "one proxy permit per connect layer");
+        assert!(permits.iter().all(|r| r.remote_port == Some(proxy_port)
+            && r.protocol == Some(WfpProtocol::Tcp)
+            && r.remote_address == Some(WfpRemoteAddress::LoopbackHost)));
+        for recv_layer in [WfpLayer::AleAuthRecvAcceptV4, WfpLayer::AleAuthRecvAcceptV6] {
+            let inbound: Vec<_> = plan
+                .rules
                 .iter()
-                .any(|r| r.action == WfpFilterAction::AllowLoopbackProxyOnly
-                    && r.remote_port == Some(proxy_port)
-                    && r.loopback_only)
-        );
-        assert!(
-            plan.rules
-                .iter()
-                .any(|r| r.layer == WfpLayer::AleAuthRecvAcceptV4
-                    && r.action == WfpFilterAction::HardBlock
-                    && r.loopback_only)
-        );
+                .filter(|r| r.layer == recv_layer)
+                .collect();
+            assert_eq!(inbound.len(), 1);
+            assert!(
+                inbound
+                    .iter()
+                    .all(|r| r.action == WfpFilterAction::HardBlock
+                        && r.traffic == WfpTraffic::Any
+                        && r.remote_port.is_none()
+                        && r.remote_address.is_none()),
+                "inbound block must cover non-loopback accepts on {recv_layer:?}"
+            );
+        }
         assert!(
             plan.rules
                 .iter()
@@ -222,6 +311,49 @@ mod tests {
                     && r.remote_port == Some(console_port)
                     && r.weight > windows_sensor_limits().unwrap().wfp_weight_allow_proxy)
         );
+    }
+
+    #[test]
+    fn principals_map_to_the_condition_that_can_match_them() {
+        let pkg = "S-1-15-2-1-2-3-4-5-6-7".to_string();
+        assert_eq!(
+            principal_match(&WfpPrincipalKey::SandboxSid { sid: pkg.clone() }).unwrap(),
+            WfpPrincipalMatch::PackageId {
+                package_sid: pkg.clone()
+            }
+        );
+        assert_eq!(
+            principal_match(&WfpPrincipalKey::AppContainerPackageSid {
+                package_sid: pkg.clone()
+            })
+            .unwrap(),
+            WfpPrincipalMatch::PackageId { package_sid: pkg }
+        );
+        assert!(matches!(
+            principal_match(&WfpPrincipalKey::ServiceSid {
+                service_sid: "S-1-5-80-1-2-3".into()
+            }),
+            Ok(WfpPrincipalMatch::TokenUser { .. })
+        ));
+        assert!(matches!(
+            principal_match(&WfpPrincipalKey::SandboxSid {
+                sid: "S-1-5-21-1-2-3-1001".into()
+            }),
+            Ok(WfpPrincipalMatch::TokenUser { .. })
+        ));
+        for refused in [
+            WfpPrincipalKey::AppContainerPackageSid {
+                package_sid: "S-1-5-21-1-2-3-1001".into(),
+            },
+            WfpPrincipalKey::ServiceSid {
+                service_sid: "S-1-5-21-1-2-3-1001".into(),
+            },
+            WfpPrincipalKey::SandboxSid {
+                sid: "S-1-15-3-1024-1".into(),
+            },
+        ] {
+            assert!(principal_match(&refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

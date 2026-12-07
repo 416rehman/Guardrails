@@ -84,6 +84,7 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
             ),
         ),
         receipt_owners: crate::session_owners::receipt_owners_to_stored(&guard.receipt_owners),
+        last_state_reset_id: guard.last_state_reset_id.clone(),
     };
     guard
         .local_store
@@ -219,7 +220,9 @@ pub(crate) fn persist_checkpoint(
         epoch: guard.epoch,
         recorder_head_seq,
     };
-    let ckpt_path = guard.state_dir.join("audit.checkpoint");
+    let ckpt_path = guard
+        .state_dir
+        .join(crate::snapshot_custody::AUDIT_CHECKPOINT_FILE);
     save_audit_checkpoint(&ckpt_path, &payload, &guard.signing_key).map_err(|e| e.to_string())?;
     Ok(())
 }

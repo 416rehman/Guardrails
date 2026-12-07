@@ -103,10 +103,7 @@ fn approval_ipc<T: serde::de::DeserializeOwned>(
     };
     let (_, timeout) = crate::brand::ipc_budget_ms()?;
     let reply = crate::status::query_local_command(kind, "", payload, profile, None, timeout)
-        .map_err(|error| match error {
-            crate::brand::IpcCallError::Unreachable(message)
-            | crate::brand::IpcCallError::FailClosed(message) => message,
-        })?;
+        .map_err(crate::brand::IpcCallError::into_message)?;
     if !reply.ok {
         return Err(format!("{}: {}", reply.error_code, reply.message));
     }

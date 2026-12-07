@@ -17,6 +17,7 @@ use grdr_schema::limits::LimitsConfig;
 pub enum TrafficClass {
     Ingest,
     Critical,
+    Interactive,
     Standard,
     Bulk,
 }
@@ -240,7 +241,9 @@ impl TenantRateLimiter {
         match class {
             TrafficClass::Bulk => share_of(effective_limit, self.config.bulk_shed_percent),
             TrafficClass::Standard => share_of(effective_limit, self.config.standard_shed_percent),
-            TrafficClass::Critical | TrafficClass::Ingest => effective_limit,
+            TrafficClass::Critical | TrafficClass::Interactive | TrafficClass::Ingest => {
+                effective_limit
+            }
         }
         .max(1)
     }

@@ -171,7 +171,7 @@ impl LiveWindowsEtwSource {
     }
 
     pub fn with_default_descriptor() -> Result<Self, WindowsSensorError> {
-        Self::new(default_etw_session_descriptor())
+        Self::new(default_etw_session_descriptor()?)
     }
 
     pub fn descriptor(&self) -> &EtwSessionDescriptor {
@@ -436,7 +436,7 @@ impl LiveWindowsEtwSource {
     pub(crate) fn with_trusted_hints() -> Result<Self, WindowsSensorError> {
         let capacity = windows_sensor_limits()?.etw_agent_keys_max;
         Self::with_lineage(
-            default_etw_session_descriptor(),
+            default_etw_session_descriptor().expect("ETW manifest"),
             ProcessLineage::new(capacity),
         )
     }
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn parses_all_default_etw_provider_guids() {
-        let desc = default_etw_session_descriptor();
+        let desc = default_etw_session_descriptor().expect("ETW manifest");
         for spec in &desc.providers {
             let parsed = parse_guid_str(&spec.provider_guid).expect("valid provider GUID");
             assert_ne!(parsed.data1, 0);
