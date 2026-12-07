@@ -1264,7 +1264,7 @@ impl KeyPort for ScriptedLocalPort {
     }
 }
 
-fn assert_no_root_or_locks(dir: &Path) {
+fn assert_no_local_root_or_lock(dir: &Path) {
     assert!(
         !dir.join(ROOT_KEY_FILE).exists(),
         "unexpected root.key in {}",
@@ -1275,6 +1275,10 @@ fn assert_no_root_or_locks(dir: &Path) {
         "unexpected root.key.lock in {}",
         dir.display()
     );
+}
+
+fn assert_no_root_or_locks(dir: &Path) {
+    assert_no_local_root_or_lock(dir);
     assert!(
         !dir.join(DEPLOYMENT_KEYS_LOCK_FILE).exists(),
         "unexpected deployment-keys.lock in {}",
@@ -1486,10 +1490,8 @@ fn non_creating_paths_and_input_validation_leave_no_root_key_or_locks() {
     let snap_file = transit_site.base.join("snap.json");
     write_json(&snap_file, &snap);
     let dir = transit_site.identity();
-    assert!(!dir.join(ROOT_KEY_FILE).exists());
-    assert!(!dir.join(ROOT_KEY_LOCK_FILE).exists());
-    let _ = std::fs::remove_file(dir.join(DEPLOYMENT_KEYS_LOCK_FILE));
-    assert_no_root_or_locks(&dir);
+    assert_no_local_root_or_lock(&dir);
+    assert!(dir.join(DEPLOYMENT_KEYS_LOCK_FILE).is_file());
 
     let omit_place = run_keys_ceremony(&KeysCeremonyArgs {
         ceremony_id: "retry-place".into(),
@@ -1502,7 +1504,7 @@ fn non_creating_paths_and_input_validation_leave_no_root_key_or_locks() {
         omit_place.to_string().contains("--keys-config"),
         "{omit_place}"
     );
-    assert_no_root_or_locks(&dir);
+    assert_no_local_root_or_lock(&dir);
 
     let omit_vouch = run_mirror_vouch(&MirrorVouchArgs {
         deployment_root: root_file.clone(),
@@ -1521,7 +1523,7 @@ fn non_creating_paths_and_input_validation_leave_no_root_key_or_locks() {
         omit_vouch.to_string().contains("--keys-config"),
         "{omit_vouch}"
     );
-    assert_no_root_or_locks(&dir);
+    assert_no_local_root_or_lock(&dir);
 
     for rewrap_only in [false, true] {
         let omit_rot = rotate_root(&KeysRotateRootArgs {
@@ -1531,8 +1533,14 @@ fn non_creating_paths_and_input_validation_leave_no_root_key_or_locks() {
         })
         .unwrap_err();
         assert!(omit_rot.to_string().contains("--keys-config"), "{omit_rot}");
-        assert_no_root_or_locks(&dir);
+        assert_no_local_root_or_lock(&dir);
     }
+
+    let empty_existing_site = Site::embedded();
+    std::fs::create_dir_all(empty_existing_site.identity()).unwrap();
+    assert!(empty_existing_site.keys.open_for_signing().is_err());
+    assert!(empty_existing_site.keys.open_for_rotate(false).is_err());
+    assert_no_root_or_locks(&empty_existing_site.identity());
 
     let empty_site = Site::embedded();
     let err = run_mirror_vouch(&MirrorVouchArgs {
@@ -1640,5 +1648,85 @@ fn concurrent_open_signers_and_fleet_signer_run_in_parallel_with_rotate_root() {
         }
     });
 
+    assert_freshness_current(&site, &dep_root, &root_file);
+}
+
+#[test]
+fn post_migration_directory_without_lock_files_locks_before_reading() {
+    use crate::airgap::server_keys::{keys_limits, load_key_set_if_present};
+
+    let site = Site::embedded();
+    let online = place(&site).unwrap();
+    let (dep_root, _, _) = ceremony(&site, &online);
+    let root_file = write_root(&site, &dep_root);
+    let dir = site.identity();
+    let limits = keys_limits().unwrap();
+
+    let remove_locks = || {
+        let _ = std::fs::remove_file(dir.join(DEPLOYMENT_KEYS_LOCK_FILE));
+        let _ = std::fs::remove_file(dir.join(ROOT_KEY_LOCK_FILE));
+        assert!(!dir.join(DEPLOYMENT_KEYS_LOCK_FILE).exists());
+        assert!(!dir.join(ROOT_KEY_LOCK_FILE).exists());
+    };
+
+    remove_locks();
+    let loaded = load_key_set_if_present(&dir, &limits).unwrap().unwrap();
+    assert_eq!(loaded.deployment_id, DEPLOYMENT);
+    assert!(dir.join(DEPLOYMENT_KEYS_LOCK_FILE).is_file());
+
+    remove_locks();
+    let store = site
+        .keys
+        .open_for_place("dep-ceremony-post-migrate", Some(DEPLOYMENT))
+        .unwrap();
+    assert!(dir.join(DEPLOYMENT_KEYS_LOCK_FILE).is_file());
+    assert!(dir.join(ROOT_KEY_LOCK_FILE).is_file());
+    let placed = store
+        .place("dep-ceremony-post-migrate", Some(DEPLOYMENT))
+        .unwrap();
+    assert_eq!(placed.deployment_id, DEPLOYMENT);
+
+    remove_locks();
+    let site_ref = &site;
+    let barrier = Barrier::new(4);
+    let barrier_ref = &barrier;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            barrier_ref.wait();
+            for _ in 0..8 {
+                let outcome = site_ref
+                    .keys
+                    .open_for_rotate(false)
+                    .unwrap()
+                    .rotate_root()
+                    .unwrap();
+                assert!(outcome.deployment_keys_rewrapped);
+            }
+        });
+        for idx in 0..3 {
+            s.spawn(move || {
+                barrier_ref.wait();
+                for iter in 0..16 {
+                    if (idx + iter) % 2 == 0 {
+                        let store = site_ref.keys.open_for_signing().unwrap();
+                        let (dep, _) = store.fleet_signer().unwrap();
+                        assert_eq!(dep, DEPLOYMENT);
+                    } else {
+                        let store = site_ref
+                            .keys
+                            .open_for_place("dep-ceremony-reexport", Some(DEPLOYMENT))
+                            .unwrap();
+                        let placed = store
+                            .place("dep-ceremony-reexport", Some(DEPLOYMENT))
+                            .unwrap();
+                        assert_eq!(placed.deployment_id, DEPLOYMENT);
+                    }
+                }
+            });
+        }
+    });
+
+    assert!(dir.join(DEPLOYMENT_KEYS_LOCK_FILE).is_file());
+    assert!(dir.join(ROOT_KEY_LOCK_FILE).is_file());
     assert_freshness_current(&site, &dep_root, &root_file);
 }

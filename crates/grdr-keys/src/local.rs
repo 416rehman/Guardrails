@@ -315,16 +315,30 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     }
 }
 
+fn is_regular_non_link(meta: &std::fs::Metadata) -> bool {
+    !meta.file_type().is_symlink() && !is_reparse_point(meta) && meta.is_file()
+}
+
 fn existing_regular_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    !meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.is_file()
+    std::fs::symlink_metadata(path).is_ok_and(|meta| is_regular_non_link(&meta))
+}
+
+fn check_optional_regular_file(path: &Path, kind: &str) -> Result<bool, KeyError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if is_regular_non_link(&meta) => Ok(true),
+        Ok(_) => Err(file_error(
+            path,
+            &format!("{kind} is a symlink or not a regular file"),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(file_error(path, &err.to_string())),
+    }
 }
 
 /// Advisory lock on `<key file>.lock`, released when the handle drops.
 fn lock_file(path: &Path, access: LockAccess) -> Result<File, KeyError> {
     let lock_path = lock_file_path(path);
+    let _ = check_optional_regular_file(&lock_path, "lock file")?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -368,7 +382,7 @@ fn load_existing_stamped(
         let keys = read_keys(path, max_bytes)?.ok_or_else(|| missing_root_key_error(path))?;
         return Ok((keys, stamp));
     }
-    if read_keys(path, max_bytes)?.is_none() {
+    if !check_optional_regular_file(path, "key file")? {
         return Err(missing_root_key_error(path));
     }
     let _lock = lock_file(path, LockAccess::Shared)?;
@@ -389,7 +403,7 @@ fn load_or_create_stamped(
             return Ok((keys, stamp));
         }
     }
-    if read_keys(path, max_bytes)?.is_none() {
+    if !check_optional_regular_file(path, "key file")? {
         let mut keys = RootKeys::new();
         keys.insert(1, generate_key()?);
         let _ = write_keys(path, &keys, false, max_bytes)?;

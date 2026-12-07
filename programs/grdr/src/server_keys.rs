@@ -300,18 +300,11 @@ pub(crate) fn load_key_set_if_present(
     dir: &Path,
     limits: &ServerKeysLimits,
 ) -> Result<Option<OnlineKeySet>, AirgapCliError> {
-    let has_lock = is_regular_file_nofollow(&dir.join(DEPLOYMENT_KEYS_LOCK_FILE))
-        .map_err(|e| io_err(dir, &e.to_string()))?;
-    if has_lock {
-        let _lock = acquire_shared_dir_lock_file(dir, DEPLOYMENT_KEYS_LOCK_FILE)
-            .map_err(|e| io_err(dir, &e.to_string()))?;
-        return load_key_set(dir, limits);
-    }
-    let has_keys = is_regular_file_nofollow(&dir.join(DEPLOYMENT_KEYS_FILE))
-        .map_err(|e| io_err(dir, &e.to_string()))?;
-    if !has_keys {
+    if !has_key_set_or_lock(dir)? {
         return Ok(None);
     }
+    let _lock = acquire_shared_dir_lock_file(dir, DEPLOYMENT_KEYS_LOCK_FILE)
+        .map_err(|e| io_err(dir, &e.to_string()))?;
     load_key_set(dir, limits)
 }
 

@@ -494,13 +494,15 @@ fn placed_online_keys_open_after_migrating_to_ha() {
     embedded.open().unwrap().rotate_root().unwrap();
 
     migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    assert!(!fx.state().join("deployment-keys.lock").exists());
+    assert!(!fx.state().join("root.key.lock").exists());
     let cluster = KeysBackendArgs {
         profile: ServerProfileArg::Ha,
         object_store_dir: Some(fx.bucket.clone()),
         ..KeysBackendArgs::default()
     };
     assert_eq!(cluster.identity_dir().unwrap(), fx.state());
-    let (deployment_id, fleet) = cluster.open().unwrap().fleet_signer().unwrap();
+    let (deployment_id, fleet) = cluster.open_for_signing().unwrap().fleet_signer().unwrap();
     assert_eq!(deployment_id, "dep-0001");
     let placed_fleet = placed
         .keys
@@ -508,6 +510,15 @@ fn placed_online_keys_open_after_migrating_to_ha() {
         .find(|k| k.role == grdr_update::TufRole::Fleet)
         .unwrap();
     assert_eq!(fleet.key_id(), placed_fleet.key_id);
+    let rotated = cluster
+        .open_for_rotate(false)
+        .unwrap()
+        .rotate_root()
+        .unwrap();
+    assert_eq!(rotated.root_version, Some(3));
+    assert!(rotated.deployment_keys_rewrapped);
+    assert!(fx.state().join("deployment-keys.lock").is_file());
+    assert!(fx.state().join("root.key.lock").is_file());
 }
 
 #[test]

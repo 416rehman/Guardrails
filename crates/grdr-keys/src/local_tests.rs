@@ -172,3 +172,87 @@ fn open_existing_refuses_missing_file_without_creating_anything() {
     assert_eq!(opened.key_ref(), created.key_ref());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_existing_and_open_create_lock_file_when_absent_and_sync_with_rotate() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-keys-post-migrate-lock-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let key_path = dir.join("root.key");
+    let lock_path = lock_file_path(&key_path);
+    let created = LocalRootKeys::open(LocalRootSource::File(key_path.clone()), 64).unwrap();
+    let expected_ref = created.key_ref().to_owned();
+    drop(created);
+
+    std::fs::remove_file(&lock_path).unwrap();
+    assert!(!lock_path.exists());
+    let opened_existing =
+        LocalRootKeys::open_existing(LocalRootSource::File(key_path.clone()), 64).unwrap();
+    assert_eq!(opened_existing.key_ref(), expected_ref);
+    assert!(lock_path.is_file());
+    drop(opened_existing);
+
+    std::fs::remove_file(&lock_path).unwrap();
+    assert!(!lock_path.exists());
+    let reopened = LocalRootKeys::open(LocalRootSource::File(key_path.clone()), 64).unwrap();
+    assert_eq!(reopened.key_ref(), expected_ref);
+    assert!(lock_path.is_file());
+    drop(reopened);
+
+    std::fs::remove_file(&lock_path).unwrap();
+    let binding = RootBinding {
+        organisation: "org-test",
+        kek_version: 1,
+    };
+    let latest_ct: Mutex<Option<WrappedRootSecret>> = Mutex::new(None);
+    let key_path_ref = &key_path;
+    let expected_ref_str = expected_ref.as_str();
+    let binding_ref = &binding;
+    let latest_ct_ref = &latest_ct;
+    let barrier = std::sync::Barrier::new(3);
+    let barrier_ref = &barrier;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            barrier_ref.wait();
+            for _ in 0..16 {
+                let port =
+                    LocalRootKeys::open_existing(LocalRootSource::File(key_path_ref.clone()), 64)
+                        .unwrap();
+                port.rotate_root().unwrap();
+                let wrapped = port
+                    .root_wrap(binding_ref, b"rotated-secret-32-bytes-00000000")
+                    .unwrap();
+                *latest_ct_ref.lock().unwrap() = Some(wrapped);
+            }
+        });
+        for idx in 0..2 {
+            s.spawn(move || {
+                barrier_ref.wait();
+                for iter in 0..24 {
+                    let port = if (idx + iter) % 2 == 0 {
+                        LocalRootKeys::open_existing(
+                            LocalRootSource::File(key_path_ref.clone()),
+                            64,
+                        )
+                        .unwrap()
+                    } else {
+                        LocalRootKeys::open(LocalRootSource::File(key_path_ref.clone()), 64)
+                            .unwrap()
+                    };
+                    assert_eq!(port.key_ref(), expected_ref_str);
+                    if let Some(ct) = latest_ct_ref.lock().unwrap().clone() {
+                        assert_eq!(
+                            port.root_unwrap(binding_ref, &ct).unwrap().expose(),
+                            b"rotated-secret-32-bytes-00000000"
+                        );
+                    }
+                }
+            });
+        }
+    });
+
+    assert!(lock_path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
