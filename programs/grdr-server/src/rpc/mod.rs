@@ -100,13 +100,16 @@ struct Execution {
     replay: Replay,
 }
 
+/// Post-audit work run only after the handler's `AuditClass::SensitiveRead` entry is persisted.
+pub(crate) type AuditCommitHook = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>;
+
 /// Handler output with optional customer-organisation attribution and post-audit commit work for
 /// grant-scoped operator reads (`AuditClass::SensitiveRead`).
 pub(crate) struct AuditedResponse<Resp> {
     pub(crate) response: Resp,
     pub(crate) revision: Option<RevisionMeta>,
     pub(crate) accessed_organisation: Option<String>,
-    pub(crate) on_audited: Option<Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>>,
+    pub(crate) on_audited: Option<AuditCommitHook>,
 }
 
 pub async fn run_rpc<Req, Resp, F, Fut>(
