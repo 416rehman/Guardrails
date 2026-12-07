@@ -23,7 +23,7 @@ cargo test -p grdr-export --locked
 
 ## Limits
 
-The formatters are tested against fixtures and stand-ins. Sending to each vendor's live service needs your own account and is not exercised in this crate's tests.
+`deliver_http_post`, `deliver_splunk_hec`, `deliver_webhook_signed`, `deliver_s3_sigv4_put`, `deliver_otlp_http`, `deliver_syslog_rfc5425`, and `deliver_elastic_bulk` are verified in unit tests and against pinned containers (`wiremock`, SeaweedFS, OpenTelemetry Collector, syslog-ng, OpenSearch) when Docker with Linux containers is available. Set `GRDR_IT_REQUIRE_CONTAINERS=1` to fail instead of skipping when Docker is unavailable. Vendor SaaS destinations that require external accounts remain covered via local fixtures and HTTP stand-ins.
 
 ## Related
 
