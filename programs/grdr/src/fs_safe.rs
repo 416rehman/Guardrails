@@ -4,17 +4,25 @@
 
 #[path = "fs_safe_os.rs"]
 mod os;
+#[path = "fs_safe_tree.rs"]
+mod tree;
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use grdr_crypto::{CryptoError, SigningKeypair, fill_random};
+use grdr_crypto::{CryptoError, SigningKeypair};
 use os::{
-    apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags,
-    apply_private_write_flags, clear_readonly_for_wipe, create_safe_dir, is_nofollow_open_error,
-    is_os_root_alias, is_symlink_or_reparse, set_private_file_handle_mode,
-    verify_same_file_identity,
+    apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags, is_os_root_alias,
+    is_symlink_or_reparse, set_private_file_handle_mode, verify_same_file_identity,
+};
+#[cfg(not(unix))]
+use os::{
+    atomic_write_bytes_not_unix, ensure_safe_dir_all_not_unix, read_bounded_regular_not_unix,
+};
+pub use tree::{
+    remove_dir_tree_nofollow, remove_dir_tree_nofollow_status, remove_regular_file_nofollow_status,
+    secure_delete_file, secure_remove_dir_tree_nofollow,
 };
 use zeroize::Zeroize;
 
@@ -35,30 +43,66 @@ pub struct StateDirLock {
 }
 
 pub fn path_exists_nofollow(path: &Path) -> Result<bool, FsSafeError> {
-    reject_symlinks_on_existing_prefixes(path)?;
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if is_symlink_or_reparse(&meta) {
-                return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
-            }
-            Ok(true)
+    #[cfg(unix)]
+    {
+        if path.as_os_str().is_empty() {
+            return Ok(false);
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(io_err(path, &err.to_string())),
+        match grdr_peer_os::unix_local_fs::inspect_nofollow_checked(path)
+            .map_err(map_unix_fs_err)?
+        {
+            grdr_ports::RegularEntryKind::Missing => Ok(false),
+            grdr_ports::RegularEntryKind::UnsafeOrOther => {
+                Err(FsSafeError::SymlinkForbidden(path.display().to_string()))
+            }
+            grdr_ports::RegularEntryKind::File | grdr_ports::RegularEntryKind::Dir => Ok(true),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        reject_symlinks_on_existing_prefixes(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) {
+                    return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+                }
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(io_err(path, &err.to_string())),
+        }
     }
 }
 
 pub fn is_regular_file_nofollow(path: &Path) -> Result<bool, FsSafeError> {
-    reject_symlinks_on_existing_prefixes(path)?;
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if is_symlink_or_reparse(&meta) {
-                return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
-            }
-            Ok(meta.is_file())
+    #[cfg(unix)]
+    {
+        if path.as_os_str().is_empty() {
+            return Ok(false);
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(io_err(path, &err.to_string())),
+        match grdr_peer_os::unix_local_fs::inspect_nofollow_checked(path)
+            .map_err(map_unix_fs_err)?
+        {
+            grdr_ports::RegularEntryKind::File => Ok(true),
+            grdr_ports::RegularEntryKind::UnsafeOrOther => {
+                Err(FsSafeError::SymlinkForbidden(path.display().to_string()))
+            }
+            grdr_ports::RegularEntryKind::Missing | grdr_ports::RegularEntryKind::Dir => Ok(false),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        reject_symlinks_on_existing_prefixes(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) {
+                    return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+                }
+                Ok(meta.is_file())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(io_err(path, &err.to_string())),
+        }
     }
 }
 
@@ -107,49 +151,12 @@ pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
     Ok(StateDirLock { _file: file })
 }
 
-pub fn remove_dir_tree_nofollow(root: &Path) -> Result<(), FsSafeError> {
-    remove_dir_tree_with_wipe(root, false)
-}
-
-pub fn secure_remove_dir_tree_nofollow(root: &Path) -> Result<(), FsSafeError> {
-    remove_dir_tree_with_wipe(root, true)
-}
-
-fn remove_dir_tree_with_wipe(root: &Path, wipe_files: bool) -> Result<(), FsSafeError> {
-    reject_symlinks_on_existing_prefixes(root)?;
-    let meta = match fs::symlink_metadata(root) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(io_err(root, &err.to_string())),
-    };
-    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-        return Err(FsSafeError::SymlinkForbidden(root.display().to_string()));
-    }
-    remove_dir_children_nofollow(root, wipe_files)?;
-    fs::remove_dir(root).map_err(|e| io_err(root, &e.to_string()))
-}
-
-fn remove_dir_children_nofollow(dir: &Path, wipe_files: bool) -> Result<(), FsSafeError> {
-    for entry in fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
-        let entry = entry.map_err(|e| io_err(dir, &e.to_string()))?;
-        let child = entry.path();
-        let meta = fs::symlink_metadata(&child).map_err(|e| io_err(&child, &e.to_string()))?;
-        if is_symlink_or_reparse(&meta) {
-            return Err(FsSafeError::SymlinkForbidden(child.display().to_string()));
-        }
-        if meta.is_dir() {
-            remove_dir_children_nofollow(&child, wipe_files)?;
-            fs::remove_dir(&child).map_err(|e| io_err(&child, &e.to_string()))?;
-        } else if wipe_files {
-            secure_delete_file(&child)?;
-        } else {
-            fs::remove_file(&child).map_err(|e| io_err(&child, &e.to_string()))?;
-        }
-    }
-    Ok(())
-}
-
-fn is_valid_os_root_alias_ancestor(acc: &Path, meta: &fs::Metadata, has_more: bool) -> bool {
+#[cfg_attr(unix, allow(dead_code, reason = "used by non-Unix prefix fallback"))]
+pub(super) fn is_valid_os_root_alias_ancestor(
+    acc: &Path,
+    meta: &fs::Metadata,
+    has_more: bool,
+) -> bool {
     has_more && is_os_root_alias(acc, meta) && fs::metadata(acc).is_ok_and(|target| target.is_dir())
 }
 
@@ -184,36 +191,23 @@ pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeErr
 }
 
 pub fn ensure_safe_dir_all(dir: &Path, private_mode: bool) -> Result<(), FsSafeError> {
-    reject_symlinks_on_existing_prefixes(dir)?;
-    let mut acc = PathBuf::new();
-    let mut comps = dir.components().peekable();
-    while let Some(comp) = comps.next() {
-        acc.push(comp.as_os_str());
-        if matches!(
-            comp,
-            Component::Prefix(_) | Component::RootDir | Component::CurDir
-        ) {
-            continue;
+    #[cfg(unix)]
+    {
+        if dir.as_os_str().is_empty() {
+            return Ok(());
         }
-        match fs::symlink_metadata(&acc) {
-            Ok(meta) => {
-                if is_symlink_or_reparse(&meta) {
-                    if is_valid_os_root_alias_ancestor(&acc, &meta, comps.peek().is_some()) {
-                        continue;
-                    }
-                    return Err(FsSafeError::SymlinkForbidden(acc.display().to_string()));
-                }
-                if !meta.is_dir() {
-                    return Err(FsSafeError::SymlinkForbidden(acc.display().to_string()));
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                create_safe_dir(&acc, private_mode)?;
-            }
-            Err(err) => return Err(io_err(&acc, &err.to_string())),
-        }
+        let privacy = if private_mode {
+            grdr_peer_os::unix_local_fs::DirPrivacy::Private
+        } else {
+            grdr_peer_os::unix_local_fs::DirPrivacy::Shared
+        };
+        grdr_peer_os::unix_local_fs::ensure_dir_nofollow_checked(dir, privacy)
+            .map_err(map_unix_fs_err)
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        ensure_safe_dir_all_not_unix(dir, private_mode)
+    }
 }
 
 /// Ensures `dir` exists without symlinks and restricts its permissions even if it pre-existed.
@@ -247,30 +241,30 @@ pub fn restrict_private_file(path: &Path) -> Result<(), FsSafeError> {
 }
 
 pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSafeError> {
-    reject_symlinks_on_existing_prefixes(path)?;
-    let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
-    if is_symlink_or_reparse(&meta) || !meta.is_file() {
-        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+    #[cfg(unix)]
+    {
+        let file = grdr_peer_os::unix_local_fs::open_nofollow_read_checked(path)
+            .map_err(map_unix_fs_err)?;
+        let meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+        if meta.len() > max_bytes {
+            return Err(FsSafeError::PolicyViolation {
+                path: path.display().to_string(),
+                detail: format!("size {} exceeds bound {max_bytes}", meta.len()),
+            });
+        }
+        read_file_bounded(path, file, max_bytes)
     }
-    if meta.len() > max_bytes {
-        return Err(FsSafeError::PolicyViolation {
-            path: path.display().to_string(),
-            detail: format!("size {} exceeds bound {max_bytes}", meta.len()),
-        });
+    #[cfg(not(unix))]
+    {
+        read_bounded_regular_not_unix(path, max_bytes)
     }
+}
 
-    let mut open_opts = OpenOptions::new();
-    open_opts.read(true);
-    apply_nofollow_flags(&mut open_opts);
-    let file = open_opts
-        .open(path)
-        .map_err(|e| io_err(path, &e.to_string()))?;
-    let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
-    if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
-        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
-    }
-    verify_same_file_identity(path, &meta, &handle_meta)?;
-
+pub(super) fn read_file_bounded(
+    path: &Path,
+    file: fs::File,
+    max_bytes: u64,
+) -> Result<Vec<u8>, FsSafeError> {
     let mut raw = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut raw)
@@ -335,80 +329,47 @@ pub fn atomic_write_bytes(
     bytes: &[u8],
     private_mode: bool,
 ) -> Result<(), FsSafeError> {
-    reject_symlinks_on_existing_prefixes(dest)?;
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
+    #[cfg(unix)]
     {
-        ensure_safe_dir_all(parent, private_mode)?;
+        use grdr_peer_os::unix_local_fs::{
+            FilePrivacy, WriteParentPolicy, atomic_write_nofollow_checked,
+        };
+        let privacy = if private_mode {
+            FilePrivacy::Private
+        } else {
+            FilePrivacy::Shared
+        };
+        atomic_write_nofollow_checked(dest, bytes, privacy, WriteParentPolicy::Harden)
+            .map_err(map_unix_fs_err)
     }
-    match fs::symlink_metadata(dest) {
-        Ok(meta) => {
-            if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                return Err(FsSafeError::SymlinkForbidden(dest.display().to_string()));
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(io_err(dest, &err.to_string())),
+    #[cfg(not(unix))]
+    {
+        atomic_write_bytes_not_unix(dest, bytes, private_mode)
     }
-
-    let tmp_path = unique_staging_path(dest)?;
-    let write_res = (|| -> Result<(), FsSafeError> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        if private_mode {
-            apply_private_write_flags(&mut opts);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(if private_mode { 0o600 } else { 0o644 });
-        }
-        let mut file = opts
-            .open(&tmp_path)
-            .map_err(|e| io_err(&tmp_path, &e.to_string()))?;
-        file.write_all(bytes)
-            .map_err(|e| io_err(&tmp_path, &e.to_string()))?;
-        if private_mode {
-            set_private_file_handle_mode(&tmp_path, &file)?;
-        }
-        file.sync_all()
-            .map_err(|e| io_err(&tmp_path, &e.to_string()))?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        if let Err(rm_err) = fs::remove_file(&tmp_path)
-            && rm_err.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(io_err(
-                &tmp_path,
-                &format!("{err}; staging cleanup failed: {rm_err}"),
-            ));
-        }
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, dest) {
-        if let Err(rm_err) = fs::remove_file(&tmp_path)
-            && rm_err.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(io_err(
-                dest,
-                &format!("{err}; staging cleanup failed: {rm_err}"),
-            ));
-        }
-        return Err(io_err(dest, &err.to_string()));
-    }
-    Ok(())
 }
 
 pub fn verify_regular_non_reparse(path: &Path) -> Result<(), FsSafeError> {
-    reject_symlinks_on_existing_prefixes(path)?;
-    let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
-    if is_symlink_or_reparse(&meta) || !meta.is_file() {
-        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+    #[cfg(unix)]
+    {
+        match grdr_peer_os::unix_local_fs::inspect_nofollow_checked(path)
+            .map_err(map_unix_fs_err)?
+        {
+            grdr_ports::RegularEntryKind::File => Ok(()),
+            grdr_ports::RegularEntryKind::Missing => Err(io_err(path, "No such file or directory")),
+            grdr_ports::RegularEntryKind::Dir | grdr_ports::RegularEntryKind::UnsafeOrOther => {
+                Err(FsSafeError::SymlinkForbidden(path.display().to_string()))
+            }
+        }
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        reject_symlinks_on_existing_prefixes(path)?;
+        let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
+        if is_symlink_or_reparse(&meta) || !meta.is_file() {
+            return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+        }
+        Ok(())
+    }
 }
 
 pub fn load_or_create_private_keypair(path: &Path) -> Result<SigningKeypair, FsSafeError> {
@@ -439,62 +400,16 @@ pub fn load_or_create_private_keypair(path: &Path) -> Result<SigningKeypair, FsS
     })
 }
 
-pub fn secure_delete_file(path: &Path) -> Result<(), FsSafeError> {
-    reject_symlinks_on_existing_prefixes(path)?;
-    let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
-    if is_symlink_or_reparse(&meta) || !meta.is_file() {
-        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
-    }
-    let len = usize::try_from(meta.len().min(1024 * 1024)).unwrap_or(1024);
-    if len > 0 {
-        let pre_write_meta = clear_readonly_for_wipe(path, &meta)?;
-        let mut del_opts = OpenOptions::new();
-        del_opts.write(true);
-        apply_nofollow_flags(&mut del_opts);
-        let mut file = match del_opts.open(path) {
-            Ok(f) => f,
-            Err(err) => {
-                if is_nofollow_open_error(&err)
-                    || fs::symlink_metadata(path)
-                        .is_ok_and(|m| is_symlink_or_reparse(&m) || !m.is_file())
-                {
-                    return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
-                }
-                return Err(io_err(path, &err.to_string()));
-            }
-        };
-        let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
-        if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
-            return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+#[cfg(unix)]
+pub(super) fn map_unix_fs_err(err: grdr_peer_os::unix_local_fs::UnixFsError) -> FsSafeError {
+    match err {
+        grdr_peer_os::unix_local_fs::UnixFsError::SymlinkOrUnsafe(detail) => {
+            FsSafeError::SymlinkForbidden(detail)
         }
-        verify_same_file_identity(path, &pre_write_meta, &handle_meta)?;
-        let zeros = zeroize::Zeroizing::new(vec![0_u8; len]);
-        file.write_all(&zeros)
-            .map_err(|e| io_err(path, &e.to_string()))?;
-        file.sync_all().map_err(|e| io_err(path, &e.to_string()))?;
+        grdr_peer_os::unix_local_fs::UnixFsError::Io { path, detail, .. } => {
+            FsSafeError::Io { path, detail }
+        }
     }
-    fs::remove_file(path).map_err(|e| io_err(path, &e.to_string()))
-}
-
-fn unique_staging_path(dest: &Path) -> Result<PathBuf, FsSafeError> {
-    let mut rnd = [0_u8; 8];
-    fill_random(&mut rnd).map_err(|e| FsSafeError::Crypto {
-        path: dest.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    let hex = grdr_crypto::sha256_hex(&rnd);
-    let tag = hex.get(..12).unwrap_or("tmp");
-    let file_name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("artifact");
-    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-    let dir = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    Ok(dir.join(format!(".{file_name}.{tag}.tmp")))
 }
 
 pub(super) fn io_err(path: &Path, detail: &str) -> FsSafeError {

@@ -437,6 +437,150 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "DirStream::drop"
+lines = "30-37"
+invariant = "Closes NonNull<libc::DIR> returned by fdopendir exactly once on drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "open_anchor_dir"
+lines = "97-110"
+invariant = "Opens static CStr root `/` or `.` with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC and wraps non-negative fd in OwnedFd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "clone_dir_fd"
+lines = "112-124"
+invariant = "Duplicates valid BorrowedFd with F_DUPFD_CLOEXEC and wraps non-negative result in OwnedFd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "openat_dir"
+lines = "126-142"
+invariant = "Calls POSIX openat on open BorrowedFd with NUL-terminated component CStr and O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "mkdirat_dir"
+lines = "144-154"
+invariant = "Calls POSIX mkdirat on open BorrowedFd with NUL-terminated child CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "openat_file"
+lines = "156-172"
+invariant = "Calls POSIX openat without O_CREAT on open BorrowedFd with NUL-terminated CStr and wraps non-negative fd in File."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "openat_file_create"
+lines = "174-192"
+invariant = "Calls POSIX openat(O_CREAT | O_EXCL | O_NOFOLLOW) passing c_uint mode variadic argument and wraps non-negative fd in File."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fstat_fd"
+lines = "194-203"
+invariant = "Writes fstat output solely into stack-allocated zero-initialized libc::stat."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fstatat_nofollow"
+lines = "205-225"
+invariant = "Calls fstatat with AT_SYMLINK_NOFOLLOW on open BorrowedFd and NUL-terminated CStr into stack libc::stat."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "unlinkat_entry"
+lines = "227-241"
+invariant = "Calls POSIX unlinkat on open BorrowedFd with NUL-terminated CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "renameat_entry"
+lines = "243-266"
+invariant = "Calls POSIX renameat across two open BorrowedFds and NUL-terminated CStrs."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fchown_fd"
+lines = "268-278"
+invariant = "Calls POSIX fchown on validated open non-symlink file descriptor."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fchownat_nofollow"
+lines = "280-304"
+invariant = "Calls POSIX fchownat with AT_SYMLINK_NOFOLLOW on open parent BorrowedFd and NUL-terminated CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "readlinkat_entry"
+lines = "306-339"
+invariant = "Reads symlink target via POSIX readlinkat on open BorrowedFd into bounded PATH_MAX byte buffer and slices 0..used."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "clear_os_errno"
+lines = "341-366"
+invariant = "Zeros thread-local errno through OS-provided pointer accessor before readdir."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "read_dir_names_at"
+lines = "368-404"
+invariant = "Transfers exclusive dup fd to fdopendir guarded by DirStream RAII, clears errno before each readdir, and copies NUL-terminated d_name CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "verify_windows_access"
 lines = "68-143"
@@ -4138,7 +4282,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "FilterEnumGuard::drop"
-lines = "59-67"
+lines = "105-113"
 invariant = "Calls FwpmFilterDestroyEnumHandle0 once with the engine and enum handle created by FwpmFilterCreateEnumHandle0."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4147,7 +4291,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "session_filter_ids"
-lines = "90-150"
+lines = "318-378"
 invariant = "Enumerates filters in bounded pages; each FwpmFilterEnum0 page is read for at most the returned count and freed once with FwpmFreeMemory0."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4156,7 +4300,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "is_ours"
-lines = "152-163"
+lines = "380-391"
 invariant = "Reads providerKey of a non-null FWPM_FILTER0 returned by FwpmFilterEnum0 only when the pointer is non-null."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4165,16 +4309,34 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "on_bfe_status"
-lines = "165-182"
-invariant = "SCM notify APC: context is the boxed AtomicBool owned by WfpBfeWatch, which outlives every armed notification because close_handles drains APCs before it is dropped."
+lines = "393-410"
+invariant = "SCM notify APC: context is the boxed AtomicBool owned by Win32BfeHandles, which outlives every armed notification because Win32BfeHandles::drop closes handles and drains APCs before notify and fired drop."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
-symbol = "WfpBfeWatch::wait"
-lines = "199-216"
+symbol = "Win32BfeHandles::drop"
+lines = "135-145"
+invariant = "Closes the service and SCM handles once, then drains pending notify APCs with SleepEx(0, 1) before notify and fired drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "Win32BfeChannel::arm"
+lines = "155-169"
+invariant = "NotifyServiceStatusChangeW receives the open service handle and the boxed SERVICE_NOTIFY_2W inside Win32BfeHandles, whose address stays put until handles close in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "Win32BfeChannel::poll_status"
+lines = "171-194"
 invariant = "SleepEx with alertable=1 only delivers queued APCs on this thread."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4182,26 +4344,8 @@ verification = ["cargo test -p grdr-sensor-windows"]
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
-symbol = "WfpBfeWatch::arm"
-lines = "218-251"
-invariant = "NotifyServiceStatusChangeW receives the open service handle and the boxed SERVICE_NOTIFY_2W, whose address is stable for the life of the watch."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
-symbol = "WfpBfeWatch::close_handles"
-lines = "253-264"
-invariant = "Closes the service and SCM handles once, then drains pending notify APCs with SleepEx(0, 1) before the boxes are freed."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "open_bfe_service"
-lines = "273-302"
+lines = "422-456"
 invariant = "OpenSCManagerW/OpenServiceW take NUL-terminated UTF-16 names; the SCM handle is closed once if the service cannot be opened."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
