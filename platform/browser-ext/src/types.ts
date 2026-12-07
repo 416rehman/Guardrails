@@ -122,16 +122,17 @@ export interface DlpDetectorsCatalog {
   rules: DlpDetectorRule[];
 }
 
-export interface ManagedExtensionConfig {
-  organizationId: string;
+export type ManagedExtensionConfig = {
   organizationDomain: string;
   profileScope: "all" | "work-only";
-  serverOrigin: string;
   failClosedOnDegraded: boolean;
   blockAnonymousSessions: boolean;
   tenantRestrictions: Record<string, string[]>;
   appModes: Record<string, BrowserMode>;
-}
+} & (
+  | { kind: "unconfigured" }
+  | { kind: "configured"; organizationId: string; serverOrigin: string }
+);
 
 export type ProfileCoverage = "pending" | "active" | "excluded";
 export type ExtensionSnapshot = ExtensionStateSnapshot | { coverage: "pending" | "excluded" };

@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,10 +43,10 @@ const { createWindowBridgeTransport, extractBodyMetadata, extractFileExtensions,
 const { bootstrapContentBridge } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/content-bridge.mjs")).href
 );
-const { ExtensionRuntimeController, registerRuntimeMessageListener } = await import(
+const { ExtensionRuntimeController, parseManagedConfig, registerRuntimeMessageListener } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/service-worker.mjs")).href
 );
-const { createPreviewSnapshot, matchesDestinationHost, unwrapSnapshotResponse, verdictLabel } = await import(
+const { matchesDestinationHost, unwrapSnapshotResponse, verdictLabel } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/ui-i18n.mjs")).href
 );
 
@@ -76,6 +78,79 @@ test("static security scan proves zero paste, clipboard, or keystroke listeners 
       );
     }
   }
+});
+
+test("extension sources and build outputs contain no retired sample identities", () => {
+  const retired = [
+    ["org", "corp", "prod"].join("-"),
+    ["ws", "corp", "enterprise"].join("-"),
+    ["corp", "example"].join("."),
+    ["corp", "enterprise"].join("-"),
+    ["guardrails", "internal"].join("."),
+  ];
+  const dirs = [EXT_ROOT];
+  while (dirs.length) {
+    const dir = dirs.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = resolve(dir, entry.name);
+      if (entry.isDirectory() && !["node_modules", "target"].includes(entry.name)) dirs.push(path);
+      if (!entry.isFile()) continue;
+      const content = readFileSync(path);
+      for (const identity of retired) {
+        assert.ok(!content.includes(identity), `Retired sample identity in ${path}`);
+      }
+    }
+  }
+
+  const uiI18nSource = readFileSync(resolve(EXT_ROOT, "src/ui-i18n.ts"), "utf8");
+  assert.equal(uiI18nSource.includes("serverOrigin"), false);
+  assert.equal(uiI18nSource.includes("createPreviewSnapshot"), false);
+  assert.equal(/https?:\/\/(?!www\.w3\.org\/2000\/svg)/.test(uiI18nSource), false);
+});
+
+test("parseManagedConfig and NativeHostBridge keep unconfigured state free of built-in defaults", async () => {
+  const unconfiguredCases = [
+    {},
+    { organizationId: "org-only" },
+    { serverOrigin: "https://mirror.example.test" },
+    { organizationId: "   ", serverOrigin: "https://mirror.example.test" },
+    { organizationId: null, serverOrigin: null },
+  ];
+  for (const raw of unconfiguredCases) {
+    const parsed = parseManagedConfig(raw);
+    assert.equal(parsed.kind, "unconfigured");
+    assert.equal(Object.hasOwn(parsed, "organizationId"), false);
+    assert.equal(Object.hasOwn(parsed, "serverOrigin"), false);
+    assert.equal(parsed.blockAnonymousSessions, false);
+  }
+
+  const configured = parseManagedConfig({
+    organizationId: " org-test ",
+    serverOrigin: " https://mirror.example.test ",
+  });
+  assert.equal(configured.kind, "configured");
+  assert.equal(configured.organizationId, "org-test");
+  assert.equal(configured.serverOrigin, "https://mirror.example.test");
+  assert.equal(configured.blockAnonymousSessions, true);
+
+  let sentHello = null;
+  const bridge = new NativeHostBridge();
+  bridge.connect(
+    () => ({
+      postMessage: (msg) => {
+        if (msg.type === "hello") sentHello = msg;
+      },
+      onMessage: { addListener() {} },
+      onDisconnect: { addListener() {} },
+    }),
+    PACKAGE_VERSION,
+    "chrome",
+    parseManagedConfig({}),
+  );
+  bridge.disconnect();
+  assert.ok(sentHello);
+  assert.equal(Object.hasOwn(sentHello, "organization_id"), false);
+  assert.equal(Object.hasOwn(sentHello, "server_origin"), false);
 });
 
 test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> and ship full assets", () => {
@@ -296,6 +371,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
 
   const bridge = new NativeHostBridge();
   const missingStatus = bridge.connect(() => null, PACKAGE_VERSION, "chrome", {
+    kind: "configured",
     organizationId: "org",
     serverOrigin: "http://127.0.0.1:8787",
     failClosedOnDegraded: false,
@@ -310,6 +386,8 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
     () => ({
       postMessage: (msg) => {
         if (msg.type === "hello") {
+          assert.equal(msg.organization_id, "org");
+          assert.equal(msg.server_origin, "http://127.0.0.1:8787");
           queueMicrotask(() =>
             messageListener?.({
               type: "hello",
@@ -337,6 +415,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
     PACKAGE_VERSION,
     "chrome",
     {
+      kind: "configured",
       organizationId: "org",
       serverOrigin: "http://127.0.0.1:8787",
       failClosedOnDegraded: false,
@@ -356,7 +435,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
 test("DNR compiler uses single-value set headers, strips consumer_accounts, and stays within 5000 rule budget", () => {
   const compiled = compileTenantDnrRules(tenantProviders, {
     organizationId: "org-acme",
-    serverOrigin: "https://guardrails.internal:8443",
+    serverOrigin: "https://guardrails.example.test:8443",
     failClosedOnDegraded: false,
     blockAnonymousSessions: true,
     tenantRestrictions: {
@@ -601,33 +680,111 @@ test("ExtensionRuntimeController coordinates Wasm evaluation, DNR, WebMCP ledger
   assert.equal(decision.verdict, "step_up");
   assert.equal(decision.hostDegraded, true);
   const snap = controller.getSnapshot();
+  assert.equal(snap.managedConfig.kind, "unconfigured");
+  assert.ok(!Object.hasOwn(snap.managedConfig, "organizationId"));
+  assert.ok(!Object.hasOwn(snap.managedConfig, "serverOrigin"));
+  assert.equal(snap.dnrSummary.ruleCount, 0);
   assert.equal(snap.wasmInfo.ready, true);
   assert.equal(snap.wasmInfo.importCount, 0);
   assert.equal(snap.webMcpTools.length, 1);
   assert.equal(snap.recentDecisions.length, 1);
 });
 
-test("build renders every MDM template into dist/mdm with valid, escaped content", () => {
+test("build writes MDM templates and customer rendering escapes XML values", () => {
   for (const [fmt, rel] of STATIC_MDM_OUTPUTS) {
     const filePath = resolve(DIST_ROOT, "mdm", rel);
     assert.ok(existsSync(filePath), `Missing rendered MDM template ${rel}`);
     const content = readFileSync(filePath, "utf8");
-    assert.equal(content, `${renderBrowserMdmArtifact(fmt)}\n`);
     if (rel.endsWith(".json")) {
       JSON.parse(content);
     } else if (rel.endsWith(".xml") || rel.endsWith(".admx") || rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
       assert.ok(content.startsWith("<?xml"), `Expected XML header in ${rel}`);
     }
     const renderedCustom = renderBrowserMdmArtifact(fmt, {
-      mirrorOrigin: "https://mirror.corp.example:8443",
+      mirrorOrigin: "https://mirror.example.test:8443",
       chromeExtensionId: "ext_<b>",
       firefoxExtensionId: "ff_<b>@corp",
       orgId: "org_<test>",
+      tenantRestrictions: { anthropic: ["org-test"] },
     });
     if (rel.endsWith(".xml") || rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
       assert.equal(renderedCustom.includes("<b>"), false);
       assert.ok(renderedCustom.includes("&lt;b&gt;"));
     }
+  }
+});
+
+test("MDM CLI requires customer settings and validates tenant input by provider", (t) => {
+  const script = resolve(EXT_ROOT, "mdm/render-mdm.mjs");
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  const originArgs = ["--origin", "https://mirror.example.test"];
+  const orgArgs = [...originArgs, "--org", "test-organisation"];
+
+  for (const [code, args] of [
+    ["0904", []],
+    ["0904", ["--format", "chrome_update_xml"]],
+    ["0912", originArgs],
+    ["0913", orgArgs],
+  ]) {
+    const failed = run(...args);
+    assert.equal(failed.status, 1);
+    assert.equal(failed.stdout, "");
+    assert.match(failed.stderr, new RegExp(`GRDR-EXT-${code}`));
+  }
+
+  for (const badFlag of ["bad", "=id", "anthropic=", "unknown=id", "anthropic=a,b"]) {
+    const failed = run(...orgArgs, "--tenant", badFlag);
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /GRDR-EXT-0913/);
+  }
+
+  const flagRendered = run(
+    ...orgArgs,
+    "--tenant",
+    "anthropic=org-a",
+    "--tenant",
+    "anthropic=org-b",
+    "--tenant",
+    "openai_chatgpt=ws-1",
+  );
+  assert.equal(flagRendered.status, 0, flagRendered.stderr);
+  const [flagPolicy] = Object.values(JSON.parse(flagRendered.stdout).policies.ManagedStorage);
+  assert.deepEqual(flagPolicy.tenantRestrictions, {
+    anthropic: ["org-a", "org-b"],
+    openai_chatgpt: ["ws-1"],
+  });
+
+  const dir = mkdtempSync(resolve(tmpdir(), "grdr-mdm-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = resolve(dir, "tenants.json");
+  for (const tenantRestrictions of [
+    { unknown_provider: ["tenant"] },
+    { anthropic: [] },
+    { anthropic: ["a,b"] },
+    { entra_id: ["a b"] },
+    { google_workspace: ["consumer_accounts"] },
+  ]) {
+    writeFileSync(file, JSON.stringify(tenantRestrictions));
+    const failed = run(...orgArgs, "--tenant-file", file);
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /GRDR-EXT-0913/);
+  }
+
+  const tenantRestrictions = { openai_chatgpt: ["workspace-test"], google_workspace: ["work.example"] };
+  writeFileSync(file, JSON.stringify(tenantRestrictions));
+  const rendered = run(...orgArgs, "--tenant-file", file);
+  assert.equal(rendered.status, 0, rendered.stderr);
+  const [policy] = Object.values(JSON.parse(rendered.stdout).policies.ManagedStorage);
+  assert.equal(policy.organizationId, "test-organisation");
+  assert.equal(policy.serverOrigin, "https://mirror.example.test");
+  assert.deepEqual(policy.tenantRestrictions, tenantRestrictions);
+
+  const template = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/chrome-enterprise.json"), "utf8"));
+  const [placeholderPolicy] = Object.values(template.policies.ManagedStorage);
+  const schema = JSON.parse(readFileSync(resolve(EXT_ROOT, "manifests/managed_schema.json"), "utf8"));
+  for (const key of ["organizationId", "serverOrigin"]) {
+    assert.equal(placeholderPolicy[key], null);
+    assert.equal(schema.properties[key].type, "string");
   }
 });
 
@@ -919,8 +1076,9 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
     PACKAGE_VERSION,
     "chrome",
     {
-      organizationId: "org-corp-prod",
-      serverOrigin: "https://guardrails.internal:8443",
+      kind: "configured",
+      organizationId: "org-test",
+      serverOrigin: "https://guardrails.example.test:8443",
       failClosedOnDegraded: true,
       blockAnonymousSessions: true,
       tenantRestrictions: {},
@@ -936,8 +1094,8 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   assert.throws(
     () =>
       compileTenantDnrRules(tenantProviders, {
-        organizationId: "org-corp-prod",
-        serverOrigin: "https://guardrails.internal:8443",
+        organizationId: "org-test",
+        serverOrigin: "https://guardrails.example.test:8443",
         failClosedOnDegraded: false,
         blockAnonymousSessions: true,
         tenantRestrictions: {
@@ -949,8 +1107,8 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   );
 
   const dnrCompiled = compileTenantDnrRules(tenantProviders, {
-    organizationId: "org-corp-prod",
-    serverOrigin: "https://guardrails.internal:8443",
+    organizationId: "org-test",
+    serverOrigin: "https://guardrails.example.test:8443",
     failClosedOnDegraded: false,
     blockAnonymousSessions: true,
     tenantRestrictions: {
@@ -966,7 +1124,11 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
     () => renderBrowserMdmArtifact("chrome_enterprise", { mirrorOrigin: "http://evil.example:8080" }),
     /GRDR-EXT-0905/,
   );
-  const edgeRendered = JSON.parse(renderBrowserMdmArtifact("edge_enterprise"));
+  const edgeRendered = JSON.parse(renderBrowserMdmArtifact("edge_enterprise", {
+    mirrorOrigin: "https://mirror.example.test",
+    orgId: "org-test",
+    tenantRestrictions: { anthropic: ["org-test"] },
+  }));
   assert.ok(edgeRendered.policies.CopilotBrowserUseAllowList.includes("copilot.cloud.microsoft"));
 
   const sessionStore = new Map();
@@ -980,7 +1142,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
     storage: {
       managed: {
         get: async () => ({
-          organizationId: "org-corp-prod",
+          organizationId: "org-test",
           failClosedOnDegraded: true,
           appModes: { chatgpt: "block" },
         }),
@@ -1390,11 +1552,7 @@ test("H1/H3/H4/H5 verify FormData Request fetch, Navigator.prototype.sendBeacon 
   assert.equal(verdictLabel("deny"), "Deny");
   const enMsgs = JSON.parse(readFileSync(resolve(EXT_ROOT, "_locales/en/messages.json"), "utf8"));
   assert.equal(enMsgs.verdictDeny.message, "Deny");
-  const snap = createPreviewSnapshot("connected");
-  assert.ok(
-    snap.dnrSummary.activeHeaders.some((h) => h.headerName === "sec-Restrict-Tenant-Access-Policy"),
-  );
-  const ghCopilot = snap.destinations.find((d) => d.id === "github-copilot");
+  const ghCopilot = aiDestinations.destinations.find((d) => d.id === "github-copilot");
   assert.ok(ghCopilot && matchesDestinationHost("individual.githubcopilot.com", ghCopilot));
 });
 

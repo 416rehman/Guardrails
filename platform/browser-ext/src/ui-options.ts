@@ -2,11 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import type { AiDestinationSpec, BrowserMode, ExtensionSnapshot } from "./types.js";
-import { renderDisclosure } from "./ui-disclosure.js";
+import { renderDisclosure, renderUnconfiguredNotice } from "./ui-disclosure.js";
 import {
   applyBidiRoot,
   createBidiEl,
-  createPreviewSnapshot,
   getExtRuntime,
   localize,
   renderModeRadiogroup,
@@ -99,6 +98,9 @@ function renderOptions(
   actions.appendChild(reconnectBtn);
   header.appendChild(actions);
   root.appendChild(header);
+  if (snapshot.managedConfig.kind === "unconfigured") {
+    root.appendChild(renderUnconfiguredNotice());
+  }
   root.appendChild(renderDisclosure(snapshot.coverage));
 
   const hostMeta =
@@ -256,13 +258,9 @@ async function init(): Promise<void> {
   if (!root) return;
 
   const ext = getExtRuntime();
-  const preview = new URLSearchParams(window.location.search).get("preview");
   let snapshot: ExtensionSnapshot;
   try {
-    snapshot =
-      ext?.runtime?.sendMessage && !preview
-        ? unwrapSnapshotResponse(await ext.runtime.sendMessage({ type: "ext:get_snapshot" }))
-        : createPreviewSnapshot(preview);
+    snapshot = unwrapSnapshotResponse(await ext?.runtime?.sendMessage({ type: "ext:get_snapshot" }));
   } catch (err) {
     root.replaceChildren();
     const alert = el("section", "ext-degraded-alert");
@@ -280,26 +278,15 @@ async function init(): Promise<void> {
   }
 
   const onSetMode = async (appId: string, mode: BrowserMode) => {
-    if (ext?.runtime?.sendMessage && !preview) {
-      const raw = await ext.runtime.sendMessage({ type: "ext:set_app_mode", appId, mode });
-      snapshot = unwrapSnapshotResponse(raw);
-    } else if (snapshot.coverage === "active") {
-      snapshot = {
-        ...snapshot,
-        destinations: snapshot.destinations.map((d) =>
-          d.id === appId ? { ...d, defaultMode: mode } : d,
-        ),
-      };
-    }
+    const raw = await ext?.runtime?.sendMessage({ type: "ext:set_app_mode", appId, mode });
+    snapshot = unwrapSnapshotResponse(raw);
     renderOptions(root, snapshot, onSetMode, onReconnect);
   };
 
   const onReconnect = async () => {
-    if (ext?.runtime?.sendMessage && !preview) {
-      const raw = await ext.runtime.sendMessage({ type: "ext:reconnect_host" });
-      snapshot = unwrapSnapshotResponse(raw);
-      renderOptions(root, snapshot, onSetMode, onReconnect);
-    }
+    const raw = await ext?.runtime?.sendMessage({ type: "ext:reconnect_host" });
+    snapshot = unwrapSnapshotResponse(raw);
+    renderOptions(root, snapshot, onSetMode, onReconnect);
   };
 
   renderOptions(root, snapshot, onSetMode, onReconnect);
