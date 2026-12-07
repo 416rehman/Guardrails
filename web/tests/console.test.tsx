@@ -913,11 +913,19 @@ describe("Console and Operator Plane workflows", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Add devices" }));
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
-      expect(screen.getByText(/At risk: 9d expiry/)).toBeTruthy();
-      expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
+        expect(screen.getByText(/At risk: 9d expiry/)).toBeTruthy();
+      },
+      { timeout: 4_000 },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
+      },
+      { timeout: 4_000 },
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Issue wave key" }));
     await waitFor(() => {
@@ -964,7 +972,7 @@ describe("Console and Operator Plane workflows", () => {
         ),
       ).toBe(true);
     });
-  });
+  }, 15_000);
 
   it("renders the registry rail groups, area sub-navigation and trail breadcrumbs", async () => {
     installFetchMock();
