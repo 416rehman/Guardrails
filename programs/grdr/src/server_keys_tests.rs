@@ -1857,5 +1857,5 @@ fn deployment_ceremony_defaults_to_threshold_one_when_omitted() {
 
     let raw = std::fs::read(out_dir.join("1.root.json")).unwrap();
     let root: SignedMetadata<RootMetadata> = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(root.signed.roles.get(&TufRole::Root).unwrap().threshold, 1);
+    assert_eq!(root.signed.roles[&TufRole::Root].threshold, 1);
 }
