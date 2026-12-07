@@ -10,7 +10,7 @@ import DefaultSearchDialog, {
 } from "fumadocs-ui/components/dialog/search-default";
 import type { BaseLayoutProps } from "fumadocs-ui/layouts/shared";
 import docsConfig from "virtual:grdr-docs-config";
-import type { DocsVersionsManifest } from "@/lib/contracts.mjs";
+import { isSafeSameOriginPath, type DocsVersionsManifest } from "@/lib/contracts.mjs";
 import { docsT, getSiteTitle } from "@/lib/i18n";
 import { buildDocsHref, buildRouterPath } from "@/lib/source";
 import { useDocsTheme } from "./theme-context";
@@ -92,7 +92,9 @@ export function DocsVersionSwitch({
     if (!entry) return;
     const base = entry.url.replace(/\/$/, "");
     const targetUrl = relPath === "/" ? `${base}/` : `${base}${relPath}`;
-    window.location.assign(targetUrl);
+    if (isSafeSameOriginPath(targetUrl)) {
+      window.location.assign(targetUrl);
+    }
   };
 
   return (
@@ -125,13 +127,25 @@ export function DocsLocaleSwitch({
 }) {
   const label = docsT(locale, "docs.locale.label");
   const { onChange } = useI18n();
+  const localeTargets = useMemo(
+    () =>
+      docsConfig.locales.map((entry) => ({
+        tag: entry.tag,
+        href: buildDocsHref(entry.tag, slugs),
+      })),
+    [slugs],
+  );
 
   const handleChange = (nextLocale: string) => {
+    const target = localeTargets.find((entry) => entry.tag === nextLocale);
+    if (!target) return;
     if (onChange) {
-      onChange(nextLocale);
+      onChange(target.tag);
       return;
     }
-    window.location.assign(buildDocsHref(nextLocale, slugs));
+    if (isSafeSameOriginPath(target.href)) {
+      window.location.assign(target.href);
+    }
   };
 
   return (

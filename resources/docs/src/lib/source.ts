@@ -49,10 +49,16 @@ export function resolveLocaleAndSlugs(splat?: string): ParsedRouteLocation {
 /** Builds a clean route URL relative to TanStack Router's configured basepath. */
 export function buildRouterPath(locale: string, slugs: readonly string[] = []): string {
   const parts: string[] = [];
-  if (locale !== docsConfig.defaultLocale) {
-    parts.push(locale);
+  const matchedLocale = docsConfig.locales.find((item) => item.tag === locale);
+  if (matchedLocale && matchedLocale.tag !== docsConfig.defaultLocale) {
+    parts.push(matchedLocale.tag);
   }
-  parts.push(...slugs);
+  for (const slug of slugs) {
+    const clean = slug.trim();
+    if (clean && clean !== "." && clean !== ".." && !clean.includes("/")) {
+      parts.push(encodeURIComponent(clean));
+    }
+  }
   return parts.length === 0 ? "/" : `/${parts.join("/")}`;
 }
 

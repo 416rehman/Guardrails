@@ -23,6 +23,7 @@ import {
 } from "../scripts/emit-static.mjs";
 import {
   deriveVersionsFromParsed,
+  isSafeSameOriginPath,
   selectDocsLocales,
 } from "../src/lib/contracts.mjs";
 import {
@@ -363,5 +364,15 @@ describe("@grdr/docs contracts, build outputs, CSS, i18n, and offline search", (
       },
     });
     expect(existsSync(resolve(synthOut, "next/ar-XB.md"))).toBe(true);
+  });
+
+  it("validates same-origin navigation paths and rejects protocol or scheme injections", () => {
+    expect(isSafeSameOriginPath("/docs/next/ar/getting-started")).toBe(true);
+    expect(isSafeSameOriginPath("/docs/next/")).toBe(true);
+    expect(isSafeSameOriginPath("//evil.example/docs")).toBe(false);
+    expect(isSafeSameOriginPath("javascript:alert(1)")).toBe(false);
+    expect(isSafeSameOriginPath("https://evil.example/docs")).toBe(false);
+    expect(isSafeSameOriginPath("/docs/next/\nlocation")).toBe(false);
+    expect(isSafeSameOriginPath("/docs/next\\evil")).toBe(false);
   });
 });

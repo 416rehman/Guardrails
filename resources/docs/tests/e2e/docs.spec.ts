@@ -132,13 +132,20 @@ test("serves static multi-version docs with RTL Arabic, offline search, zero ext
     await page.getByTestId("docs-theme-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
-    // 3. Switch version from next -> 0.1
+    // 3. Switch version from next -> 0.1, then switch locale via docs-locale-select
     await expect(page.getByTestId("docs-version-select")).toContainText("0.1");
     await Promise.all([
       page.waitForURL("**/docs/0.1/getting-started"),
       page.getByTestId("docs-version-select").selectOption("0.1"),
     ]);
     await expect(page.getByTestId("docs-version-select")).toHaveValue("0.1");
+
+    await Promise.all([
+      page.waitForURL("**/docs/0.1/ar/getting-started"),
+      page.getByTestId("docs-locale-select").selectOption("ar"),
+    ]);
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(page.locator("html")).toHaveAttribute("lang", "ar");
 
     // 4. Arabic RTL home & article (Desktop Light & Dark)
     await page.goto(`${srv.baseUrl}/docs/next/ar`, { waitUntil: "networkidle" });

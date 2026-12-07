@@ -115,6 +115,12 @@ export function versionBaseUrl(version) {
   return `${DOCS_URL_PREFIX}/${safe}/`;
 }
 
+/** Verifies an internal docs navigation target is a root-relative same-origin path. */
+export function isSafeSameOriginPath(href) {
+  if (typeof href !== "string") return false;
+  return href.startsWith("/") && !href.startsWith("//") && !/[\r\n\\]/.test(href);
+}
+
 function compareReleaseLinesDesc(a, b) {
   const partsA = a.id.split(".").map((n) => Number.parseInt(n, 10));
   const partsB = b.id.split(".").map((n) => Number.parseInt(n, 10));

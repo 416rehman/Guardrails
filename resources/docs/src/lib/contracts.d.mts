@@ -40,3 +40,4 @@ export function deriveVersionsFromParsed(
   nowDateIso?: string,
 ): DocsVersionsManifest;
 export function versionBaseUrl(version: string): string;
+export function isSafeSameOriginPath(href: string): boolean;

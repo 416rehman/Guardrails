@@ -101,7 +101,9 @@ function RootShell({ children }: { children: ReactNode }) {
               })),
               translations: getFumadocsTranslations(localeMeta.tag),
               onLocaleChange: (nextLocale) => {
-                const target = buildRouterPath(nextLocale, slugs);
+                const entry = docsConfig.locales.find((item) => item.tag === nextLocale);
+                if (!entry) return;
+                const target = buildRouterPath(entry.tag, slugs);
                 void router.navigate({ to: target });
               },
             }}
