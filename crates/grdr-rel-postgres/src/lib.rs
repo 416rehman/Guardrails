@@ -720,7 +720,8 @@ mod tests {
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
-        .unwrap();
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         assert_eq!(store.trusted_clock_ms().unwrap(), Some(1_796_563_200_123));
         drop(store);
