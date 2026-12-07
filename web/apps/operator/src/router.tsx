@@ -4,16 +4,28 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
   Navigate,
   Outlet,
+  redirect,
   createBrowserHistory,
   createRootRoute,
   createRoute,
   createRouter,
   useNavigate,
   useRouterState,
+  type AnyRoute,
+  type RouteComponent,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { getApiToken, logoutBffSession, setApiToken } from "@grdr/api";
-import { t } from "@grdr/i18n";
+import {
+  OPERATOR_HOME,
+  OPERATOR_RAIL,
+  OPERATOR_ROUTES,
+  routePurpose,
+  routeTitle,
+  t,
+  type OperatorRouteId,
+  type OperatorWebScreenId,
+} from "@grdr/i18n";
 import { ViewStateFrame } from "@grdr/kit";
 import {
   Badge,
@@ -28,6 +40,7 @@ import {
   Tooltip,
   Text,
   VStack,
+  iconKeyToName,
   type GrdrThemeMode,
 } from "@grdr/ui";
 import { Breadcrumbs } from "../../console/src/components/Breadcrumbs";
@@ -40,19 +53,14 @@ import { OperatorSettingsView } from "./OperatorSettingsView";
 import { OperatorSignInGate } from "./OperatorSignInGate";
 import { OperatorUpgradesView } from "./OperatorUpgradesView";
 import { OperatorHealthView, OperatorOverviewView } from "./OperatorViews";
-import {
-  OPERATOR_NAV_ITEMS,
-  deriveOperatorRoute,
-  findOperatorNavItem,
-  type ExtendedOperatorRouteId,
-} from "./operatorRoutes";
+import { operatorRouteForPath } from "./operatorRoutes";
 import { useOperatorSnapshotQueries, type OperatorSnapshot } from "./queries";
 
 type SidebarDisplay = "expanded" | "collapsed";
 
 interface OperatorContextValue {
   snapshot: OperatorSnapshot;
-  navigateRoute: (route: ExtendedOperatorRouteId) => void;
+  navigateRoute: (route: OperatorRouteId) => void;
   invalidateAll: () => Promise<void>;
 }
 
@@ -79,7 +87,7 @@ function OperatorTopBar({
   onToggleTheme: () => void;
   onRefresh: () => void;
   snapshot: OperatorSnapshot | null;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
   onSignOut: () => void;
   onClearToken: () => void;
 }) {
@@ -103,7 +111,7 @@ function OperatorTopBar({
             variant="secondary"
             size="sm"
             icon={<GrdrIcon name="key-round" size={14} />}
-            onClick={() => onNavigate("op-keys")}
+            onClick={() => onNavigate("op.keys")}
           />
         )}
         <Button
@@ -146,15 +154,18 @@ function OperatorTopBar({
 
 function OperatorShell() {
   const navigate = useNavigate();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const route = deriveOperatorRoute(pathname);
+  const matchedPath = useRouterState({
+    select: (s): string => s.matches[s.matches.length - 1]?.fullPath ?? "",
+  });
+  const route = operatorRouteForPath(matchedPath);
+  const activeDef = OPERATOR_ROUTES[route];
+  const activeTitle = routeTitle(activeDef);
 
   const [themeMode, setThemeMode] = useState<GrdrThemeMode>("light");
   const [sidebarDisplay, setSidebarDisplay] = useState<SidebarDisplay>("expanded");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const { phase, invalidateAll } = useOperatorSnapshotQueries();
-  const activeNav = findOperatorNavItem(route);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -165,9 +176,9 @@ function OperatorShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileNavOpen]);
 
-  const navigateRoute = (next: ExtendedOperatorRouteId) => {
+  const navigateRoute = (next: OperatorRouteId) => {
     setMobileNavOpen(false);
-    void navigate({ to: findOperatorNavItem(next).path });
+    void navigate({ to: OPERATOR_ROUTES[next].path });
   };
 
   async function handleSignOut() {
@@ -191,13 +202,17 @@ function OperatorShell() {
         : null;
 
   const breadcrumbs = useMemo(() => {
-    if (route === "op-overview") return [];
-    const overviewNav = findOperatorNavItem("op-overview");
+    if (route === OPERATOR_HOME) return [];
+    const home = OPERATOR_ROUTES[OPERATOR_HOME];
     return [
-      { id: "op-overview", label: overviewNav.label, onClick: () => navigateRoute("op-overview") },
-      { id: route, label: activeNav.label },
+      { id: OPERATOR_HOME, label: routeTitle(home), onClick: () => navigateRoute(OPERATOR_HOME) },
+      { id: route, label: activeTitle },
     ];
-  }, [route, activeNav.label]);
+  }, [route, activeTitle]);
+
+  useEffect(() => {
+    document.title = `${activeTitle} · ${t("grdr.brand.name")}`;
+  }, [activeTitle]);
 
   const toggleTheme = () =>
     setThemeMode((prev: GrdrThemeMode) => (prev === "dark" ? "light" : "dark"));
@@ -265,7 +280,7 @@ function OperatorShell() {
               onClick={() => setMobileNavOpen((prev) => !prev)}
             >
               <GrdrIcon name={mobileNavOpen ? "x" : "list"} size={14} />
-              <span>{mobileNavOpen ? "Close" : activeNav.label}</span>
+              <span>{mobileNavOpen ? "Close" : activeTitle}</span>
             </button>
             <span className="rail-collapse-btn">
               <IconButton
@@ -279,33 +294,43 @@ function OperatorShell() {
           </div>
 
           <nav id="operator-rail-nav" className="rail-nav" aria-label="Operator sections" data-mobile-collapsible="true">
-            {OPERATOR_NAV_ITEMS.filter((item) => snapshot?.signIn !== "browser" || item.id !== "op-backups").map((item) => {
-              const btn = (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-current={item.id === route ? "page" : undefined}
-                  className={item.id === route ? "nav-item active" : "nav-item"}
-                  onClick={() => navigateRoute(item.id)}
-                >
-                  <span className="nav-item-label">
-                    <GrdrIcon name={item.icon} size={16} />
-                    {!sidebarCollapsed && <span>{item.label}</span>}
-                  </span>
-                </button>
-              );
-
-              if (sidebarCollapsed) {
-                return (
-                  <Tooltip key={item.id} content={item.label} placement="end">
-                    {btn}
-                  </Tooltip>
-                );
-              }
-              return btn;
-            })}
+            {OPERATOR_RAIL.map((group) => (
+              <div key={group.id} className="rail-group">
+                {!sidebarCollapsed && <div className="rail-group-label">{t(group.title)}</div>}
+                <div className="rail-group-items">
+                  {group.items
+                    .filter((id) => snapshot?.signIn !== "browser" || id !== "op.backups")
+                    .map((id) => {
+                      const def = OPERATOR_ROUTES[id];
+                      const label = routeTitle(def);
+                      const btn = (
+                        <button
+                          key={id}
+                          type="button"
+                          title={label}
+                          aria-label={label}
+                          aria-current={id === route ? "page" : undefined}
+                          className={id === route ? "nav-item active" : "nav-item"}
+                          onClick={() => navigateRoute(id)}
+                        >
+                          <span className="nav-item-label">
+                            <GrdrIcon name={iconKeyToName(def.icon ?? "")} size={16} />
+                            {!sidebarCollapsed && <span>{label}</span>}
+                          </span>
+                        </button>
+                      );
+                      if (sidebarCollapsed) {
+                        return (
+                          <Tooltip key={id} content={label} placement="end">
+                            {btn}
+                          </Tooltip>
+                        );
+                      }
+                      return btn;
+                    })}
+                </div>
+              </div>
+            ))}
           </nav>
 
           {!sidebarCollapsed && (
@@ -331,8 +356,8 @@ function OperatorShell() {
               {breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
               <div className="page-header" style={{ flexWrap: "wrap", gap: 12 }}>
                 <div>
-                  <h1 className="hero-headline">{activeNav.label}</h1>
-                  <Text color="secondary">{activeNav.subtitle}</Text>
+                  <h1 className="hero-headline">{activeTitle}</h1>
+                  <Text color="secondary">{routePurpose(activeDef)}</Text>
                 </div>
               </div>
 
@@ -409,33 +434,50 @@ function UpgradesRoute() {
 
 function BackupsRoute() {
   const { snapshot, invalidateAll } = useOperatorSnapshot();
-  if (snapshot.signIn === "browser") return <Navigate to="/" replace />;
+  if (snapshot.signIn === "browser") {
+    return <Navigate to={OPERATOR_ROUTES[OPERATOR_HOME].path} replace />;
+  }
   return <OperatorBackupsView snapshot={snapshot} onMutated={invalidateAll} />;
 }
 
+/** One screen per web-rendered operator row. A row without one fails `tsc`. */
+const routeComponents: Record<OperatorWebScreenId, RouteComponent> = {
+  "op.overview": OverviewRoute,
+  "op.health": HealthRoute,
+  "op.activity": AuditRoute,
+  "op.organisations": OrgsRoute,
+  "op.upgrades": UpgradesRoute,
+  "op.keys": KeysRoute,
+  "op.support": SupportRoute,
+  "op.backups": BackupsRoute,
+  "op.settings": SettingsRoute,
+};
+
+function isScreen(id: OperatorRouteId): id is OperatorWebScreenId {
+  return OPERATOR_ROUTES[id].web === "screen";
+}
+
 const rootRoute = createRootRoute({ component: OperatorShell, notFoundComponent: OverviewRoute });
-const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: OverviewRoute });
-const overviewRoute = createRoute({ getParentRoute: () => rootRoute, path: "/overview", component: OverviewRoute });
-const healthRoute = createRoute({ getParentRoute: () => rootRoute, path: "/health", component: HealthRoute });
-const orgsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/orgs", component: OrgsRoute });
-const keysRoute = createRoute({ getParentRoute: () => rootRoute, path: "/keys", component: KeysRoute });
-const supportRoute = createRoute({ getParentRoute: () => rootRoute, path: "/support", component: SupportRoute });
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
-const upgradesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/upgrades", component: UpgradesRoute });
-const backupsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/backups", component: BackupsRoute });
-const auditRoute = createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditRoute });
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: OPERATOR_ROUTES[OPERATOR_HOME].path });
+  },
+});
 
 const operatorTree = rootRoute.addChildren([
   indexRoute,
-  overviewRoute,
-  healthRoute,
-  orgsRoute,
-  keysRoute,
-  supportRoute,
-  settingsRoute,
-  upgradesRoute,
-  backupsRoute,
-  auditRoute,
+  ...(Object.keys(OPERATOR_ROUTES) as OperatorRouteId[])
+    .filter(isScreen)
+    .map(
+      (id): AnyRoute =>
+        createRoute({
+          getParentRoute: () => rootRoute,
+          path: OPERATOR_ROUTES[id].path,
+          component: routeComponents[id],
+        }),
+    ),
 ]);
 
 export function createOperatorRouter(history?: RouterHistory) {

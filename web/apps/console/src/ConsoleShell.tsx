@@ -11,10 +11,12 @@ import {
   type ActionAttempt,
   type GrantScope,
 } from "@grdr/api";
-import type {
-  ConsoleRouteId,
-  InventorySectionId,
-  ProtectSectionId,
+import {
+  CONSOLE_HOME,
+  CONSOLE_ROUTES,
+  CONSOLE_SETTINGS_NAV,
+  documentTitle,
+  type ConsoleRouteId,
 } from "@grdr/i18n";
 import { WhyCardDrawer, type EntityTarget } from "@grdr/kit";
 import {
@@ -32,7 +34,12 @@ import {
 } from "@grdr/ui";
 import { Breadcrumbs } from "./components/Breadcrumbs";
 import { CommandPaletteDialog } from "./components/CommandPaletteDialog";
-import { buildBreadcrumbs, buildCommandActions } from "./components/navigation";
+import { AreaSubNav } from "./components/AreaSubNav";
+import {
+  buildCommandActions,
+  buildTrailCrumbs,
+  type OpenObject,
+} from "./components/navigation";
 import { SidebarNav } from "./components/SidebarNav";
 import { useConsoleStream } from "./components/useConsoleStream";
 import {
@@ -44,11 +51,9 @@ import {
   type WhyDrawerState,
 } from "./consoleState";
 import { ConsoleWorkspaceContext } from "./ConsoleContext";
-import type { SessionViewMode } from "./pages/SessionsPage";
 import { useConsoleSnapshotQueries } from "./queries";
+import { consoleAreaOf, consoleRouteForPath } from "./consoleRoutes";
 import {
-  deriveConsoleLocation,
-  pathForConsoleRoute,
   validateConsoleSearch,
   type ConsoleSearchParams,
 } from "./searchSchema";
@@ -57,7 +62,9 @@ export function ConsoleShell() {
   useUiSdkReadOnlyAgentBridge();
 
   const navigate = useNavigate();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const matchedPath = useRouterState({
+    select: (s): string => s.matches[s.matches.length - 1]?.fullPath ?? "",
+  });
   const rawSearch = useRouterState({
     select: (s) => s.location.search as Record<string, unknown>,
   });
@@ -65,10 +72,8 @@ export function ConsoleShell() {
     () => validateConsoleSearch(rawSearch ?? {}),
     [rawSearch],
   );
-  const { route, inventorySection, sessionsView, protectSection } = useMemo(
-    () => deriveConsoleLocation(pathname),
-    [pathname],
-  );
+  const route = consoleRouteForPath(matchedPath) ?? CONSOLE_HOME;
+  const area = consoleAreaOf(route);
 
   const [theme, setTheme] = useState<GrdrThemeMode>("light");
   const [sidebarDisplay, setSidebarDisplay] = useState<SidebarDisplay>("expanded");
@@ -105,9 +110,8 @@ export function ConsoleShell() {
   }, []);
 
   const navigateRoute = useCallback(
-    (next: ConsoleRouteId, childId?: string) => {
-      const to = pathForConsoleRoute(next, childId);
-      void navigate({ to, search: {} });
+    (next: ConsoleRouteId, search?: Partial<ConsoleSearchParams>) => {
+      void navigate({ to: CONSOLE_ROUTES[next].path, search: search ?? {} });
     },
     [navigate],
   );
@@ -117,10 +121,7 @@ export function ConsoleShell() {
       void navigate({
         to: ".",
         search: (prev: Record<string, unknown>) => {
-          const merged: Record<string, unknown> = {
-            ...validateConsoleSearch(prev ?? {}),
-            ...patch,
-          };
+          const merged: Record<string, unknown> = { ...(prev ?? {}), ...patch };
           for (const key of Object.keys(merged)) {
             if (merged[key] === undefined) {
               delete merged[key];
@@ -137,64 +138,36 @@ export function ConsoleShell() {
     (target: EntityTarget) => {
       switch (target.kind) {
         case "user":
-          void navigate({ to: "/users", search: { userId: target.id } });
+          navigateRoute("inventory.users", { userId: target.id });
           break;
         case "device":
-          void navigate({
-            to: "/inventory/$section",
-            params: { section: "endpoints" },
-            search: { device: target.id },
-          });
+          navigateRoute("inventory.devices", { device: target.id });
           break;
         case "agent":
-          void navigate({
-            to: "/inventory/$section",
-            params: { section: "agents" },
-            search: { agent: target.label.toLowerCase() },
-          });
+          navigateRoute("inventory.agents", { agent: target.label.toLowerCase() });
           break;
         case "mcp":
-          void navigate({
-            to: "/inventory/$section",
-            params: { section: "mcps" },
-            search: { q: target.label },
-          });
+          navigateRoute("inventory.mcp_servers", { q: target.label });
           break;
         case "artifact":
-          void navigate({
-            to: "/inventory/$section",
-            params: { section: "skills" },
-            search: { q: target.label },
-          });
+          navigateRoute("inventory.skills", { q: target.label });
           break;
         case "session":
-          void navigate({
-            to: "/sessions/$view",
-            params: { view: "graph" },
-            search: { sessionId: target.id },
-          });
+          navigateRoute("activity.sessions", { sessionId: target.id });
           break;
         case "rule":
-          void navigate({
-            to: "/protect/$section",
-            params: { section: "rules" },
-            search: { ruleId: target.id },
-          });
+          navigateRoute("protect.rules", { ruleId: target.id });
           break;
       }
     },
-    [navigate],
+    [navigateRoute],
   );
 
   const handleOpenSessionTurn = useCallback(
     (sessionId: string, turnIndex: number) => {
-      void navigate({
-        to: "/sessions/$view",
-        params: { view: "trace" },
-        search: { sessionId, turn: turnIndex },
-      });
+      navigateRoute("activity.sessions", { view: "trace", sessionId, turn: turnIndex });
     },
-    [navigate],
+    [navigateRoute],
   );
 
   const handleDecideApproval = useCallback(
@@ -213,13 +186,9 @@ export function ConsoleShell() {
   const handleCreateRuleFromAttempt = useCallback(
     (attempt: ActionAttempt) => {
       setPrefill({ kind: "fromAttempt", attempt });
-      void navigate({
-        to: "/protect/$section",
-        params: { section: "rules" },
-        search: {},
-      });
+      navigateRoute("protect.rules");
     },
-    [navigate],
+    [navigateRoute],
   );
 
   const handleExplainReceipt = useCallback((reference: string) => {
@@ -245,59 +214,42 @@ export function ConsoleShell() {
         : null,
     [users, urlSearch.userId],
   );
-  const activeSessionId = urlSearch.sessionId ?? sessions[0]?.id ?? null;
   const pendingApprovals = approvals.filter((a) => a.state.status === "pending").length;
 
-  const activeChildId =
-    route === "inventory"
-      ? inventorySection
-      : route === "sessions"
-        ? sessionsView === "stream"
-          ? "graph"
-          : sessionsView
-        : route === "protect"
-          ? protectSection
-          : null;
+  const openObject = useMemo<OpenObject | null>(() => {
+    if (selectedDevice) return { objectType: "device", label: selectedDevice.hostname };
+    if (selectedUser) return { objectType: "user", label: selectedUser.display_name };
+    if (urlSearch.sessionId) return { objectType: "session", label: urlSearch.sessionId };
+    if (urlSearch.ruleId) return { objectType: "rule", label: urlSearch.ruleId };
+    return null;
+  }, [selectedDevice, selectedUser, urlSearch.sessionId, urlSearch.ruleId]);
 
   const breadcrumbs = useMemo(
     () =>
-      buildBreadcrumbs({
+      buildTrailCrumbs({
         route,
-        inventorySection,
-        selectedDevice,
-        selectedUser,
-        sessionsView,
-        activeSessionId,
-        protectSection,
-        focusedRuleId: urlSearch.ruleId ?? null,
-        onGoHome: () => navigateRoute("home"),
-        onSelectUsersRoot: () => navigateRoute("users"),
-        onSelectInventorySection: (sec: InventorySectionId) =>
-          navigateRoute("inventory", sec),
-        onClearDevice: () => updateSearch({ device: undefined }),
-        onSelectSessionsView: (view: SessionViewMode) =>
-          void navigate({
-            to: "/sessions/$view",
-            params: { view },
-            search: urlSearch.sessionId ? { sessionId: urlSearch.sessionId } : {},
+        open: openObject,
+        onSelectRoute: (next) => navigateRoute(next),
+        onCloseObject: () =>
+          updateSearch({
+            device: undefined,
+            userId: undefined,
+            sessionId: undefined,
+            turn: undefined,
+            ruleId: undefined,
           }),
-        onSelectProtectSection: (sec: ProtectSectionId) =>
-          navigateRoute("protect", sec),
       }),
-    [
-      route,
-      inventorySection,
-      selectedDevice,
-      selectedUser,
-      sessionsView,
-      activeSessionId,
-      protectSection,
-      urlSearch.ruleId,
-      urlSearch.sessionId,
-      navigateRoute,
-      updateSearch,
-      navigate,
-    ],
+    [route, openObject, navigateRoute, updateSearch],
+  );
+
+  useEffect(() => {
+    document.title = documentTitle(CONSOLE_ROUTES, CONSOLE_ROUTES[route], {
+      objectLabel: openObject?.label,
+    });
+  }, [route, openObject]);
+
+  const subNav = (
+    <AreaSubNav area={area} active={route} onSelect={(next) => navigateRoute(next)} />
   );
 
   const commandActions = buildCommandActions({
@@ -307,10 +259,6 @@ export function ConsoleShell() {
     query: searchQuery,
     onSelectRoute: (next) => {
       navigateRoute(next);
-      setPalette("closed");
-    },
-    onSelectChild: (parent, childId) => {
-      navigateRoute(parent, childId);
       setPalette("closed");
     },
     onToggleTheme: () => {
@@ -323,11 +271,7 @@ export function ConsoleShell() {
     },
     onInspectDevice: (dev) => {
       setSearchQuery(dev.hostname);
-      void navigate({
-        to: "/inventory/$section",
-        params: { section: "endpoints" },
-        search: { device: dev.id },
-      });
+      navigateRoute("inventory.devices", { device: dev.id });
       setPalette("closed");
     },
   });
@@ -366,17 +310,15 @@ export function ConsoleShell() {
       <GrdrThemeProvider mode={theme}>
         <div className={sidebarDisplay === "collapsed" ? "shell collapsed" : "shell"}>
           <SidebarNav
-            route={route}
-            activeChildId={activeChildId}
+            area={area}
             collapsed={sidebarDisplay === "collapsed"}
             onToggleCollapse={() =>
               setSidebarDisplay((prev) =>
                 prev === "collapsed" ? "expanded" : "collapsed",
               )
             }
-            onSelectRoute={(next) => navigateRoute(next)}
-            onSelectChild={(parent, childId) => navigateRoute(parent, childId)}
-            pendingApprovals={pendingApprovals}
+            onSelectArea={(next) => navigateRoute(next)}
+            attention={{ approvals: pendingApprovals }}
             streamDisconnected={streamState.kind === "reconnecting"}
             deviceCount={devices.length}
             sessionCount={sessions.length}
@@ -460,7 +402,7 @@ export function ConsoleShell() {
 
             <main className="main-scroll">
               <Breadcrumbs items={breadcrumbs} />
-              <SupportAccessBanner onReview={() => void navigate({ to: "/settings" })} />
+              <SupportAccessBanner onReview={() => navigateRoute("settings.privacy")} />
               {loadPhase.kind === "error" && (
                 <Banner
                   status="error"
@@ -477,7 +419,19 @@ export function ConsoleShell() {
                 />
               )}
 
-              <Outlet />
+              {CONSOLE_SETTINGS_NAV[area] ? (
+                <div className="settings-layout">
+                  {subNav}
+                  <div className="settings-content">
+                    <Outlet />
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {subNav}
+                  <Outlet />
+                </>
+              )}
             </main>
           </div>
         </div>
@@ -496,7 +450,9 @@ export function ConsoleShell() {
           errorMessage={whyState.kind === "error" ? whyState.message : null}
           onClose={() => setWhyState({ kind: "closed" })}
           onOpenEntity={handleOpenEntity}
-          onNavigateAction={(routePath) => void navigate({ to: routePath as never })}
+          onNavigateAction={(href) => {
+            if (href) void navigate({ href });
+          }}
         />
       </GrdrThemeProvider>
     </ConsoleWorkspaceContext.Provider>

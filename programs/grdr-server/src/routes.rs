@@ -495,7 +495,7 @@ pub fn build_operator_router_with_security(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
 
-    let op_rpc_contract = rpc::RpcContract::new(&state);
+    let op_rpc_contract = rpc::RpcContract::new_operator(&state);
 
     let api = Router::new()
         .merge(operator_routes)

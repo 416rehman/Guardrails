@@ -1182,3 +1182,205 @@ fn operator_roles_come_from_the_method_table() {
         "operator:support"
     ));
 }
+
+async fn call_operator_with_idempotency(
+    app: &Router,
+    path: &str,
+    token: &str,
+    key: &str,
+    body: Value,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-grdr-confirm", "confirmed")
+                .header("Idempotency-Key", key)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn call_staff_with_idempotency(
+    planes: &Planes,
+    name: &'static str,
+    id: &str,
+    scope: &str,
+    path: &str,
+    key: &str,
+    body: Value,
+) -> (StatusCode, Value, axum::http::HeaderMap) {
+    let person = staff(planes, name, id, scope).await;
+    let request = crate::bff::browser_support_tests::browser(
+        &person.host,
+        axum::http::Method::POST,
+        path,
+        &person.cookie,
+    )
+    .header("x-grdr-csrf", &person.csrf)
+    .header("x-grdr-confirm", "confirmed")
+    .header("Idempotency-Key", key);
+    crate::bff::browser_support_tests::send(&planes.operator, request, body.to_string()).await
+}
+
+#[tokio::test]
+async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_untouched() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-server-support-idemp-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let planes = planes_on(StorageBackend::Disk(dir.clone())).await;
+    planes.state.kv.fail_writes_in(Some("rest.idempotency"));
+
+    let req_path = format!("{OPERATOR}RequestSupportAccess");
+    let req_body = json!({
+        "orgId": DEFAULT_TENANT,
+        "kind": "support",
+        "ticketRef": "SUP-IDEMP-449",
+        "reason": "must stay out of tenant storage",
+        "durationHours": 2,
+    });
+    let (st1, body1, hdr1) = call_staff_with_idempotency(
+        &planes,
+        "alice",
+        "opr_alice",
+        "operator:support",
+        &req_path,
+        "op-support-key-1",
+        req_body.clone(),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK, "{body1}");
+    assert!(!hdr1.contains_key("idempotent-replay"));
+    let grant_id = body1["grant"]["grantId"].as_str().unwrap().to_owned();
+
+    let (st2, body2, hdr2) = call_staff_with_idempotency(
+        &planes,
+        "alice",
+        "opr_alice",
+        "operator:support",
+        &req_path,
+        "op-support-key-1",
+        req_body,
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "{body2}");
+    assert_eq!(
+        hdr2.get("idempotent-replay").and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert_eq!(body2["grant"]["grantId"].as_str(), Some(grant_id.as_str()));
+
+    let stage_path = format!("{OPERATOR}StageConfigRevision");
+    let stage_body = json!({
+        "captureLevel": "metadata-only",
+        "privacyProfile": "standard",
+        "retentionPreset": "default",
+        "otlpEnabled": false,
+        "releaseChannel": "stable",
+        "summary": "idempotency sibling mutation",
+    });
+    let (st3, _, body3) = call_operator_with_idempotency(
+        &planes.operator,
+        &stage_path,
+        "bob-token",
+        "op-stage-key-1",
+        stage_body.clone(),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK, "{body3}");
+    let (st4, hdr4, body4) = call_operator_with_idempotency(
+        &planes.operator,
+        &stage_path,
+        "bob-token",
+        "op-stage-key-1",
+        stage_body,
+    )
+    .await;
+    assert_eq!(st4, StatusCode::OK, "{body4}");
+    assert_eq!(
+        hdr4.get("idempotent-replay").and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    assert!(
+        planes
+            .state
+            .kv
+            .list::<Value>("rest.idempotency", "")
+            .unwrap()
+            .is_empty(),
+        "tenant kv must hold no operator idempotency records"
+    );
+    assert!(
+        planes
+            .state
+            .kv
+            .list::<Value>("rest.idempotency_count", "")
+            .unwrap()
+            .is_empty(),
+        "tenant kv must hold no operator idempotency counts"
+    );
+    assert_eq!(
+        planes
+            .state
+            .operator_kv
+            .list::<Value>("rest.idempotency", "")
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        !planes
+            .state
+            .operator_kv
+            .list::<Value>("rest.idempotency_count", "")
+            .unwrap()
+            .is_empty()
+    );
+
+    planes.state.kv.fail_writes_in(None);
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some("rest.idempotency"));
+    let (st_fail, body_fail, _) = call_staff_with_idempotency(
+        &planes,
+        "alice",
+        "opr_alice",
+        "operator:support",
+        &req_path,
+        "op-support-key-fail",
+        json!({
+            "orgId": DEFAULT_TENANT,
+            "kind": "support",
+            "ticketRef": "SUP-IDEMP-FAIL",
+            "reason": "operator kv fault check",
+            "durationHours": 2,
+        }),
+    )
+    .await;
+    assert_eq!(st_fail, StatusCode::SERVICE_UNAVAILABLE, "{body_fail}");
+    assert!(
+        body_fail
+            .to_string()
+            .contains("IDEMPOTENCY_STORE_UNAVAILABLE"),
+        "{body_fail}"
+    );
+    drop(planes);
+    let _ = std::fs::remove_dir_all(&dir);
+}

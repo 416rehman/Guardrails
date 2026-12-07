@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use futures_util::future::join_all;
 use grdr_model::AuditEntry;
 use grdr_ports::operator_namespaces::{
-    OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS, SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS,
-    SUPPORT_READS, SUPPORT_SETTINGS,
+    OPERATOR_ACCESS_AUDIT, OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS,
+    SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS, SUPPORT_READS, SUPPORT_SETTINGS,
 };
 use grdr_proto::api::operator_support::RequestSupportAccessRequest;
 use jiff::{SignedDuration, Timestamp};
@@ -1166,4 +1166,191 @@ fn api_error_maps_audit_tamper_store_io_corrupt_and_unreachable_codes() {
             assert_eq!(json["code"], want_connect_code, "{grdr_code}: {json}");
         }
     });
+}
+
+#[tokio::test]
+async fn sensitive_read_attributes_customer_organisation_and_grant_identifier() {
+    let planes = planes().await;
+    let grant = approved(&planes).await;
+
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::OK
+    );
+    assert_eq!(read_audit(&planes, "alice", &grant).await, StatusCode::OK);
+
+    let records = planes
+        .state
+        .operator_access_records(DEFAULT_TENANT)
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    for record in &records {
+        assert_eq!(record.organisation, DEFAULT_TENANT);
+        assert_eq!(record.principal, "opr_alice");
+        assert_eq!(record.target, grant);
+    }
+
+    let raw = planes
+        .state
+        .operator_kv
+        .list::<Value>(OPERATOR_ACCESS_AUDIT, "")
+        .unwrap();
+    assert_eq!(raw.len(), 2);
+    for (key, _) in &raw {
+        assert!(key.starts_with(&format!("{DEFAULT_TENANT}/")), "{key}");
+    }
+    assert!(
+        planes
+            .state
+            .operator_access_records(crate::bff::OPERATOR_TENANT)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        planes
+            .state
+            .access_records(DEFAULT_TENANT)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn refused_sensitive_read_on_access_audit_failure_leaves_read_state_clean_for_retry() {
+    let planes = planes().await;
+    let grant = approved(&planes).await;
+    let mut live = planes.state.live_tx.subscribe();
+    while live.try_recv().is_ok() {}
+
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some(OPERATOR_ACCESS_AUDIT));
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        read_audit(&planes, "alice", &grant).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    assert_eq!(rows(&planes.state.operator_kv, SUPPORT_READS), 0);
+    let org_reads = organisation_log(&planes)
+        .await
+        .into_iter()
+        .filter(|e| e["kind"].as_str().is_some_and(|k| k.ends_with(".read")))
+        .count();
+    assert_eq!(org_reads, 0);
+    let op_entries = planes
+        .state
+        .operator_kv
+        .get::<Value>(OPERATOR_AUDIT, "entries")
+        .unwrap()
+        .map(|v| {
+            v.value["entries"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|e| e["action"].as_str().is_some_and(|k| k.ends_with(".read")))
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    assert_eq!(op_entries, 0);
+    assert!(
+        live.try_recv().is_err(),
+        "refused read must not emit live SSE"
+    );
+
+    planes.state.operator_kv.fail_writes_in(None);
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::OK
+    );
+    assert_eq!(read_audit(&planes, "alice", &grant).await, StatusCode::OK);
+
+    let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
+    for what in ["overview", "audit_log"] {
+        let tally = read_tally(&planes.state.operator_kv, &stored, what)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tally.count, 1, "{what}");
+        assert!(tally.recorded, "{what}");
+    }
+    let org_reads_after = organisation_log(&planes)
+        .await
+        .into_iter()
+        .filter(|e| e["kind"] == "support.access.read")
+        .count();
+    assert_eq!(org_reads_after, 2);
+    assert!(live.try_recv().is_ok());
+
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some(OPERATOR_ACCESS_AUDIT));
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let tally_after_second_fail = read_tally(&planes.state.operator_kv, &stored, "overview")
+        .unwrap()
+        .unwrap();
+    assert_eq!(tally_after_second_fail.count, 1);
+}
+
+#[tokio::test]
+async fn failed_support_read_commit_rolls_back_operator_access_audit() {
+    let planes = planes().await;
+    let grant = approved(&planes).await;
+
+    planes
+        .state
+        .fail_support_audit
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(
+        planes
+            .state
+            .operator_access_records(DEFAULT_TENANT)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(rows(&planes.state.operator_kv, SUPPORT_READS), 0);
+
+    planes
+        .state
+        .fail_support_audit
+        .store(false, Ordering::SeqCst);
+    planes.state.operator_kv.fail_writes_in(Some(SUPPORT_READS));
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(
+        planes
+            .state
+            .operator_access_records(DEFAULT_TENANT)
+            .unwrap()
+            .is_empty()
+    );
+
+    planes.state.operator_kv.fail_writes_in(None);
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        planes
+            .state
+            .operator_access_records(DEFAULT_TENANT)
+            .unwrap()
+            .len(),
+        1
+    );
 }

@@ -108,6 +108,20 @@ impl DurableKv {
         }
     }
 
+    #[cfg(test)]
+    fn reject_failing_write(&self, namespace: &str) -> Result<(), KvError> {
+        if self
+            .failing
+            .lock()
+            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
+        {
+            return Err(io_err(format!(
+                "test store refuses writes to `{namespace}`"
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
         match &self.backend {
             KvBackend::Relational { store, .. } => store.jobs(),
@@ -257,6 +271,8 @@ impl DurableKv {
         key: &str,
         value: &T,
     ) -> Result<(), KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         let raw = serde_json::to_string(&Versioned { version: 1, value })
             .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
         let inserted = match &self.backend {
@@ -293,15 +309,7 @@ impl DurableKv {
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         #[cfg(test)]
-        if self
-            .failing
-            .lock()
-            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
-        {
-            return Err(io_err(format!(
-                "test store refuses writes to `{namespace}`"
-            )));
-        }
+        self.reject_failing_write(namespace)?;
         match &self.backend {
             KvBackend::Relational {
                 store,
@@ -367,15 +375,7 @@ impl DurableKv {
         raw: &str,
     ) -> Result<bool, KvError> {
         #[cfg(test)]
-        if self
-            .failing
-            .lock()
-            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
-        {
-            return Err(io_err(format!(
-                "test store refuses writes to `{namespace}`"
-            )));
-        }
+        self.reject_failing_write(namespace)?;
         match &self.backend {
             KvBackend::Relational {
                 store,

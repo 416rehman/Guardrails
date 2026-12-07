@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_strings::MessageKey;
-use grdr_ui_model::{Intent, Screen};
+use grdr_ui_model::{Intent, RouteId, Screen};
 use rune::{El, col, el, icon, row, spacer, text};
 
 use crate::icons;
@@ -256,7 +256,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             t,
                             |s| {
                                 s.dispatch(Intent::OpenWebConsole {
-                                    route: "sessions".to_owned(),
+                                    route: RouteId::ActivitySessions,
                                 });
                             },
                         )),
@@ -327,7 +327,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                     t,
                     |s| {
                         s.dispatch(Intent::OpenWebConsole {
-                            route: "sessions".to_owned(),
+                            route: RouteId::ActivitySessions,
                         });
                     },
                 )));

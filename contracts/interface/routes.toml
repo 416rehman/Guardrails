@@ -1,231 +1,2160 @@
-# Guardrails ADR interface routes registry (design/27 sections 3 and 13).
+# Guardrails ADR route registry, schema v2 (design/27 sections 3.2 to 3.7, WEB-80).
+# One row per destination. grdr-interface-gen validates it and generates the route
+# tree, rail, sub-navigation, breadcrumbs, titles, tray entries, docs list and the
+# Rust RouteId from it. A row renders on a surface only when `renderers` names it.
+
+schema = 2
+
+[[realm]]
+id = "console"
+scopes = ["device", "organisation", "provider"]
+home = "home"
+
+[[realm]]
+id = "operator"
+scopes = ["operator"]
+home = "op.overview"
+
+[[requirement]]
+id = "daemon"
+realm = "console"
+
+[[requirement]]
+id = "server"
+realm = "console"
+
+[[requirement]]
+id = "provider"
+realm = "console"
+
+[[requirement]]
+id = "operator-api"
+realm = "operator"
+
+[[topic]]
+id = "session.verdict"
+query_keys = ["sessions", "sessionsPage", "sessionDetail", "overview"]
+
+[[topic]]
+id = "approval.decided"
+query_keys = ["approvals", "approvalsPage", "overview"]
+
+[[topic]]
+id = "policy.changed"
+query_keys = ["packs", "browserPolicies", "overview"]
+
+[[topic]]
+id = "inventory.device"
+query_keys = ["devices", "devicesPage", "agentsPage", "mcpServersPage", "artifactsPage", "overview"]
+
+[[topic]]
+id = "finding.updated"
+query_keys = ["findings", "findingsPage", "incidents", "incidentsPage", "overview"]
+
+[[topic]]
+id = "kill_switch.updated"
+query_keys = ["killSwitch", "overview"]
+
+[[topic]]
+id = "privacy.updated"
+query_keys = ["privacyConfig", "users", "usersPage", "userDetail"]
+
+[[topic]]
+id = "support.access"
+query_keys = ["supportAccess"]
+
+[[topic]]
+id = "uplink.batch"
+invalidates_all = true
+
+[[attention]]
+id = "approvals"
+
+[[attention]]
+id = "incidents"
+
+[[attention]]
+id = "unknown_agents"
+
+[[search_key]]
+id = "range"
+type = "text"
+
+[[search_key]]
+id = "filter"
+type = "text"
+
+[[search_key]]
+id = "q"
+type = "text"
+
+[[search_key]]
+id = "group"
+type = "text"
+
+[[search_key]]
+id = "sort"
+type = "text"
+
+[[search_key]]
+id = "cols"
+type = "text"
+
+[[search_key]]
+id = "view"
+type = "view"
+
+[[search_key]]
+id = "selected"
+type = "id"
+
+[[search_key]]
+id = "after"
+type = "text"
+
+[[search_key]]
+id = "sv"
+type = "text"
+
+[[search_key]]
+id = "cmp"
+type = "text"
+
+[[search_key]]
+id = "turn"
+type = "count"
+
+[[search_key]]
+id = "detail"
+type = "text"
+
+[[search_key]]
+id = "only"
+type = "text"
+
+[[fragment]]
+id = "window"
+keys = ["range"]
+
+[[fragment]]
+id = "filter"
+keys = ["filter", "q"]
+
+[[fragment]]
+id = "selection"
+keys = ["selected"]
+
+[[fragment]]
+id = "view"
+keys = ["group", "sort", "cols", "view"]
+
+[[fragment]]
+id = "anchor"
+keys = ["after"]
+
+[[fragment]]
+id = "saved"
+keys = ["sv"]
+
+[[fragment]]
+id = "activity"
+keys = ["cmp", "turn", "detail", "only"]
+
+[[group]]
+id = "monitor"
+realm = "console"
+kind = "rail"
+order = 1
+title = "route.group.monitor"
+
+[[group]]
+id = "control"
+realm = "console"
+kind = "rail"
+order = 2
+title = "route.group.control"
+
+[[group]]
+id = "administer"
+realm = "console"
+kind = "rail"
+order = 3
+title = "route.group.administer"
+
+[[group]]
+id = "provider"
+realm = "console"
+kind = "rail"
+order = 4
+title = "route.group.provider"
+
+[[group]]
+id = "organisation"
+realm = "console"
+kind = "settings"
+order = 1
+title = "route.group.organisation"
+
+[[group]]
+id = "trust_privacy"
+realm = "console"
+kind = "settings"
+order = 2
+title = "route.group.trust_privacy"
+
+[[group]]
+id = "compliance_audit"
+realm = "console"
+kind = "settings"
+order = 3
+title = "route.group.compliance_audit"
+
+[[group]]
+id = "data_plan"
+realm = "console"
+kind = "settings"
+order = 4
+title = "route.group.data_plan"
+
+[[group]]
+id = "you"
+realm = "console"
+kind = "settings"
+order = 5
+title = "route.group.you"
+
+[[group]]
+id = "op.monitor"
+realm = "operator"
+kind = "rail"
+order = 1
+title = "operator.route.group.monitor"
+
+[[group]]
+id = "op.operate"
+realm = "operator"
+kind = "rail"
+order = 2
+title = "operator.route.group.operate"
+
+[[group]]
+id = "op.deployment"
+realm = "operator"
+kind = "settings"
+order = 1
+title = "operator.route.group.deployment"
 
 [[route]]
 id = "home"
-title = "console.nav.home"
+parent = "console"
+kind = "area"
+segment = "home"
+template = "overview"
+group = "monitor"
+order = 1
+title = "route.home"
+purpose = "route.home.purpose"
 icon = "nav.home"
-area = "console"
 scopes = ["device", "organisation"]
 requires = "daemon"
-path = "/"
-shell_nav = true
+permission = "inventory.read"
+live_topics = ["session.verdict", "approval.decided", "finding.updated", "inventory.device"]
+attention = "approvals"
+renderers = ["web", "desktop", "tray"]
 
 [[route]]
-id = "first-run"
-title = "console.nav.first_run"
-icon = "nav.first_run"
-area = "console"
+id = "setup"
+parent = "console"
+kind = "flow"
+segment = "setup"
+template = "flow"
+title = "route.setup"
+purpose = "route.setup.purpose"
+icon = "nav.setup"
 scopes = ["device", "organisation"]
 requires = "daemon"
-path = "/first-run"
-shell_nav = true
-
-[[route]]
-id = "users"
-title = "console.nav.users"
-icon = "nav.users"
-area = "console"
-scopes = ["device", "organisation"]
-requires = "daemon"
-path = "/users"
-shell_nav = true
-
-[[route]]
-id = "inventory"
-title = "console.nav.inventory"
-icon = "nav.inventory"
-area = "console"
-scopes = ["device", "organisation"]
-requires = "daemon"
-path = "/inventory"
-shell_nav = true
-
-[[route]]
-id = "sessions"
-title = "console.nav.sessions"
-icon = "nav.sessions"
-area = "console"
-scopes = ["device", "organisation"]
-requires = "daemon"
-path = "/sessions"
-shell_nav = true
-
-[[route]]
-id = "protect"
-title = "console.nav.protect"
-icon = "nav.protect"
-area = "console"
-scopes = ["device", "organisation"]
-requires = "daemon"
-path = "/protect"
-shell_nav = true
-
-[[route]]
-id = "review"
-title = "console.nav.review"
-icon = "nav.review"
-area = "console"
-scopes = ["organisation"]
-requires = "server"
-path = "/review"
-shell_nav = true
-
-[[route]]
-id = "respond"
-title = "console.nav.respond"
-icon = "nav.respond"
-area = "console"
-scopes = ["device", "organisation"]
-requires = "daemon"
-path = "/respond"
-shell_nav = true
+permission = "device.manage"
+renderers = ["web", "desktop"]
 
 [[route]]
 id = "why"
-title = "console.nav.why"
+parent = "console"
+kind = "object"
+segment = "why/$reference"
+template = "object"
+title = "route.why"
+purpose = "route.why.purpose"
 icon = "nav.why"
-area = "console"
+object_type = "receipt"
 scopes = ["device", "organisation"]
 requires = "daemon"
-path = "/why/$reference"
-shell_nav = false
+permission = "session.metadata.read"
+renderers = ["web"]
 
 [[route]]
-id = "compliance"
-title = "console.nav.compliance"
-icon = "nav.compliance"
-area = "console"
+id = "activity"
+parent = "console"
+kind = "area"
+segment = "activity"
+template = "workspace"
+group = "monitor"
+order = 2
+title = "route.activity"
+title_by_scope = { device = "route.activity.device" }
+purpose = "route.activity.purpose"
+icon = "nav.activity"
 scopes = ["device", "organisation"]
+requires = "daemon"
+permission = "session.metadata.read"
+default_child = "activity.sessions"
+time_scoped = true
+renderers = ["web", "desktop", "tray"]
+
+[[route]]
+id = "activity.overview"
+parent = "activity"
+kind = "page"
+segment = "overview"
+template = "overview"
+order = 1
+title = "route.tab.overview"
+purpose = "route.activity.overview.purpose"
+icon = "nav.activity"
+time_scoped = true
+search = ["window", "filter"]
+live_topics = ["session.verdict"]
+
+[[route]]
+id = "activity.events"
+parent = "activity"
+kind = "page"
+segment = "events"
+template = "workspace"
+order = 2
+title = "route.activity.events"
+purpose = "route.activity.events.purpose"
+icon = "nav.events"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
+live_topics = ["session.verdict"]
+
+[[route]]
+id = "activity.sessions"
+parent = "activity"
+kind = "page"
+segment = "sessions"
+template = "workspace"
+order = 3
+title = "route.tab.sessions"
+purpose = "route.activity.sessions.purpose"
+icon = "nav.sessions"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
+views = ["graph", "trace", "timeline", "stream"]
+live_topics = ["session.verdict"]
+renderers = ["web"]
+
+[[route]]
+id = "activity.patterns"
+parent = "activity"
+kind = "page"
+segment = "patterns"
+template = "workspace"
+order = 4
+title = "route.activity.patterns"
+purpose = "route.activity.patterns.purpose"
+icon = "nav.patterns"
+scopes = ["organisation"]
 requires = "server"
-path = "/compliance"
-shell_nav = true
+time_scoped = true
+search = ["window", "filter", "view"]
 
 [[route]]
-id = "settings"
-title = "console.nav.settings"
-icon = "nav.settings"
-area = "console"
+id = "activity.hunt"
+parent = "activity"
+kind = "page"
+segment = "hunt"
+template = "workspace"
+order = 5
+title = "route.activity.hunt"
+purpose = "route.activity.hunt.purpose"
+icon = "nav.hunt"
+scopes = ["organisation"]
+requires = "server"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
+
+[[route]]
+id = "activity.sessions.session"
+parent = "activity.sessions"
+kind = "object"
+segment = "$sessionId"
+template = "object"
+title = "route.activity.sessions.session"
+purpose = "route.activity.sessions.session.purpose"
+icon = "nav.sessions"
+object_type = "session"
+default_child = "activity.sessions.session.trace"
+
+[[route]]
+id = "activity.sessions.session.trace"
+parent = "activity.sessions.session"
+kind = "tab"
+segment = "trace"
+template = "object"
+order = 1
+title = "route.tab.trace"
+purpose = "route.activity.sessions.session.trace.purpose"
+search = ["view", "selection", "anchor"]
+views = ["trace", "graph"]
+
+[[route]]
+id = "activity.sessions.session.files"
+parent = "activity.sessions.session"
+kind = "tab"
+segment = "files"
+template = "object"
+order = 2
+title = "route.tab.files"
+purpose = "route.activity.sessions.session.files.purpose"
+
+[[route]]
+id = "activity.sessions.session.findings"
+parent = "activity.sessions.session"
+kind = "tab"
+segment = "findings"
+template = "object"
+order = 3
+title = "route.tab.findings"
+purpose = "route.activity.sessions.session.findings.purpose"
+
+[[route]]
+id = "activity.sessions.session.receipts"
+parent = "activity.sessions.session"
+kind = "tab"
+segment = "receipts"
+template = "object"
+order = 4
+title = "route.tab.receipts"
+purpose = "route.activity.sessions.session.receipts.purpose"
+
+[[route]]
+id = "activity.events.event"
+parent = "activity.events"
+kind = "object"
+segment = "$eventId"
+template = "object"
+title = "route.activity.events.event"
+purpose = "route.activity.events.event.purpose"
+icon = "nav.events"
+object_type = "event"
+default_child = "activity.events.event.summary"
+
+[[route]]
+id = "activity.events.event.summary"
+parent = "activity.events.event"
+kind = "tab"
+segment = "summary"
+template = "object"
+order = 1
+title = "route.tab.summary"
+purpose = "route.activity.events.event.summary.purpose"
+
+[[route]]
+id = "activity.events.event.decision"
+parent = "activity.events.event"
+kind = "tab"
+segment = "decision"
+template = "object"
+order = 2
+title = "route.tab.decision"
+purpose = "route.activity.events.event.decision.purpose"
+
+[[route]]
+id = "activity.events.event.content"
+parent = "activity.events.event"
+kind = "tab"
+segment = "content"
+template = "object"
+order = 3
+title = "route.tab.content"
+purpose = "route.activity.events.event.content.purpose"
+permission = "session.content.read"
+
+[[route]]
+id = "activity.events.event.evidence"
+parent = "activity.events.event"
+kind = "tab"
+segment = "evidence"
+template = "object"
+order = 4
+title = "route.tab.evidence"
+purpose = "route.activity.events.event.evidence.purpose"
+
+[[route]]
+id = "activity.events.event.raw"
+parent = "activity.events.event"
+kind = "tab"
+segment = "raw"
+template = "object"
+order = 5
+title = "route.tab.raw"
+purpose = "route.activity.events.event.raw.purpose"
+
+[[route]]
+id = "respond"
+parent = "console"
+kind = "area"
+segment = "respond"
+template = "queue"
+group = "monitor"
+order = 3
+title = "route.respond"
+purpose = "route.respond.purpose"
+icon = "nav.respond"
 scopes = ["device", "organisation"]
 requires = "daemon"
-path = "/settings"
-shell_nav = true
+permission = "finding.read"
+default_child = "respond.approvals"
+attention = "approvals"
+renderers = ["web"]
 
 [[route]]
-id = "provider"
-title = "console.nav.provider"
-icon = "nav.provider"
-area = "console"
-scopes = ["provider"]
-requires = "provider"
-path = "/provider"
-shell_nav = true
+id = "respond.approvals"
+parent = "respond"
+kind = "page"
+segment = "approvals"
+template = "queue"
+order = 1
+title = "route.respond.approvals"
+purpose = "route.respond.approvals.purpose"
+icon = "nav.approvals"
+scopes = ["organisation"]
+requires = "server"
+permission = "exception.approve"
+search = ["filter", "selection"]
+live_topics = ["approval.decided"]
+attention = "approvals"
+renderers = ["web"]
+
+[[route]]
+id = "respond.review_queue"
+parent = "respond"
+kind = "page"
+segment = "review-queue"
+template = "queue"
+order = 2
+title = "route.respond.review_queue"
+purpose = "route.respond.review_queue.purpose"
+icon = "nav.review"
+scopes = ["organisation"]
+requires = "server"
+permission = "finding.update"
+search = ["filter", "selection"]
+renderers = ["web"]
+
+[[route]]
+id = "respond.findings"
+parent = "respond"
+kind = "page"
+segment = "findings"
+template = "queue"
+order = 3
+title = "route.tab.findings"
+purpose = "route.respond.findings.purpose"
+icon = "nav.findings"
+time_scoped = true
+search = ["window", "filter", "selection"]
+live_topics = ["finding.updated"]
+renderers = ["web"]
+
+[[route]]
+id = "respond.incidents"
+parent = "respond"
+kind = "page"
+segment = "incidents"
+template = "queue"
+order = 4
+title = "route.respond.incidents"
+purpose = "route.respond.incidents.purpose"
+icon = "nav.incidents"
+scopes = ["organisation"]
+requires = "server"
+time_scoped = true
+search = ["window", "filter", "selection"]
+live_topics = ["finding.updated"]
+attention = "incidents"
+renderers = ["web"]
+
+[[route]]
+id = "respond.kill_switch"
+parent = "respond"
+kind = "page"
+segment = "kill-switch"
+template = "overview"
+order = 5
+title = "route.respond.kill_switch"
+purpose = "route.respond.kill_switch.purpose"
+icon = "nav.kill_switch"
+permission = "response.execute"
+live_topics = ["kill_switch.updated"]
+renderers = ["web"]
+
+[[route]]
+id = "respond.approvals.approval"
+parent = "respond.approvals"
+kind = "object"
+segment = "$requestId"
+template = "object"
+title = "route.respond.approvals.approval"
+purpose = "route.respond.approvals.approval.purpose"
+icon = "nav.approvals"
+object_type = "approval"
+
+[[route]]
+id = "respond.findings.finding"
+parent = "respond.findings"
+kind = "object"
+segment = "$findingId"
+template = "object"
+title = "route.respond.findings.finding"
+purpose = "route.respond.findings.finding.purpose"
+icon = "nav.findings"
+object_type = "finding"
+default_child = "respond.findings.finding.summary"
+
+[[route]]
+id = "respond.findings.finding.summary"
+parent = "respond.findings.finding"
+kind = "tab"
+segment = "summary"
+template = "object"
+order = 1
+title = "route.tab.summary"
+purpose = "route.respond.findings.finding.summary.purpose"
+
+[[route]]
+id = "respond.findings.finding.evidence"
+parent = "respond.findings.finding"
+kind = "tab"
+segment = "evidence"
+template = "object"
+order = 2
+title = "route.tab.evidence"
+purpose = "route.respond.findings.finding.evidence.purpose"
+
+[[route]]
+id = "respond.findings.finding.sessions"
+parent = "respond.findings.finding"
+kind = "tab"
+segment = "sessions"
+template = "object"
+order = 3
+title = "route.tab.sessions"
+purpose = "route.respond.findings.finding.sessions.purpose"
+
+[[route]]
+id = "respond.findings.finding.history"
+parent = "respond.findings.finding"
+kind = "tab"
+segment = "history"
+template = "object"
+order = 4
+title = "route.tab.history"
+purpose = "route.respond.findings.finding.history.purpose"
+
+[[route]]
+id = "respond.incidents.incident"
+parent = "respond.incidents"
+kind = "object"
+segment = "$incidentId"
+template = "object"
+title = "route.respond.incidents.incident"
+purpose = "route.respond.incidents.incident.purpose"
+icon = "nav.incidents"
+object_type = "incident"
+default_child = "respond.incidents.incident.summary"
+
+[[route]]
+id = "respond.incidents.incident.summary"
+parent = "respond.incidents.incident"
+kind = "tab"
+segment = "summary"
+template = "object"
+order = 1
+title = "route.tab.summary"
+purpose = "route.respond.incidents.incident.summary.purpose"
+
+[[route]]
+id = "respond.incidents.incident.sessions"
+parent = "respond.incidents.incident"
+kind = "tab"
+segment = "sessions"
+template = "object"
+order = 2
+title = "route.tab.sessions"
+purpose = "route.respond.incidents.incident.sessions.purpose"
+
+[[route]]
+id = "respond.incidents.incident.observables"
+parent = "respond.incidents.incident"
+kind = "tab"
+segment = "observables"
+template = "object"
+order = 3
+title = "route.tab.observables"
+purpose = "route.respond.incidents.incident.observables.purpose"
+
+[[route]]
+id = "respond.incidents.incident.response"
+parent = "respond.incidents.incident"
+kind = "tab"
+segment = "response"
+template = "object"
+order = 4
+title = "route.tab.response"
+purpose = "route.respond.incidents.incident.response.purpose"
+permission = "response.execute"
+
+[[route]]
+id = "respond.incidents.incident.timeline"
+parent = "respond.incidents.incident"
+kind = "tab"
+segment = "timeline"
+template = "object"
+order = 5
+title = "route.tab.timeline"
+purpose = "route.respond.incidents.incident.timeline.purpose"
+
+[[route]]
+id = "respond.kill_switch.new"
+parent = "respond.kill_switch"
+kind = "flow"
+segment = "new"
+template = "flow"
+title = "route.respond.kill_switch.new"
+purpose = "route.respond.kill_switch.new.purpose"
+icon = "nav.kill_switch"
+permission = "response.execute"
+
+[[route]]
+id = "protect"
+parent = "console"
+kind = "area"
+segment = "protect"
+template = "collection"
+group = "control"
+order = 1
+title = "route.protect"
+purpose = "route.protect.purpose"
+icon = "nav.protect"
+scopes = ["device", "organisation"]
+requires = "daemon"
+permission = "policy.read"
+default_child = "protect.rules"
+renderers = ["web", "desktop"]
+
+[[route]]
+id = "protect.rules"
+parent = "protect"
+kind = "page"
+segment = "rules"
+template = "collection"
+order = 1
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+search = ["filter", "selection", "view"]
+views = ["simple", "advanced", "code"]
+live_topics = ["policy.changed"]
+renderers = ["web", "desktop"]
+
+[[route]]
+id = "protect.packs"
+parent = "protect"
+kind = "page"
+segment = "packs"
+template = "collection"
+order = 2
+title = "route.protect.packs"
+purpose = "route.protect.packs.purpose"
+icon = "nav.packs"
+search = ["filter", "selection"]
+live_topics = ["policy.changed"]
+
+[[route]]
+id = "protect.grants"
+parent = "protect"
+kind = "page"
+segment = "grants"
+template = "collection"
+order = 3
+title = "route.protect.grants"
+purpose = "route.protect.grants.purpose"
+icon = "nav.grants"
+search = ["filter", "selection"]
+live_topics = ["policy.changed"]
+
+[[route]]
+id = "protect.rollouts"
+parent = "protect"
+kind = "page"
+segment = "rollouts"
+template = "collection"
+order = 4
+title = "route.protect.rollouts"
+purpose = "route.protect.rollouts.purpose"
+icon = "nav.rollouts"
+scopes = ["organisation"]
+requires = "server"
+permission = "policy.rollout.manage"
+search = ["filter", "selection"]
+
+[[route]]
+id = "protect.browser"
+parent = "protect"
+kind = "page"
+segment = "browser"
+template = "collection"
+order = 5
+title = "route.protect.browser"
+purpose = "route.protect.browser.purpose"
+icon = "nav.browser"
+live_topics = ["policy.changed"]
+renderers = ["web"]
+
+[[route]]
+id = "protect.test"
+parent = "protect"
+kind = "page"
+segment = "test"
+template = "flow"
+order = 6
+title = "route.protect.test"
+purpose = "route.protect.test.purpose"
+icon = "nav.test"
+renderers = ["web"]
+
+[[route]]
+id = "protect.rules.rule"
+parent = "protect.rules"
+kind = "object"
+segment = "$ruleId"
+template = "object"
+title = "route.protect.rules.rule"
+purpose = "route.protect.rules.rule.purpose"
+icon = "nav.rules"
+object_type = "rule"
+default_child = "protect.rules.rule.overview"
+
+[[route]]
+id = "protect.rules.rule.overview"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.protect.rules.rule.overview.purpose"
+
+[[route]]
+id = "protect.rules.rule.edit"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "edit"
+template = "object"
+order = 2
+title = "route.tab.edit"
+purpose = "route.protect.rules.rule.edit.purpose"
+permission = "policy.draft.write"
+search = ["view"]
+views = ["simple", "advanced", "code"]
+
+[[route]]
+id = "protect.rules.rule.replay"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "replay"
+template = "object"
+order = 3
+title = "route.tab.replay"
+purpose = "route.protect.rules.rule.replay.purpose"
+
+[[route]]
+id = "protect.rules.rule.hits"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "hits"
+template = "object"
+order = 4
+title = "route.tab.hits"
+purpose = "route.protect.rules.rule.hits.purpose"
+time_scoped = true
+search = ["window", "filter"]
+
+[[route]]
+id = "protect.rules.rule.history"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "history"
+template = "object"
+order = 5
+title = "route.tab.history"
+purpose = "route.protect.rules.rule.history.purpose"
+
+[[route]]
+id = "protect.rules.new"
+parent = "protect.rules"
+kind = "flow"
+segment = "new"
+template = "flow"
+title = "route.protect.rules.new"
+purpose = "route.protect.rules.new.purpose"
+icon = "nav.rules"
+permission = "policy.draft.write"
+
+[[route]]
+id = "protect.packs.pack"
+parent = "protect.packs"
+kind = "object"
+segment = "$packId"
+template = "object"
+title = "route.protect.packs.pack"
+purpose = "route.protect.packs.pack.purpose"
+icon = "nav.packs"
+object_type = "pack"
+default_child = "protect.packs.pack.rules"
+
+[[route]]
+id = "protect.packs.pack.rules"
+parent = "protect.packs.pack"
+kind = "tab"
+segment = "rules"
+template = "object"
+order = 1
+title = "route.tab.rules"
+purpose = "route.protect.packs.pack.rules.purpose"
+
+[[route]]
+id = "protect.packs.pack.versions"
+parent = "protect.packs.pack"
+kind = "tab"
+segment = "versions"
+template = "object"
+order = 2
+title = "route.tab.versions"
+purpose = "route.protect.packs.pack.versions.purpose"
+
+[[route]]
+id = "protect.packs.pack.changes"
+parent = "protect.packs.pack"
+kind = "tab"
+segment = "changes"
+template = "object"
+order = 3
+title = "route.tab.changes"
+purpose = "route.protect.packs.pack.changes.purpose"
+
+[[route]]
+id = "inventory"
+parent = "console"
+kind = "area"
+segment = "inventory"
+template = "collection"
+group = "control"
+order = 2
+title = "route.inventory"
+purpose = "route.inventory.purpose"
+icon = "nav.inventory"
+scopes = ["device", "organisation"]
+requires = "daemon"
+permission = "inventory.read"
+default_child = "inventory.devices"
+attention = "unknown_agents"
+renderers = ["web"]
+
+[[route]]
+id = "inventory.devices"
+parent = "inventory"
+kind = "page"
+segment = "devices"
+template = "collection"
+order = 1
+title = "route.tab.devices"
+purpose = "route.inventory.devices.purpose"
+icon = "nav.devices"
+scopes = ["organisation"]
+search = ["filter", "selection", "view"]
+views = ["hexmap", "table"]
+live_topics = ["inventory.device"]
+renderers = ["web"]
+
+[[route]]
+id = "inventory.agents"
+parent = "inventory"
+kind = "page"
+segment = "agents"
+template = "collection"
+order = 2
+title = "route.tab.agents"
+purpose = "route.inventory.agents.purpose"
+icon = "nav.agents"
+search = ["filter", "selection"]
+live_topics = ["inventory.device"]
+attention = "unknown_agents"
+renderers = ["web"]
+
+[[route]]
+id = "inventory.mcp_servers"
+parent = "inventory"
+kind = "page"
+segment = "mcp-servers"
+template = "collection"
+order = 3
+title = "route.inventory.mcp_servers"
+purpose = "route.inventory.mcp_servers.purpose"
+icon = "nav.mcp_servers"
+search = ["filter", "selection"]
+live_topics = ["inventory.device"]
+renderers = ["web"]
+
+[[route]]
+id = "inventory.skills"
+parent = "inventory"
+kind = "page"
+segment = "skills"
+template = "collection"
+order = 4
+title = "route.inventory.skills"
+purpose = "route.inventory.skills.purpose"
+icon = "nav.skills"
+search = ["filter", "selection"]
+live_topics = ["inventory.device"]
+renderers = ["web"]
+
+[[route]]
+id = "inventory.model_endpoints"
+parent = "inventory"
+kind = "page"
+segment = "model-endpoints"
+template = "collection"
+order = 5
+title = "route.inventory.model_endpoints"
+purpose = "route.inventory.model_endpoints.purpose"
+icon = "nav.model_endpoints"
+search = ["filter", "selection"]
+
+[[route]]
+id = "inventory.users"
+parent = "inventory"
+kind = "page"
+segment = "users"
+template = "collection"
+order = 6
+title = "route.inventory.users"
+purpose = "route.inventory.users.purpose"
+icon = "nav.users"
+scopes = ["organisation"]
+search = ["filter", "selection"]
+live_topics = ["privacy.updated"]
+renderers = ["web"]
+
+[[route]]
+id = "inventory.devices.add"
+parent = "inventory.devices"
+kind = "flow"
+segment = "add"
+template = "flow"
+title = "route.inventory.devices.add"
+purpose = "route.inventory.devices.add.purpose"
+icon = "nav.add_devices"
+permission = "device.enrol"
+renderers = ["web"]
+
+[[route]]
+id = "inventory.devices.device"
+parent = "inventory.devices"
+kind = "object"
+segment = "$deviceId"
+template = "object"
+title = "route.inventory.devices.device"
+purpose = "route.inventory.devices.device.purpose"
+icon = "nav.devices"
+object_type = "device"
+default_child = "inventory.devices.device.overview"
+
+[[route]]
+id = "inventory.devices.device.overview"
+parent = "inventory.devices.device"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.inventory.devices.device.overview.purpose"
+
+[[route]]
+id = "inventory.devices.device.agents"
+parent = "inventory.devices.device"
+kind = "tab"
+segment = "agents"
+template = "object"
+order = 2
+title = "route.tab.agents"
+purpose = "route.inventory.devices.device.agents.purpose"
+
+[[route]]
+id = "inventory.devices.device.activity"
+parent = "inventory.devices.device"
+kind = "tab"
+segment = "activity"
+template = "object"
+order = 3
+title = "route.tab.activity"
+purpose = "route.inventory.devices.device.activity.purpose"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
+
+[[route]]
+id = "inventory.devices.device.findings"
+parent = "inventory.devices.device"
+kind = "tab"
+segment = "findings"
+template = "object"
+order = 4
+title = "route.tab.findings"
+purpose = "route.inventory.devices.device.findings.purpose"
+
+[[route]]
+id = "inventory.devices.device.commands"
+parent = "inventory.devices.device"
+kind = "tab"
+segment = "commands"
+template = "object"
+order = 5
+title = "route.tab.commands"
+purpose = "route.inventory.devices.device.commands.purpose"
+permission = "device.manage"
+
+[[route]]
+id = "inventory.agents.agent"
+parent = "inventory.agents"
+kind = "object"
+segment = "$agentId"
+template = "object"
+title = "route.inventory.agents.agent"
+purpose = "route.inventory.agents.agent.purpose"
+icon = "nav.agents"
+object_type = "agent"
+default_child = "inventory.agents.agent.overview"
+
+[[route]]
+id = "inventory.agents.agent.overview"
+parent = "inventory.agents.agent"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.inventory.agents.agent.overview.purpose"
+
+[[route]]
+id = "inventory.agents.agent.assurance"
+parent = "inventory.agents.agent"
+kind = "tab"
+segment = "assurance"
+template = "object"
+order = 2
+title = "route.tab.assurance"
+purpose = "route.inventory.agents.agent.assurance.purpose"
+
+[[route]]
+id = "inventory.agents.agent.devices"
+parent = "inventory.agents.agent"
+kind = "tab"
+segment = "devices"
+template = "object"
+order = 3
+title = "route.tab.devices"
+purpose = "route.inventory.agents.agent.devices.purpose"
+
+[[route]]
+id = "inventory.agents.agent.activity"
+parent = "inventory.agents.agent"
+kind = "tab"
+segment = "activity"
+template = "object"
+order = 4
+title = "route.tab.activity"
+purpose = "route.inventory.agents.agent.activity.purpose"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
+
+[[route]]
+id = "inventory.agents.agent.rules"
+parent = "inventory.agents.agent"
+kind = "tab"
+segment = "rules"
+template = "object"
+order = 5
+title = "route.tab.rules_in_force"
+purpose = "route.inventory.agents.agent.rules.purpose"
+
+[[route]]
+id = "inventory.mcp_servers.mcp_server"
+parent = "inventory.mcp_servers"
+kind = "object"
+segment = "$mcpServerId"
+template = "object"
+title = "route.inventory.mcp_servers.mcp_server"
+purpose = "route.inventory.mcp_servers.mcp_server.purpose"
+icon = "nav.mcp_servers"
+object_type = "mcp_server"
+default_child = "inventory.mcp_servers.mcp_server.overview"
+
+[[route]]
+id = "inventory.mcp_servers.mcp_server.overview"
+parent = "inventory.mcp_servers.mcp_server"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.inventory.mcp_servers.mcp_server.overview.purpose"
+
+[[route]]
+id = "inventory.mcp_servers.mcp_server.tools"
+parent = "inventory.mcp_servers.mcp_server"
+kind = "tab"
+segment = "tools"
+template = "object"
+order = 2
+title = "route.tab.tools"
+purpose = "route.inventory.mcp_servers.mcp_server.tools.purpose"
+
+[[route]]
+id = "inventory.mcp_servers.mcp_server.devices"
+parent = "inventory.mcp_servers.mcp_server"
+kind = "tab"
+segment = "devices"
+template = "object"
+order = 3
+title = "route.tab.devices"
+purpose = "route.inventory.mcp_servers.mcp_server.devices.purpose"
+
+[[route]]
+id = "inventory.mcp_servers.mcp_server.activity"
+parent = "inventory.mcp_servers.mcp_server"
+kind = "tab"
+segment = "activity"
+template = "object"
+order = 4
+title = "route.tab.activity"
+purpose = "route.inventory.mcp_servers.mcp_server.activity.purpose"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
+
+[[route]]
+id = "inventory.skills.skill"
+parent = "inventory.skills"
+kind = "object"
+segment = "$skillId"
+template = "object"
+title = "route.inventory.skills.skill"
+purpose = "route.inventory.skills.skill.purpose"
+icon = "nav.skills"
+object_type = "skill"
+default_child = "inventory.skills.skill.overview"
+
+[[route]]
+id = "inventory.skills.skill.overview"
+parent = "inventory.skills.skill"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.inventory.skills.skill.overview.purpose"
+
+[[route]]
+id = "inventory.skills.skill.versions"
+parent = "inventory.skills.skill"
+kind = "tab"
+segment = "versions"
+template = "object"
+order = 2
+title = "route.tab.versions"
+purpose = "route.inventory.skills.skill.versions.purpose"
+
+[[route]]
+id = "inventory.skills.skill.devices"
+parent = "inventory.skills.skill"
+kind = "tab"
+segment = "devices"
+template = "object"
+order = 3
+title = "route.tab.devices"
+purpose = "route.inventory.skills.skill.devices.purpose"
+
+[[route]]
+id = "inventory.users.user"
+parent = "inventory.users"
+kind = "object"
+segment = "$userId"
+template = "object"
+title = "route.inventory.users.user"
+purpose = "route.inventory.users.user.purpose"
+icon = "nav.users"
+object_type = "user"
+default_child = "inventory.users.user.overview"
+
+[[route]]
+id = "inventory.users.user.overview"
+parent = "inventory.users.user"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.inventory.users.user.overview.purpose"
+
+[[route]]
+id = "inventory.users.user.devices"
+parent = "inventory.users.user"
+kind = "tab"
+segment = "devices"
+template = "object"
+order = 2
+title = "route.tab.devices_agents"
+purpose = "route.inventory.users.user.devices.purpose"
+
+[[route]]
+id = "inventory.users.user.activity"
+parent = "inventory.users.user"
+kind = "tab"
+segment = "activity"
+template = "object"
+order = 3
+title = "route.tab.activity"
+purpose = "route.inventory.users.user.activity.purpose"
+time_scoped = true
+search = ["window", "filter", "selection", "view", "anchor", "saved", "activity"]
 
 [[route]]
 id = "coverage"
-title = "console.nav.coverage"
+parent = "console"
+kind = "area"
+segment = "coverage"
+template = "overview"
+group = "control"
+order = 3
+title = "route.coverage"
+purpose = "route.coverage.purpose"
 icon = "nav.coverage"
-area = "console"
 scopes = ["device", "organisation"]
 requires = "daemon"
-path = "/coverage"
-shell_nav = true
+permission = "inventory.read"
+default_child = "coverage.overview"
+renderers = ["web"]
 
 [[route]]
-id = "tester"
-title = "console.nav.tester"
-icon = "nav.tester"
-area = "console"
-scopes = ["device", "organisation"]
-requires = "daemon"
-path = "/tester"
-shell_nav = true
+id = "coverage.overview"
+parent = "coverage"
+kind = "page"
+segment = "overview"
+template = "overview"
+order = 1
+title = "route.tab.overview"
+purpose = "route.coverage.overview.purpose"
+icon = "nav.coverage"
+live_topics = ["inventory.device"]
+renderers = ["web"]
+
+[[route]]
+id = "coverage.matrix"
+parent = "coverage"
+kind = "page"
+segment = "matrix"
+template = "collection"
+order = 2
+title = "route.coverage.matrix"
+purpose = "route.coverage.matrix.purpose"
+icon = "nav.matrix"
+search = ["filter", "view"]
+
+[[route]]
+id = "coverage.blind_spots"
+parent = "coverage"
+kind = "page"
+segment = "blind-spots"
+template = "collection"
+order = 3
+title = "route.coverage.blind_spots"
+purpose = "route.coverage.blind_spots.purpose"
+icon = "nav.blind_spots"
+search = ["filter", "selection"]
+
+[[route]]
+id = "coverage.deployment_health"
+parent = "coverage"
+kind = "page"
+segment = "deployment-health"
+template = "collection"
+order = 4
+title = "route.coverage.deployment_health"
+purpose = "route.coverage.deployment_health.purpose"
+icon = "nav.deployment_health"
+search = ["filter", "selection"]
+live_topics = ["inventory.device"]
 
 [[route]]
 id = "integrations"
-title = "console.nav.integrations"
+parent = "console"
+kind = "area"
+segment = "integrations"
+template = "collection"
+group = "administer"
+order = 1
+title = "route.integrations"
+purpose = "route.integrations.purpose"
 icon = "nav.integrations"
-area = "console"
 scopes = ["organisation"]
 requires = "server"
-path = "/integrations"
-shell_nav = false
+permission = "integration.write"
+search = ["filter"]
 
 [[route]]
-id = "op-overview"
-title = "operator.nav.overview"
+id = "integrations.integration"
+parent = "integrations"
+kind = "object"
+segment = "$integrationId"
+template = "object"
+title = "route.integrations.integration"
+purpose = "route.integrations.integration.purpose"
+icon = "nav.integrations"
+object_type = "integration"
+default_child = "integrations.integration.configuration"
+
+[[route]]
+id = "integrations.integration.configuration"
+parent = "integrations.integration"
+kind = "tab"
+segment = "configuration"
+template = "object"
+order = 1
+title = "route.tab.configuration"
+purpose = "route.integrations.integration.configuration.purpose"
+
+[[route]]
+id = "integrations.integration.delivery_health"
+parent = "integrations.integration"
+kind = "tab"
+segment = "delivery-health"
+template = "object"
+order = 2
+title = "route.tab.delivery_health"
+purpose = "route.integrations.integration.delivery_health.purpose"
+
+[[route]]
+id = "integrations.integration.log"
+parent = "integrations.integration"
+kind = "tab"
+segment = "log"
+template = "object"
+order = 3
+title = "route.tab.log"
+purpose = "route.integrations.integration.log.purpose"
+
+[[route]]
+id = "settings"
+parent = "console"
+kind = "area"
+segment = "settings"
+template = "settings"
+group = "administer"
+order = 2
+title = "route.settings"
+purpose = "route.settings.purpose"
+icon = "nav.settings"
+scopes = ["device", "organisation"]
+requires = "daemon"
+permission = "inventory.read"
+default_child = "settings.privacy"
+renderers = ["web", "desktop", "tray"]
+
+[[route]]
+id = "settings.general"
+parent = "settings"
+kind = "settings-page"
+segment = "general"
+template = "settings"
+group = "organisation"
+order = 1
+title = "route.settings.general"
+purpose = "route.settings.general.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "role.assign"
+
+[[route]]
+id = "settings.members"
+parent = "settings"
+kind = "settings-page"
+segment = "members"
+template = "settings"
+group = "organisation"
+order = 2
+title = "route.settings.members"
+purpose = "route.settings.members.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "role.assign"
+
+[[route]]
+id = "settings.enrolment"
+parent = "settings"
+kind = "settings-page"
+segment = "enrolment"
+template = "settings"
+group = "organisation"
+order = 3
+title = "route.settings.enrolment"
+purpose = "route.settings.enrolment.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "device.enrol"
+
+[[route]]
+id = "settings.workload_identity"
+parent = "settings"
+kind = "settings-page"
+segment = "workload-identity"
+template = "settings"
+group = "organisation"
+order = 4
+title = "route.settings.workload_identity"
+purpose = "route.settings.workload_identity.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "idp.manage"
+
+[[route]]
+id = "settings.branding"
+parent = "settings"
+kind = "settings-page"
+segment = "branding"
+template = "settings"
+group = "organisation"
+order = 5
+title = "route.settings.branding"
+purpose = "route.settings.branding.purpose"
+scopes = ["organisation"]
+requires = "provider"
+permission = "branding.write"
+
+[[route]]
+id = "settings.privacy"
+parent = "settings"
+kind = "settings-page"
+segment = "privacy"
+template = "settings"
+group = "trust_privacy"
+order = 1
+title = "route.settings.privacy"
+purpose = "route.settings.privacy.purpose"
+permission = "privacy.settings.write"
+live_topics = ["privacy.updated", "support.access"]
+renderers = ["web", "desktop", "tray"]
+
+[[route]]
+id = "settings.reidentification"
+parent = "settings"
+kind = "settings-page"
+segment = "reidentification"
+template = "settings"
+group = "trust_privacy"
+order = 2
+title = "route.settings.reidentification"
+purpose = "route.settings.reidentification.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "reidentify.approve"
+
+[[route]]
+id = "settings.disclosure"
+parent = "settings"
+kind = "settings-page"
+segment = "disclosure"
+template = "settings"
+group = "trust_privacy"
+order = 3
+title = "route.settings.disclosure"
+purpose = "route.settings.disclosure.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "audit.read"
+
+[[route]]
+id = "settings.keys"
+parent = "settings"
+kind = "settings-page"
+segment = "keys"
+template = "settings"
+group = "trust_privacy"
+order = 4
+title = "route.settings.keys"
+purpose = "route.settings.keys.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "keys.manage"
+
+[[route]]
+id = "settings.audit_log"
+parent = "settings"
+kind = "settings-page"
+segment = "audit-log"
+template = "settings"
+group = "compliance_audit"
+order = 1
+title = "route.settings.audit_log"
+purpose = "route.settings.audit_log.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "audit.read"
+
+[[route]]
+id = "settings.frameworks"
+parent = "settings"
+kind = "settings-page"
+segment = "frameworks"
+template = "settings"
+group = "compliance_audit"
+order = 2
+title = "route.settings.frameworks"
+purpose = "route.settings.frameworks.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "audit.read"
+renderers = ["web"]
+
+[[route]]
+id = "settings.evidence"
+parent = "settings"
+kind = "settings-page"
+segment = "evidence"
+template = "settings"
+group = "compliance_audit"
+order = 3
+title = "route.settings.evidence"
+purpose = "route.settings.evidence.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "audit.read"
+
+[[route]]
+id = "settings.legal_holds"
+parent = "settings"
+kind = "settings-page"
+segment = "legal-holds"
+template = "settings"
+group = "compliance_audit"
+order = 4
+title = "route.settings.legal_holds"
+purpose = "route.settings.legal_holds.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "export.manage"
+
+[[route]]
+id = "settings.subject_requests"
+parent = "settings"
+kind = "settings-page"
+segment = "subject-requests"
+template = "settings"
+group = "compliance_audit"
+order = 5
+title = "route.settings.subject_requests"
+purpose = "route.settings.subject_requests.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "privacy.settings.write"
+
+[[route]]
+id = "settings.usage"
+parent = "settings"
+kind = "settings-page"
+segment = "usage"
+template = "settings"
+group = "data_plan"
+order = 1
+title = "route.settings.usage"
+purpose = "route.settings.usage.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "usage.read"
+
+[[route]]
+id = "settings.retention"
+parent = "settings"
+kind = "settings-page"
+segment = "retention"
+template = "settings"
+group = "data_plan"
+order = 2
+title = "route.settings.retention"
+purpose = "route.settings.retention.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "export.manage"
+
+[[route]]
+id = "settings.export"
+parent = "settings"
+kind = "settings-page"
+segment = "export"
+template = "settings"
+group = "data_plan"
+order = 3
+title = "route.settings.export"
+purpose = "route.settings.export.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "organisation.export"
+
+[[route]]
+id = "settings.plan"
+parent = "settings"
+kind = "settings-page"
+segment = "plan"
+template = "settings"
+group = "data_plan"
+order = 4
+title = "route.settings.plan"
+purpose = "route.settings.plan.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "usage.read"
+
+[[route]]
+id = "settings.preferences"
+parent = "settings"
+kind = "settings-page"
+segment = "preferences"
+template = "settings"
+group = "you"
+order = 1
+title = "route.settings.preferences"
+purpose = "route.settings.preferences.purpose"
+renderers = ["desktop"]
+
+[[route]]
+id = "settings.shortcuts"
+parent = "settings"
+kind = "settings-page"
+segment = "shortcuts"
+template = "settings"
+group = "you"
+order = 2
+title = "route.settings.shortcuts"
+purpose = "route.settings.shortcuts.purpose"
+
+[[route]]
+id = "settings.reidentification.new"
+parent = "settings.reidentification"
+kind = "flow"
+segment = "new"
+template = "flow"
+title = "route.settings.reidentification.new"
+purpose = "route.settings.reidentification.new.purpose"
+icon = "nav.settings"
+permission = "reidentify.approve"
+
+[[route]]
+id = "workbench"
+parent = "console"
+kind = "area"
+segment = "workbench"
+template = "queue"
+group = "provider"
+order = 1
+title = "route.workbench"
+purpose = "route.workbench.purpose"
+icon = "nav.workbench"
+scopes = ["provider"]
+requires = "provider"
+permission = "report.read"
+renderers = ["web"]
+
+[[route]]
+id = "organisations"
+parent = "console"
+kind = "area"
+segment = "organisations"
+template = "collection"
+group = "provider"
+order = 2
+title = "route.organisations"
+purpose = "route.organisations.purpose"
+icon = "nav.organisations"
+scopes = ["provider"]
+requires = "provider"
+permission = "organisation.create"
+search = ["filter", "selection"]
+
+[[route]]
+id = "rollout_rings"
+parent = "console"
+kind = "area"
+segment = "rollout-rings"
+template = "collection"
+group = "provider"
+order = 3
+title = "route.rollout_rings"
+purpose = "route.rollout_rings.purpose"
+icon = "nav.rollouts"
+scopes = ["provider"]
+requires = "provider"
+permission = "baseline.assign"
+
+[[route]]
+id = "reports"
+parent = "console"
+kind = "area"
+segment = "reports"
+template = "collection"
+group = "provider"
+order = 4
+title = "route.reports"
+purpose = "route.reports.purpose"
+icon = "nav.reports"
+scopes = ["provider"]
+requires = "provider"
+permission = "report.read"
+
+[[route]]
+id = "op.overview"
+parent = "operator"
+kind = "area"
+segment = "overview"
+template = "overview"
+group = "op.monitor"
+order = 1
+title = "operator.route.overview"
+purpose = "operator.route.overview.purpose"
 icon = "nav.operator_overview"
-area = "operator"
 scopes = ["operator"]
 requires = "operator-api"
-path = "/overview"
-shell_nav = true
+permission = "operator.health.read"
+renderers = ["web"]
 
 [[route]]
-id = "op-health"
-title = "operator.nav.health"
+id = "op.health"
+parent = "operator"
+kind = "area"
+segment = "health"
+template = "collection"
+group = "op.monitor"
+order = 2
+title = "operator.route.health"
+purpose = "operator.route.health.purpose"
 icon = "nav.operator_health"
-area = "operator"
 scopes = ["operator"]
 requires = "operator-api"
-path = "/health"
-shell_nav = true
+permission = "operator.health.read"
+renderers = ["web"]
 
 [[route]]
-id = "op-settings"
-title = "operator.nav.settings"
-icon = "nav.operator_settings"
-area = "operator"
-scopes = ["operator"]
-requires = "operator-api"
-path = "/settings"
-shell_nav = true
-
-[[route]]
-id = "op-upgrades"
-title = "operator.nav.upgrades"
-icon = "nav.operator_upgrades"
-area = "operator"
-scopes = ["operator"]
-requires = "operator-api"
-path = "/upgrades"
-shell_nav = true
-
-[[route]]
-id = "op-orgs"
-title = "operator.nav.orgs"
-icon = "nav.operator_orgs"
-area = "operator"
-scopes = ["operator"]
-requires = "operator-api"
-path = "/orgs"
-shell_nav = false
-
-[[route]]
-id = "op-keys"
-title = "operator.nav.keys"
-icon = "nav.operator_keys"
-area = "operator"
-scopes = ["operator"]
-requires = "operator-api"
-path = "/keys"
-shell_nav = false
-
-[[route]]
-id = "op-backups"
-title = "operator.nav.backups"
-icon = "nav.operator_backups"
-area = "operator"
-scopes = ["operator"]
-requires = "operator-api"
-path = "/backups"
-shell_nav = true
-
-[[route]]
-id = "op-audit"
-title = "operator.nav.audit"
+id = "op.activity"
+parent = "operator"
+kind = "area"
+segment = "activity"
+template = "collection"
+group = "op.monitor"
+order = 3
+title = "operator.route.activity"
+purpose = "operator.route.activity.purpose"
 icon = "nav.operator_audit"
-area = "operator"
 scopes = ["operator"]
 requires = "operator-api"
-path = "/audit"
-shell_nav = true
+permission = "operator.audit.read"
+renderers = ["web"]
+
+[[route]]
+id = "op.organisations"
+parent = "operator"
+kind = "area"
+segment = "organisations"
+template = "collection"
+group = "op.operate"
+order = 1
+title = "operator.route.organisations"
+purpose = "operator.route.organisations.purpose"
+icon = "nav.operator_orgs"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.organisations.manage"
+renderers = ["web"]
+
+[[route]]
+id = "op.upgrades"
+parent = "operator"
+kind = "area"
+segment = "upgrades"
+template = "collection"
+group = "op.operate"
+order = 2
+title = "operator.route.upgrades"
+purpose = "operator.route.upgrades.purpose"
+icon = "nav.operator_upgrades"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.upgrades.manage"
+default_child = "op.upgrades.available"
+renderers = ["web"]
+
+[[route]]
+id = "op.upgrades.available"
+parent = "op.upgrades"
+kind = "tab"
+segment = "available"
+template = "object"
+order = 1
+title = "operator.route.upgrades.available"
+purpose = "operator.route.upgrades.available.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.upgrades.preflight"
+parent = "op.upgrades"
+kind = "tab"
+segment = "preflight"
+template = "object"
+order = 2
+title = "operator.route.upgrades.preflight"
+purpose = "operator.route.upgrades.preflight.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.upgrades.import"
+parent = "op.upgrades"
+kind = "tab"
+segment = "import"
+template = "object"
+order = 3
+title = "operator.route.upgrades.import"
+purpose = "operator.route.upgrades.import.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.upgrades.history"
+parent = "op.upgrades"
+kind = "tab"
+segment = "history"
+template = "object"
+order = 4
+title = "operator.route.upgrades.history"
+purpose = "operator.route.upgrades.history.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.keys"
+parent = "operator"
+kind = "area"
+segment = "keys"
+template = "collection"
+group = "op.operate"
+order = 3
+title = "operator.route.keys"
+purpose = "operator.route.keys.purpose"
+icon = "nav.operator_keys"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.keys.manage"
+default_child = "op.keys.root"
+renderers = ["web"]
+
+[[route]]
+id = "op.keys.root"
+parent = "op.keys"
+kind = "tab"
+segment = "root"
+template = "object"
+order = 1
+title = "operator.route.keys.root"
+purpose = "operator.route.keys.root.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.keys.kek"
+parent = "op.keys"
+kind = "tab"
+segment = "kek"
+template = "object"
+order = 2
+title = "operator.route.keys.kek"
+purpose = "operator.route.keys.kek.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.keys.passkeys"
+parent = "op.keys"
+kind = "tab"
+segment = "passkeys"
+template = "object"
+order = 3
+title = "operator.route.keys.passkeys"
+purpose = "operator.route.keys.passkeys.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.keys.rotation"
+parent = "op.keys"
+kind = "tab"
+segment = "rotation"
+template = "object"
+order = 4
+title = "operator.route.keys.rotation"
+purpose = "operator.route.keys.rotation.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.backups"
+parent = "operator"
+kind = "area"
+segment = "backups"
+template = "collection"
+group = "op.operate"
+order = 4
+title = "operator.route.backups"
+purpose = "operator.route.backups.purpose"
+icon = "nav.operator_backups"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.backups.manage"
+default_child = "op.backups.backups"
+renderers = ["web"]
+
+[[route]]
+id = "op.backups.backups"
+parent = "op.backups"
+kind = "tab"
+segment = "backups"
+template = "object"
+order = 1
+title = "operator.route.backups.backups"
+purpose = "operator.route.backups.backups.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.backups.drills"
+parent = "op.backups"
+kind = "tab"
+segment = "drills"
+template = "object"
+order = 2
+title = "operator.route.backups.drills"
+purpose = "operator.route.backups.drills.purpose"
+scopes = ["operator"]
+requires = "operator-api"
+
+[[route]]
+id = "op.settings"
+parent = "operator"
+kind = "area"
+segment = "settings"
+template = "settings"
+group = "op.operate"
+order = 5
+title = "operator.route.settings"
+purpose = "operator.route.settings.purpose"
+icon = "nav.operator_settings"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.settings.read"
+default_child = "op.settings.runtime"
+renderers = ["web"]
+
+[[route]]
+id = "op.support"
+parent = "operator"
+kind = "area"
+segment = "support"
+template = "collection"
+group = "op.operate"
+order = 6
+title = "operator.route.support"
+purpose = "operator.route.support.purpose"
+icon = "nav.operator_support"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.support.manage"
+renderers = ["web"]
+
+[[route]]
+id = "op.settings.runtime"
+parent = "op.settings"
+kind = "settings-page"
+segment = "runtime"
+template = "settings"
+group = "op.deployment"
+order = 1
+title = "operator.route.settings.runtime"
+purpose = "operator.route.settings.runtime.purpose"
+icon = "nav.operator_settings"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.settings.write"
+
+[[route]]
+id = "op.settings.sign_on"
+parent = "op.settings"
+kind = "settings-page"
+segment = "sign-on"
+template = "settings"
+group = "op.deployment"
+order = 2
+title = "operator.route.settings.sign_on"
+purpose = "operator.route.settings.sign_on.purpose"
+icon = "nav.operator_settings"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.settings.write"
+
+[[route]]
+id = "op.settings.mail"
+parent = "op.settings"
+kind = "settings-page"
+segment = "mail"
+template = "settings"
+group = "op.deployment"
+order = 3
+title = "operator.route.settings.mail"
+purpose = "operator.route.settings.mail.purpose"
+icon = "nav.operator_settings"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.settings.write"
+
+[[route]]
+id = "op.settings.verification_keys"
+parent = "op.settings"
+kind = "settings-page"
+segment = "verification-keys"
+template = "settings"
+group = "op.deployment"
+order = 4
+title = "operator.route.settings.verification_keys"
+purpose = "operator.route.settings.verification_keys.purpose"
+icon = "nav.operator_settings"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.settings.read"

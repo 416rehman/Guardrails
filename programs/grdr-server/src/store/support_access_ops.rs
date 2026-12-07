@@ -69,6 +69,12 @@ pub(super) struct Planned {
     pub effect: CommitEffect,
 }
 
+/// Verified grant and timestamp held between pre-read authorisation and post-audit commit.
+pub(crate) struct PreparedSupportRead {
+    stored: StoredGrant,
+    now: Timestamp,
+}
+
 impl AppState {
     /// The organisation this server's store holds. A grant reaches records only when it names
     /// this organisation; the support base policy checks that on every read.
@@ -450,50 +456,55 @@ impl AppState {
         })
     }
 
-    /// Verifies policy, settings, and the operator audit chain before every read, then records the
-    /// first read of `what` in both logs and counts the read in its own tally.
-    pub(crate) async fn use_support_grant(
+    /// Verifies policy, settings, and the operator audit chain before a grant-scoped read,
+    /// returning the grant's customer organisation id alongside the prepared read state.
+    pub(crate) fn prepare_support_read(
         &self,
         call: OperatorCall<'_>,
         grant_id: &str,
-        what: &str,
-    ) -> Result<String, ApiError> {
-        let auth = call.auth;
-        require_named_operator(auth)?;
+    ) -> Result<(String, PreparedSupportRead), ApiError> {
+        require_named_operator(call.auth)?;
         let now = Timestamp::now();
         let stored = find_grant(&self.operator_kv, grant_id)?;
-        let grant = &stored.record;
-        let (_, cfg) = settings(&self.operator_kv, &grant.org_id)?;
+        let org = stored.record.org_id.clone();
+        let (_, cfg) = settings(&self.operator_kv, &org)?;
         authorize(
-            auth,
+            call.auth,
             call.caller,
             SupportAction::Read,
             self.served_organisation(),
-            Some(grant),
+            Some(&stored.record),
             cfg.break_glass_allowed,
             now,
         )?;
         self.operator_realm
             .verified_ledger(&self.operator_kv)
             .map_err(ApiError::from)?;
-        let existing = read_tally(&self.operator_kv, &stored, what)?;
-        if existing.as_ref().is_none_or(|t| !t.recorded) {
+        Ok((org, PreparedSupportRead { stored, now }))
+    }
+
+    /// Commits first-read logs, read tally, and live event only after access auditing succeeds.
+    pub(crate) async fn commit_support_read(
+        &self,
+        prepared: PreparedSupportRead,
+        principal_id: &str,
+        what: &str,
+    ) -> Result<(), ApiError> {
+        let (kv, s, grant) = (&self.operator_kv, &prepared.stored, &prepared.stored.record);
+        let first = read_tally(kv, s, what)?.is_none_or(|t| !t.recorded);
+        let mut pending_live = None;
+        if first {
             let kind = format!("{}.read", grant.kind.audit_prefix());
-            let text = summary(&auth.principal_id, "read", grant);
-            self.record_support(
-                &grant.org_id,
-                &kind,
-                &auth.principal_id,
-                &grant.id,
-                text.clone(),
-            )
-            .await?;
-            let _ = record_counted_read(&self.operator_kv, &stored, what, now, true)?;
-            self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
-        } else {
-            let _ = record_counted_read(&self.operator_kv, &stored, what, now, false)?;
+            let text = summary(principal_id, "read", grant);
+            self.record_support(&grant.org_id, &kind, principal_id, &grant.id, text.clone())
+                .await?;
+            pending_live = Some(text);
         }
-        Ok(grant.org_id.clone())
+        let _ = record_counted_read(kv, s, what, prepared.now, first)?;
+        if let Some(text) = pending_live {
+            self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        }
+        Ok(())
     }
 }
 

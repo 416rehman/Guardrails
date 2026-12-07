@@ -20,6 +20,12 @@ use crate::store::access_audit::{AccessChannel, AccessRead};
 const TARGET_MAX_CHARS: usize = 160;
 const REQUEST_SUFFIX: &str = "Request";
 
+/// Handle to a newly written access record, used to roll it back if a post-audit hook fails.
+pub(crate) struct AccessAuditEntry {
+    operator: bool,
+    key: String,
+}
+
 /// Appends the read's access record before its data leaves the server; `Err` refuses the read.
 pub(crate) fn record_sensitive_read(
     state: &AppState,
@@ -30,18 +36,59 @@ pub(crate) fn record_sensitive_read(
     request: &Value,
     response: &Value,
 ) -> Result<(), ApiError> {
-    state
+    let _ = record_sensitive_read_for(
+        state,
+        desc,
+        auth,
+        &auth.tenant_id,
+        request_id,
+        channel,
+        request,
+        response,
+    )?;
+    Ok(())
+}
+
+/// Appends the read's access record under an explicit customer organisation identifier while
+/// preserving `auth.plane == AuthPlane::Operator` routing to the operator audit stream.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_sensitive_read_for(
+    state: &AppState,
+    desc: &MethodDescriptor,
+    auth: &AuthContext,
+    organisation: &str,
+    request_id: Option<&str>,
+    channel: AccessChannel,
+    request: &Value,
+    response: &Value,
+) -> Result<AccessAuditEntry, ApiError> {
+    let operator = auth.plane == AuthPlane::Operator;
+    let key = state
         .record_access(AccessRead {
             request_id,
-            organisation: &auth.tenant_id,
+            organisation,
             principal: &auth.principal_id,
             channel,
-            operator: auth.plane == AuthPlane::Operator,
+            operator,
             method: format!("{}/{}", short_service(desc.service), desc.method),
             target: target(desc, request),
             rows: rows(response),
         })
-        .map_err(ApiError::from_coded)
+        .map_err(ApiError::from_coded)?;
+    Ok(AccessAuditEntry { operator, key })
+}
+
+/// Removes a just-written access record when post-audit commit fails so neither audit trail
+/// retains a record for a refused read.
+pub(crate) fn rollback_sensitive_read(state: &AppState, entry: AccessAuditEntry) {
+    if let Err(err) = state.delete_access_record(entry.operator, &entry.key) {
+        tracing::error!(
+            code = %err.code,
+            operator = entry.operator,
+            key = %entry.key,
+            "access record rollback failed"
+        );
+    }
 }
 
 /// The values of the request's identifier fields, or `sha256:<digest>` of a request that names

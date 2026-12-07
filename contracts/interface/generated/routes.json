@@ -1,290 +1,2397 @@
 [
   {
     "id": "home",
-    "title_token": "console.nav.home",
+    "realm": "console",
+    "kind": "area",
+    "path": "/home",
+    "title_token": "route.home",
+    "purpose_token": "route.home.purpose",
     "icon_key": "nav.home",
-    "area": "console",
     "scopes": [
       "device",
       "organisation"
     ],
     "requires": "daemon",
-    "path": "/",
-    "shell_nav": true
+    "permission": "inventory.read",
+    "renderers": [
+      "web",
+      "desktop",
+      "tray"
+    ]
   },
   {
-    "id": "first-run",
-    "title_token": "console.nav.first_run",
-    "icon_key": "nav.first_run",
-    "area": "console",
+    "id": "setup",
+    "realm": "console",
+    "kind": "flow",
+    "path": "/setup",
+    "title_token": "route.setup",
+    "purpose_token": "route.setup.purpose",
+    "icon_key": "nav.setup",
     "scopes": [
       "device",
       "organisation"
     ],
     "requires": "daemon",
-    "path": "/first-run",
-    "shell_nav": true
-  },
-  {
-    "id": "users",
-    "title_token": "console.nav.users",
-    "icon_key": "nav.users",
-    "area": "console",
-    "scopes": [
-      "device",
-      "organisation"
-    ],
-    "requires": "daemon",
-    "path": "/users",
-    "shell_nav": true
-  },
-  {
-    "id": "inventory",
-    "title_token": "console.nav.inventory",
-    "icon_key": "nav.inventory",
-    "area": "console",
-    "scopes": [
-      "device",
-      "organisation"
-    ],
-    "requires": "daemon",
-    "path": "/inventory",
-    "shell_nav": true
-  },
-  {
-    "id": "sessions",
-    "title_token": "console.nav.sessions",
-    "icon_key": "nav.sessions",
-    "area": "console",
-    "scopes": [
-      "device",
-      "organisation"
-    ],
-    "requires": "daemon",
-    "path": "/sessions",
-    "shell_nav": true
-  },
-  {
-    "id": "protect",
-    "title_token": "console.nav.protect",
-    "icon_key": "nav.protect",
-    "area": "console",
-    "scopes": [
-      "device",
-      "organisation"
-    ],
-    "requires": "daemon",
-    "path": "/protect",
-    "shell_nav": true
-  },
-  {
-    "id": "review",
-    "title_token": "console.nav.review",
-    "icon_key": "nav.review",
-    "area": "console",
-    "scopes": [
-      "organisation"
-    ],
-    "requires": "server",
-    "path": "/review",
-    "shell_nav": true
-  },
-  {
-    "id": "respond",
-    "title_token": "console.nav.respond",
-    "icon_key": "nav.respond",
-    "area": "console",
-    "scopes": [
-      "device",
-      "organisation"
-    ],
-    "requires": "daemon",
-    "path": "/respond",
-    "shell_nav": true
+    "permission": "device.manage",
+    "renderers": [
+      "web",
+      "desktop"
+    ]
   },
   {
     "id": "why",
-    "title_token": "console.nav.why",
+    "realm": "console",
+    "kind": "object",
+    "path": "/why/$reference",
+    "title_token": "route.why",
+    "purpose_token": "route.why.purpose",
     "icon_key": "nav.why",
-    "area": "console",
     "scopes": [
       "device",
       "organisation"
     ],
     "requires": "daemon",
-    "path": "/why/$reference",
-    "shell_nav": false
+    "permission": "session.metadata.read",
+    "renderers": [
+      "web"
+    ]
   },
   {
-    "id": "compliance",
-    "title_token": "console.nav.compliance",
-    "icon_key": "nav.compliance",
-    "area": "console",
+    "id": "activity",
+    "realm": "console",
+    "kind": "area",
+    "path": "/activity",
+    "title_token": "route.activity",
+    "purpose_token": "route.activity.purpose",
+    "icon_key": "nav.activity",
     "scopes": [
       "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": [
+      "web",
+      "desktop",
+      "tray"
+    ]
+  },
+  {
+    "id": "activity.overview",
+    "realm": "console",
+    "kind": "page",
+    "path": "/activity/overview",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.activity.overview.purpose",
+    "icon_key": "nav.activity",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events",
+    "realm": "console",
+    "kind": "page",
+    "path": "/activity/events",
+    "title_token": "route.activity.events",
+    "purpose_token": "route.activity.events.purpose",
+    "icon_key": "nav.events",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.sessions",
+    "realm": "console",
+    "kind": "page",
+    "path": "/activity/sessions",
+    "title_token": "route.tab.sessions",
+    "purpose_token": "route.activity.sessions.purpose",
+    "icon_key": "nav.sessions",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "activity.patterns",
+    "realm": "console",
+    "kind": "page",
+    "path": "/activity/patterns",
+    "title_token": "route.activity.patterns",
+    "purpose_token": "route.activity.patterns.purpose",
+    "icon_key": "nav.patterns",
+    "scopes": [
       "organisation"
     ],
     "requires": "server",
-    "path": "/compliance",
-    "shell_nav": true
+    "permission": "session.metadata.read",
+    "renderers": []
   },
   {
-    "id": "settings",
-    "title_token": "console.nav.settings",
-    "icon_key": "nav.settings",
-    "area": "console",
+    "id": "activity.hunt",
+    "realm": "console",
+    "kind": "page",
+    "path": "/activity/hunt",
+    "title_token": "route.activity.hunt",
+    "purpose_token": "route.activity.hunt.purpose",
+    "icon_key": "nav.hunt",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.sessions.session",
+    "realm": "console",
+    "kind": "object",
+    "path": "/activity/sessions/$sessionId",
+    "title_token": "route.activity.sessions.session",
+    "purpose_token": "route.activity.sessions.session.purpose",
+    "icon_key": "nav.sessions",
     "scopes": [
       "device",
       "organisation"
     ],
     "requires": "daemon",
-    "path": "/settings",
-    "shell_nav": true
+    "permission": "session.metadata.read",
+    "renderers": []
   },
   {
-    "id": "provider",
-    "title_token": "console.nav.provider",
-    "icon_key": "nav.provider",
-    "area": "console",
+    "id": "activity.sessions.session.trace",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/sessions/$sessionId",
+    "title_token": "route.tab.trace",
+    "purpose_token": "route.activity.sessions.session.trace.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.sessions.session.files",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/sessions/$sessionId/files",
+    "title_token": "route.tab.files",
+    "purpose_token": "route.activity.sessions.session.files.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.sessions.session.findings",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/sessions/$sessionId/findings",
+    "title_token": "route.tab.findings",
+    "purpose_token": "route.activity.sessions.session.findings.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.sessions.session.receipts",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/sessions/$sessionId/receipts",
+    "title_token": "route.tab.receipts",
+    "purpose_token": "route.activity.sessions.session.receipts.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events.event",
+    "realm": "console",
+    "kind": "object",
+    "path": "/activity/events/$eventId",
+    "title_token": "route.activity.events.event",
+    "purpose_token": "route.activity.events.event.purpose",
+    "icon_key": "nav.events",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events.event.summary",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/events/$eventId",
+    "title_token": "route.tab.summary",
+    "purpose_token": "route.activity.events.event.summary.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events.event.decision",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/events/$eventId/decision",
+    "title_token": "route.tab.decision",
+    "purpose_token": "route.activity.events.event.decision.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events.event.content",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/events/$eventId/content",
+    "title_token": "route.tab.content",
+    "purpose_token": "route.activity.events.event.content.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.content.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events.event.evidence",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/events/$eventId/evidence",
+    "title_token": "route.tab.evidence",
+    "purpose_token": "route.activity.events.event.evidence.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "activity.events.event.raw",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/activity/events/$eventId/raw",
+    "title_token": "route.tab.raw",
+    "purpose_token": "route.activity.events.event.raw.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "session.metadata.read",
+    "renderers": []
+  },
+  {
+    "id": "respond",
+    "realm": "console",
+    "kind": "area",
+    "path": "/respond",
+    "title_token": "route.respond",
+    "purpose_token": "route.respond.purpose",
+    "icon_key": "nav.respond",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "respond.approvals",
+    "realm": "console",
+    "kind": "page",
+    "path": "/respond/approvals",
+    "title_token": "route.respond.approvals",
+    "purpose_token": "route.respond.approvals.purpose",
+    "icon_key": "nav.approvals",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "exception.approve",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "respond.review_queue",
+    "realm": "console",
+    "kind": "page",
+    "path": "/respond/review-queue",
+    "title_token": "route.respond.review_queue",
+    "purpose_token": "route.respond.review_queue.purpose",
+    "icon_key": "nav.review",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.update",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "respond.findings",
+    "realm": "console",
+    "kind": "page",
+    "path": "/respond/findings",
+    "title_token": "route.tab.findings",
+    "purpose_token": "route.respond.findings.purpose",
+    "icon_key": "nav.findings",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "respond.incidents",
+    "realm": "console",
+    "kind": "page",
+    "path": "/respond/incidents",
+    "title_token": "route.respond.incidents",
+    "purpose_token": "route.respond.incidents.purpose",
+    "icon_key": "nav.incidents",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "respond.kill_switch",
+    "realm": "console",
+    "kind": "page",
+    "path": "/respond/kill-switch",
+    "title_token": "route.respond.kill_switch",
+    "purpose_token": "route.respond.kill_switch.purpose",
+    "icon_key": "nav.kill_switch",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "response.execute",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "respond.approvals.approval",
+    "realm": "console",
+    "kind": "object",
+    "path": "/respond/approvals/$requestId",
+    "title_token": "route.respond.approvals.approval",
+    "purpose_token": "route.respond.approvals.approval.purpose",
+    "icon_key": "nav.approvals",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "exception.approve",
+    "renderers": []
+  },
+  {
+    "id": "respond.findings.finding",
+    "realm": "console",
+    "kind": "object",
+    "path": "/respond/findings/$findingId",
+    "title_token": "route.respond.findings.finding",
+    "purpose_token": "route.respond.findings.finding.purpose",
+    "icon_key": "nav.findings",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.findings.finding.summary",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/findings/$findingId",
+    "title_token": "route.tab.summary",
+    "purpose_token": "route.respond.findings.finding.summary.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.findings.finding.evidence",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/findings/$findingId/evidence",
+    "title_token": "route.tab.evidence",
+    "purpose_token": "route.respond.findings.finding.evidence.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.findings.finding.sessions",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/findings/$findingId/sessions",
+    "title_token": "route.tab.sessions",
+    "purpose_token": "route.respond.findings.finding.sessions.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.findings.finding.history",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/findings/$findingId/history",
+    "title_token": "route.tab.history",
+    "purpose_token": "route.respond.findings.finding.history.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.incidents.incident",
+    "realm": "console",
+    "kind": "object",
+    "path": "/respond/incidents/$incidentId",
+    "title_token": "route.respond.incidents.incident",
+    "purpose_token": "route.respond.incidents.incident.purpose",
+    "icon_key": "nav.incidents",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.incidents.incident.summary",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/incidents/$incidentId",
+    "title_token": "route.tab.summary",
+    "purpose_token": "route.respond.incidents.incident.summary.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.incidents.incident.sessions",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/incidents/$incidentId/sessions",
+    "title_token": "route.tab.sessions",
+    "purpose_token": "route.respond.incidents.incident.sessions.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.incidents.incident.observables",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/incidents/$incidentId/observables",
+    "title_token": "route.tab.observables",
+    "purpose_token": "route.respond.incidents.incident.observables.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.incidents.incident.response",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/incidents/$incidentId/response",
+    "title_token": "route.tab.response",
+    "purpose_token": "route.respond.incidents.incident.response.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "response.execute",
+    "renderers": []
+  },
+  {
+    "id": "respond.incidents.incident.timeline",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/respond/incidents/$incidentId/timeline",
+    "title_token": "route.tab.timeline",
+    "purpose_token": "route.respond.incidents.incident.timeline.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "finding.read",
+    "renderers": []
+  },
+  {
+    "id": "respond.kill_switch.new",
+    "realm": "console",
+    "kind": "flow",
+    "path": "/respond/kill-switch/new",
+    "title_token": "route.respond.kill_switch.new",
+    "purpose_token": "route.respond.kill_switch.new.purpose",
+    "icon_key": "nav.kill_switch",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "response.execute",
+    "renderers": []
+  },
+  {
+    "id": "protect",
+    "realm": "console",
+    "kind": "area",
+    "path": "/protect",
+    "title_token": "route.protect",
+    "purpose_token": "route.protect.purpose",
+    "icon_key": "nav.protect",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": [
+      "web",
+      "desktop"
+    ]
+  },
+  {
+    "id": "protect.rules",
+    "realm": "console",
+    "kind": "page",
+    "path": "/protect/rules",
+    "title_token": "route.tab.rules",
+    "purpose_token": "route.protect.rules.purpose",
+    "icon_key": "nav.rules",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": [
+      "web",
+      "desktop"
+    ]
+  },
+  {
+    "id": "protect.packs",
+    "realm": "console",
+    "kind": "page",
+    "path": "/protect/packs",
+    "title_token": "route.protect.packs",
+    "purpose_token": "route.protect.packs.purpose",
+    "icon_key": "nav.packs",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.grants",
+    "realm": "console",
+    "kind": "page",
+    "path": "/protect/grants",
+    "title_token": "route.protect.grants",
+    "purpose_token": "route.protect.grants.purpose",
+    "icon_key": "nav.grants",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.rollouts",
+    "realm": "console",
+    "kind": "page",
+    "path": "/protect/rollouts",
+    "title_token": "route.protect.rollouts",
+    "purpose_token": "route.protect.rollouts.purpose",
+    "icon_key": "nav.rollouts",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "policy.rollout.manage",
+    "renderers": []
+  },
+  {
+    "id": "protect.browser",
+    "realm": "console",
+    "kind": "page",
+    "path": "/protect/browser",
+    "title_token": "route.protect.browser",
+    "purpose_token": "route.protect.browser.purpose",
+    "icon_key": "nav.browser",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "protect.test",
+    "realm": "console",
+    "kind": "page",
+    "path": "/protect/test",
+    "title_token": "route.protect.test",
+    "purpose_token": "route.protect.test.purpose",
+    "icon_key": "nav.test",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "protect.rules.rule",
+    "realm": "console",
+    "kind": "object",
+    "path": "/protect/rules/$ruleId",
+    "title_token": "route.protect.rules.rule",
+    "purpose_token": "route.protect.rules.rule.purpose",
+    "icon_key": "nav.rules",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.rules.rule.overview",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/rules/$ruleId",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.protect.rules.rule.overview.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.rules.rule.edit",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/rules/$ruleId/edit",
+    "title_token": "route.tab.edit",
+    "purpose_token": "route.protect.rules.rule.edit.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.draft.write",
+    "renderers": []
+  },
+  {
+    "id": "protect.rules.rule.replay",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/rules/$ruleId/replay",
+    "title_token": "route.tab.replay",
+    "purpose_token": "route.protect.rules.rule.replay.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.rules.rule.hits",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/rules/$ruleId/hits",
+    "title_token": "route.tab.hits",
+    "purpose_token": "route.protect.rules.rule.hits.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.rules.rule.history",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/rules/$ruleId/history",
+    "title_token": "route.tab.history",
+    "purpose_token": "route.protect.rules.rule.history.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.rules.new",
+    "realm": "console",
+    "kind": "flow",
+    "path": "/protect/rules/new",
+    "title_token": "route.protect.rules.new",
+    "purpose_token": "route.protect.rules.new.purpose",
+    "icon_key": "nav.rules",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.draft.write",
+    "renderers": []
+  },
+  {
+    "id": "protect.packs.pack",
+    "realm": "console",
+    "kind": "object",
+    "path": "/protect/packs/$packId",
+    "title_token": "route.protect.packs.pack",
+    "purpose_token": "route.protect.packs.pack.purpose",
+    "icon_key": "nav.packs",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.packs.pack.rules",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/packs/$packId",
+    "title_token": "route.tab.rules",
+    "purpose_token": "route.protect.packs.pack.rules.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.packs.pack.versions",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/packs/$packId/versions",
+    "title_token": "route.tab.versions",
+    "purpose_token": "route.protect.packs.pack.versions.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "protect.packs.pack.changes",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/protect/packs/$packId/changes",
+    "title_token": "route.tab.changes",
+    "purpose_token": "route.protect.packs.pack.changes.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "policy.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory",
+    "realm": "console",
+    "kind": "area",
+    "path": "/inventory",
+    "title_token": "route.inventory",
+    "purpose_token": "route.inventory.purpose",
+    "icon_key": "nav.inventory",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.devices",
+    "realm": "console",
+    "kind": "page",
+    "path": "/inventory/devices",
+    "title_token": "route.tab.devices",
+    "purpose_token": "route.inventory.devices.purpose",
+    "icon_key": "nav.devices",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.agents",
+    "realm": "console",
+    "kind": "page",
+    "path": "/inventory/agents",
+    "title_token": "route.tab.agents",
+    "purpose_token": "route.inventory.agents.purpose",
+    "icon_key": "nav.agents",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.mcp_servers",
+    "realm": "console",
+    "kind": "page",
+    "path": "/inventory/mcp-servers",
+    "title_token": "route.inventory.mcp_servers",
+    "purpose_token": "route.inventory.mcp_servers.purpose",
+    "icon_key": "nav.mcp_servers",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.skills",
+    "realm": "console",
+    "kind": "page",
+    "path": "/inventory/skills",
+    "title_token": "route.inventory.skills",
+    "purpose_token": "route.inventory.skills.purpose",
+    "icon_key": "nav.skills",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.model_endpoints",
+    "realm": "console",
+    "kind": "page",
+    "path": "/inventory/model-endpoints",
+    "title_token": "route.inventory.model_endpoints",
+    "purpose_token": "route.inventory.model_endpoints.purpose",
+    "icon_key": "nav.model_endpoints",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.users",
+    "realm": "console",
+    "kind": "page",
+    "path": "/inventory/users",
+    "title_token": "route.inventory.users",
+    "purpose_token": "route.inventory.users.purpose",
+    "icon_key": "nav.users",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.devices.add",
+    "realm": "console",
+    "kind": "flow",
+    "path": "/inventory/devices/add",
+    "title_token": "route.inventory.devices.add",
+    "purpose_token": "route.inventory.devices.add.purpose",
+    "icon_key": "nav.add_devices",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "device.enrol",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "inventory.devices.device",
+    "realm": "console",
+    "kind": "object",
+    "path": "/inventory/devices/$deviceId",
+    "title_token": "route.inventory.devices.device",
+    "purpose_token": "route.inventory.devices.device.purpose",
+    "icon_key": "nav.devices",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.devices.device.overview",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/devices/$deviceId",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.inventory.devices.device.overview.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.devices.device.agents",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/devices/$deviceId/agents",
+    "title_token": "route.tab.agents",
+    "purpose_token": "route.inventory.devices.device.agents.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.devices.device.activity",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/devices/$deviceId/activity",
+    "title_token": "route.tab.activity",
+    "purpose_token": "route.inventory.devices.device.activity.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.devices.device.findings",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/devices/$deviceId/findings",
+    "title_token": "route.tab.findings",
+    "purpose_token": "route.inventory.devices.device.findings.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.devices.device.commands",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/devices/$deviceId/commands",
+    "title_token": "route.tab.commands",
+    "purpose_token": "route.inventory.devices.device.commands.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "device.manage",
+    "renderers": []
+  },
+  {
+    "id": "inventory.agents.agent",
+    "realm": "console",
+    "kind": "object",
+    "path": "/inventory/agents/$agentId",
+    "title_token": "route.inventory.agents.agent",
+    "purpose_token": "route.inventory.agents.agent.purpose",
+    "icon_key": "nav.agents",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.agents.agent.overview",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/agents/$agentId",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.inventory.agents.agent.overview.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.agents.agent.assurance",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/agents/$agentId/assurance",
+    "title_token": "route.tab.assurance",
+    "purpose_token": "route.inventory.agents.agent.assurance.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.agents.agent.devices",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/agents/$agentId/devices",
+    "title_token": "route.tab.devices",
+    "purpose_token": "route.inventory.agents.agent.devices.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.agents.agent.activity",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/agents/$agentId/activity",
+    "title_token": "route.tab.activity",
+    "purpose_token": "route.inventory.agents.agent.activity.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.agents.agent.rules",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/agents/$agentId/rules",
+    "title_token": "route.tab.rules_in_force",
+    "purpose_token": "route.inventory.agents.agent.rules.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.mcp_servers.mcp_server",
+    "realm": "console",
+    "kind": "object",
+    "path": "/inventory/mcp-servers/$mcpServerId",
+    "title_token": "route.inventory.mcp_servers.mcp_server",
+    "purpose_token": "route.inventory.mcp_servers.mcp_server.purpose",
+    "icon_key": "nav.mcp_servers",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.mcp_servers.mcp_server.overview",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/mcp-servers/$mcpServerId",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.inventory.mcp_servers.mcp_server.overview.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.mcp_servers.mcp_server.tools",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/mcp-servers/$mcpServerId/tools",
+    "title_token": "route.tab.tools",
+    "purpose_token": "route.inventory.mcp_servers.mcp_server.tools.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.mcp_servers.mcp_server.devices",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/mcp-servers/$mcpServerId/devices",
+    "title_token": "route.tab.devices",
+    "purpose_token": "route.inventory.mcp_servers.mcp_server.devices.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.mcp_servers.mcp_server.activity",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/mcp-servers/$mcpServerId/activity",
+    "title_token": "route.tab.activity",
+    "purpose_token": "route.inventory.mcp_servers.mcp_server.activity.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.skills.skill",
+    "realm": "console",
+    "kind": "object",
+    "path": "/inventory/skills/$skillId",
+    "title_token": "route.inventory.skills.skill",
+    "purpose_token": "route.inventory.skills.skill.purpose",
+    "icon_key": "nav.skills",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.skills.skill.overview",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/skills/$skillId",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.inventory.skills.skill.overview.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.skills.skill.versions",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/skills/$skillId/versions",
+    "title_token": "route.tab.versions",
+    "purpose_token": "route.inventory.skills.skill.versions.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.skills.skill.devices",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/skills/$skillId/devices",
+    "title_token": "route.tab.devices",
+    "purpose_token": "route.inventory.skills.skill.devices.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.users.user",
+    "realm": "console",
+    "kind": "object",
+    "path": "/inventory/users/$userId",
+    "title_token": "route.inventory.users.user",
+    "purpose_token": "route.inventory.users.user.purpose",
+    "icon_key": "nav.users",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.users.user.overview",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/users/$userId",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.inventory.users.user.overview.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.users.user.devices",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/users/$userId/devices",
+    "title_token": "route.tab.devices_agents",
+    "purpose_token": "route.inventory.users.user.devices.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "inventory.users.user.activity",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/inventory/users/$userId/activity",
+    "title_token": "route.tab.activity",
+    "purpose_token": "route.inventory.users.user.activity.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "coverage",
+    "realm": "console",
+    "kind": "area",
+    "path": "/coverage",
+    "title_token": "route.coverage",
+    "purpose_token": "route.coverage.purpose",
+    "icon_key": "nav.coverage",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "coverage.overview",
+    "realm": "console",
+    "kind": "page",
+    "path": "/coverage/overview",
+    "title_token": "route.tab.overview",
+    "purpose_token": "route.coverage.overview.purpose",
+    "icon_key": "nav.coverage",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "coverage.matrix",
+    "realm": "console",
+    "kind": "page",
+    "path": "/coverage/matrix",
+    "title_token": "route.coverage.matrix",
+    "purpose_token": "route.coverage.matrix.purpose",
+    "icon_key": "nav.matrix",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "coverage.blind_spots",
+    "realm": "console",
+    "kind": "page",
+    "path": "/coverage/blind-spots",
+    "title_token": "route.coverage.blind_spots",
+    "purpose_token": "route.coverage.blind_spots.purpose",
+    "icon_key": "nav.blind_spots",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "coverage.deployment_health",
+    "realm": "console",
+    "kind": "page",
+    "path": "/coverage/deployment-health",
+    "title_token": "route.coverage.deployment_health",
+    "purpose_token": "route.coverage.deployment_health.purpose",
+    "icon_key": "nav.deployment_health",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "integrations",
+    "realm": "console",
+    "kind": "area",
+    "path": "/integrations",
+    "title_token": "route.integrations",
+    "purpose_token": "route.integrations.purpose",
+    "icon_key": "nav.integrations",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "integration.write",
+    "renderers": []
+  },
+  {
+    "id": "integrations.integration",
+    "realm": "console",
+    "kind": "object",
+    "path": "/integrations/$integrationId",
+    "title_token": "route.integrations.integration",
+    "purpose_token": "route.integrations.integration.purpose",
+    "icon_key": "nav.integrations",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "integration.write",
+    "renderers": []
+  },
+  {
+    "id": "integrations.integration.configuration",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/integrations/$integrationId",
+    "title_token": "route.tab.configuration",
+    "purpose_token": "route.integrations.integration.configuration.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "integration.write",
+    "renderers": []
+  },
+  {
+    "id": "integrations.integration.delivery_health",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/integrations/$integrationId/delivery-health",
+    "title_token": "route.tab.delivery_health",
+    "purpose_token": "route.integrations.integration.delivery_health.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "integration.write",
+    "renderers": []
+  },
+  {
+    "id": "integrations.integration.log",
+    "realm": "console",
+    "kind": "tab",
+    "path": "/integrations/$integrationId/log",
+    "title_token": "route.tab.log",
+    "purpose_token": "route.integrations.integration.log.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "integration.write",
+    "renderers": []
+  },
+  {
+    "id": "settings",
+    "realm": "console",
+    "kind": "area",
+    "path": "/settings",
+    "title_token": "route.settings",
+    "purpose_token": "route.settings.purpose",
+    "icon_key": "nav.settings",
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "web",
+      "desktop",
+      "tray"
+    ]
+  },
+  {
+    "id": "settings.general",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/general",
+    "title_token": "route.settings.general",
+    "purpose_token": "route.settings.general.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "role.assign",
+    "renderers": []
+  },
+  {
+    "id": "settings.members",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/members",
+    "title_token": "route.settings.members",
+    "purpose_token": "route.settings.members.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "role.assign",
+    "renderers": []
+  },
+  {
+    "id": "settings.enrolment",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/enrolment",
+    "title_token": "route.settings.enrolment",
+    "purpose_token": "route.settings.enrolment.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "device.enrol",
+    "renderers": []
+  },
+  {
+    "id": "settings.workload_identity",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/workload-identity",
+    "title_token": "route.settings.workload_identity",
+    "purpose_token": "route.settings.workload_identity.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "idp.manage",
+    "renderers": []
+  },
+  {
+    "id": "settings.branding",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/branding",
+    "title_token": "route.settings.branding",
+    "purpose_token": "route.settings.branding.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "provider",
+    "permission": "branding.write",
+    "renderers": []
+  },
+  {
+    "id": "settings.privacy",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/privacy",
+    "title_token": "route.settings.privacy",
+    "purpose_token": "route.settings.privacy.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "privacy.settings.write",
+    "renderers": [
+      "web",
+      "desktop",
+      "tray"
+    ]
+  },
+  {
+    "id": "settings.reidentification",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/reidentification",
+    "title_token": "route.settings.reidentification",
+    "purpose_token": "route.settings.reidentification.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "reidentify.approve",
+    "renderers": []
+  },
+  {
+    "id": "settings.disclosure",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/disclosure",
+    "title_token": "route.settings.disclosure",
+    "purpose_token": "route.settings.disclosure.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "audit.read",
+    "renderers": []
+  },
+  {
+    "id": "settings.keys",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/keys",
+    "title_token": "route.settings.keys",
+    "purpose_token": "route.settings.keys.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "keys.manage",
+    "renderers": []
+  },
+  {
+    "id": "settings.audit_log",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/audit-log",
+    "title_token": "route.settings.audit_log",
+    "purpose_token": "route.settings.audit_log.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "audit.read",
+    "renderers": []
+  },
+  {
+    "id": "settings.frameworks",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/frameworks",
+    "title_token": "route.settings.frameworks",
+    "purpose_token": "route.settings.frameworks.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "audit.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "settings.evidence",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/evidence",
+    "title_token": "route.settings.evidence",
+    "purpose_token": "route.settings.evidence.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "audit.read",
+    "renderers": []
+  },
+  {
+    "id": "settings.legal_holds",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/legal-holds",
+    "title_token": "route.settings.legal_holds",
+    "purpose_token": "route.settings.legal_holds.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "export.manage",
+    "renderers": []
+  },
+  {
+    "id": "settings.subject_requests",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/subject-requests",
+    "title_token": "route.settings.subject_requests",
+    "purpose_token": "route.settings.subject_requests.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "privacy.settings.write",
+    "renderers": []
+  },
+  {
+    "id": "settings.usage",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/usage",
+    "title_token": "route.settings.usage",
+    "purpose_token": "route.settings.usage.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "usage.read",
+    "renderers": []
+  },
+  {
+    "id": "settings.retention",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/retention",
+    "title_token": "route.settings.retention",
+    "purpose_token": "route.settings.retention.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "export.manage",
+    "renderers": []
+  },
+  {
+    "id": "settings.export",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/export",
+    "title_token": "route.settings.export",
+    "purpose_token": "route.settings.export.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "organisation.export",
+    "renderers": []
+  },
+  {
+    "id": "settings.plan",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/plan",
+    "title_token": "route.settings.plan",
+    "purpose_token": "route.settings.plan.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "usage.read",
+    "renderers": []
+  },
+  {
+    "id": "settings.preferences",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/preferences",
+    "title_token": "route.settings.preferences",
+    "purpose_token": "route.settings.preferences.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": [
+      "desktop"
+    ]
+  },
+  {
+    "id": "settings.shortcuts",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/shortcuts",
+    "title_token": "route.settings.shortcuts",
+    "purpose_token": "route.settings.shortcuts.purpose",
+    "icon_key": null,
+    "scopes": [
+      "device",
+      "organisation"
+    ],
+    "requires": "daemon",
+    "permission": "inventory.read",
+    "renderers": []
+  },
+  {
+    "id": "settings.reidentification.new",
+    "realm": "console",
+    "kind": "flow",
+    "path": "/settings/reidentification/new",
+    "title_token": "route.settings.reidentification.new",
+    "purpose_token": "route.settings.reidentification.new.purpose",
+    "icon_key": "nav.settings",
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "reidentify.approve",
+    "renderers": []
+  },
+  {
+    "id": "workbench",
+    "realm": "console",
+    "kind": "area",
+    "path": "/workbench",
+    "title_token": "route.workbench",
+    "purpose_token": "route.workbench.purpose",
+    "icon_key": "nav.workbench",
     "scopes": [
       "provider"
     ],
     "requires": "provider",
-    "path": "/provider",
-    "shell_nav": true
+    "permission": "report.read",
+    "renderers": [
+      "web"
+    ]
   },
   {
-    "id": "coverage",
-    "title_token": "console.nav.coverage",
-    "icon_key": "nav.coverage",
-    "area": "console",
+    "id": "organisations",
+    "realm": "console",
+    "kind": "area",
+    "path": "/organisations",
+    "title_token": "route.organisations",
+    "purpose_token": "route.organisations.purpose",
+    "icon_key": "nav.organisations",
     "scopes": [
-      "device",
-      "organisation"
+      "provider"
     ],
-    "requires": "daemon",
-    "path": "/coverage",
-    "shell_nav": true
+    "requires": "provider",
+    "permission": "organisation.create",
+    "renderers": []
   },
   {
-    "id": "tester",
-    "title_token": "console.nav.tester",
-    "icon_key": "nav.tester",
-    "area": "console",
+    "id": "rollout_rings",
+    "realm": "console",
+    "kind": "area",
+    "path": "/rollout-rings",
+    "title_token": "route.rollout_rings",
+    "purpose_token": "route.rollout_rings.purpose",
+    "icon_key": "nav.rollouts",
     "scopes": [
-      "device",
-      "organisation"
+      "provider"
     ],
-    "requires": "daemon",
-    "path": "/tester",
-    "shell_nav": true
+    "requires": "provider",
+    "permission": "baseline.assign",
+    "renderers": []
   },
   {
-    "id": "integrations",
-    "title_token": "console.nav.integrations",
-    "icon_key": "nav.integrations",
-    "area": "console",
+    "id": "reports",
+    "realm": "console",
+    "kind": "area",
+    "path": "/reports",
+    "title_token": "route.reports",
+    "purpose_token": "route.reports.purpose",
+    "icon_key": "nav.reports",
     "scopes": [
-      "organisation"
+      "provider"
     ],
-    "requires": "server",
-    "path": "/integrations",
-    "shell_nav": false
+    "requires": "provider",
+    "permission": "report.read",
+    "renderers": []
   },
   {
-    "id": "op-overview",
-    "title_token": "operator.nav.overview",
-    "icon_key": "nav.operator_overview",
-    "area": "operator",
-    "scopes": [
-      "operator"
-    ],
-    "requires": "operator-api",
+    "id": "op.overview",
+    "realm": "operator",
+    "kind": "area",
     "path": "/overview",
-    "shell_nav": true
-  },
-  {
-    "id": "op-health",
-    "title_token": "operator.nav.health",
-    "icon_key": "nav.operator_health",
-    "area": "operator",
+    "title_token": "operator.route.overview",
+    "purpose_token": "operator.route.overview.purpose",
+    "icon_key": "nav.operator_overview",
     "scopes": [
       "operator"
     ],
     "requires": "operator-api",
+    "permission": "operator.health.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.health",
+    "realm": "operator",
+    "kind": "area",
     "path": "/health",
-    "shell_nav": true
-  },
-  {
-    "id": "op-settings",
-    "title_token": "operator.nav.settings",
-    "icon_key": "nav.operator_settings",
-    "area": "operator",
+    "title_token": "operator.route.health",
+    "purpose_token": "operator.route.health.purpose",
+    "icon_key": "nav.operator_health",
     "scopes": [
       "operator"
     ],
     "requires": "operator-api",
-    "path": "/settings",
-    "shell_nav": true
+    "permission": "operator.health.read",
+    "renderers": [
+      "web"
+    ]
   },
   {
-    "id": "op-upgrades",
-    "title_token": "operator.nav.upgrades",
-    "icon_key": "nav.operator_upgrades",
-    "area": "operator",
-    "scopes": [
-      "operator"
-    ],
-    "requires": "operator-api",
-    "path": "/upgrades",
-    "shell_nav": true
-  },
-  {
-    "id": "op-orgs",
-    "title_token": "operator.nav.orgs",
-    "icon_key": "nav.operator_orgs",
-    "area": "operator",
-    "scopes": [
-      "operator"
-    ],
-    "requires": "operator-api",
-    "path": "/orgs",
-    "shell_nav": false
-  },
-  {
-    "id": "op-keys",
-    "title_token": "operator.nav.keys",
-    "icon_key": "nav.operator_keys",
-    "area": "operator",
-    "scopes": [
-      "operator"
-    ],
-    "requires": "operator-api",
-    "path": "/keys",
-    "shell_nav": false
-  },
-  {
-    "id": "op-backups",
-    "title_token": "operator.nav.backups",
-    "icon_key": "nav.operator_backups",
-    "area": "operator",
-    "scopes": [
-      "operator"
-    ],
-    "requires": "operator-api",
-    "path": "/backups",
-    "shell_nav": true
-  },
-  {
-    "id": "op-audit",
-    "title_token": "operator.nav.audit",
+    "id": "op.activity",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/activity",
+    "title_token": "operator.route.activity",
+    "purpose_token": "operator.route.activity.purpose",
     "icon_key": "nav.operator_audit",
-    "area": "operator",
     "scopes": [
       "operator"
     ],
     "requires": "operator-api",
-    "path": "/audit",
-    "shell_nav": true
+    "permission": "operator.audit.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.organisations",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/organisations",
+    "title_token": "operator.route.organisations",
+    "purpose_token": "operator.route.organisations.purpose",
+    "icon_key": "nav.operator_orgs",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.organisations.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.upgrades",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/upgrades",
+    "title_token": "operator.route.upgrades",
+    "purpose_token": "operator.route.upgrades.purpose",
+    "icon_key": "nav.operator_upgrades",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.upgrades.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.upgrades.available",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/upgrades",
+    "title_token": "operator.route.upgrades.available",
+    "purpose_token": "operator.route.upgrades.available.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.upgrades.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.upgrades.preflight",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/upgrades/preflight",
+    "title_token": "operator.route.upgrades.preflight",
+    "purpose_token": "operator.route.upgrades.preflight.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.upgrades.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.upgrades.import",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/upgrades/import",
+    "title_token": "operator.route.upgrades.import",
+    "purpose_token": "operator.route.upgrades.import.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.upgrades.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.upgrades.history",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/upgrades/history",
+    "title_token": "operator.route.upgrades.history",
+    "purpose_token": "operator.route.upgrades.history.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.upgrades.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.keys",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/keys",
+    "title_token": "operator.route.keys",
+    "purpose_token": "operator.route.keys.purpose",
+    "icon_key": "nav.operator_keys",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.keys.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.keys.root",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/keys",
+    "title_token": "operator.route.keys.root",
+    "purpose_token": "operator.route.keys.root.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.keys.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.keys.kek",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/keys/kek",
+    "title_token": "operator.route.keys.kek",
+    "purpose_token": "operator.route.keys.kek.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.keys.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.keys.passkeys",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/keys/passkeys",
+    "title_token": "operator.route.keys.passkeys",
+    "purpose_token": "operator.route.keys.passkeys.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.keys.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.keys.rotation",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/keys/rotation",
+    "title_token": "operator.route.keys.rotation",
+    "purpose_token": "operator.route.keys.rotation.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.keys.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.backups",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/backups",
+    "title_token": "operator.route.backups",
+    "purpose_token": "operator.route.backups.purpose",
+    "icon_key": "nav.operator_backups",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.backups.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.backups.backups",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/backups",
+    "title_token": "operator.route.backups.backups",
+    "purpose_token": "operator.route.backups.backups.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.backups.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.backups.drills",
+    "realm": "operator",
+    "kind": "tab",
+    "path": "/backups/drills",
+    "title_token": "operator.route.backups.drills",
+    "purpose_token": "operator.route.backups.drills.purpose",
+    "icon_key": null,
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.backups.manage",
+    "renderers": []
+  },
+  {
+    "id": "op.settings",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/settings",
+    "title_token": "operator.route.settings",
+    "purpose_token": "operator.route.settings.purpose",
+    "icon_key": "nav.operator_settings",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.settings.read",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.support",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/support",
+    "title_token": "operator.route.support",
+    "purpose_token": "operator.route.support.purpose",
+    "icon_key": "nav.operator_support",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.support.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
+    "id": "op.settings.runtime",
+    "realm": "operator",
+    "kind": "settings-page",
+    "path": "/settings/runtime",
+    "title_token": "operator.route.settings.runtime",
+    "purpose_token": "operator.route.settings.runtime.purpose",
+    "icon_key": "nav.operator_settings",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.settings.write",
+    "renderers": []
+  },
+  {
+    "id": "op.settings.sign_on",
+    "realm": "operator",
+    "kind": "settings-page",
+    "path": "/settings/sign-on",
+    "title_token": "operator.route.settings.sign_on",
+    "purpose_token": "operator.route.settings.sign_on.purpose",
+    "icon_key": "nav.operator_settings",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.settings.write",
+    "renderers": []
+  },
+  {
+    "id": "op.settings.mail",
+    "realm": "operator",
+    "kind": "settings-page",
+    "path": "/settings/mail",
+    "title_token": "operator.route.settings.mail",
+    "purpose_token": "operator.route.settings.mail.purpose",
+    "icon_key": "nav.operator_settings",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.settings.write",
+    "renderers": []
+  },
+  {
+    "id": "op.settings.verification_keys",
+    "realm": "operator",
+    "kind": "settings-page",
+    "path": "/settings/verification-keys",
+    "title_token": "operator.route.settings.verification_keys",
+    "purpose_token": "operator.route.settings.verification_keys.purpose",
+    "icon_key": "nav.operator_settings",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.settings.read",
+    "renderers": []
   }
 ]

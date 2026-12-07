@@ -4,23 +4,10 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { fetchLiveEventsUrl } from "@grdr/api";
-import {
-  consoleQueryKeys,
-  invalidateConsoleStreamEvent,
-  type ConsoleStreamEventName,
-} from "../queries";
+import { TOPIC_QUERY_KEYS, type LiveTopic } from "@grdr/i18n";
+import { consoleQueryKeys, invalidateLiveTopic } from "../queries";
 
-const STREAM_EVENTS: ReadonlyArray<ConsoleStreamEventName> = [
-  "session.verdict",
-  "approval.decided",
-  "policy.changed",
-  "inventory.device",
-  "uplink.batch",
-  "finding.updated",
-  "kill_switch.updated",
-  "privacy.updated",
-  "support.access",
-];
+const LIVE_TOPICS = Object.keys(TOPIC_QUERY_KEYS) as LiveTopic[];
 
 export function useConsoleStream(
   streamVersion: number,
@@ -35,7 +22,7 @@ export function useConsoleStream(
     const controller = new AbortController();
     let active = true;
     let events: EventSource | null = null;
-    const listeners: Array<{ eventName: ConsoleStreamEventName; handler: () => void }> = [];
+    const listeners: Array<{ eventName: LiveTopic; handler: () => void }> = [];
 
     void fetchLiveEventsUrl(controller.signal)
       .then((url) => {
@@ -43,9 +30,9 @@ export function useConsoleStream(
         events = new EventSource(url);
         events.onopen = () => onDisconnectedChange(false);
         events.onerror = () => onDisconnectedChange(true);
-        for (const eventName of STREAM_EVENTS) {
+        for (const eventName of LIVE_TOPICS) {
           const handler = () => {
-            void invalidateConsoleStreamEvent(queryClient, eventName);
+            void invalidateLiveTopic(queryClient, eventName);
           };
           events.addEventListener(eventName, handler);
           listeners.push({ eventName, handler });

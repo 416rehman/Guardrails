@@ -12,7 +12,13 @@ import {
   type KillScope,
   type KillSwitchState,
 } from "@grdr/api";
-import { capitalizeLabel } from "@grdr/i18n";
+import {
+  CONSOLE_ROUTES,
+  capitalizeLabel,
+  routePurpose,
+  routeTitle,
+  type ConsoleRouteId,
+} from "@grdr/i18n";
 import { type EntityTarget } from "@grdr/kit";
 import { Banner, Button, GrdrIcon, Heading, Text, VStack } from "@grdr/ui";
 import { ConsoleWorkspaceContext } from "../ConsoleContext";
@@ -88,7 +94,14 @@ export function buildKillSwitchPayload(
   };
 }
 
+/** The respond routes this screen renders, one section each. */
+export type RespondPageId = Extract<
+  ConsoleRouteId,
+  "respond.approvals" | "respond.findings" | "respond.incidents" | "respond.kill_switch"
+>;
+
 export function RespondPage({
+  page,
   approvals,
   findings,
   incidents,
@@ -102,6 +115,7 @@ export function RespondPage({
   onExplainReceipt,
   onUpdated,
 }: {
+  page: RespondPageId;
   approvals: ApprovalRequest[];
   findings: Finding[];
   incidents: Incident[];
@@ -267,17 +281,17 @@ export function RespondPage({
     <VStack gap={4}>
       <div className="page-header">
         <div>
-          <Heading level={1}>Respond</Heading>
-          <Text color="secondary">
-            Review pending approvals, investigate findings, and stop compromised sessions.
-          </Text>
+          <Heading level={1}>{routeTitle(CONSOLE_ROUTES[page])}</Heading>
+          <Text color="secondary">{routePurpose(CONSOLE_ROUTES[page])}</Text>
         </div>
-        <Button
-          variant="destructive"
-          label="Emergency controls"
-          icon={<GrdrIcon name="alert-octagon" size={14} />}
-          onClick={openScopedModal}
-        />
+        {page === "respond.kill_switch" && (
+          <Button
+            variant="destructive"
+            label="Emergency controls"
+            icon={<GrdrIcon name="alert-octagon" size={14} />}
+            onClick={openScopedModal}
+          />
+        )}
       </div>
 
       <div className="metric-strip" style={{ marginBlockStart: 0, paddingBlockStart: 0, borderBlockStart: "none" }}>
@@ -322,6 +336,7 @@ export function RespondPage({
         <Banner status="error" title={feedback.message} collapsible={false} />
       )}
 
+      {page === "respond.approvals" && (
       <PendingApprovalsSection
         devices={devices}
         refreshKey={refreshKey}
@@ -332,7 +347,9 @@ export function RespondPage({
         onOpenEntity={onOpenEntity}
         onExplainReceipt={onExplainReceipt}
       />
+      )}
 
+      {page === "respond.incidents" && (
       <CorrelatedIncidentsSection
         devices={devices}
         refreshKey={refreshKey}
@@ -343,7 +360,9 @@ export function RespondPage({
         onExportAuditJsonl={handleExportAuditJsonl}
         onOpenEntity={onOpenEntity}
       />
+      )}
 
+      {page === "respond.findings" && (
       <FindingsSection
         devices={devices}
         refreshKey={refreshKey}
@@ -354,7 +373,9 @@ export function RespondPage({
         onOpenSessionTurn={onOpenSessionTurn}
         onExplainReceipt={onExplainReceipt}
       />
+      )}
 
+      {page === "respond.kill_switch" && (
       <KillSwitchSection
         killSwitch={killSwitch}
         devices={devices}
@@ -371,6 +392,7 @@ export function RespondPage({
         onFlowChange={updateKillFlow}
         onTrigger={handleKillSwitch}
       />
+      )}
     </VStack>
   );
 }

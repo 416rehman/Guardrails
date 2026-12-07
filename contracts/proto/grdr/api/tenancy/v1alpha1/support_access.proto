@@ -72,7 +72,7 @@ message ListActiveSupportAccessResponse {
 // Approves one support grant of the calling organisation.
 message ApproveSupportAccessRequest {
   // Grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -86,7 +86,7 @@ message ApproveSupportAccessResponse {
 // Declines one support grant of the calling organisation.
 message DenySupportAccessRequest {
   // Grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -100,7 +100,7 @@ message DenySupportAccessResponse {
 // Ends one support grant of the calling organisation.
 message RevokeSupportAccessRequest {
   // Grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 

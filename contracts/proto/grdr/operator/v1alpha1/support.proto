@@ -36,7 +36,7 @@ message RequestSupportAccessResponse {
 // Second operator approval of a break-glass request.
 message ApproveBreakGlassRequest {
   // Break-glass grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -50,7 +50,7 @@ message ApproveBreakGlassResponse {
 // Withdraws the caller's pending request or ends the caller's access early.
 message EndSupportAccessRequest {
   // Grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -64,7 +64,7 @@ message EndSupportAccessResponse {
 // Ends an open break-glass grant: its approver or a security on-call operator.
 message RevokeBreakGlassRequest {
   // Break-glass grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -100,14 +100,14 @@ message ListSupportGrantsResponse {
 // Reads an organisation's overview under an active grant held by the caller.
 message GetOrganisationOverviewRequest {
   // Active grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
 // Reads an organisation's audit log under an active grant held by the caller.
 message ListOrganisationAuditEventsRequest {
   // Active grant identifier.
-  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   // Requested page size.
   uint32 page_size = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Opaque page cursor.

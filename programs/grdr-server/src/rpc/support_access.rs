@@ -32,7 +32,10 @@ use crate::auth::AuthContext;
 use crate::bff::{ConsoleBrowser, OperatorBrowser, PasskeyProof};
 use crate::connect_error::ApiError;
 use crate::device_auth::require_tenant_console;
-use crate::rpc::{CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx};
+use crate::rpc::{
+    AuditedResponse, CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx,
+    run_rpc_scoped,
+};
 use crate::store::AppState;
 use crate::store::support_access_ops::OperatorCall;
 use crate::store::support_access_owner::OwnerDecision;
@@ -286,7 +289,7 @@ pub async fn get_organisation_overview(
     request: Request<Body>,
 ) -> Response {
     let caller = caller_of(&request);
-    run_rpc_ctx(
+    run_rpc_scoped(
         "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
         state,
         request,
@@ -295,17 +298,25 @@ pub async fn get_organisation_overview(
                 auth: &auth,
                 caller,
             };
-            let org = state
-                .use_support_grant(call, &req.grant_id, "overview")
-                .await?;
+            let (org, prepared) = state.prepare_support_read(call, &req.grant_id)?;
             let scoped = AuthContext {
-                tenant_id: org,
-                ..auth
+                tenant_id: org.clone(),
+                ..auth.clone()
             };
             let rev =
                 crate::rpc::revision_for_ctx(&state, &scoped, CollectionKind::Overview, "overview");
             let overview = state.overview().await;
-            Ok((overview_to_proto(&overview, Some(rev.clone())), Some(rev)))
+            let audit_state = state.clone();
+            Ok(AuditedResponse {
+                response: overview_to_proto(&overview, Some(rev.clone())),
+                revision: Some(rev),
+                accessed_organisation: Some(org),
+                on_audited: Some(Box::pin(async move {
+                    audit_state
+                        .commit_support_read(prepared, &auth.principal_id, "overview")
+                        .await
+                })),
+            })
         },
     )
     .await
@@ -316,7 +327,7 @@ pub async fn list_organisation_audit_events(
     request: Request<Body>,
 ) -> Response {
     let caller = caller_of(&request);
-    run_rpc_ctx(
+    run_rpc_scoped(
         "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
         state,
         request,
@@ -325,17 +336,15 @@ pub async fn list_organisation_audit_events(
                 auth: &auth,
                 caller,
             };
-            let org = state
-                .use_support_grant(call, &req.grant_id, "audit_log")
-                .await?;
+            let (org, prepared) = state.prepare_support_read(call, &req.grant_id)?;
             state.prune_support_retention().await;
             let entries = {
                 let data = state.inner.read().await;
                 state.audit_snapshot(&data)?
             };
             let scoped = AuthContext {
-                tenant_id: org,
-                ..auth
+                tenant_id: org.clone(),
+                ..auth.clone()
             };
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -355,13 +364,20 @@ pub async fn list_organisation_audit_events(
                     default_order: AUDIT_DEFAULT_ORDER,
                 },
             )?;
-            Ok((
-                ListOrganisationAuditEventsResponse {
+            let audit_state = state.clone();
+            Ok(AuditedResponse {
+                response: ListOrganisationAuditEventsResponse {
                     entries: paged.items.iter().map(audit_to_proto).collect(),
                     page_info: Some(paged.page_info),
                 },
-                Some(rev),
-            ))
+                revision: Some(rev),
+                accessed_organisation: Some(org),
+                on_audited: Some(Box::pin(async move {
+                    audit_state
+                        .commit_support_read(prepared, &auth.principal_id, "audit_log")
+                        .await
+                })),
+            })
         },
     )
     .await

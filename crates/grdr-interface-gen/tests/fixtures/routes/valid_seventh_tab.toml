@@ -1,0 +1,21 @@
+# expect: ok
+
+[[route]]
+id = "protect.rules.rule.notes"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "notes"
+template = "object"
+order = 6
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"
+
+[[route]]
+id = "protect.rules.rule.links"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "links"
+template = "object"
+order = 7
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"
