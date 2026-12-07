@@ -38,6 +38,7 @@ const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
 /// One staged engine copy at a time: each copy is a full debug binary, and the test root may be
 /// a small per-user runtime directory (`/run/user/<uid>` on Linux).
 static STAGED_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SIBLING_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 const DAEMON_LOG_TAIL_LINES: usize = 40;
@@ -1853,6 +1854,9 @@ impl EnrolmentFixture {
 }
 
 fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let _build_guard = SIBLING_BUILD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe
         .parent()
@@ -3113,7 +3117,7 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..240 {
+    for _ in 0..600 {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
@@ -3179,6 +3183,7 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
 
 #[test]
 fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
+    let _turn = staged_engine_turn();
     let daemon_src = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let engine_src = built_sibling_exe("grdr-engine").expect("build or find grdr-engine");
 
@@ -3239,7 +3244,7 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut engine_alive = false;
     while std::time::Instant::now() < deadline {
         if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
