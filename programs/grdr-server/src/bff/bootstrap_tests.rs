@@ -881,6 +881,11 @@ async fn the_worker_replaces_a_token_as_soon_as_it_expires() {
     let first = file_token(&path);
 
     bff.start_bootstrap_worker();
-    assert!(eventually(|| file_token(&path) != first).await);
+    assert!(
+        eventually(|| {
+            file_token(&path) != first && availability(&bff).ok() == Some((true, false))
+        })
+        .await
+    );
     assert_eq!(availability(&bff).unwrap(), (true, false));
 }
