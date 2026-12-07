@@ -53,6 +53,7 @@ GRDR-API-0020 = { owner = "grdr-server", file = "programs/grdr-server/src/connec
 GRDR-API-0021 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0022 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0099 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
+GRDR-API-0429 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0401 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0404 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0409 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
@@ -562,6 +563,7 @@ GRDR-TENANT-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.
 GRDR-TENANT-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TENANT-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TLS-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/tls_listener.rs" }
+GRDR-TOKEN-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/token_use.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
 GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
 GRDR-UNINSTALL-0001 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
