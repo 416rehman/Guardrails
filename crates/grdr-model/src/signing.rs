@@ -2,14 +2,16 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Domain-separated Ed25519 signing and verification helpers for policy packs, grants, receipts, and floor tables.
 
-use grdr_crypto::{CryptoError, DSSE_SIGNATURE_DOMAIN, SigningKeypair, dsse_pae, verify_bytes};
+use grdr_crypto::{
+    CryptoError, DSSE_SIGNATURE_DOMAIN, SigningKeypair, domain_sha256_hex, dsse_pae, verify_bytes,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ActionClass, ApprovalGrade, CompiledFloorRule, CompiledFloorTable, ControlPoint,
-    DecisionReceipt, Grant, GrantScope, KeyPurpose, Mode, PolicyPack, RuleMatch, SignatureStatus,
-    TrustedKeyInfo, Verdict,
+    DecisionReceipt, Grant, GrantScope, KeyPurpose, Mode, PolicyPack, PolicyRule, RuleMatch,
+    SignatureStatus, TrustedKeyInfo, Verdict,
 };
 
 const PACK_PAYLOAD_TYPE: &str = "application/vnd.grdr.policy-pack+json";
@@ -17,7 +19,7 @@ const DOMAIN_GRANT: &str = "grant";
 const DOMAIN_RECEIPT: &str = "decision_receipt";
 const DOMAIN_FLOOR: &str = "compiled_floor_table";
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 struct CanonicalRule<'a> {
     id: &'a str,
     title: &'a str,
@@ -175,6 +177,14 @@ pub fn verify_pack(pack: &PolicyPack, keys: &[TrustedKeyInfo]) -> SignatureStatu
     )
 }
 
+/// Digest of the policy content covered by a pack signature.
+pub fn pack_revision_digest(pack: &PolicyPack) -> Result<String, CryptoError> {
+    Ok(domain_sha256_hex(
+        DSSE_SIGNATURE_DOMAIN,
+        &pack_signature_payload(pack)?,
+    ))
+}
+
 #[must_use]
 pub fn verify_grant(grant: &Grant, keys: &[TrustedKeyInfo]) -> SignatureStatus {
     verify_with_metadata(
@@ -250,27 +260,35 @@ fn serialize_canonical<T: Serialize>(value: &T) -> Result<Vec<u8>, CryptoError> 
     serde_json::to_vec(value).map_err(|e| CryptoError::Serialization(e.to_string()))
 }
 
+impl<'a> From<&'a PolicyRule> for CanonicalRule<'a> {
+    fn from(rule: &'a PolicyRule) -> Self {
+        Self {
+            id: &rule.id,
+            title: &rule.title,
+            description: &rule.description,
+            mode: rule.mode,
+            min_grade: rule.min_grade,
+            enabled: rule.enabled,
+            locked: rule.locked,
+            matcher: &rule.matcher,
+            reason_template: &rule.reason_template,
+            cedar: rule.cedar.as_deref(),
+        }
+    }
+}
+
+/// Compares the rule content carried by a pack signature.
+#[must_use]
+pub fn same_signed_rule_content(left: &PolicyRule, right: &PolicyRule) -> bool {
+    CanonicalRule::from(left) == CanonicalRule::from(right)
+}
+
 fn pack_signature_payload(pack: &PolicyPack) -> Result<Vec<u8>, CryptoError> {
     canonical_pack_bytes(pack).map(|payload| dsse_pae(PACK_PAYLOAD_TYPE, &payload))
 }
 
 fn canonical_pack_bytes(pack: &PolicyPack) -> Result<Vec<u8>, CryptoError> {
-    let rules = pack
-        .rules
-        .iter()
-        .map(|r| CanonicalRule {
-            id: &r.id,
-            title: &r.title,
-            description: &r.description,
-            mode: r.mode,
-            min_grade: r.min_grade,
-            enabled: r.enabled,
-            locked: r.locked,
-            matcher: &r.matcher,
-            reason_template: &r.reason_template,
-            cedar: r.cedar.as_deref(),
-        })
-        .collect();
+    let rules = pack.rules.iter().map(CanonicalRule::from).collect();
     serialize_canonical(&CanonicalPack {
         id: &pack.id,
         name: &pack.name,

@@ -206,8 +206,132 @@ def parse_utc_timestamp(value: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def load_lifecycle_contract(root: Path = ROOT) -> dict[str, Any]:
+    return tomllib.loads((root / "lifecycle.toml").read_text("utf-8"))
+
+
 def load_support_contract(root: Path = ROOT) -> dict[str, Any]:
     return tomllib.loads((root / "contracts" / "support.toml").read_text("utf-8"))
+
+
+def _cargo_lock_package_version(root: Path, pkg_name: str) -> str:
+    lock_path = root / "Cargo.lock"
+    if not lock_path.is_file():
+        raise FileNotFoundError(f"missing Cargo.lock at {lock_path}")
+    in_pkg = False
+    cur_name: str | None = None
+    cur_ver: str | None = None
+    for raw in lock_path.read_text("utf-8").splitlines():
+        line = raw.strip()
+        if line == "[[package]]":
+            if in_pkg and cur_name == pkg_name and cur_ver:
+                return cur_ver
+            in_pkg = True
+            cur_name = None
+            cur_ver = None
+            continue
+        if not in_pkg:
+            continue
+        if line.startswith("name = "):
+            cur_name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("version = "):
+            cur_ver = line.split("=", 1)[1].strip().strip('"')
+    if in_pkg and cur_name == pkg_name and cur_ver:
+        return cur_ver
+    raise ValueError(f"package `{pkg_name}` not found in Cargo.lock")
+
+
+def check_lifecycle_and_support_drift(root: Path = ROOT) -> None:
+    version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
+    lifecycle = load_lifecycle_contract(root)
+    support = load_support_contract(root)
+    dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+
+    if support.get("lifecycle_contract") != "lifecycle.toml":
+        raise ValueError("contracts/support.toml lifecycle_contract must equal 'lifecycle.toml'")
+    if lifecycle.get("support_contract") != "contracts/support.toml":
+        raise ValueError("lifecycle.toml support_contract must equal 'contracts/support.toml'")
+    if lifecycle.get("upgrade_path_contract") != "contracts/upgrade-path.json":
+        raise ValueError("lifecycle.toml upgrade_path_contract must equal 'contracts/upgrade-path.json'")
+    if "release_policy" in support:
+        raise ValueError("contracts/support.toml must not define [release_policy] (moved to lifecycle.toml)")
+
+    lc_cur = lifecycle["current"]
+    sup_cm = support["compatibility_matrix"]
+    if "sensor_skew_behind" in sup_cm or "sensor_skew_ahead" in sup_cm:
+        raise ValueError("contracts/support.toml must not define sensor_skew_* (moved to lifecycle.toml)")
+    if lc_cur["version"] != version_file:
+        raise ValueError(f"lifecycle.toml [current].version ({lc_cur['version']}) != VERSION ({version_file})")
+    if int(lc_cur["wire_major"]) != int(sup_cm["wire_major"]):
+        raise ValueError("lifecycle.toml wire_major diverges from contracts/support.toml")
+    if int(lc_cur["schema_rev"]) != int(sup_cm["schema_rev"]):
+        raise ValueError("lifecycle.toml schema_rev diverges from contracts/support.toml")
+
+    channels = lifecycle["channels"]
+    allowed_channels = list(channels["allowed"])
+    default_channel = str(channels["default"])
+    if default_channel not in allowed_channels:
+        raise ValueError(f"lifecycle.toml default channel {default_channel!r} not in allowed {allowed_channels}")
+    if dist.get("channel_default") != default_channel:
+        raise ValueError(f"deploy/release/dist.toml channel_default ({dist.get('channel_default')!r}) != lifecycle.toml ({default_channel!r})")
+
+    links = dist.get("links", {})
+    if links.get("compatibility_matrix") != "contracts/support.toml":
+        raise ValueError("deploy/release/dist.toml [links].compatibility_matrix must be 'contracts/support.toml'")
+    manifest_schema_rel = str(links.get("release_manifest_schema", ""))
+    if support.get("manifest_schema") != manifest_schema_rel:
+        raise ValueError(
+            f"contracts/support.toml manifest_schema ({support.get('manifest_schema')!r}) != dist.toml ({manifest_schema_rel!r})"
+        )
+
+    schema_doc = json.loads(_confine_repo_path(root, manifest_schema_rel).read_text("utf-8"))
+    schema_channels = schema_doc.get("properties", {}).get("channel", {}).get("enum", [])
+    if list(schema_channels) != allowed_channels:
+        raise ValueError(
+            f"release-manifest.schema.json channel enum {schema_channels} != lifecycle.toml {allowed_channels}"
+        )
+
+    rusqlite_ver = _cargo_lock_package_version(root, "rusqlite")
+    expected_sqlite = f"rusqlite-{rusqlite_ver}"
+    actual_sqlite = str(support["platform"]["databases"].get("sqlite_embedded_via", ""))
+    if actual_sqlite != expected_sqlite:
+        raise ValueError(
+            f"contracts/support.toml sqlite_embedded_via ({actual_sqlite!r}) != Cargo.lock ({expected_sqlite!r})"
+        )
+
+    if (root / "upgrade-path.json").exists():
+        raise ValueError("root upgrade-path.json must not exist; single source is contracts/upgrade-path.json")
+    up_path = root / "contracts" / "upgrade-path.json"
+    if not up_path.is_file():
+        raise ValueError("missing contracts/upgrade-path.json")
+    up_doc = json.loads(up_path.read_text("utf-8"))
+    lc_pol = lifecycle["policy"]
+    lc_skew = lifecycle["sensor_skew"]
+    if (
+        up_doc.get("schema") != "grdr.upgrade-path.v1"
+        or up_doc.get("generated_from") != "lifecycle.toml"
+        or up_doc.get("current_version") != lc_cur["version"]
+        or up_doc.get("current_line") != lc_cur["release_line"]
+        or int(up_doc.get("max_upgrade_minor_hop", -1)) != int(lc_pol["max_upgrade_minor_hop"])
+        or int(up_doc.get("rollback_window_minors", -1)) != int(lc_pol["rollback_window_minors"])
+        or int(up_doc.get("lts_interval_minors", -1)) != int(lc_pol["lts_interval_minors"])
+        or up_doc.get("default_channel") != default_channel
+        or up_doc.get("channels") != allowed_channels
+        or up_doc.get("sensor_skew") != {"behind_minors": int(lc_skew["behind_minors"]), "ahead_minors": int(lc_skew["ahead_minors"])}
+    ):
+        raise ValueError("contracts/upgrade-path.json diverges from lifecycle.toml")
+
+    op_fmt = root / "web" / "apps" / "operator" / "src" / "operatorFormat.ts"
+    if op_fmt.is_file():
+        text = op_fmt.read_text("utf-8")
+        m = re.search(r"export const RELEASE_CHANNEL_OPTIONS[^=]*=\s*\[(.*?)\];", text, re.S)
+        if not m:
+            raise ValueError("missing RELEASE_CHANNEL_OPTIONS in web/apps/operator/src/operatorFormat.ts")
+        ui_channels = re.findall(r'value:\s*"([a-z0-9_-]+)"', m.group(1))
+        if ui_channels != allowed_channels:
+            raise ValueError(
+                f"Operator UI RELEASE_CHANNEL_OPTIONS {ui_channels} != lifecycle.toml {allowed_channels}"
+            )
 
 
 def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
@@ -497,6 +621,7 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     if fips["platforms"]["macos"]["cmvp_certificate"]:
         raise ValueError("security/fips-policy.toml must not specify macOS CMVP certificate")
 
+    check_lifecycle_and_support_drift(root)
     comp_summary = validate_components_config(root=root)
 
     return {
@@ -515,10 +640,12 @@ def build_release_manifest(
     artefacts: list[dict[str, Any]],
     root: Path = ROOT,
 ) -> dict[str, Any]:
+    lifecycle = load_lifecycle_contract(root)
+    allowed_channels = lifecycle["channels"]["allowed"]
     if not COMMIT_SHA_RE.match(commit_sha):
         raise ValueError(f"commit must be 40-char lowercase hex: {commit_sha}")
-    if channel not in ("nightly", "canary", "beta", "broad", "lts"):
-        raise ValueError(f"invalid release channel: {channel}")
+    if channel not in allowed_channels:
+        raise ValueError(f"invalid release channel {channel!r}; expected one of {allowed_channels}")
     if not artefacts:
         raise ValueError("release manifest requires at least one artefact")
 
@@ -556,8 +683,9 @@ def build_release_manifest(
         else None
     )
 
+    max_hop = int(lifecycle["policy"]["max_upgrade_minor_hop"])
     t_maj, t_min, _ = parse_semver(bundle_version)
-    min_upgrade_from = f"{t_maj}.{max(0, t_min - 2)}.0"
+    min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
     oidc = _extract_dist_oidc(dist)
 
     return {
@@ -677,7 +805,7 @@ def main(argv: list[str] | None = None) -> int:
     rm = sub.add_parser("build-manifest")
     rm.add_argument("--version", required=True)
     rm.add_argument("--commit", required=True)
-    rm.add_argument("--channel", default="broad")
+    rm.add_argument("--channel", default="stable")
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
