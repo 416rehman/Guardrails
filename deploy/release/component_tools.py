@@ -10,9 +10,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tomllib
-from typing import Any
+from typing import Any, Callable
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,6 +167,127 @@ def list_standalone_entries(
     archive: str | None = None,
 ) -> list[dict[str, Any]]:
     return components_for_os(components_cfg, target_os, archive=archive, scope="standalone")
+
+
+def installer_spec(components_cfg: dict[str, Any], installer: str) -> dict[str, Any]:
+    installers = components_cfg.get("installers", {})
+    if installer not in installers:
+        known = ", ".join(sorted(installers)) or "<none>"
+        raise ValueError(f"unknown installer {installer!r} in components config (known: {known})")
+    spec = installers[installer]
+    if not isinstance(spec, dict) or not spec.get("os") or not spec.get("manifest"):
+        raise ValueError(f"installer {installer!r} must declare 'os' and 'manifest'")
+    return spec
+
+
+def components_for_installer(
+    components_cfg: dict[str, Any],
+    installer: str,
+    scope: str | None = None,
+) -> list[dict[str, Any]]:
+    installer_spec(components_cfg, installer)
+    out: list[dict[str, Any]] = []
+    for comp in components_cfg.get("components", []):
+        if installer not in comp.get("installers", []):
+            continue
+        if scope == "workspace" and not bool(comp.get("workspace")):
+            continue
+        if scope == "standalone" and bool(comp.get("workspace")):
+            continue
+        out.append(comp)
+    return out
+
+
+def list_installer_packages_for(
+    components_cfg: dict[str, Any],
+    installer: str,
+    scope: str | None = None,
+) -> list[str]:
+    return [str(c["package"]) for c in components_for_installer(components_cfg, installer, scope=scope)]
+
+
+def installer_expected_filenames(
+    comp: dict[str, Any],
+    target_os: str,
+    components_cfg: dict[str, Any],
+) -> list[str]:
+    names = [component_filename(comp, target_os, components_cfg)]
+    for alias in comp.get("aliases", []):
+        alias_str = str(alias)
+        if alias_str not in names:
+            names.append(alias_str)
+    return names
+
+
+def stage_installer_bins(
+    installer: str,
+    target_triple: str,
+    dest_dir: Path,
+    root: Path = ROOT,
+    components_cfg: dict[str, Any] | None = None,
+    bin_dirs: list[Path] | None = None,
+    target_dir_override: dict[str, Path] | None = None,
+    verify_arch_fn: Callable[[Path, str], Any] | None = None,
+) -> list[Path]:
+    cfg = components_cfg or load_components_config(root)
+    spec = installer_spec(cfg, installer)
+    target_os = str(spec["os"])
+    selected = components_for_installer(cfg, installer)
+    if not selected:
+        raise ValueError(f"no components registered for installer {installer!r} in {COMPONENTS_REL}")
+
+    resolved_search_dirs = [Path(p) for p in (bin_dirs or [])]
+    dir_cache: dict[str, Path] = dict(target_dir_override or {})
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    staged: list[Path] = []
+    staged_names: set[str] = set()
+
+    for comp in selected:
+        pkg = str(comp["package"])
+        fname = component_filename(comp, target_os, cfg)
+        candidates: list[Path] = []
+        for sdir in resolved_search_dirs:
+            candidates.append(sdir / fname)
+        if not resolved_search_dirs:
+            cache_key = "workspace" if comp.get("workspace") else str(comp["manifest_path"])
+            if cache_key not in dir_cache:
+                mpath = None if comp.get("workspace") else confine_repo_path(root, str(comp["manifest_path"]))
+                dir_cache[cache_key] = _cargo_target_directory(mpath, root=root)
+            candidates.append(dir_cache[cache_key] / target_triple / "release" / fname)
+            candidates.append(dir_cache[cache_key] / "release" / fname)
+
+        src = next((c for c in candidates if c.is_file()), None)
+        if src is None:
+            checked = ", ".join(str(c) for c in candidates)
+            raise FileNotFoundError(
+                f"missing required binary for installer {installer!r}: {fname} "
+                f"(package {pkg!r}; searched: {checked})"
+            )
+        if verify_arch_fn is not None:
+            verify_arch_fn(src, target_triple)
+
+        for out_name in installer_expected_filenames(comp, target_os, cfg):
+            dst = dest_dir / out_name
+            shutil.copy2(src, dst)
+            if os.name != "nt":
+                os.chmod(dst, int(cfg["targets"][target_os].get("bin_mode", 0o755)))
+            staged.append(dst)
+            staged_names.add(out_name)
+
+    manifest_rel = str(spec["manifest"])
+    manifest_path = confine_repo_path(root, manifest_rel)
+    fmt = str(spec.get("format", ""))
+    expected_from_manifest: set[str] = set()
+    if fmt in ("deb", "rpm"):
+        expected_from_manifest = extract_nfpm_binaries(manifest_path)
+    elif fmt == "msi":
+        expected_from_manifest = extract_wix_binaries(manifest_path)
+    missing_from_stage = sorted(expected_from_manifest - staged_names)
+    if missing_from_stage:
+        raise FileNotFoundError(
+            f"missing staged binary referenced by {manifest_rel} for installer {installer!r}: {missing_from_stage}"
+        )
+    return staged
 
 
 def archive_asset_stem(
@@ -449,6 +571,39 @@ def check_component_manifest_drift(
     missing = sorted(referenced - known)
     if missing:
         raise ValueError(f"packaging manifests reference programs absent from components.toml: {missing}")
+
+    if wix_paths is None and nfpm_paths is None and isinstance(cfg.get("installers"), dict):
+        for inst_id, inst_spec in cfg["installers"].items():
+            fmt = str(inst_spec.get("format", ""))
+            manifest_path = confine_repo_path(root, str(inst_spec["manifest"]))
+            os_name = str(inst_spec["os"])
+            declared_bins: set[str] = set()
+            for comp in components_for_installer(cfg, str(inst_id)):
+                declared_bins.update(installer_expected_filenames(comp, os_name, cfg))
+            if fmt in ("deb", "rpm"):
+                manifest_bins = extract_nfpm_binaries(manifest_path)
+            elif fmt == "msi":
+                manifest_bins = extract_wix_binaries(manifest_path)
+            else:
+                continue
+            extra_in_manifest = sorted(manifest_bins - declared_bins)
+            if extra_in_manifest:
+                raise ValueError(
+                    f"{inst_spec['manifest']} references binaries not registered for installer {inst_id!r} in components.toml: {extra_in_manifest}"
+                )
+            missing_in_manifest = sorted(
+                component_filename(comp, os_name, cfg)
+                for comp in components_for_installer(cfg, str(inst_id))
+                if not any(
+                    fname in manifest_bins
+                    for fname in installer_expected_filenames(comp, os_name, cfg)
+                )
+            )
+            if missing_in_manifest:
+                raise ValueError(
+                    f"{inst_spec['manifest']} omits components registered for installer {inst_id!r} in components.toml: {missing_in_manifest}"
+                )
+
     return sorted(referenced)
 
 
@@ -487,6 +642,9 @@ def validate_components_config(
         for arc in comp["archives"]:
             if arc not in archives:
                 raise ValueError(f"component {pkg} declares unknown archive {arc!r}")
+        for inst in comp.get("installers", []):
+            inst_spec = installer_spec(cfg, str(inst))
+            _ = component_filename(comp, str(inst_spec["os"]), cfg)
         if "user" in comp["archives"]:
             user_count += 1
         if "server" in comp["archives"]:

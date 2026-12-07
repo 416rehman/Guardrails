@@ -576,6 +576,70 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertNotIn(".tar.gz", release_py)
         self.assertNotIn("github.com", release_py)
 
+    def test_installer_package_lists_staging_aliases_and_drift(self) -> None:
+        cfg = ct.load_components_config()
+        deb_pkgs = ct.list_installer_packages_for(cfg, "deb")
+        rpm_pkgs = ct.list_installer_packages_for(cfg, "rpm")
+        msi_pkgs = ct.list_installer_packages_for(cfg, "msi")
+        pkg_pkgs = ct.list_installer_packages_for(cfg, "pkg")
+
+        self.assertIn("grdr", deb_pkgs)
+        self.assertIn("grdr-tray", deb_pkgs)
+        self.assertNotIn("grdr-server", deb_pkgs)
+        self.assertNotIn("grdr-desktop", deb_pkgs)
+        self.assertEqual(deb_pkgs, rpm_pkgs)
+        self.assertEqual(ct.list_installer_packages_for(cfg, "deb-server"), ["grdr", "grdr-server"])
+        self.assertEqual(ct.list_installer_packages_for(cfg, "rpm-server"), ["grdr", "grdr-server"])
+        self.assertIn("grdr-wsl-plugin", msi_pkgs)
+        self.assertIn("grdr-desktop", pkg_pkgs)
+        self.assertIn("grdr-tray", pkg_pkgs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bins"
+            bin_dir.mkdir()
+            for comp in ct.components_for_installer(cfg, "msi"):
+                buf = bytearray(128)
+                buf[0:2] = b"MZ"
+                struct.pack_into("<I", buf, 0x3C, 64)
+                buf[64:68] = b"PE\x00\x00"
+                struct.pack_into("<H", buf, 68, 0x8664)
+                buf[72:] = comp["package"].encode("utf-8").ljust(56, b"\x00")
+                (bin_dir / ct.component_filename(comp, "windows", cfg)).write_bytes(bytes(buf))
+
+            staged_dir = tmp_path / "staged"
+            staged = ct.stage_installer_bins(
+                installer="msi",
+                target_triple="x86_64-pc-windows-msvc",
+                dest_dir=staged_dir,
+                components_cfg=cfg,
+                bin_dirs=[bin_dir],
+                verify_arch_fn=st.verify_binary_architecture,
+            )
+            staged_names = {p.name for p in staged}
+            self.assertIn("grdr.exe", staged_names)
+            self.assertIn("grdr-daemon.exe", staged_names)
+            self.assertIn("grdr_wsl.dll", staged_names)
+            self.assertIn("grdr-wsl.dll", staged_names)
+
+            (bin_dir / "grdr-daemon.exe").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, r"grdr-daemon\.exe.*grdr-daemon"):
+                ct.stage_installer_bins(
+                    installer="msi",
+                    target_triple="x86_64-pc-windows-msvc",
+                    dest_dir=tmp_path / "staged-missing",
+                    components_cfg=cfg,
+                    bin_dirs=[bin_dir],
+                )
+
+            raw_cfg = (rt.ROOT / "deploy" / "release" / "components.toml").read_text("utf-8")
+            drifted_cfg = raw_cfg.replace('installers = ["msi"]', 'installers = []', 1)
+            self.assertNotEqual(drifted_cfg, raw_cfg)
+            bad_cfg_path = tmp_path / "drifted-components.toml"
+            bad_cfg_path.write_text(drifted_cfg, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not registered for installer 'msi'"):
+                ct.check_component_manifest_drift(components_path=bad_cfg_path)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,9 +22,12 @@ remove = ["rpm", "-e", "grdr"]
 
 [macos]
 launch_daemons = ["com.guardrailshq.grdr.daemon"]
-plists = ["/Library/LaunchDaemons/com.guardrailshq.grdr.daemon.plist"]
+plists = [
+  "/Library/LaunchDaemons/com.guardrailshq.grdr.daemon.plist",
+  "/Library/LaunchAgents/com.guardrailshq.grdr.agent.plist",
+]
 # Always removed: the programs. The rest is data, kept with --keep-data.
-binary_dirs = ["/Library/Application Support/grdr/bin"]
+binary_dirs = ["/Library/Application Support/grdr/bin", "/Applications/Guardrails ADR.app"]
 state_dirs = ["/Library/Application Support/grdr", "/Library/Logs/grdr"]
 users = ["_grdr-server"]
 groups = ["_grdr-server"]

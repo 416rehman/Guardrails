@@ -165,3 +165,21 @@ install = "python3 -I .github/actions/install-tool/install_tool.py bpf-linker --
 [tool.bpf-linker.assets]
 linux-x86_64 = { file = "bpf-linker-x86_64-unknown-linux-musl.tar.zst", size = 27990131, sha256 = "0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410", member = "bpf-linker", member_size = 104011920, binary = "bpf-linker" }
 linux-arm64 = { file = "bpf-linker-aarch64-unknown-linux-musl.tar.zst", size = 26769853, sha256 = "248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452", member = "bpf-linker", member_size = 104100312, binary = "bpf-linker" }
+
+# Run at package-build time only to assemble .deb and .rpm archives (D-48, D-59); never linked,
+# vendored or redistributed. Checksum-verified by exact archive size, member size, and SHA-256.
+[tool.nfpm]
+version = "v2.49.0"
+licence = "MIT"
+source = "https://github.com/goreleaser/nfpm"
+version_flag = "--version"
+checksums = "checksums.txt"
+checksums_size = 2810
+checksums_sha256 = "944ef1f850e9bfc2a3a630e31d7789395a54b9160185fbc378e5ae66795713dd"
+install = "python3 -I .github/actions/install-tool/install_tool.py nfpm --dest target/tools/bin"
+
+[tool.nfpm.assets]
+linux-x86_64 = { file = "nfpm_2.49.0_Linux_x86_64.tar.gz", size = 8038518, sha256 = "2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7", member = "nfpm", member_size = 20230304, binary = "nfpm" }
+linux-arm64 = { file = "nfpm_2.49.0_Linux_arm64.tar.gz", size = 7248102, sha256 = "d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c", member = "nfpm", member_size = 18677920, binary = "nfpm" }
+macos-arm64 = { file = "nfpm_2.49.0_Darwin_arm64.tar.gz", size = 7538495, sha256 = "27728af45782962ab59a8ff13ae041c7d955fe51dd94ab7883d9c5966a233f5d", member = "nfpm", member_size = 19138498, binary = "nfpm" }
+macos-x86_64 = { file = "nfpm_2.49.0_Darwin_x86_64.tar.gz", size = 8179310, sha256 = "182ba6c5ded85c87bf276dd80c0ecfd8a2f8b25f7db6ac5fb999557c5b4258ce", member = "nfpm", member_size = 20674368, binary = "nfpm" }

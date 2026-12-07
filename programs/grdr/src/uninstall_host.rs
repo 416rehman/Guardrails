@@ -60,6 +60,14 @@ impl Host for OsHost {
             .command(program, args)
             .status()
             .map_err(|err| err.to_string())?;
+        #[cfg(windows)]
+        if status.code() == Some(0)
+            && program.eq_ignore_ascii_case("sc.exe")
+            && args.first().is_some_and(|a| a.eq_ignore_ascii_case("stop"))
+            && let Some(service_name) = args.get(1)
+        {
+            wait_for_service_stopped(service_name);
+        }
         Ok(status.code().unwrap_or(-1))
     }
 
@@ -85,6 +93,25 @@ impl Host for OsHost {
         open_platform_device_key_store(data_dir, DEVICE_KEY_LABEL, KeyFileScope::Protected)
             .and_then(|store| store.delete_persisted_key())
             .map_err(|err| err.to_string())
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_service_stopped(service_name: &str) {
+    const WIN32_SERVICE_STOPPED: u32 = 1;
+    const MAX_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+    let deadline = std::time::Instant::now() + MAX_STOP_WAIT;
+    loop {
+        let still_running = grdr_peer_os::win_peer::probe_scm_services(&[service_name])
+            .into_iter()
+            .next()
+            .flatten()
+            .is_some_and(|probe| probe.running || probe.state_code != WIN32_SERVICE_STOPPED);
+        if !still_running || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 

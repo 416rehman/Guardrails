@@ -27,7 +27,9 @@ The package definitions take their inputs from environment variables, for exampl
 GRDR_VERSION=<version> GRDR_BIN_DIR=target/release NFPM_ARCH=amd64 nfpm package -f deploy/packaging/deb/nfpm.yaml -p deb
 ```
 
-This needs [`nfpm`](https://nfpm.goreleaser.com/) and built release binaries.
+To stage installer inputs from `deploy/release/components.toml` (verifying architecture and failing on any missing binary) and build `.deb`, `.rpm`, `.msi`, or `.pkg` packages deterministically, use [`package_tools.py`](package_tools.py).
+
+This needs [`nfpm`](https://nfpm.goreleaser.com/) (pinned in `security/supply-chain/build-tools.toml`) and built release binaries.
 
 ## Limits
 
