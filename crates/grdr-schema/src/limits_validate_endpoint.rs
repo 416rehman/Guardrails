@@ -376,6 +376,30 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             u64::from(ep.linux_sensor.seccomp_send_max_bytes),
         ),
         (
+            "endpoint.linux_sensor.seccheck_frame_max_bytes",
+            u64::from(ep.linux_sensor.seccheck_frame_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_connections_max",
+            u64::from(ep.linux_sensor.seccheck_connections_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_accept_poll_ms",
+            u64::from(ep.linux_sensor.seccheck_accept_poll_ms),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_queue_max",
+            u64::from(ep.linux_sensor.seccheck_queue_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_pending_max",
+            u64::from(ep.linux_sensor.seccheck_pending_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_memory_max_bytes",
+            ep.linux_sensor.seccheck_memory_max_bytes,
+        ),
+        (
             "endpoint.macos_sensor.max_queued_events",
             ep.macos_sensor.max_queued_events as u64,
         ),
@@ -433,6 +457,7 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "must be a power of two of at least 4096",
         ));
     }
+    crate::limits_validate_seccheck::validate_seccheck_memory(&ep.linux_sensor)?;
     validate_windows_sensor(&ep.windows_sensor)?;
     crate::limits_local_identity::validate_local_identity(&ep.local_identity)?;
     crate::limits_hook::validate_hook(&ep.hook)?;

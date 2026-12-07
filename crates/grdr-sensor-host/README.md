@@ -6,7 +6,7 @@ Composes the per-OS endpoint telemetry sensors into a single pollable host inter
 
 `grdr-sensor-host` selects and starts the native OS sensor for the current platform from a plain [`SensorHostConfig`] data structure:
 
-- **Linux**: Loads the signed eBPF kernel object (falling back to procfs polling when no kernel object is configured, no kernel-object trust key is present, or attach fails), drains ring buffers up to configured limits, tracks agent-store inodes, reconciles container session cgroups, and optionally starts the fanotify hold and DNS interposer fronts when running in `Mediate` mode.
+- **Linux**: Loads the signed eBPF kernel object (falling back to procfs polling when no kernel object is configured, no kernel-object trust key is present, or attach fails), drains ring buffers up to configured limits, tracks agent-store inodes, reconciles container session cgroups, enriches actions with Kubernetes pod workloads from CRI, optionally consumes the gVisor `seccheck` stream when `LinuxPodConfig.seccheck` is configured, and optionally starts the fanotify hold and DNS interposer fronts when running in `Mediate` mode.
 - **macOS**: Starts `MacOsTier1EventSource::live()` wrapped in `MacOsSensor` and reports Tier-1 coverage.
 - **Windows**: Starts `LiveWindowsEtwSource::with_default_descriptor()` wrapped in `WindowsSensor`, reports ETW session coverage, and forwards tamper findings to the configured sink.
 

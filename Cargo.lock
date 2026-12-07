@@ -3170,8 +3170,11 @@ dependencies = [
  "grdr-sensor-linux",
  "grdr-sensor-macos",
  "grdr-sensor-windows",
+ "jiff 1.1.0",
+ "prost",
  "serde",
  "serde_json",
+ "socket2",
  "tracing",
  "uuid",
 ]
@@ -3195,6 +3198,7 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "socket2",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -3433,6 +3437,7 @@ dependencies = [
  "grdr-proto",
  "grdr-wire",
  "jiff 1.1.0",
+ "prost",
  "reqwest",
  "rustls",
  "rustls-native-certs",

@@ -1069,8 +1069,8 @@ verification = ["cargo test -p grdr-sensor-linux"]
 crate = "grdr-sensor-linux"
 file = "crates/grdr-sensor-linux/src/fs_safe.rs"
 symbol = "verify_unix_stream_peer_owner"
-lines = "170-211"
-invariant = "Queries getsockopt(SO_PEERCRED) on owned UnixStream fd into stack POD libc::ucred checking exact socklen_t and UID match."
+lines = "170-210"
+invariant = "Queries getsockopt(SO_PEERCRED) on a borrowed socket fd into stack POD libc::ucred checking exact socklen_t and UID match, and returns the peer pid."
 owner = "sensor-linux"
 verification = ["cargo test -p grdr-sensor-linux"]
 

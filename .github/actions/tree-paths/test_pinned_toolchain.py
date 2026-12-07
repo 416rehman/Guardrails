@@ -506,7 +506,8 @@ class WorkflowTest(unittest.TestCase):
             ' --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core\n'
         )
         for line in (install_line, build_line):
-            self.assertEqual(workflow_problems(fixture(PINNED + line), "kernel-object.yml"), [])
+            for workflow_name in ("kernel-object.yml", "images.yml"):
+                self.assertEqual(workflow_problems(fixture(PINNED + line), workflow_name), [])
             self.assertNotEqual(workflow_problems(fixture(PINNED + line), "verify.yml"), [])
             self.assertNotEqual(
                 workflow_problems(fixture(PINNED + line.rstrip("\n") + " ; cargo test\n"), "kernel-object.yml"),

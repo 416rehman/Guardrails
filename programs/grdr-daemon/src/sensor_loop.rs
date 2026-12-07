@@ -152,7 +152,7 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
         for attempt in attempts {
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_sensor_request(&req) {
+            if let Err(err) = state.decide_sensor_request(&req, attempt.workload.as_deref()) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)

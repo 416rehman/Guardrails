@@ -69,14 +69,15 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive)
+        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive, None)
     }
 
     pub(crate) fn decide_sensor_request(
         &self,
         req: &DecideRequestFrame,
+        workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor)
+        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor, workload)
     }
 
     pub(crate) fn decide_request_with_origin(
@@ -84,6 +85,7 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
+        workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
         if origin == DecisionOrigin::Interactive
             && req.control_point == WireControlPoint::Sensor as i32
@@ -203,7 +205,16 @@ impl DaemonState {
                 origin,
                 caller,
             );
-            commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
+            commit_outcome_and_queue(
+                &mut guard,
+                &attempt_id,
+                req,
+                out,
+                now,
+                principal,
+                origin,
+                workload,
+            )?
         };
         // The verdict, receipt and spend are committed; the engine is only offered spent grants
         // the daemon still holds, and supervision sends a missed bundle again.
@@ -214,6 +225,7 @@ impl DaemonState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_outcome_and_queue(
     guard: &mut DaemonData,
     attempt_id: &str,
@@ -222,6 +234,7 @@ pub(crate) fn commit_outcome_and_queue(
     now: jiff::Timestamp,
     principal: CallerPrincipal,
     origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
 ) -> Result<(DecideVerdictFrame, bool), String> {
     let before_grants = (
         guard.grants.clone(),
@@ -276,7 +289,7 @@ pub(crate) fn commit_outcome_and_queue(
         }
     }
     let mut frame = match record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal,
+        guard, attempt_id, receipt_id, req, out, now, principal, workload,
     ) {
         Ok(frame) => frame,
         Err(err) => {
@@ -451,6 +464,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap_err();
             assert!(err.contains("GRDR-DAEM-0004"));
@@ -490,6 +504,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap();
             let last_rcp = guard.recent_receipts.last().unwrap();
@@ -568,6 +583,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap_err();
             assert!(err.contains("append receipt WAL"));
@@ -628,6 +644,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -660,6 +677,7 @@ mod tests {
                     now,
                     caller,
                     DecisionOrigin::Interactive,
+                    None,
                 )
                 .is_err()
             );
@@ -675,6 +693,116 @@ mod tests {
         }
         drop(wal_state);
         std::fs::remove_dir_all(wal_base).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn commit_outcome_and_queue_attaches_workload_to_spine_action_attempt() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-wl-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let data_dir = base.join("data");
+        let state_dir = base.join("state");
+        let state = DaemonState::initialize(data_dir, state_dir, InstallProfile::User).unwrap();
+        let now = now_wall_checked().unwrap();
+        let workload = grdr_model::Workload {
+            cluster: "prod-us-east".to_owned(),
+            cluster_uid: "cls-uid-9".to_owned(),
+            node: "node-7".to_owned(),
+            namespace: "payments".to_owned(),
+            pod: "worker-abc".to_owned(),
+            pod_uid: "pod-uid-7".to_owned(),
+            container_name: "agent".to_owned(),
+            container_id: "containerd://cid-123".to_owned(),
+            image_digest: "sha256:deadbeef".to_owned(),
+            runtime_class: "gvisor".to_owned(),
+            spiffe_id: Some("spiffe://cluster.local/ns/payments/sa/worker".to_owned()),
+            exec_id: Some("exec-42".to_owned()),
+        };
+        let req = DecideRequestFrame {
+            request_id: "wl-sensor-1".to_owned(),
+            session_id: "sess-node-wl".to_owned(),
+            control_point: WireControlPoint::Sensor as i32,
+            action_class: WireActionClass::FileRead as i32,
+            target: "/usr/bin/curl".to_owned(),
+            ..Default::default()
+        };
+        let raw_attempt = grdr_model::ActionAttempt {
+            id: "att-wl-1".to_owned(),
+            session_id: "sess-node-wl".to_owned(),
+            device_id: "dev-node-7".to_owned(),
+            device_name: "node-7".to_owned(),
+            agent_name: "sensor".to_owned(),
+            action_class: grdr_model::ActionClass::Exec,
+            control_point: grdr_model::ControlPoint::Sensor,
+            target: "/usr/bin/curl".to_owned(),
+            summary: "exec".to_owned(),
+            timestamp: now,
+            span_kind: grdr_model::SpanKind::OsEffect,
+            provenance: grdr_model::ProvenanceSource::Observed,
+            ..grdr_model::ActionAttempt::default()
+        };
+        let attempt_payload = serde_json::to_vec(&raw_attempt).unwrap();
+        let make_outcome = |payload: Vec<u8>| EngineOutcome {
+            verdict: WireVerdict::Allow,
+            rule_id: "local.allow".to_owned(),
+            reason: "allowed".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: Vec::new(),
+            authored_records: vec![grdr_wire::messages::EngineAuthoredRecord {
+                lane: "spine".to_owned(),
+                record_type: "action_attempt".to_owned(),
+                session_id: "sess-node-wl".to_owned(),
+                payload,
+            }],
+            approval: None,
+        };
+        let out_with_wl = make_outcome(attempt_payload.clone());
+        let out_without_wl = make_outcome(attempt_payload);
+
+        {
+            let mut guard = state.inner.lock().unwrap();
+            commit_outcome_and_queue(
+                &mut guard,
+                "att-wl-1",
+                &req,
+                out_with_wl,
+                now,
+                crate::dir_guard::default_principal(),
+                DecisionOrigin::BuiltInSensor,
+                Some(&workload),
+            )
+            .unwrap();
+            commit_outcome_and_queue(
+                &mut guard,
+                "att-wl-2",
+                &req,
+                out_without_wl,
+                now,
+                crate::dir_guard::default_principal(),
+                DecisionOrigin::BuiltInSensor,
+                None,
+            )
+            .unwrap();
+
+            let spine = guard
+                .spool
+                .read_lane_records(grdr_store_local::spool_io::SpoolLane::Spine)
+                .unwrap();
+            assert_eq!(spine.len(), 2);
+            let with_wl: grdr_model::ActionAttempt =
+                serde_json::from_slice(&spine[0].payload).unwrap();
+            assert_eq!(with_wl.workload.as_deref(), Some(&workload));
+            let without_wl: grdr_model::ActionAttempt =
+                serde_json::from_slice(&spine[1].payload).unwrap();
+            assert!(without_wl.workload.is_none());
+        }
+        assert!(state.decide_request(&req, None).is_err());
+
+        drop(state);
         std::fs::remove_dir_all(base).unwrap();
     }
 

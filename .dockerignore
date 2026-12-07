@@ -20,6 +20,7 @@
 !deploy/release/dist.toml
 !deploy/docker/server.toml
 !deploy/packaging/uninstall.toml
+!kernel-object-out
 
 # Console and Operator web build, and the browser extension data the Console imports
 !web

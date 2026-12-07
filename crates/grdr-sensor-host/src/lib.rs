@@ -13,7 +13,15 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod linux_fronts;
 #[cfg(target_os = "linux")]
+mod linux_pods;
+#[cfg(target_os = "linux")]
+mod linux_seccheck;
+#[cfg(target_os = "linux")]
+mod linux_seccheck_stream;
+#[cfg(target_os = "linux")]
 mod linux_sync;
+#[cfg(target_os = "linux")]
+mod linux_workloads;
 
 use grdr_model::ActionAttempt;
 #[cfg(not(target_os = "linux"))]
@@ -21,9 +29,9 @@ use grdr_ports::SensorPort;
 
 pub use config::{
     DEFAULT_CGROUP_ROOT, DEFAULT_PIN_ROOT, DEFAULT_PROC_ROOT, DnsFrontConfig, FindingsSink,
-    KERNEL_OBJECT_KEY_ID, LinuxKernelConfig, LinuxNodeConfig, LinuxSensorConfig, NoopFindingsSink,
-    OpenDecider, OpenDecisionRequest, SensorHostConfig, SensorHostLimits, SensorMode,
-    select_kernel_object_key,
+    KERNEL_OBJECT_KEY_ID, LinuxKernelConfig, LinuxNodeConfig, LinuxPodConfig, LinuxSensorConfig,
+    NoopFindingsSink, OpenDecider, OpenDecisionRequest, SeccheckFrontConfig, SensorHostConfig,
+    SensorHostLimits, SensorMode, select_kernel_object_key,
 };
 pub use coverage::{
     SensorCoverage, SensorReason, SensorReasonCode, SensorReport, degraded_reason, unrecorded_gaps,

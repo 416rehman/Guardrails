@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use grdr_model::{Finding, KeyPurpose, TrustedKeyInfo, keys_for};
 use grdr_sensor_linux::catalogue::HarnessCatalogue;
-use grdr_sensor_linux::limits::linux_sensor;
+use grdr_sensor_linux::limits::embedded;
 
 pub const KERNEL_OBJECT_KEY_ID: &str = "grdr-kernel-object-manifest";
 pub const DEFAULT_PIN_ROOT: &str = "/sys/fs/bpf/grdr";
@@ -44,11 +44,29 @@ pub enum LinuxKernelConfig {
     Configured(Box<LinuxNodeConfig>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeccheckFrontConfig {
+    pub socket: PathBuf,
+    pub peer_exes: Vec<String>,
+    pub runtime_handlers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LinuxPodConfig {
+    pub cri_socket: Option<PathBuf>,
+    pub cluster: String,
+    pub cluster_uid: String,
+    pub node: String,
+    pub agent_pod_label: Option<String>,
+    pub seccheck: Option<SeccheckFrontConfig>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LinuxSensorConfig {
     pub kernel: LinuxKernelConfig,
     pub catalogue: HarnessCatalogue,
     pub proc_root: PathBuf,
+    pub pods: LinuxPodConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +115,13 @@ pub struct SensorHostLimits {
     pub cgroup_scan_entries_max: usize,
     pub dns_workers: usize,
     pub dns_failure_backoff: Duration,
+    pub seccheck_connections_max: usize,
+    pub seccheck_frame_max_bytes: usize,
+    pub seccheck_queue_max: usize,
+    pub seccheck_pending_max: usize,
+    pub seccheck_read_timeout: Duration,
+    pub seccheck_accept_poll: Duration,
+    pub seccheck_max_skew: Duration,
 }
 
 pub struct SensorHostConfig {
@@ -135,6 +160,7 @@ impl Default for LinuxSensorConfig {
             kernel: LinuxKernelConfig::Disabled,
             catalogue: HarnessCatalogue::empty(),
             proc_root: PathBuf::from(DEFAULT_PROC_ROOT),
+            pods: LinuxPodConfig::default(),
         }
     }
 }
@@ -162,7 +188,8 @@ impl FindingsSink for NoopFindingsSink {
 
 impl SensorHostLimits {
     pub fn from_embedded() -> Result<Self, String> {
-        let limits = linux_sensor().map_err(|err| err.to_string())?;
+        let embedded = embedded().map_err(|err| err.to_string())?;
+        let limits = &embedded.endpoint.linux_sensor;
         let poll_interval = Duration::from_secs(u64::from(limits.cri_poll_interval_s));
         Ok(Self {
             catalogue_file_max_bytes: limits.catalogue_file_max_bytes,
@@ -182,6 +209,18 @@ impl SensorHostLimits {
                 .unwrap_or(usize::MAX),
             dns_workers: limits.dns_workers.try_into().unwrap_or(1),
             dns_failure_backoff: Duration::from_millis(u64::from(limits.dns_failure_backoff_ms)),
+            seccheck_connections_max: usize::try_from(limits.seccheck_connections_max)
+                .unwrap_or(usize::MAX),
+            seccheck_frame_max_bytes: usize::try_from(limits.seccheck_frame_max_bytes)
+                .unwrap_or(usize::MAX),
+            seccheck_queue_max: usize::try_from(limits.seccheck_queue_max).unwrap_or(usize::MAX),
+            seccheck_pending_max: usize::try_from(limits.seccheck_pending_max)
+                .unwrap_or(usize::MAX),
+            seccheck_read_timeout: Duration::from_millis(u64::from(
+                limits.seccheck_read_timeout_ms,
+            )),
+            seccheck_accept_poll: Duration::from_millis(u64::from(limits.seccheck_accept_poll_ms)),
+            seccheck_max_skew: Duration::from_secs(embedded.server.ingest.max_skew_seconds),
         })
     }
 }

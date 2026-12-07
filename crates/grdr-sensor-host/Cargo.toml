@@ -17,6 +17,7 @@ grdr-schema = { workspace = true }
 grdr-sensor-linux = { workspace = true }
 grdr-sensor-macos = { workspace = true }
 grdr-sensor-windows = { workspace = true }
+jiff = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
@@ -24,6 +25,10 @@ uuid = { workspace = true }
 [dev-dependencies]
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+prost = { workspace = true }
+socket2 = { version = "0.6", features = ["all"] }
 
 [lints]
 workspace = true

@@ -8,8 +8,8 @@ use crate::limits_federation::parse_federation;
 use crate::limits_model::parse_model;
 pub use crate::limits_model::{ModelLimits, ModelRepeatedItemLimits};
 use crate::limits_parse::{
-    SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
-    req_u64, req_usize,
+    SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u32, req_u64,
+    req_usize,
 };
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
@@ -45,13 +45,12 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, en, p, ls, ms, sb) = (
+    let (m, d, l, en, p, ms, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.enrolment",
         "endpoint.prompts",
-        "endpoint.linux_sensor",
         "endpoint.macos_sensor",
         "endpoint.sandbox",
     );
@@ -155,47 +154,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             desktop_chip_max_chars: req_u64(sections, "endpoint.ui", "desktop_chip_max_chars")?,
             console_quoted_max_chars: req_u64(sections, "endpoint.ui", "console_quoted_max_chars")?,
         },
-        linux_sensor: EndpointLinuxSensorLimits {
-            catalogue_file_max_bytes: req_u64(sections, ls, "catalogue_file_max_bytes")?,
-            seccheck_line_max_bytes: req_usize(sections, ls, "seccheck_line_max_bytes")?,
-            cri_field_max_bytes: req_usize(sections, ls, "cri_field_max_bytes")?,
-            cri_annotations_max: req_usize(sections, ls, "cri_annotations_max")?,
-            trampoline_cap: req_u16(sections, ls, "trampoline_cap")?,
-            trampoline_slots_enforce: req_u16(sections, ls, "trampoline_slots_enforce")?,
-            dns_map_max_entries: req_u32(sections, ls, "dns_map_max_entries")?,
-            expectation_map_max_entries: req_u32(sections, ls, "expectation_map_max_entries")?,
-            protected_inodes_max_entries: req_u32(sections, ls, "protected_inodes_max_entries")?,
-            proc_lineage_max_entries: req_u32(sections, ls, "proc_lineage_max_entries")?,
-            net_scope_policy_max_entries: req_u32(sections, ls, "net_scope_policy_max_entries")?,
-            broker_sockets_max_entries: req_u32(sections, ls, "broker_sockets_max_entries")?,
-            self_protect_max_entries: req_u32(sections, ls, "self_protect_max_entries")?,
-            session_cgroups_max_entries: req_u32(sections, ls, "session_cgroups_max_entries")?,
-            ringbuf_size_per_cpu_bytes: req_u32(sections, ls, "ringbuf_size_per_cpu_bytes")?,
-            dns_ttl_max_secs: req_u32(sections, ls, "dns_ttl_max_secs")?,
-            dns_upstream_timeout_ms: req_u32(sections, ls, "dns_upstream_timeout_ms")?,
-            dns_message_max_bytes: req_u32(sections, ls, "dns_message_max_bytes")?,
-            cri_request_timeout_ms: req_u32(sections, ls, "cri_request_timeout_ms")?,
-            cri_message_max_bytes: req_u32(sections, ls, "cri_message_max_bytes")?,
-            fanotify_hold_max_ms: req_u32(sections, ls, "fanotify_hold_max_ms")?,
-            fanotify_worker_threads: req_u32(sections, ls, "fanotify_worker_threads")?,
-            seccheck_read_timeout_ms: req_u32(sections, ls, "seccheck_read_timeout_ms")?,
-            store_watch_processes_max: req_u32(sections, ls, "store_watch_processes_max")?,
-            store_watch_findings_max: req_u32(sections, ls, "store_watch_findings_max")?,
-            cri_containers_max: req_u32(sections, ls, "cri_containers_max")?,
-            cri_poll_interval_s: req_u32(sections, ls, "cri_poll_interval_s")?,
-            cgroup_scan_entries_max: req_u32(sections, ls, "cgroup_scan_entries_max")?,
-            ring_drain_frames_max: req_u32(sections, ls, "ring_drain_frames_max")?,
-            kernel_object_max_bytes: req_u32(sections, ls, "kernel_object_max_bytes")?,
-            kernel_btf_max_bytes: req_u32(sections, ls, "kernel_btf_max_bytes")?,
-            kernel_config_max_bytes: req_u32(sections, ls, "kernel_config_max_bytes")?,
-            fanotify_poll_ms: req_u32(sections, ls, "fanotify_poll_ms")?,
-            dns_workers: req_u32(sections, ls, "dns_workers")?,
-            dns_peer_queries_per_s: req_u32(sections, ls, "dns_peer_queries_per_s")?,
-            dns_peers_max: req_u32(sections, ls, "dns_peers_max")?,
-            dns_listen_poll_ms: req_u32(sections, ls, "dns_listen_poll_ms")?,
-            dns_failure_backoff_ms: req_u32(sections, ls, "dns_failure_backoff_ms")?,
-            seccomp_send_max_bytes: req_u32(sections, ls, "seccomp_send_max_bytes")?,
-        },
+        linux_sensor: crate::limits_linux_sensor::parse_linux_sensor(sections)?,
         macos_sensor: EndpointMacOsSensorLimits {
             max_queued_events: req_usize(sections, ms, "max_queued_events")?,
             max_callback_batch: req_usize(sections, ms, "max_callback_batch")?,

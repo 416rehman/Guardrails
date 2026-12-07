@@ -17,6 +17,8 @@ use crate::ebpf_wire::{
 };
 use crate::kernel_abi::{OPEN_ACCESS_MODE_MASK, RingEventKind, RingbufChannel};
 
+const CGROUP_SESSION_PREFIX: &str = "sess-cg-";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RingbufDecoderStats {
     pub decoded_frames: u64,
@@ -266,7 +268,12 @@ impl RingbufDecoder {
 
 /// The session id the kernel events of one cgroup carry.
 pub fn cgroup_session_id(cgroup_id: u64) -> String {
-    format!("sess-cg-{cgroup_id}")
+    format!("{CGROUP_SESSION_PREFIX}{cgroup_id}")
+}
+
+/// The cgroup a [`cgroup_session_id`] names, or `None` for any other session id.
+pub fn session_cgroup_id(session_id: &str) -> Option<u64> {
+    session_id.strip_prefix(CGROUP_SESSION_PREFIX)?.parse().ok()
 }
 
 /// Computes `wall_now_ns - monotonic_now_ns` so `bpf_ktime_get_ns()` frames convert to Unix wall time.
@@ -450,5 +457,13 @@ mod tests {
             Err(SensorError::RingbufDecode { .. })
         ));
         assert_eq!(decoder.stats().rejected_frames, 1);
+    }
+
+    #[test]
+    fn a_cgroup_session_id_names_its_cgroup_and_no_other_session_does() {
+        assert_eq!(session_cgroup_id(&cgroup_session_id(4242)), Some(4242));
+        assert_eq!(session_cgroup_id("sensor"), None);
+        assert_eq!(session_cgroup_id("sess-cg-x"), None);
+        assert_eq!(session_cgroup_id("sess-cg-"), None);
     }
 }

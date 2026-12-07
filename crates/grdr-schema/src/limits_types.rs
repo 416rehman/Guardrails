@@ -15,7 +15,7 @@ pub use crate::limits_rpc::ServerRpcLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
     LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
-    ServerOutboxLimits,
+    ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
 };
 pub use crate::limits_updater::UpdaterLimits;
 
@@ -120,6 +120,12 @@ pub struct EndpointLinuxSensorLimits {
     pub dns_listen_poll_ms: u32,
     pub dns_failure_backoff_ms: u32,
     pub seccomp_send_max_bytes: u32,
+    pub seccheck_frame_max_bytes: u32,
+    pub seccheck_connections_max: u32,
+    pub seccheck_accept_poll_ms: u32,
+    pub seccheck_queue_max: u32,
+    pub seccheck_pending_max: u32,
+    pub seccheck_memory_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,56 +441,4 @@ pub struct ServerLakeLimits {
     pub archive_lag_p99_s: u32,
     pub row_group_max_rows: u32,
     pub segment_max_bytes: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerRelationalLimits {
-    pub transaction_life_ms: u64,
-    pub set_transaction_life_ms: u64,
-    pub migration_lock_wait_ms: u64,
-    pub migration_lock_poll_ms: u64,
-    pub sqlite_busy_timeout_ms: u64,
-    pub schema_health_interval_ms: u64,
-    pub migration_copy_chunk_bytes: usize,
-    pub migration_bus_batch: usize,
-    pub writer_lease_ttl_ms: u64,
-    pub writer_lease_renew_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerTenancyLimits {
-    pub confirm_interval_s: u64,
-    pub copy_life_days: u32,
-    pub pitr_window_days: u32,
-    pub erasure_cancel_window_days: u32,
-    pub payment_retry_days: u32,
-    pub suspended_grace_days: u32,
-    pub free_inactive_days: u32,
-    pub structural_default_retention_days: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerPreflightLimits {
-    pub backup_max_age_hours: u32,
-    pub wal_lag_max_minutes: u32,
-    pub sqlite_backup_max_age_minutes: u32,
-    pub restore_drill_warn_days: u32,
-    pub restore_drill_fail_days: u32,
-    pub cert_min_validity_days: u32,
-    pub clock_skew_pg_fail_s: u64,
-    pub clock_skew_http_warn_s: u64,
-    pub clock_skew_http_fail_s: u64,
-    pub disk_headroom_min_pct: u32,
-    pub synthetic_alarm_max_age_days: u32,
-    pub tcp_probe_timeout_ms: u64,
-    pub pg_wire_timeout_ms: u64,
-    pub probe_http_timeout_s: u64,
-    pub s3_data_probe_timeout_s: u64,
-    pub max_pg_wire_frame_bytes: usize,
-    pub max_pg_frames: usize,
-    pub max_pg_query_rows: usize,
-    pub max_ca_chain_depth: usize,
-    pub max_s3_response_bytes: usize,
-    pub max_cert_pem_bytes: usize,
-    pub max_drill_marker_bytes: usize,
 }
