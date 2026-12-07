@@ -24,11 +24,9 @@ use crate::schedule::ScheduleManager;
 use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
+use crate::worker_checkin::process_checkin_command;
 use crate::worker_connect::{configure_auth, configure_transport};
-use crate::worker_http::{
-    FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
-    validate_worker_config,
-};
+use crate::worker_http::{FlushRequest, LiveEnv, execute_live_flush_batch, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
 use crate::worker_verify::{

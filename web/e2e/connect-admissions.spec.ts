@@ -11,7 +11,7 @@ test("a machine that joins with an approval key waits until an administrator app
   const hostname = `approval-${testInfo.project.name}-${Date.now()}`;
   await enrolTestDevice(request, { hostname, requiresApproval: true });
 
-  await page.goto("/inventory/connect");
+  await page.goto("/inventory/devices/add");
   const row = page.getByRole("row").filter({ hasText: hostname });
   await expect(row).toBeVisible();
   await expect(row.getByText("Waiting")).toBeVisible();

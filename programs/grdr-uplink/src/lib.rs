@@ -31,6 +31,7 @@ pub mod tls_pin;
 mod tls_verifier;
 pub mod watermark;
 pub mod worker;
+mod worker_checkin;
 mod worker_connect;
 mod worker_http;
 mod worker_ipc;

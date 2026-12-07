@@ -243,7 +243,7 @@ Credentials never appear on a command line (D-59). An enrolment file (server ori
 
 #### 4.2 Flow
 
-The enrolment call is `EnrolDevice`, the check-in that carries the enrolment key, sent once a signed check-in reply says the server does not know the device ([ADR-0058](../decisions/ADR-0058-device-checkin-with-an-enrolment-key-is-the-enrolment-call.md)); `EnrolService` in `grdr.fleet.v1alpha1` is not served.
+The enrolment call is `EnrolDevice`, the check-in that carries the enrolment key, sent once a signed check-in reply says the server does not know the device ([ADR-0059](../decisions/ADR-0059-device-checkin-with-an-enrolment-key-is-the-enrolment-call.md)); `EnrolService` in `grdr.fleet.v1alpha1` is not served.
 
 ```mermaid
 sequenceDiagram
