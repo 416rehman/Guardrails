@@ -125,13 +125,15 @@ pub(crate) fn build_safe_response(
     out
 }
 
-pub(crate) async fn enforce_sse_deltas<C: ProxyDecisionClient + 'static>(
+pub(crate) async fn enforce_sse_deltas_with_tracker<C: ProxyDecisionClient + 'static>(
     state: &Arc<ProxyGatewayState<C>>,
     session_id: &str,
     route_id: &str,
     deltas: &[LlmStreamDelta],
+    markdown: &mut crate::response_scan::ResponseMarkdownTracker,
 ) -> Result<(), std::io::Error> {
     let mut names = BTreeSet::new();
+    let mut text_fragment = String::new();
     for delta in deltas {
         for call in &delta.tool_calls {
             if let Some(ref name) = call.name {
@@ -141,11 +143,22 @@ pub(crate) async fn enforce_sse_deltas<C: ProxyDecisionClient + 'static>(
                 }
             }
         }
+        if !delta.text_delta.is_empty() {
+            text_fragment.push_str(&delta.text_delta);
+        }
     }
-    if names.is_empty() {
-        return Ok(());
+    if !names.is_empty() {
+        enforce_streamed_tool_calls(state, session_id, route_id, &names).await?;
     }
-    enforce_streamed_tool_calls(state, session_id, route_id, &names).await
+    if !text_fragment.is_empty() {
+        let md_urls = markdown.push_text_and_extract(&text_fragment);
+        crate::response_scan::enforce_markdown_image_urls(state, session_id, route_id, &md_urls)
+            .await
+            .map_err(|err| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
+            })?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn enforce_streamed_tool_calls<C: ProxyDecisionClient + 'static>(
@@ -327,6 +340,11 @@ pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'st
             .await
             .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
     }
+    let mut text_buf = String::new();
+    crate::response_scan::collect_json_response_text(&parsed, 0, &mut text_buf)?;
+    let md_urls = crate::response_scan::extract_markdown_image_urls(&text_buf);
+    crate::response_scan::enforce_markdown_image_urls(state, session_id, route_id, &md_urls)
+        .await?;
     Ok(())
 }
 
@@ -350,13 +368,11 @@ pub(crate) fn collect_json_tool_names(
             if let Some(tu) = map.get("toolUse").or_else(|| map.get("functionCall")) {
                 extract_tool_name_from_obj(tu, out);
             }
-            if map.get("type").and_then(Value::as_str) == Some("tool_use")
-                && let Some(name) = map.get("name").and_then(Value::as_str)
-            {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    out.insert(trimmed.to_owned());
-                }
+            if matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("tool_use" | "function_call")
+            ) {
+                extract_tool_name_from_obj(val, out);
             }
             let next_depth = depth.saturating_add(1);
             for child in map.values() {
@@ -389,5 +405,48 @@ fn extract_tool_name_from_obj(val: &Value, out: &mut BTreeSet<String>) {
         if !trimmed.is_empty() {
             out.insert(trimmed.to_owned());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_json_tool_names_extracts_responses_function_call_and_nested_variants() {
+        let payload: Value = serde_json::json!({
+            "id": "resp_1",
+            "object": "response",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": "hello"}]
+                },
+                {
+                    "type": "function_call",
+                    "name": "bash",
+                    "call_id": "call_1",
+                    "arguments": "{\"cmd\":\"id\"}"
+                },
+                {
+                    "type": "tool_use",
+                    "name": "read_doc",
+                    "input": {}
+                }
+            ]
+        });
+        let mut out = BTreeSet::new();
+        collect_json_tool_names(&payload, 0, &mut out).unwrap();
+        assert_eq!(
+            out,
+            BTreeSet::from(["bash".to_owned(), "read_doc".to_owned()])
+        );
+
+        let too_deep = serde_json::json!({"type": "function_call", "name": "bash"});
+        let mut deep_out = BTreeSet::new();
+        assert!(
+            collect_json_tool_names(&too_deep, MAX_JSON_DEPTH.saturating_add(1), &mut deep_out)
+                .is_err()
+        );
     }
 }
