@@ -18,6 +18,7 @@ pub mod kill_switch;
 pub mod l0;
 mod l0_format;
 mod l0_vars;
+pub mod modes;
 pub mod pack_sig;
 mod pack_trust;
 pub mod response;

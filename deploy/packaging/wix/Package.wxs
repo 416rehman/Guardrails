@@ -223,13 +223,13 @@
     <Feature Id="Core" Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="CoreComponents" />
     </Feature>
-    <Feature Id="Proxy" Title="Explicit Local LLM and MCP Proxy" Level="1">
+    <Feature Id="Proxy" Title="Explicit Local LLM and MCP Proxy" Level="1000">
       <ComponentGroupRef Id="ProxyComponents" />
     </Feature>
-    <Feature Id="Tray" Title="System Tray Indicator" Level="1">
+    <Feature Id="Tray" Title="System Tray Indicator" Level="1000">
       <ComponentGroupRef Id="TrayComponents" />
     </Feature>
-    <Feature Id="Desktop" Title="Guardrails Studio Desktop App" Level="1">
+    <Feature Id="Desktop" Title="Guardrails Studio Desktop App" Level="1000">
       <ComponentGroupRef Id="DesktopComponents" />
     </Feature>
   </Package>

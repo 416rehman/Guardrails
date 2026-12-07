@@ -7,14 +7,14 @@ set -euo pipefail
 # uninstall routine: it restores agent settings, stops the services, removes the data and accounts
 # and, on an enrolled Protected machine, asks for the console-signed authorisation
 # (GRDR_UNINSTALL_AUTHORISATION). If it refuses, the package stays installed.
-if [ "${1:-0}" -ge 1 ]; then
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl stop grdr-daemon.service || true
-  fi
-elif [ "${1:-0}" -eq 0 ]; then
-  if [ -x /usr/bin/grdr ]; then
-    /usr/bin/grdr uninstall --package-removal
-  elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+# During RPM upgrades, the new package's %post runs before the old package's %preun, so
+# stopping the daemon on non-zero install count would stop the newly upgraded service.
+if [ "${1:-0}" -eq 0 ]; then
+  grdr_bin="${GRDR_BIN:-/usr/bin/grdr}"
+  systemd_dir="${GRDR_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}"
+  if [ -x "$grdr_bin" ]; then
+    "$grdr_bin" uninstall --package-removal
+  elif command -v systemctl >/dev/null 2>&1 && [ -d "$systemd_dir" ]; then
     systemctl disable --now grdr-daemon.service grdr-decide.socket grdr-local.socket || true
   fi
   if [ -x /usr/bin/grdr-updater ]; then

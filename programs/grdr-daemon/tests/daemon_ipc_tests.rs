@@ -3399,3 +3399,82 @@ fn resolve_sibling_build_plan_computes_target_dir_and_profile_from_bin_dir() {
     );
     assert_eq!(plan_triple.profile, SiblingCargoProfile::Release);
 }
+
+#[test]
+fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
+    let daemon_src = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let engine_src = built_sibling_exe("grdr-engine").expect("build or find grdr-engine");
+
+    let base_id = std::process::id().saturating_add(910_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+
+    let prefix = staged_bin_dir(base_id).join("prefix");
+    let _ = std::fs::remove_dir_all(&prefix);
+    let _prefix_guard = TempDirGuard::new(prefix.clone());
+    let bin_dir = prefix.join("bin");
+    let libexec_dir = prefix.join("libexec").join("grdr");
+
+    let staged_daemon = stage_trusted_test_bin(&bin_dir, &daemon_src).expect("stage grdr-daemon");
+    let staged_engine =
+        stage_trusted_test_bin(&libexec_dir, &engine_src).expect("stage grdr-engine in libexec");
+
+    let names = grdr_wire::install_layout::load_brand_install_names().expect("brand names");
+    let layout = grdr_wire::install_layout::install_layout_for(
+        grdr_wire::endpoint::PlatformKind::Linux,
+        &names,
+    );
+    let dirs = grdr_wire::install_layout::worker_search_dirs(
+        &staged_daemon,
+        &layout,
+        grdr_wire::install_layout::UpdateAuthorityKind::Managed,
+        None,
+    );
+    let engine_name = staged_engine
+        .file_name()
+        .and_then(|s| s.to_str())
+        .expect("staged engine filename");
+    let resolved_engine = dirs
+        .iter()
+        .map(|d| d.join(engine_name))
+        .find(|candidate| candidate.is_file())
+        .expect("resolve engine from prefix/libexec/grdr");
+    assert_eq!(resolved_engine, staged_engine);
+
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
+    let _daemon = ChildGuard(
+        Command::new(&staged_daemon)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .arg("--engine-bin")
+            .arg(&resolved_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn staged prefix/bin/grdr-daemon"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut engine_alive = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
+            && health.engine_alive
+        {
+            engine_alive = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        engine_alive,
+        "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr"
+    );
+}

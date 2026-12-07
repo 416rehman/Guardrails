@@ -58,7 +58,8 @@ pub enum UplinkState {
 }
 
 /// The local account behind a connection. It has no `PartialEq` on purpose: every check names
-/// what it compares, [`CallerPrincipal::same_account`] or [`CallerPrincipal::may_use_grants_of`].
+/// what it compares, [`CallerPrincipal::same_account`], [`CallerPrincipal::same_principal`], or
+/// [`CallerPrincipal::may_use_grants_of`].
 #[derive(Debug, Clone)]
 pub struct CallerPrincipal {
     pub uid: Option<u32>,
@@ -207,17 +208,10 @@ impl DaemonLifecycle {
 impl CallerPrincipal {
     #[must_use]
     pub fn from_peer(peer: &VerifiedPeer) -> Self {
-        let contained = peer
-            .integrity_rid()
-            .is_some_and(|rid| rid < crate::peer_transport::MIN_STANDARD_INTEGRITY_RID);
         Self {
             uid: peer.uid(),
             windows_sid: peer.windows_sid().map(ToOwned::to_owned),
-            containment: if contained {
-                Containment::Contained
-            } else {
-                Containment::Standard
-            },
+            containment: Containment::from_integrity_rid(peer.integrity_rid()),
         }
     }
 
@@ -231,6 +225,12 @@ impl CallerPrincipal {
     #[must_use]
     pub fn same_account(&self, other: &Self) -> bool {
         self.is_account(other.uid, other.windows_sid.as_deref())
+    }
+
+    /// The same OS account at the same containment level.
+    #[must_use]
+    pub fn same_principal(&self, other: &Self) -> bool {
+        self.same_account(other) && self.containment == other.containment
     }
 
     #[must_use]
@@ -279,6 +279,17 @@ impl CallerPrincipal {
 }
 
 impl Containment {
+    /// Derives caller containment from a Windows mandatory integrity RID (`None` on Unix).
+    #[must_use]
+    pub fn from_integrity_rid(integrity_rid: Option<u32>) -> Self {
+        if integrity_rid.is_some_and(|rid| rid < crate::peer_transport::MIN_STANDARD_INTEGRITY_RID)
+        {
+            Self::Contained
+        } else {
+            Self::Standard
+        }
+    }
+
     /// A standard caller may spend any Grant of its account; a contained one only contained ones.
     #[must_use]
     pub fn may_use_grants_of(self, owner: Self) -> bool {

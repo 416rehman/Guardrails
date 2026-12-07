@@ -381,7 +381,8 @@ A layer may lock a key; the highest-authority layer that locks it wins. An unloc
 | `deploy/`, `lab/` | Helm, Terraform, packaging; matrix runner, public harness | Release; Lab |
 | `architecture.toml`, `surfaces.toml`, `support.toml`, `limits.toml`, `supply-chain/` | Gate data read by CI, the architecture lint and the distribution build | Core; trust core |
 | `third_party/`, `brand/` | Vendored code with provenance; the brand manifest `brand/brand.toml` | Core; Release |
-| `docs/`, `rfcs/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | Design documents and decision records (`docs/decisions/`); RFCs (30); the agent team and its skills (`team/01`, ADR-0029). Work items are GitHub issues, never files | Gardeners; Agent-kit squad |
+| `dev-docs/`, `rfcs/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | Internal design documents and decision records (`dev-docs/decisions/`), team, spec, audits, references, research, governance and plan prose; RFCs (30); the agent team and its skills (`team/01`, ADR-0029). Work items are GitHub issues, never files | Gardeners; Agent-kit squad |
+| `resources/` | User-facing documentation site (`resources/docs`, including the in-site API reference and playground) and locale content (34) | Interfaces squad; per-page `owner_squad` (34) |
 
 Other repositories: content, contrib, and the held-out suite behind its evaluator service, each created under the same profile as the main repository when the work that needs it starts.
 

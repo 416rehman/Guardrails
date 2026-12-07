@@ -98,7 +98,7 @@ use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
+    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides, resolve_worker_bins,
     spawn_updater_into_slot,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
@@ -334,13 +334,19 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
-    let uplink_bin = args.uplink_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
-            .flatten()
-    });
+    let workers = resolve_worker_bins(
+        WorkerOverrides {
+            uplink: args.uplink_bin.as_ref(),
+            infer: args.infer_bin.as_ref(),
+            engine: args.engine_bin.as_ref(),
+            updater: args.updater_bin.as_ref(),
+            proxy: args.proxy_bin.as_ref(),
+        },
+        is_protected,
+        &state_dir,
+    );
     let mut uplink = UplinkLauncher::new(
-        uplink_bin,
+        workers.uplink,
         profile,
         args.isolated,
         UplinkOverrides {
@@ -359,37 +365,16 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .lock()
         .map_or_else(|_| brand.short_name.to_owned(), |g| g.hostname.clone());
 
-    let infer_bin = args.infer_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-infer", is_protected))
-            .flatten()
-    });
-    let engine_bin = args.engine_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-engine", is_protected))
-            .flatten()
-    });
-    let updater_bin = args.updater_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-updater", is_protected))
-            .flatten()
-    });
-    let proxy_bin = args.proxy_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-proxy", is_protected))
-            .flatten()
-    });
-
-    if let Some(ref engine_path) = engine_bin {
+    if let Some(ref engine_path) = workers.engine {
         let spec = RestartSpec {
             role: ChildRole::Engine,
             uplink_origin: None,
             bin_path: engine_path.clone(),
-            extra_args: build_engine_args(&device_id, infer_bin.as_deref(), is_protected),
+            extra_args: build_engine_args(&device_id, workers.infer.as_deref(), is_protected),
             work_dir: state_dir.join("engine-work"),
             ladder_path: data_dir.join("engine-ladder.bin"),
             protected_profile: is_protected,
-            helper_bins: infer_bin.iter().cloned().collect(),
+            helper_bins: workers.infer.iter().cloned().collect(),
         };
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
@@ -403,9 +388,11 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             slot.last_ladder_rung = child.ladder.rung();
             slot.child = Some(child);
         }
+    } else if is_protected {
+        crate::state_health::mark_engine_binary_missing(&state);
     }
 
-    if let Some(ref updater_path) = updater_bin {
+    if let Some(ref updater_path) = workers.updater {
         let updater_dep_id = uplink
             .effective_deployment_id()
             .map_err(DaemonError::InitFailed)?
@@ -421,7 +408,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
 
     let mut proxy_slot = ProxyProcessSlot::empty();
-    if let Some(proxy_path) = proxy_bin {
+    if let Some(proxy_path) = workers.proxy {
         proxy_slot.spec = Some(ProxyRestartSpec {
             bin_path: proxy_path,
             protected_profile: is_protected,
@@ -487,7 +474,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                     &state,
                     &state_dir,
                     &data_dir,
-                    updater_bin.as_deref(),
+                    workers.updater.as_deref(),
                     is_protected,
                     dep_id,
                     now_wall(),
