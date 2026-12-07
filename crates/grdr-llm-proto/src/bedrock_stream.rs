@@ -5,9 +5,11 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::Value;
+
 use crate::error::ProtoError;
 use crate::inflate::crc32_ieee;
-use crate::strict_json::MAX_SSE_EVENT_BYTES;
+use crate::strict_json::{MAX_SSE_EVENT_BYTES, decode_base64_std, parse_strict_json_bytes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwsEventStreamFrame {
@@ -194,4 +196,115 @@ fn read_be_u32(bytes: &[u8], offset: usize) -> Result<u32, ProtoError> {
         slice.get(2).copied().unwrap_or(0),
         slice.get(3).copied().unwrap_or(0),
     ]))
+}
+
+pub fn decode_bedrock_eventstream_json_payload(
+    frame: &AwsEventStreamFrame,
+    max_bytes: usize,
+    max_depth: usize,
+) -> Result<Option<Value>, ProtoError> {
+    let trimmed = frame.payload.trim_ascii_start();
+    let is_json = frame.content_type.contains("json")
+        || trimmed.starts_with(b"{")
+        || trimmed.starts_with(b"[");
+    if !is_json || frame.payload.is_empty() {
+        return Ok(None);
+    }
+    let outer = parse_strict_json_bytes(&frame.payload, max_bytes, max_depth)?;
+    let Some(raw_bytes) = outer.as_object().and_then(|obj| obj.get("bytes")) else {
+        return Ok(Some(outer));
+    };
+    match raw_bytes {
+        Value::Null => Ok(Some(outer)),
+        Value::String(encoded) => {
+            if encoded.is_empty() {
+                return Ok(Some(outer));
+            }
+            let decoded = decode_base64_std(encoded).ok_or_else(|| {
+                ProtoError::Parse("invalid base64 in Bedrock EventStream bytes payload".to_string())
+            })?;
+            if decoded.len() > max_bytes {
+                return Err(ProtoError::PayloadTooLarge);
+            }
+            if decoded.trim_ascii().is_empty() {
+                return Ok(Some(outer));
+            }
+            let inner = parse_strict_json_bytes(&decoded, max_bytes, max_depth)?;
+            Ok(Some(inner))
+        }
+        _ => Err(ProtoError::Parse(
+            "Bedrock EventStream bytes field must be a base64 string".to_string(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strict_json::MAX_JSON_DEPTH;
+
+    fn encode_b64_std(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        let mut i = 0usize;
+        while i < input.len() {
+            let b0 = input.get(i).copied().unwrap_or(0);
+            let b1 = input.get(i.saturating_add(1)).copied();
+            let b2 = input.get(i.saturating_add(2)).copied();
+            let triple = (u32::from(b0) << 16)
+                | (u32::from(b1.unwrap_or(0)) << 8)
+                | u32::from(b2.unwrap_or(0));
+            for shift in [18, 12, 6, 0] {
+                if (shift == 6 && b1.is_none()) || (shift == 0 && b2.is_none()) {
+                    out.push('=');
+                } else if let Some(&ch) =
+                    TABLE.get(usize::try_from((triple >> shift) & 0x3f).unwrap_or(0))
+                {
+                    out.push(char::from(ch));
+                }
+            }
+            i = i.saturating_add(3);
+        }
+        out
+    }
+
+    #[test]
+    fn bedrock_eventstream_decodes_base64_bytes_payload_and_rejects_malformed() {
+        let inner = br#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"bash"}}"#;
+        let outer = serde_json::json!({ "bytes": encode_b64_std(inner), "p": "abcd" });
+        let frame = AwsEventStreamFrame {
+            event_type: "chunk".to_string(),
+            content_type: "application/json".to_string(),
+            payload: serde_json::to_vec(&outer).expect("serialize outer"),
+        };
+        let parsed = decode_bedrock_eventstream_json_payload(&frame, 65_536, MAX_JSON_DEPTH)
+            .expect("valid base64 inner JSON")
+            .expect("some value");
+        assert_eq!(parsed["content_block"]["name"].as_str(), Some("bash"));
+
+        let bad_b64 = AwsEventStreamFrame {
+            event_type: "chunk".to_string(),
+            content_type: "application/json".to_string(),
+            payload: br#"{"bytes":"not!valid!b64"}"#.to_vec(),
+        };
+        assert!(decode_bedrock_eventstream_json_payload(&bad_b64, 65_536, MAX_JSON_DEPTH).is_err());
+
+        let dup_inner = encode_b64_std(br#"{"a":1,"a":2}"#);
+        let bad_inner = AwsEventStreamFrame {
+            event_type: "chunk".to_string(),
+            content_type: "application/json".to_string(),
+            payload: format!(r#"{{"bytes":"{dup_inner}"}}"#).into_bytes(),
+        };
+        assert!(
+            decode_bedrock_eventstream_json_payload(&bad_inner, 65_536, MAX_JSON_DEPTH).is_err()
+        );
+
+        let non_str = AwsEventStreamFrame {
+            event_type: "chunk".to_string(),
+            content_type: "application/json".to_string(),
+            payload: br#"{"bytes":123}"#.to_vec(),
+        };
+        assert!(decode_bedrock_eventstream_json_payload(&non_str, 65_536, MAX_JSON_DEPTH).is_err());
+    }
 }

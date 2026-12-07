@@ -4,7 +4,7 @@
 //! Incremental bounded HTTP/SSE/AWS EventStream response streaming, split-chunk frame buffering,
 //! SSE delta tool enforcement, 180s keepalive watchdog, and >100:1 decompression bomb rejection.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,18 +13,19 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::stream;
 
-use grdr_llm_proto::bedrock_stream::decode_aws_eventstream_frames;
 use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::stream::LlmStreamInspector;
-use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, parse_strict_json_bytes};
+use grdr_llm_proto::strict_json::MAX_SSE_EVENT_BYTES;
 
+use crate::response_scan::{
+    ResponseMarkdownTracker, find_sse_event_boundary, inspect_aws_eventstream_buffer,
+};
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::router_http::{denial_403, resolve_route_spec};
 use crate::streaming_policy::{
-    UnaryDecompressArgs, build_safe_response, check_egress_alive, collect_json_tool_names,
-    decompress_and_forward_unary, enforce_sse_deltas, enforce_streamed_tool_calls,
-    enforce_uncompressed_unary_json, first_non_ascii_ws_byte, inspect_and_decompress_request,
-    is_json_leading_byte, parse_response_encodings,
+    UnaryDecompressArgs, build_safe_response, check_egress_alive, decompress_and_forward_unary,
+    enforce_sse_deltas_with_tracker, enforce_uncompressed_unary_json, first_non_ascii_ws_byte,
+    inspect_and_decompress_request, is_json_leading_byte, parse_response_encodings,
 };
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -45,9 +46,11 @@ enum StreamInspectionMode {
     Sse {
         inspector: Option<Box<LlmStreamInspector>>,
         raw_event_buf: Vec<u8>,
+        markdown: ResponseMarkdownTracker,
     },
     AwsEventStream {
         buffer: Vec<u8>,
+        markdown: ResponseMarkdownTracker,
     },
 }
 
@@ -155,9 +158,13 @@ pub async fn stream_upstream_response_with_options<C: ProxyDecisionClient + 'sta
         StreamInspectionMode::Sse {
             inspector: Some(Box::new(insp)),
             raw_event_buf: Vec::new(),
+            markdown: ResponseMarkdownTracker::default(),
         }
     } else if is_aws_eventstream {
-        StreamInspectionMode::AwsEventStream { buffer: Vec::new() }
+        StreamInspectionMode::AwsEventStream {
+            buffer: Vec::new(),
+            markdown: ResponseMarkdownTracker::default(),
+        }
     } else {
         StreamInspectionMode::SniffPlain { ws_buf: Vec::new() }
     };
@@ -260,6 +267,7 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
         StreamInspectionMode::Sse {
             inspector,
             raw_event_buf,
+            markdown,
         } => {
             if let Some(insp) = inspector {
                 if !raw_event_buf.is_empty() {
@@ -269,7 +277,14 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
                             format!("GRDR-PROXY-0006: malformed trailing SSE frame at EOF: {err}"),
                         )
                     })?;
-                    enforce_sse_deltas(&st.state, &st.session_id, &st.route_id, &deltas).await?;
+                    enforce_sse_deltas_with_tracker(
+                        &st.state,
+                        &st.session_id,
+                        &st.route_id,
+                        &deltas,
+                        markdown,
+                    )
+                    .await?;
                 }
                 let tail = insp.finish_sse().map_err(|err| {
                     std::io::Error::new(
@@ -277,8 +292,14 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
                         format!("GRDR-PROXY-0006: malformed trailing SSE frame at EOF: {err}"),
                     )
                 })?;
-                enforce_sse_deltas(&st.state, &st.session_id, &st.route_id, tail.as_slice())
-                    .await?;
+                enforce_sse_deltas_with_tracker(
+                    &st.state,
+                    &st.session_id,
+                    &st.route_id,
+                    tail.as_slice(),
+                    markdown,
+                )
+                .await?;
             }
             if !raw_event_buf.is_empty() {
                 st.pending_out
@@ -286,7 +307,7 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
             }
             Ok(())
         }
-        StreamInspectionMode::AwsEventStream { buffer } if !buffer.is_empty() => {
+        StreamInspectionMode::AwsEventStream { buffer, .. } if !buffer.is_empty() => {
             Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "GRDR-PROXY-0006: truncated AWS EventStream frame at EOF",
@@ -351,6 +372,7 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
         StreamInspectionMode::Sse {
             inspector,
             raw_event_buf,
+            markdown,
         } => {
             let next_len = raw_event_buf
                 .len()
@@ -392,13 +414,20 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
                             "GRDR-PROXY-0006: SSE inspector retained unflushed state after event boundary",
                         ));
                     }
-                    enforce_sse_deltas(&st.state, &st.session_id, &st.route_id, &deltas).await?;
+                    enforce_sse_deltas_with_tracker(
+                        &st.state,
+                        &st.session_id,
+                        &st.route_id,
+                        &deltas,
+                        markdown,
+                    )
+                    .await?;
                 }
                 st.pending_out.push_back(Bytes::from(event_bytes));
             }
             Ok(())
         }
-        StreamInspectionMode::AwsEventStream { buffer } => {
+        StreamInspectionMode::AwsEventStream { buffer, markdown } => {
             let next_buf_len = buffer.len().checked_add(chunk.len()).ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -412,82 +441,23 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
                 ));
             }
             buffer.extend_from_slice(&chunk);
-            let (frames, consumed) =
-                decode_aws_eventstream_frames(buffer, MAX_AWS_FRAME_BUFFER_BYTES).map_err(
-                    |err| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!("GRDR-PROXY-0006: AWS EventStream decode rejected: {err}"),
-                        )
-                    },
-                )?;
-            if consumed == 0 {
+            let Some(validated_bytes) = inspect_aws_eventstream_buffer(
+                &st.state,
+                &st.session_id,
+                &st.route_id,
+                buffer,
+                MAX_AWS_FRAME_BUFFER_BYTES,
+                markdown,
+            )
+            .await
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))?
+            else {
                 return Ok(());
-            }
-            let validated_bytes: Vec<u8> = buffer.drain(..consumed).collect();
-            let mut names = BTreeSet::new();
-            for frame in frames {
-                let is_json =
-                    frame.content_type.contains("json") || frame.payload.first() == Some(&b'{');
-                if is_json && !frame.payload.is_empty() {
-                    let parsed = parse_strict_json_bytes(
-                        &frame.payload,
-                        MAX_AWS_FRAME_BUFFER_BYTES,
-                        MAX_JSON_DEPTH,
-                    )
-                    .map_err(|err| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!("GRDR-PROXY-0006: AWS EventStream JSON rejected: {err}"),
-                        )
-                    })?;
-                    collect_json_tool_names(&parsed, 0, &mut names).map_err(|err| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string())
-                    })?;
-                }
-            }
-            if !names.is_empty() {
-                enforce_streamed_tool_calls(&st.state, &st.session_id, &st.route_id, &names)
-                    .await?;
-            }
+            };
             st.pending_out.push_back(Bytes::from(validated_bytes));
             Ok(())
         }
     }
-}
-
-pub(crate) fn find_sse_event_boundary(buf: &[u8]) -> Option<usize> {
-    let mut i = 0usize;
-    let mut line_len = 0usize;
-    while let Some(&b) = buf.get(i) {
-        if b == b'\n' {
-            let end = i.saturating_add(1);
-            if line_len == 0 {
-                return Some(end);
-            }
-            line_len = 0;
-            i = end;
-        } else if b == b'\r' {
-            let next_pos = i.saturating_add(1);
-            let Some(&next_b) = buf.get(next_pos) else {
-                break;
-            };
-            let end = if next_b == b'\n' {
-                i.saturating_add(2)
-            } else {
-                next_pos
-            };
-            if line_len == 0 {
-                return Some(end);
-            }
-            line_len = 0;
-            i = end;
-        } else {
-            line_len = line_len.saturating_add(1);
-            i = i.saturating_add(1);
-        }
-    }
-    None
 }
 
 fn account_bytes(sent: &mut usize, delta: usize, max_bytes: usize) -> Result<(), std::io::Error> {
