@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
+use grdr_proto::common::{AuditClass, all_methods};
 use tower::ServiceExt as _;
 
-use super::endpoints::{EndpointMethod, EndpointPlane, rest_endpoints};
+use super::endpoints::{EndpointMethod, EndpointPlane, find_endpoint, rest_endpoints};
 use super::openapi::build_openapi_document;
 use super::tests::{operator_app, server_app};
 use crate::aip::pagination::PageBounds;
@@ -110,4 +111,60 @@ fn openapi_artifact_matches_the_server_document() {
         on_disk == expected,
         "sdk/openapi/grdr-v1.openapi.json is stale; run `{WRITE_ARTIFACT_ENV}=1 cargo test -p grdr-server openapi_artifact` then `node sdk/tools/generate.mjs`"
     );
+}
+
+fn snake_case_name(pascal: &str) -> String {
+    let mut out = String::with_capacity(pascal.len());
+    for (idx, ch) in pascal.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if idx > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn sensitive_read_rest_routes_match_proto_descriptors() {
+    let endpoints = rest_endpoints().unwrap();
+    for desc in all_methods().filter(|m| m.audit == AuditClass::SensitiveRead) {
+        let snake = snake_case_name(desc.method);
+        if let Some(ep) = endpoints.iter().find(|e| e.operation_id == snake) {
+            assert_eq!(
+                ep.rpc_method.as_deref(),
+                Some(desc.path),
+                "REST operation `{}` must link to SensitiveRead descriptor `{}`",
+                ep.operation_id,
+                desc.path
+            );
+            assert!(!ep.idempotent, "SensitiveRead REST route must not replay");
+        }
+    }
+
+    for (method, path, expected_rpc) in [
+        (
+            Method::GET,
+            "/v1/users",
+            "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
+        ),
+        (
+            Method::GET,
+            "/v1/sessions",
+            "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        ),
+        (
+            Method::GET,
+            "/v1/sessions/sess-1",
+            "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        ),
+    ] {
+        let ep = find_endpoint(&method, path).expect("endpoint exists");
+        let desc = ep.method_descriptor().expect("descriptor linked");
+        assert_eq!(desc.path, expected_rpc);
+        assert_eq!(desc.audit, AuditClass::SensitiveRead);
+    }
 }
