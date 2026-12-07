@@ -154,9 +154,12 @@ struct CeremonyFiles {
     transcript: PathBuf,
     fingerprint: String,
     ceremony_id: String,
+    kind: String,
     expires_days: String,
     /// `(role, environment)` of every custodian key, in request order.
     custodians: Vec<(String, String)>,
+    /// `(role, environment, contribution_sha256)` emitted by `--phase contribute --json`.
+    contribution_digests: Vec<(String, String, String)>,
     /// The custodians that hold a root key of the draft and signed it.
     signers: Vec<(String, String)>,
 }
@@ -202,8 +205,10 @@ fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
         work: work.clone(),
         fingerprint: String::new(),
         ceremony_id: field("ceremony_id")?,
+        kind: field("kind")?,
         expires_days: field("expires_days")?,
         custodians: Vec::new(),
+        contribution_digests: Vec::new(),
         signers: Vec::new(),
     };
     for custodian in request
@@ -224,7 +229,7 @@ fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
         "--phase".to_owned(),
         "draft".into(),
         "--kind".into(),
-        "project".into(),
+        files.kind.clone(),
         "--ceremony-id".into(),
         files.ceremony_id.clone(),
         "--expires-days".into(),
@@ -232,13 +237,13 @@ fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
     ];
     for (role, env) in &files.custodians {
         let out = work.join(format!("contributions/{role}.json"));
-        ceremony_step(
+        let contrib_out = ceremony_step(
             dir,
             &[
                 "--phase",
                 "contribute",
                 "--kind",
-                "project",
+                &files.kind,
                 "--ceremony-id",
                 &files.ceremony_id,
                 "--role",
@@ -249,8 +254,24 @@ fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
                 p_str(&work.join(format!("envs/{env}/{role}")))?,
                 "--out",
                 p_str(&out)?,
+                "--json",
             ],
         )?;
+        let contrib_doc: serde_json::Value = serde_json::from_slice(&contrib_out.stdout)?;
+        let digest = contrib_doc
+            .get("contribution_sha256")
+            .and_then(|v| v.as_str())
+            .ok_or("contribute --json printed no contribution_sha256")?
+            .to_owned();
+        let parsed_contrib: grdr_update::CeremonyContribution =
+            serde_json::from_slice(&fs::read(&out)?)?;
+        check(
+            digest == parsed_contrib.sha256()?,
+            "contribute --json contribution_sha256 mismatch",
+        )?;
+        files
+            .contribution_digests
+            .push((role.clone(), env.clone(), digest));
         draft_args.extend(["--contribution".to_owned(), p_str(&out)?.to_owned()]);
     }
     draft_args.extend(["--out".to_owned(), p_str(&files.draft)?.to_owned()]);
@@ -347,6 +368,8 @@ fn sign_draft_as(
         "--ceremony",
         "--phase",
         "sign",
+        "--kind",
+        &files.kind,
         "--ceremony-id",
         &files.ceremony_id,
         "--expires-days",
@@ -1185,6 +1208,133 @@ fn check_sign_refusals(dir: &Path, files: &CeremonyFiles) -> Result<(), Box<dyn 
             .status
             .success(),
         "a custodian must not sign a draft with a substituted non-root contribution",
+    )?;
+    let rs_key_dir = files.key(rs_role)?;
+    let rs_key_dir = rs_key_dir.parent().ok_or("no key dir")?;
+    let rs_key_dir_str = p_str(rs_key_dir)?;
+    let draft_str = p_str(&files.draft)?;
+    let sign_base = |kind: Option<&str>, out_path: &Path| -> Result<Vec<String>, Box<dyn Error>> {
+        let mut args: Vec<String> = ["server", "keys", "init", "--ceremony", "--phase", "sign"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if let Some(k) = kind {
+            args.extend(["--kind".into(), k.to_owned()]);
+        }
+        args.extend([
+            "--ceremony-id".into(),
+            files.ceremony_id.clone(),
+            "--expires-days".into(),
+            files.expires_days.clone(),
+            "--role".into(),
+            rs_role.to_owned(),
+            "--environment".into(),
+            rs_env.to_owned(),
+            "--key-dir".into(),
+            rs_key_dir_str.to_owned(),
+            "--draft".into(),
+            draft_str.to_owned(),
+            "--out".into(),
+            p_str(out_path)?.to_owned(),
+        ]);
+        Ok(args)
+    };
+    let run_str_cli = |args: &[String]| -> Result<Output, Box<dyn Error>> {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_cli(&refs, dir)
+    };
+
+    let no_kind = sign_base(None, &files.work.join("rejected-no-kind.json"))?;
+    check(
+        !run_str_cli(&no_kind)?.status.success(),
+        "sign without --kind must fail",
+    )?;
+
+    let mut wrong_kind = sign_base(
+        Some("deployment"),
+        &files.work.join("rejected-wrong-kind.json"),
+    )?;
+    for (r, e) in &files.custodians {
+        if e == rs_env {
+            wrong_kind.extend([
+                "--env-key".into(),
+                format!("{r}={}", p_str(&files.key(r)?)?),
+            ]);
+        }
+    }
+    check(
+        !run_str_cli(&wrong_kind)?.status.success(),
+        "sign with mismatched --kind must fail",
+    )?;
+
+    let digest_bindings: Vec<String> = files
+        .contribution_digests
+        .iter()
+        .filter(|(c_role, c_env, _)| c_env == rs_env && c_role != rs_role)
+        .map(|(c_role, _, digest)| format!("{c_role}={}", digest.to_ascii_uppercase()))
+        .collect();
+    let digest_sig_out = files.work.join("digest-sign.json");
+    let mut digest_args = sign_base(Some(&files.kind), &digest_sig_out)?;
+    for binding in &digest_bindings {
+        digest_args.extend(["--contribution-digest".into(), binding.clone()]);
+    }
+    let digest_ok = run_str_cli(&digest_args)?;
+    check(
+        digest_ok.status.success(),
+        &String::from_utf8_lossy(&digest_ok.stderr),
+    )?;
+    check(
+        fs::read(&digest_sig_out)? == rs_signature,
+        "signing with verified --contribution-digest must produce the same signature",
+    )?;
+
+    for bad_digest in [
+        "missing-equals".to_owned(),
+        "release-signer-content=abcd".to_owned(),
+        format!("release-signer-content={}z", "a".repeat(63)),
+    ] {
+        let mut bad_args = digest_args.clone();
+        bad_args.extend(["--contribution-digest".into(), bad_digest.clone()]);
+        check(
+            !run_str_cli(&bad_args)?.status.success(),
+            &format!("invalid --contribution-digest `{bad_digest}` must fail"),
+        )?;
+    }
+
+    let wrong_hex = format!("release-signer-content={}", "0".repeat(64));
+    let mut wrong_digest_args = sign_base(
+        Some(&files.kind),
+        &files.work.join("rejected-wrong-digest.json"),
+    )?;
+    for binding in &digest_bindings {
+        let val = if binding.starts_with("release-signer-content=") {
+            &wrong_hex
+        } else {
+            binding
+        };
+        wrong_digest_args.extend(["--contribution-digest".into(), val.clone()]);
+    }
+    check(
+        !run_str_cli(&wrong_digest_args)?.status.success(),
+        "mismatched --contribution-digest must fail",
+    )?;
+
+    let mut conflict_args = sign_base(
+        Some(&files.kind),
+        &files.work.join("rejected-conflict.json"),
+    )?;
+    conflict_args.extend([
+        "--env-key".into(),
+        format!(
+            "release-signer-content={}",
+            p_str(&files.key("release-signer-content")?)?
+        ),
+        "--contribution-digest".into(),
+        wrong_hex,
+    ]);
+    check(
+        !run_str_cli(&conflict_args)?.status.success(),
+        "conflicting --env-key and --contribution-digest must fail",
     )?;
     check(
         fs::read(signature_path(files, role))? == signature

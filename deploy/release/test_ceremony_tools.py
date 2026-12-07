@@ -192,6 +192,45 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
             ct.check_root(root_doc, transcript, shorter)
 
+    def test_check_root_requires_created_at_and_enforces_creation_anchored_bounds(self) -> None:
+        root_doc, transcript = _ceremony(expires_days=REQUEST["expires_days"])
+        missing = copy.deepcopy(transcript)
+        del missing["created_at"]
+        with self.assertRaisesRegex(ValueError, "missing 'created_at'"):
+            ct.check_root(root_doc, missing, REQUEST)
+
+        empty = copy.deepcopy(transcript)
+        empty["created_at"] = "   "
+        with self.assertRaisesRegex(ValueError, "missing 'created_at'"):
+            ct.check_root(root_doc, empty, REQUEST)
+
+        historical = copy.deepcopy(transcript)
+        created_at = rt.parse_utc_timestamp(historical["created_at"]) - timedelta(days=10)
+        historical["created_at"] = created_at.isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            ct.check_root(root_doc, historical, REQUEST)
+
+        not_after = copy.deepcopy(transcript)
+        expires_at = rt.parse_utc_timestamp(root_doc["signed"]["expires"])
+        not_after["created_at"] = (expires_at + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "not after transcript created_at"):
+            ct.check_root(root_doc, not_after, REQUEST)
+
+    def test_check_committed_uses_custom_root_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp), {**REQUEST, "expires_days": 90})
+            limits_path = repo / "contracts" / "limits.toml"
+            limits_text = limits_path.read_text("utf-8").replace(
+                "max_root_expires_days = 730",
+                "max_root_expires_days = 100",
+            )
+            limits_path.write_text(limits_text, "utf-8")
+            root_doc, transcript = _ceremony(expires_days=120)
+            (repo / "deploy/release/tuf/1.root.json").write_text(json.dumps(root_doc), "utf-8")
+            (repo / REQUEST["transcript_path"]).write_text(json.dumps(transcript), "utf-8")
+            with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+                ct.check_committed(root=repo)
+
 
 class CheckRootTests(unittest.TestCase):
     def test_a_root_signed_by_one_environment_only_fails(self) -> None:
@@ -288,6 +327,48 @@ class RoundTests(unittest.TestCase):
             draft["ceremony_id"] = "another-ceremony"
             with self.assertRaises(ValueError):
                 ct.root_signers(draft, dry_run=False, root=repo)
+            wrong_kind = _draft(*_ceremony())
+            wrong_kind["root"]["root_kind"] = "deployment"
+            with self.assertRaisesRegex(ValueError, "different root kind"):
+                ct.root_signers(wrong_kind, dry_run=False, root=repo)
+
+    def test_environment_terms_derives_all_keys_and_validates_signer_role_and_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp))
+            rs_terms = ct.environment_terms(
+                "release-signer",
+                dry_run=False,
+                role="release-signer-root",
+                secret="GRDR_TUF_ROOT_KEY",
+                root=repo,
+            )
+            self.assertEqual(rs_terms["ceremony_id"], REQUEST["ceremony_id"])
+            self.assertEqual(rs_terms["kind"], "project")
+            self.assertEqual(rs_terms["expires_days"], str(REQUEST["expires_days"]))
+            self.assertEqual(len(rs_terms["env_keys"].split()), 7)
+            self.assertIn("release-signer-content=GRDR_TUF_CONTENT_KEY", rs_terms["env_keys"].split())
+
+            dry_terms = ct.environment_terms(
+                "rebuilder",
+                dry_run=True,
+                role="rebuilder-root",
+                secret="GRDR_TUF_DRYRUN_ROOT_KEY",
+                root=repo,
+            )
+            self.assertEqual(len(dry_terms["env_keys"].split()), 3)
+            self.assertIn("rebuilder-binaries=GRDR_TUF_DRYRUN_BINARIES_KEY", dry_terms["env_keys"].split())
+
+            for kwargs in (
+                {"environment": "unknown-env", "dry_run": False},
+                {"environment": "release-signer", "dry_run": False, "role": "release-signer-content", "secret": "GRDR_TUF_CONTENT_KEY"},
+                {"environment": "release-signer", "dry_run": False, "role": "rebuilder-root", "secret": "GRDR_TUF_ROOT_KEY"},
+                {"environment": "release-signer", "dry_run": False, "role": "../evil", "secret": "GRDR_TUF_ROOT_KEY"},
+                {"environment": "release-signer", "dry_run": True, "role": "release-signer-root", "secret": "GRDR_TUF_ROOT_KEY"},
+                {"environment": "release-signer", "dry_run": False, "role": "release-signer-root", "secret": "GRDR_TUF_DRYRUN_ROOT_KEY"},
+                {"environment": "release-signer", "dry_run": False, "role": "release-signer-root", "secret": None},
+            ):
+                with self.subTest(kwargs), self.assertRaises(ValueError):
+                    ct.environment_terms(root=repo, **kwargs)
 
     def test_contributions_must_come_from_their_own_environment_artefact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

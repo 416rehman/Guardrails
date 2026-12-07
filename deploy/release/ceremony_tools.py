@@ -116,15 +116,20 @@ def root_paths(root: Path, request: dict[str, Any]) -> tuple[str, str]:
     return root_rel, request["transcript_path"]
 
 
-def plan(dry_run: bool, root: Path = rt.ROOT) -> dict[str, str]:
-    """The workflow outputs for the ceremony: identifiers, paths and the per-environment matrix."""
-    request = load_request(root)
-    root_rel, transcript_rel = root_paths(root, request)
+def _check_no_existing_transcript(root: Path, request: dict[str, Any], dry_run: bool) -> None:
+    transcript_rel = request["transcript_path"]
     if not dry_run and (root / transcript_rel).exists():
         raise ValueError(
             f"{transcript_rel} already records a ceremony for this root; a new root is a rotation, "
             "which this ceremony does not run. Run it as a dry run, or change ceremony_id and transcript_path."
         )
+
+
+def plan(dry_run: bool, root: Path = rt.ROOT) -> dict[str, str]:
+    """The workflow outputs for the ceremony: identifiers, paths and the per-environment matrix."""
+    request = load_request(root)
+    root_rel, transcript_rel = root_paths(root, request)
+    _check_no_existing_transcript(root, request, dry_run)
     return {
         "ceremony_id": request["ceremony_id"],
         "kind": request["kind"],
@@ -133,6 +138,39 @@ def plan(dry_run: bool, root: Path = rt.ROOT) -> dict[str, str]:
         "transcript_path": transcript_rel,
         "proposer_environment": request["proposer_environment"],
         "environments": environment_matrix(request, dry_run),
+    }
+
+
+def environment_terms(
+    environment: str,
+    dry_run: bool,
+    role: str | None = None,
+    secret: str | None = None,
+    root: Path = rt.ROOT,
+) -> dict[str, str]:
+    """Ceremony terms and custodian keys for one environment, read directly from the request."""
+    request = load_request(root)
+    _check_no_existing_transcript(root, request, dry_run)
+    if secret is not None and role is None:
+        raise ValueError("--secret requires --role")
+    env_custodians = [c for c in request["custodians"] if c["environment"] == environment]
+    if not env_custodians:
+        raise ValueError(f"the ceremony request has no custodian in the {environment} environment")
+    if role is not None:
+        match = next((c for c in env_custodians if c["role"] == role), None)
+        if match is None:
+            raise ValueError(f"`{role}` is not a custodian of the {environment} environment")
+        if match["secret"] != "GRDR_TUF_ROOT_KEY" or not match["role"].endswith("-root"):
+            raise ValueError(f"`{role}` is not a root-signing custodian")
+        expected_secret = secret_name(match, dry_run)
+        if secret != expected_secret:
+            raise ValueError(f"`{role}` keeps its root key in {expected_secret}, not {secret}")
+    env_keys = " ".join(f"{c['role']}={secret_name(c, dry_run)}" for c in env_custodians)
+    return {
+        "ceremony_id": request["ceremony_id"],
+        "kind": request["kind"],
+        "expires_days": str(request["expires_days"]),
+        "env_keys": env_keys,
     }
 
 
@@ -163,6 +201,8 @@ def root_signers(draft: dict[str, Any], dry_run: bool, root: Path = rt.ROOT) -> 
     request = load_request(root)
     if draft.get("ceremony_id") != request["ceremony_id"]:
         raise ValueError("draft belongs to a different ceremony than the request")
+    if draft.get("root", {}).get("root_kind") != request["kind"]:
+        raise ValueError("draft belongs to a different root kind than the request")
     env_keys: dict[str, list[str]] = {}
     for custodian in request["custodians"]:
         env_keys.setdefault(custodian["environment"], []).append(
@@ -267,14 +307,25 @@ def check_root(
 ) -> str:
     """Checks a combined root against its transcript and the request; returns the root fingerprint."""
     ref_now = datetime.now(timezone.utc)
-    max_days = min(rt.max_root_expires_days(root), int(request["expires_days"]))
+    req_days = request.get("expires_days")
+    if isinstance(req_days, bool) or not isinstance(req_days, int) or req_days < 1:
+        raise ValueError("request expires_days must be a positive integer")
+    max_days = min(rt.max_root_expires_days(root), req_days)
     rt.validate_tuf_root_doc(root_doc, now=ref_now, max_expires_days=max_days)
     signed = root_doc["signed"]
     expires = rt.parse_utc_timestamp(str(signed["expires"]))
-    if transcript.get("created_at"):
-        created_at = rt.parse_utc_timestamp(str(transcript["created_at"]))
-        if expires <= created_at or expires > created_at + timedelta(days=max_days):
-            raise ValueError(f"root expiry {signed['expires']} exceeds {max_days} days from transcript created_at")
+    created_raw = transcript.get("created_at")
+    if not isinstance(created_raw, str) or not created_raw.strip():
+        raise ValueError("transcript missing 'created_at'")
+    created_at = rt.parse_utc_timestamp(created_raw)
+    if expires <= created_at:
+        raise ValueError(
+            f"root expiry {signed['expires']} is not after transcript created_at {created_raw}"
+        )
+    if expires > created_at + timedelta(days=max_days):
+        raise ValueError(
+            f"root expiry {signed['expires']} exceeds max lifetime {max_days} days from transcript created_at"
+        )
     digest = canonical_root_sha256(signed)
     if transcript.get("root_sha256") != digest or transcript.get("root_fingerprint") != f"fp_{digest}":
         raise ValueError("transcript does not describe this root")
@@ -322,7 +373,7 @@ def check_committed(root: Path = rt.ROOT) -> str | None:
     if not transcript_path.exists():
         return None
     root_doc = json.loads((root / root_rel).read_text("utf-8"))
-    return check_root(root_doc, json.loads(transcript_path.read_text("utf-8")), request)
+    return check_root(root_doc, json.loads(transcript_path.read_text("utf-8")), request, root=root)
 
 
 def _environment_values(text: str) -> list[tuple[int, str]]:
@@ -390,6 +441,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("plan", help="print the workflow outputs for the ceremony request")
     pl.add_argument("--dry-run", type=_bool_arg, required=True)
+    et = sub.add_parser("env-terms", help="print ceremony terms and keys for one custodian environment")
+    et.add_argument("--environment", required=True)
+    et.add_argument("--dry-run", type=_bool_arg, required=True)
+    et.add_argument("--role")
+    et.add_argument("--secret")
     fr = sub.add_parser("check-fresh", help="refuse to overwrite key secrets an environment holds (names on stdin)")
     fr.add_argument("--environment", required=True)
     fr.add_argument("--dry-run", type=_bool_arg, required=True)
@@ -410,6 +466,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "plan":
             _print_outputs(plan(args.dry_run))
+        elif args.cmd == "env-terms":
+            _print_outputs(environment_terms(args.environment, args.dry_run, args.role, args.secret))
         elif args.cmd == "check-fresh":
             check_fresh(args.environment, sys.stdin.read().split(), args.dry_run)
         elif args.cmd == "signers":

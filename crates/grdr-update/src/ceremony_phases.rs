@@ -208,8 +208,8 @@ pub fn draft_deployment_root(
 /// own environment against verified digests before signing.
 pub fn sign_draft(req: &SignDraftRequest<'_>) -> Result<DraftSignature, UpdateError> {
     let own_contribution = contribute(
-        &req.draft.ceremony_id,
-        req.draft.root.root_kind,
+        &req.expected.ceremony_id,
+        req.expected.root.root_kind,
         req.role,
         req.environment,
         req.keypair,

@@ -76,6 +76,7 @@ for PAIR in "release-signer-root:env-release-signer" "rebuilder-root:env-rebuild
   done
   "$GRDR_BIN" server keys init --ceremony \
     --phase sign \
+    --kind project \
     --ceremony-id s31-qa \
     --role "$ROLE" \
     --environment "$ENV_NAME" \

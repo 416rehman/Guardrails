@@ -319,14 +319,14 @@ def validate_tuf_root_doc(
     if int(signed.get("version", 0)) < 1:
         raise ValueError("TUF root version must be >= 1")
     expires_raw = signed.get("expires")
-    if not expires_raw:
+    if not isinstance(expires_raw, str) or not expires_raw.strip():
         raise ValueError("TUF root missing 'expires'")
-    expires = parse_utc_timestamp(str(expires_raw))
+    expires = parse_utc_timestamp(expires_raw)
     ref_now = now or datetime.now(timezone.utc)
     if expires <= ref_now:
         raise ValueError(f"TUF root expired at {expires_raw}")
     cap_days = max_expires_days if max_expires_days is not None else max_root_expires_days()
-    if isinstance(cap_days, bool) or cap_days < 1:
+    if isinstance(cap_days, bool) or not isinstance(cap_days, int) or cap_days < 1:
         raise ValueError("TUF root max_expires_days must be a positive integer")
     max_expires = ref_now + timedelta(days=cap_days)
     if expires > max_expires:
