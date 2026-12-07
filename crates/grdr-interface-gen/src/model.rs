@@ -55,6 +55,9 @@ pub struct BrandSpec {
     pub surface_dark: String,
     pub font_sans: String,
     pub font_mono: String,
+    pub docs_host: String,
+    pub docs_url: String,
+    pub source_url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

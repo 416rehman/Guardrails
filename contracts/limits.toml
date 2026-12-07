@@ -650,3 +650,7 @@ attempt_secondary_actions = 256
 artifact_risk_flags = 64
 key_purposes = 32
 server_tls_pins = 4
+
+# Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
+[docs]
+max_site_versions = 6

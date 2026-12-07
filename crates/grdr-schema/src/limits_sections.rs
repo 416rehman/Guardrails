@@ -442,6 +442,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (MODEL_SECTION, MODEL_KEYS),
+    (
+        crate::limits_docs::DOCS_SECTION,
+        crate::limits_docs::DOCS_KEYS,
+    ),
     (RPC_SECTION, RPC_KEYS),
 ];
 

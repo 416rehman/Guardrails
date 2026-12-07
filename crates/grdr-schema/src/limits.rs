@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_airgap::parse_airgap;
+pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
 use crate::limits_federation::parse_federation;
@@ -39,6 +40,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         egress: parse_egress(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
         model: parse_model(&sections)?,
+        docs: crate::limits_docs::parse_docs(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)

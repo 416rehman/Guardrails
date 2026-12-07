@@ -93,6 +93,9 @@ fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
     let file = "contracts/interface/brand/brand.toml".to_owned();
     let identity = req_table(&doc, "identity", &file)?;
     let tokens = req_table(&doc, "tokens", &file)?;
+    let hosts = req_table(&doc, "hosts", &file)?;
+    let docs_host_tbl = req_table(hosts, "docs", &file)?;
+    let links = req_table(&doc, "links", &file)?;
     Ok(BrandSpec {
         product_name: req_str(identity, "product_name", &file)?,
         short_name: req_str(identity, "short_name", &file)?,
@@ -102,6 +105,9 @@ fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
         surface_dark: req_str(tokens, "surface_dark", &file)?,
         font_sans: req_str(tokens, "font_sans", &file)?,
         font_mono: req_str(tokens, "font_mono", &file)?,
+        docs_host: req_str(docs_host_tbl, "value", &file)?,
+        docs_url: req_str(links, "docs", &file)?,
+        source_url: req_str(links, "source", &file)?,
     })
 }
 
