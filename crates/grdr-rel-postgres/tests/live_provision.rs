@@ -6,6 +6,7 @@
 //! to a person.
 
 use grdr_ports::SchemaApply;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_rel_postgres::PostgresRelationalStore;
 
 #[test]
@@ -13,6 +14,12 @@ use grdr_rel_postgres::PostgresRelationalStore;
 fn apply_the_schema_for_a_live_suite() {
     let runtime = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let owner = std::env::var("GRDR_TEST_PG_DSN").unwrap();
-    PostgresRelationalStore::apply_schema_for_runtime(&runtime, &owner, SchemaApply::Additive)
-        .unwrap();
+    let policy = BackendTransportPolicy::for_schema_migration().unwrap();
+    PostgresRelationalStore::apply_schema_for_runtime(
+        &runtime,
+        &owner,
+        policy,
+        SchemaApply::Additive,
+    )
+    .unwrap();
 }
