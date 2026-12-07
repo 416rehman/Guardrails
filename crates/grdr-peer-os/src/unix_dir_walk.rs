@@ -174,7 +174,7 @@ pub(crate) fn ensure_dir_pinned(
         match step_into_dir(cur_fd.as_fd(), &seg_cstr, &cur_path, step_mode, allow_alias) {
             Ok(next) => cur_fd = next,
             Err(WalkFailure::Missing) => {
-                let target_private = privacy == DirPrivacy::Private && is_last;
+                let target_private = privacy == DirPrivacy::Private;
                 cur_fd = create_dir_segment(
                     cur_fd.as_fd(),
                     &seg_cstr,

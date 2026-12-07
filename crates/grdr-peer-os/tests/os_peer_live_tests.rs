@@ -777,3 +777,34 @@ fn unix_dir_tree_refuses_symlinks_without_removing_external_targets() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_ensure_dir_private_hardens_created_ancestors_without_touching_existing_root() {
+    use grdr_peer_os::unix_local_fs::{DirPrivacy, ensure_dir_nofollow_checked};
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-private-ancestors-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let nested = root.join("a/b/c");
+    ensure_dir_nofollow_checked(&nested, DirPrivacy::Private).unwrap();
+
+    let mode_of = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode_of(&root), 0o755);
+    assert_eq!(mode_of(&root.join("a")), 0o700);
+    assert_eq!(mode_of(&root.join("a/b")), 0o700);
+    assert_eq!(mode_of(&nested), 0o700);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
