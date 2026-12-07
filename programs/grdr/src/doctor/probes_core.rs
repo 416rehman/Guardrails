@@ -7,10 +7,7 @@
 
 use grdr_agents::{AgentCatalogue, HookDialectTable, HookFormatState, HookHealthState};
 use grdr_model::InstallProfile;
-use grdr_wire::messages::{EndpointServiceKind, LocalCommandKind};
-use grdr_wire::peer_auth::Profile;
 
-use crate::brand::{IpcCallError, ipc_budget_ms, resolve_endpoint_override};
 use crate::doctor::codes::{
     CODE_DOC_DAEMON_DEGRADED, CODE_DOC_DAEMON_REACHABLE, CODE_DOC_DAEMON_UNREACHABLE,
     CODE_DOC_DAEMON_VERIFY_FAILED, CODE_DOC_HOOKS_FORMATS_UNAVAILABLE, CODE_DOC_HOOKS_HEALTHY,
@@ -19,24 +16,10 @@ use crate::doctor::codes::{
     CODE_DOC_SERVICE_RUNNING, CODE_DOC_SERVICE_STOPPED, CODE_DOC_SERVICE_UNAVAILABLE,
 };
 use crate::doctor::model::{
-    AgentHookHealthEntry, AssuranceRequirement, DaemonProbePort, DaemonProbeResult,
-    DoctorProbeContext, DoctorSectionDetails, DoctorSectionReport, DoctorSectionState,
-    ServiceManagerKind, ServiceProbeResult, SubsystemRunState, UplinkHealthKind,
-    tamper_grade_for_profile, tamper_grade_label,
+    AgentHookHealthEntry, AssuranceRequirement, DaemonProbeResult, DoctorProbeContext,
+    DoctorSectionDetails, DoctorSectionReport, DoctorSectionState, ServiceManagerKind,
+    ServiceProbeResult, SubsystemRunState, tamper_grade_for_profile, tamper_grade_label,
 };
-use crate::status::query_local_command;
-
-pub struct SystemDaemonProbe;
-
-impl DaemonProbePort for SystemDaemonProbe {
-    fn probe_daemon(
-        &self,
-        profile: InstallProfile,
-        endpoint_override: Option<&str>,
-    ) -> DaemonProbeResult {
-        probe_daemon_ipc(profile, endpoint_override)
-    }
-}
 
 pub fn probe_service(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let requirement = match ctx.requested_profile {
@@ -198,7 +181,7 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                     DoctorSectionState::Pass,
                     CODE_DOC_DAEMON_REACHABLE,
                     format!(
-                        "Daemon (pid {pid}) is reachable over peer-verified {profile_label} IPC (engine: {:?}, uplink: {:?}, updater: {:?}).",
+                        "Daemon (pid {pid}) is reachable over peer-verified {profile_label} decide and local IPC (engine: {:?}, uplink: {:?}, updater: {:?}).",
                         engine, uplink, updater
                     ),
                     None,
@@ -443,118 +426,4 @@ fn service_start_fix(manager: ServiceManagerKind, service_name: &str) -> String 
             format!("Start the LaunchAgent: `launchctl start {service_name}`.")
         }
     }
-}
-
-fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) -> DaemonProbeResult {
-    let wire_profile = match profile {
-        InstallProfile::Protected => Profile::Protected,
-        InstallProfile::User => Profile::User,
-    };
-    let sanitized = match resolve_endpoint_override(
-        EndpointServiceKind::Local,
-        wire_profile,
-        endpoint_override,
-    ) {
-        Ok(val) => val,
-        Err(err) => {
-            return DaemonProbeResult::VerificationFailed {
-                detail: err.into_message(),
-            };
-        }
-    };
-    let (_, timeout_ms) = match ipc_budget_ms() {
-        Ok(budget) => budget,
-        Err(err) => return DaemonProbeResult::VerificationFailed { detail: err },
-    };
-
-    match query_local_command(
-        LocalCommandKind::Status,
-        "",
-        Vec::new(),
-        wire_profile,
-        sanitized.as_deref(),
-        timeout_ms,
-    ) {
-        Ok(resp) if resp.ok => {
-            let health = resp.health.unwrap_or_default();
-            let details: serde_json::Value =
-                serde_json::from_slice(&resp.payload).unwrap_or(serde_json::Value::Null);
-            let uplink_health = parse_uplink_health(&details);
-            let daemon_version = details
-                .get("daemon_version")
-                .or_else(|| details.get("version"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let sensor_gaps = extract_sensor_gaps(&details);
-
-            DaemonProbeResult::Reachable {
-                pid: health.pid,
-                floor_digest: health.floor_digest,
-                degraded_reason: health.degraded_reason,
-                engine: bool_to_subsystem(health.engine_alive),
-                uplink: bool_to_subsystem(health.uplink_alive),
-                updater: bool_to_subsystem(health.updater_alive),
-                uplink_health,
-                daemon_version,
-                sensor_gaps,
-            }
-        }
-        Ok(resp) => DaemonProbeResult::Refused {
-            error_code: resp.error_code,
-            detail: resp.message,
-        },
-        Err(IpcCallError::Unreachable(detail)) => DaemonProbeResult::Unreachable { detail },
-        Err(
-            IpcCallError::InvalidUsage(detail)
-            | IpcCallError::Refused(detail)
-            | IpcCallError::FailClosed(detail),
-        ) => DaemonProbeResult::VerificationFailed { detail },
-    }
-}
-
-fn bool_to_subsystem(alive: bool) -> SubsystemRunState {
-    if alive {
-        SubsystemRunState::Running
-    } else {
-        SubsystemRunState::Stopped
-    }
-}
-
-fn parse_uplink_health(details: &serde_json::Value) -> UplinkHealthKind {
-    match details
-        .get("uplink")
-        .and_then(|v| v.as_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("standalone" | "disabled") => UplinkHealthKind::Standalone,
-        Some("connected" | "online" | "healthy" | "synced") => UplinkHealthKind::Connected,
-        Some("degraded" | "stale" | "retrying" | "spooling") => UplinkHealthKind::Degraded,
-        Some("disconnected" | "offline" | "error") => UplinkHealthKind::Disconnected,
-        _ => UplinkHealthKind::Unknown,
-    }
-}
-
-fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
-    let Some(sensors) = details.get("sensors").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    let mut gaps = Vec::new();
-    for sensor in sensors {
-        let state = sensor
-            .pointer("/coverage/state")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if matches!(state, "unavailable" | "reduced") {
-            let name = sensor
-                .get("name")
-                .or_else(|| sensor.get("sensor"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("sensor");
-            gaps.push(format!("{name}:{state}"));
-        }
-    }
-    gaps
 }

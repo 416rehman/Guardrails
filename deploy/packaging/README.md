@@ -11,6 +11,7 @@ Release engineers, and IT teams who want to see exactly what an installer puts o
 | Folder | What it holds |
 | --- | --- |
 | `deb`, `rpm` | `nfpm` package definitions and install and remove scripts for the endpoint (`nfpm.yaml`) and the server (`nfpm-server.yaml`) on Debian and RPM-based Linux |
+| `homebrew` | Homebrew formula template (`grdr.rb.in`) rendered from the signed release manifest for macOS User-profile installs and `brew services` |
 | `systemd` | Service and socket units (the `.socket` files are generated from the `.in` templates; paths come from the endpoint resolver): `grdr-daemon.service`, the `grdr-decide.socket` and `grdr-local.socket` sockets, and `grdr-server.service` |
 | `launchd` | macOS launch daemons and agent (the daemon plist is generated from its `.in` template; socket paths come from the endpoint resolver): `com.guardrailshq.grdr.daemon`, `.agent` and `.server` |
 | `macos-pkg` | The macOS installer: distribution file, entitlements, install scripts and device-management profiles (`mobileconfig`) |

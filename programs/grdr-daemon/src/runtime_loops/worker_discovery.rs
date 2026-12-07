@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_wire::install_layout::{
     InstallLayout, UpdateAuthorityKind, install_layout_for, load_brand_install_names,
-    resolve_active_slot, resolve_update_authority, worker_binary_filename, worker_search_dirs,
+    resolve_active_slot, resolve_update_authority_for, worker_binary_filename, worker_search_dirs,
 };
 
 use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
@@ -35,12 +35,28 @@ pub(crate) struct WorkerBins {
     pub(crate) proxy: Option<PathBuf>,
 }
 
+fn current_daemon_exe() -> Option<PathBuf> {
+    let raw = std::env::current_exe().ok()?;
+    #[cfg(unix)]
+    {
+        return Some(std::fs::canonicalize(&raw).unwrap_or(raw));
+    }
+    #[cfg(not(unix))]
+    {
+        Some(raw)
+    }
+}
+
 pub(crate) fn resolve_worker_lookup_context(
+    is_protected: bool,
+    data_dir: Option<&Path>,
     state_dir: Option<&Path>,
 ) -> Option<WorkerLookupContext> {
     let names = load_brand_install_names()?;
     let layout = install_layout_for(grdr_wire::data_dirs::current_platform(), &names);
-    let authority = resolve_update_authority(&layout, state_dir);
+    let exe = current_daemon_exe();
+    let user_data_dir = (!is_protected).then_some(data_dir).flatten();
+    let authority = resolve_update_authority_for(&layout, user_data_dir, exe.as_deref(), state_dir);
     let active_slot = if authority == UpdateAuthorityKind::SelfManaged {
         resolve_active_slot(&layout.slots_dir)
     } else {
@@ -51,6 +67,17 @@ pub(crate) fn resolve_worker_lookup_context(
         authority,
         active_slot,
     })
+}
+
+pub(crate) fn resolve_effective_update_authority(
+    is_protected: bool,
+    data_dir: &Path,
+    state_dir: &Path,
+) -> UpdateAuthorityKind {
+    resolve_worker_lookup_context(is_protected, Some(data_dir), Some(state_dir)).map_or_else(
+        || UpdateAuthorityKind::default_for(grdr_wire::data_dirs::current_platform()),
+        |ctx| ctx.authority,
+    )
 }
 
 pub(crate) fn discover_trusted_worker_with_layout(
@@ -95,7 +122,7 @@ pub(crate) fn discover_trusted_sibling(
     protected: bool,
     ctx: Option<&WorkerLookupContext>,
 ) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = current_daemon_exe()?;
     if let Some(lookup) = ctx {
         return discover_trusted_worker_with_layout(
             &exe,
@@ -106,7 +133,7 @@ pub(crate) fn discover_trusted_sibling(
             lookup.active_slot.as_deref(),
         );
     }
-    let owned_ctx = resolve_worker_lookup_context(None)?;
+    let owned_ctx = resolve_worker_lookup_context(protected, None, None)?;
     discover_trusted_worker_with_layout(
         &exe,
         base_name,
@@ -123,21 +150,18 @@ fn resolve_one(
     is_protected: bool,
     lookup: Option<&WorkerLookupContext>,
 ) -> Option<PathBuf> {
-    cli_override.cloned().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling(base_name, is_protected, lookup))
-            .flatten()
-    })
+    cli_override
+        .cloned()
+        .or_else(|| discover_trusted_sibling(base_name, is_protected, lookup))
 }
 
 pub(crate) fn resolve_worker_bins(
     overrides: WorkerOverrides<'_>,
     is_protected: bool,
+    data_dir: &Path,
     state_dir: &Path,
 ) -> WorkerBins {
-    let lookup = is_protected
-        .then(|| resolve_worker_lookup_context(Some(state_dir)))
-        .flatten();
+    let lookup = resolve_worker_lookup_context(is_protected, Some(data_dir), Some(state_dir));
     let ctx = lookup.as_ref();
     WorkerBins {
         uplink: resolve_one(overrides.uplink, "grdr-uplink", is_protected, ctx),

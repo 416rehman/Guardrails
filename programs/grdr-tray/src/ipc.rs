@@ -64,6 +64,8 @@ pub enum TrayError {
     InvalidDeepLink(String),
     #[error("GRDR-TRAY-0002: local daemon IPC error: {0}")]
     DaemonIpc(String),
+    #[error("GRDR-TRAY-0002: brand metadata error: {0}")]
+    BrandMetadata(String),
 }
 
 #[derive(Clone, Debug)]

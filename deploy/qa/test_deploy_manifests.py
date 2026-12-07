@@ -1204,6 +1204,67 @@ class DeployManifestTests(unittest.TestCase):
                     f"{ent_path} must declare -systemextension NetworkExtension capabilities",
                 )
 
+    def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import homebrew_cell as hc  # noqa: PLC0415
+
+        manifest = hc.build_test_manifest(
+            "0.4.2",
+            "aarch64-apple-darwin",
+            "aarch64",
+            ROOT / "grdr-0.4.2-aarch64-apple-darwin-user.tar.zst",
+            "a" * 64,
+        )
+        self.assertEqual(manifest["bundle_version"], "0.4.2")
+        arches = {item["arch"]: item for item in manifest["artefacts"]}
+        self.assertEqual(set(arches), {"aarch64", "x86_64"})
+        self.assertEqual(arches["aarch64"]["sha256"], "a" * 64)
+
+        sample_doctor = {
+            "data": {
+                "install_profile": "user",
+                "verdict": "ready",
+                "sections": [
+                    {
+                        "id": "service",
+                        "state": "pass",
+                        "details": {"service_name": "homebrew.mxcl.grdr"},
+                    },
+                    {
+                        "id": "daemon",
+                        "state": "pass",
+                        "summary": "Daemon (pid 42) is reachable over peer-verified User decide and local IPC.",
+                        "details": {"engine": "running", "updater": "running"},
+                    },
+                    {
+                        "id": "updates",
+                        "state": "pass",
+                        "details": {"update_authority": "managed"},
+                    },
+                ],
+            }
+        }
+        hc.validate_doctor_report_for_brew(sample_doctor, "grdr", "homebrew.mxcl.grdr")
+        bad_doctor = json.loads(json.dumps(sample_doctor))
+        bad_doctor["data"]["sections"][2]["details"]["update_authority"] = "self"
+        with self.assertRaises(AssertionError):
+            hc.validate_doctor_report_for_brew(bad_doctor, "grdr", "homebrew.mxcl.grdr")
+
+        release_yml = (ROOT / ".github/workflows/release.yml").read_text("utf-8")
+        self.assertIn("publish-homebrew-tap:", release_yml)
+        self.assertIn("brew style", release_yml)
+        self.assertIn("brew audit --strict --formula", release_yml)
+        self.assertIn("HOMEBREW_TAP_TOKEN", release_yml)
+
+        smoke_yml = (ROOT / ".github/workflows/install-smoke.yml").read_text("utf-8")
+        self.assertIn("homebrew-smoke:", smoke_yml)
+        self.assertIn("aarch64-apple-darwin", smoke_yml)
+        self.assertIn("x86_64-apple-darwin", smoke_yml)
+        self.assertIn("macos-26", smoke_yml)
+        self.assertIn("macos-15-intel", smoke_yml)
+
 
 if __name__ == "__main__":
     unittest.main()

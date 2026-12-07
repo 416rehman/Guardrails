@@ -808,3 +808,94 @@ jobs:
             cp "$PROVENANCE" "$crate.provenance.sigstore.json"
             gh release upload "$tag" "$crate" "$crate.sigstore.json" "$crate.provenance.sigstore.json" --clobber
           done < crate-map.tsv
+
+  publish-homebrew-tap:
+    needs: [verify-tags, publish-release]
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    name: Render, audit, and publish Homebrew formula to tap
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download release manifest, render formula, run brew style and strict audit, and push to tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          mkdir -p bundle-dl rendered-tap
+          gh run download "$RUN_ID" --name release-manifest-bundle --dir bundle-dl
+          python3 -I -B deploy/release/release_tools.py homebrew-formula \
+            --manifest bundle-dl/release-bundle/release-manifest.json \
+            --out rendered-tap/formula.rb \
+            --json > tap-meta.json
+
+          formula_name=$(jq -r '.formula_name' tap-meta.json)
+          formula_ver=$(jq -r '.version' tap-meta.json)
+          tap_slug=$(jq -r '.tap_slug' tap-meta.json)
+          tap_repo=$(jq -r '.tap_repo' tap-meta.json)
+          tap_owner="${tap_slug%%/*}"
+          tap_name="${tap_slug#*/}"
+          tap_repo_leaf="${tap_name}"
+          if [[ "$tap_repo_leaf" != homebrew-* ]]; then
+            tap_repo_leaf="homebrew-${tap_repo_leaf}"
+          fi
+
+          brew tap-new --no-git "$tap_slug"
+          tap_dir="$(brew --repository)/Library/Taps/${tap_owner}/${tap_repo_leaf}"
+          mkdir -p "${tap_dir}/Formula"
+          cp rendered-tap/formula.rb "${tap_dir}/Formula/${formula_name}.rb"
+
+          brew style "${tap_dir}/Formula/${formula_name}.rb"
+          brew audit --strict --formula "${tap_slug}/${formula_name}"
+
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping push to ${tap_repo}"
+            exit 0
+          fi
+
+          askpass="${RUNNER_TEMP}/brew-tap-askpass.sh"
+          umask 077
+          trap 'rm -f "$askpass"' EXIT
+          cat <<'EOF' > "$askpass"
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *) printf '%s\n' "$HOMEBREW_TAP_TOKEN" ;;
+          esac
+          EOF
+          chmod 700 "$askpass"
+
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" \
+            git clone "https://github.com/${tap_repo}.git" tap-checkout
+          mkdir -p tap-checkout/Formula
+          cp rendered-tap/formula.rb "tap-checkout/Formula/${formula_name}.rb"
+
+          if git -C tap-checkout diff --quiet -- "Formula/${formula_name}.rb" && \
+             [ -z "$(git -C tap-checkout status --porcelain -- "Formula/${formula_name}.rb")" ]; then
+            echo "Homebrew tap formula ${formula_name}.rb is already up to date at ${formula_ver}"
+            rm -f "$askpass"
+            exit 0
+          fi
+
+          git -C tap-checkout config user.name "github-actions[bot]"
+          git -C tap-checkout config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C tap-checkout add "Formula/${formula_name}.rb"
+          git -C tap-checkout commit -m "chore(homebrew): release ${formula_name} ${formula_ver}"
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" \
+            git -C tap-checkout push origin HEAD
+          rm -f "$askpass"

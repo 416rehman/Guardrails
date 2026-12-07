@@ -53,6 +53,9 @@ from sbom_tools import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_HOMEBREW_TEMPLATE = ROOT / "deploy" / "packaging" / "homebrew" / "grdr.rb.in"
+DEFAULT_DIST_TOML = ROOT / "deploy" / "release" / "dist.toml"
+DEFAULT_BRAND_TOML = ROOT / "contracts" / "interface" / "brand" / "brand.toml"
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
 SHA256_PREFIX_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
@@ -605,6 +608,152 @@ def build_release_manifest(
     }
 
 
+def _escape_ruby_string(value: str, field_name: str) -> str:
+    if any(ch in value for ch in ("\n", "\r", "\0")):
+        raise ValueError(f"{field_name} contains forbidden control characters")
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("#{", "\\#{")
+
+
+def _ruby_formula_class(formula_name: str) -> str:
+    parts = [part for part in re.split(r"[^A-Za-z0-9]+", formula_name) if part]
+    if not parts:
+        raise ValueError(f"cannot derive Ruby Formula class name from {formula_name!r}")
+    class_name = "".join(part[0].upper() + part[1:] for part in parts)
+    if not class_name[0].isalpha():
+        raise ValueError(f"Ruby Formula class name must start with a letter: {class_name!r}")
+    return class_name
+
+
+def homebrew_tap_github_repo(homebrew_tap: str) -> str:
+    tap = homebrew_tap.strip()
+    if not REPO_SLUG_RE.match(tap):
+        raise ValueError(f"invalid registries.homebrew_tap slug: {homebrew_tap!r}")
+    owner, repo = tap.split("/", 1)
+    tap_repo = repo if repo.startswith("homebrew-") else f"homebrew-{repo}"
+    return f"{owner}/{tap_repo}"
+
+
+def _resolve_homebrew_archive_entry(
+    artefacts: list[dict[str, Any]],
+    arch_kind: str,
+    bundle_version: str,
+    release_origin: str,
+) -> tuple[str, str]:
+    matches = [
+        item
+        for item in artefacts
+        if isinstance(item, dict)
+        and item.get("kind") == "user-archive"
+        and item.get("os") == "macos"
+        and item.get("arch") == arch_kind
+    ]
+    if not matches:
+        raise ValueError(f"release manifest missing macos {arch_kind} user-archive artefact")
+    if len(matches) > 1:
+        raise ValueError(f"release manifest contains multiple macos {arch_kind} user-archive artefacts")
+    entry = matches[0]
+    sha256 = str(entry.get("sha256", "")).strip().lower()
+    if not HEX64_RE.match(sha256):
+        raise ValueError(f"invalid macos {arch_kind} user-archive sha256: {sha256!r}")
+    raw_uri = str(entry.get("uri", "")).strip()
+    if not raw_uri:
+        name = str(entry.get("name", "")).strip()
+        if not name:
+            raise ValueError(f"macos {arch_kind} user-archive entry missing uri and name")
+        url = f"{release_origin.rstrip('/')}/{bundle_tag_for_version(bundle_version)}/{name.lstrip('/')}"
+    elif "://" in raw_uri:
+        url = raw_uri
+    else:
+        url = f"{release_origin.rstrip('/')}/{raw_uri.lstrip('/')}"
+    if not url.startswith("https://"):
+        raise ValueError(f"macos {arch_kind} user-archive URL must use https://: {url!r}")
+    return url, sha256
+
+
+def render_homebrew_formula(
+    manifest_path: Path,
+    out_path: Path | None = None,
+    *,
+    dist_path: Path = DEFAULT_DIST_TOML,
+    brand_path: Path = DEFAULT_BRAND_TOML,
+    template_path: Path = DEFAULT_HOMEBREW_TEMPLATE,
+) -> str:
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    bundle_version = str(manifest.get("bundle_version", "")).strip()
+    parse_semver(bundle_version)
+
+    dist = tomllib.loads(dist_path.read_text("utf-8"))
+    brand = tomllib.loads(brand_path.read_text("utf-8"))
+
+    tap_slug = str(dist.get("registries", {}).get("homebrew_tap", "")).strip()
+    homebrew_tap_github_repo(tap_slug)
+    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
+    if not release_origin.startswith("https://"):
+        raise ValueError(f"dist.toml endpoints.release_origin must use https://: {release_origin!r}")
+
+    identity = brand.get("identity", {})
+    links = brand.get("links", {})
+    legal = brand.get("legal", {})
+    namespace = str(identity.get("namespace", "")).strip()
+    product_name = str(identity.get("product_name", "")).strip()
+    description = str(identity.get("description", "")).strip()
+    homepage = str(links.get("homepage", "")).strip()
+    licence = str(legal.get("licence", "")).strip()
+    for field_name, val in (
+        ("identity.namespace", namespace),
+        ("identity.product_name", product_name),
+        ("identity.description", description),
+        ("links.homepage", homepage),
+        ("legal.licence", licence),
+    ):
+        if not val:
+            raise ValueError(f"brand.toml missing required field {field_name}")
+    if not homepage.startswith("https://"):
+        raise ValueError(f"brand.toml links.homepage must use https://: {homepage!r}")
+    if not re.match(r"^[a-z0-9][a-z0-9-]*\Z", namespace):
+        raise ValueError(f"brand.toml identity.namespace invalid for Homebrew formula: {namespace!r}")
+
+    artefacts = manifest.get("artefacts")
+    if not isinstance(artefacts, list):
+        raise ValueError("release manifest missing artefacts array")
+
+    arm64_url, arm64_sha256 = _resolve_homebrew_archive_entry(
+        artefacts, "aarch64", bundle_version, release_origin
+    )
+    x86_64_url, x86_64_sha256 = _resolve_homebrew_archive_entry(
+        artefacts, "x86_64", bundle_version, release_origin
+    )
+
+    template = template_path.read_text("utf-8")
+    replacements = {
+        "@FORMULA_CLASS@": _ruby_formula_class(namespace),
+        "@FORMULA_NAME@": namespace,
+        "@NAMESPACE@": namespace,
+        "@CLI_BIN@": namespace,
+        "@DAEMON_BIN@": f"{namespace}-daemon",
+        "@PRODUCT_NAME@": product_name,
+        "@DESCRIPTION@": _escape_ruby_string(description, "identity.description"),
+        "@HOMEPAGE@": _escape_ruby_string(homepage, "links.homepage"),
+        "@VERSION@": _escape_ruby_string(bundle_version, "bundle_version"),
+        "@LICENSE@": _escape_ruby_string(licence, "legal.licence"),
+        "@ARM64_URL@": _escape_ruby_string(arm64_url, "aarch64.uri"),
+        "@ARM64_SHA256@": arm64_sha256,
+        "@X86_64_URL@": _escape_ruby_string(x86_64_url, "x86_64.uri"),
+        "@X86_64_SHA256@": x86_64_sha256,
+    }
+    rendered = template
+    for token, value in replacements.items():
+        rendered = rendered.replace(token, value)
+    unresolved = re.findall(r"@[A-Z0-9_]+@", rendered)
+    if unresolved:
+        raise ValueError(f"unsubstituted template placeholders in Homebrew formula: {unresolved}")
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, "utf-8", newline="\n")
+    return rendered
+
+
 def collect_release_artefacts(
     dist_dir: Path,
     bundle_version: str,
@@ -769,6 +918,14 @@ def main(argv: list[str] | None = None) -> int:
     cg = sub.add_parser("check-grype-report")
     cg.add_argument("--report", type=Path, required=True)
 
+    hf = sub.add_parser("homebrew-formula")
+    hf.add_argument("--manifest", type=Path, required=True)
+    hf.add_argument("--out", type=Path, required=True)
+    hf.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    hf.add_argument("--brand", type=Path, default=DEFAULT_BRAND_TOML)
+    hf.add_argument("--template", type=Path, default=DEFAULT_HOMEBREW_TEMPLATE)
+    hf.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.cmd == "check-config":
         summary = check_release_configs()
@@ -931,6 +1088,35 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "check-grype-report":
         total = check_grype_report(json.loads(args.report.read_text("utf-8")))
         print(f"check-grype-report PASS ({total} matches checked, 0 KEV/High/Critical)")
+        return 0
+    if args.cmd == "homebrew-formula":
+        rendered = render_homebrew_formula(
+            args.manifest,
+            args.out,
+            dist_path=args.dist,
+            brand_path=args.brand,
+            template_path=args.template,
+        )
+        dist = tomllib.loads(args.dist.read_text("utf-8"))
+        brand = tomllib.loads(args.brand.read_text("utf-8"))
+        manifest_doc = json.loads(args.manifest.read_text("utf-8"))
+        tap_slug = str(dist["registries"]["homebrew_tap"]).strip()
+        formula_name = str(brand["identity"]["namespace"]).strip()
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "formula_name": formula_name,
+                        "formula_path": str(args.out),
+                        "version": str(manifest_doc["bundle_version"]),
+                        "tap_slug": tap_slug,
+                        "tap_repo": homebrew_tap_github_repo(tap_slug),
+                        "bytes": len(rendered.encode("utf-8")),
+                    }
+                )
+            )
+        else:
+            print(f"homebrew-formula PASS ({formula_name} {manifest_doc['bundle_version']} -> {args.out})")
         return 0
     return 2
 

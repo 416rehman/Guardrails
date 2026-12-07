@@ -1,0 +1,70 @@
+class @FORMULA_CLASS@ < Formula
+  desc "@DESCRIPTION@"
+  homepage "@HOMEPAGE@"
+  version "@VERSION@"
+  license "@LICENSE@"
+
+  on_macos do
+    on_arm do
+      url "@ARM64_URL@"
+      sha256 "@ARM64_SHA256@"
+    end
+
+    on_intel do
+      url "@X86_64_URL@"
+      sha256 "@X86_64_SHA256@"
+    end
+  end
+
+  depends_on "zstd" => :build
+
+  def install
+    entries = buildpath.children.select { |entry| entry.file? && entry.executable? }
+    odie "archive contains no executable programs" if entries.empty?
+
+    bin.install entries
+    (pkgshare/"install.toml").write <<~EOS
+      profile = "user"
+      update_authority = "managed"
+    EOS
+  end
+
+  def post_install
+    (var/"log/@NAMESPACE@").mkpath
+  end
+
+  service do
+    run [opt_bin/"@DAEMON_BIN@", "--profile", "user"]
+    run_at_load true
+    keep_alive successful_exit: false
+    working_dir "#{Dir.home}/Library/Application Support/@NAMESPACE@"
+    log_path var/"log/@NAMESPACE@/daemon.log"
+    error_log_path var/"log/@NAMESPACE@/daemon.err.log"
+  end
+
+  def caveats
+    <<~EOS
+      To start the @PRODUCT_NAME@ user daemon now and at every login:
+        brew services start @FORMULA_NAME@
+
+      Before uninstalling with Homebrew, restore agent hook settings cleanly:
+        @CLI_BIN@ uninstall
+        brew services stop @FORMULA_NAME@
+        brew uninstall @FORMULA_NAME@
+    EOS
+  end
+
+  test do
+    ENV["HOME"] = testpath.to_s
+    ENV["USERPROFILE"] = testpath.to_s
+    ENV["XDG_STATE_HOME"] = (testpath/"state").to_s
+    ENV["XDG_DATA_HOME"] = (testpath/"data").to_s
+    assert_match version.to_s, shell_output("#{bin}/@CLI_BIN@ --version")
+
+    require "json"
+    out = shell_output("#{bin}/@CLI_BIN@ doctor --json --profile user", 1)
+    payload = JSON.parse(out)
+    assert_match(/\.doctor\.v1\z/, payload.dig("data", "schema_version"))
+    assert_equal "user", payload.dig("data", "install_profile")
+  end
+end
