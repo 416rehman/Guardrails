@@ -3067,8 +3067,6 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
-            .arg("--engine-bin")
-            .arg(&resolved_engine)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

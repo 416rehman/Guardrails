@@ -3,7 +3,7 @@
   "bundle_version": "0.4.0",
   "commit": "0123456789abcdef0123456789abcdef01234567",
   "released_at": "2026-12-07T00:00:00Z",
-  "channel": "broad",
+  "channel": "stable",
   "avoid": false,
   "platform_signed": false,
   "wire_major": 1,

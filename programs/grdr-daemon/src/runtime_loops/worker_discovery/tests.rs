@@ -274,3 +274,100 @@ fn user_profile_discovers_and_starts_engine_from_user_layout() {
         "discovered user-profile engine failed to stay running"
     );
 }
+
+#[test]
+fn unprotected_dev_target_dir_skips_auto_discovery_without_cli_overrides() {
+    let root = fresh_root("dev_target_no_auto");
+    let state_dir = root.join("state");
+    create_private_dir(&state_dir);
+    let platform = grdr_wire::data_dirs::current_platform();
+    let daemon_name = grdr_wire::install_layout::worker_binary_filename("grdr-daemon", platform);
+    let engine_name = grdr_wire::install_layout::worker_binary_filename("grdr-engine", platform);
+    let uplink_name = grdr_wire::install_layout::worker_binary_filename("grdr-uplink", platform);
+
+    for profile_dir in ["debug", "release"] {
+        let dir = root.join("target").join(profile_dir);
+        create_private_dir(&dir);
+        let daemon_exe = dir.join(&daemon_name);
+        let engine_exe = dir.join(&engine_name);
+        let uplink_exe = dir.join(&uplink_name);
+        write_fake_worker(&daemon_exe, b"daemon");
+        write_fake_worker(&engine_exe, b"engine");
+        write_fake_worker(&uplink_exe, b"uplink");
+
+        let resolved = resolve_worker_bins_for_exe(
+            Some(&daemon_exe),
+            WorkerOverrides {
+                uplink: None,
+                infer: None,
+                engine: None,
+                updater: None,
+                proxy: None,
+            },
+            false,
+            &state_dir,
+        );
+        assert_eq!(resolved.engine, None, "{profile_dir}");
+        assert_eq!(resolved.uplink, None, "{profile_dir}");
+        assert_eq!(resolved.infer, None, "{profile_dir}");
+        assert_eq!(resolved.updater, None, "{profile_dir}");
+        assert_eq!(resolved.proxy, None, "{profile_dir}");
+
+        let with_override = resolve_worker_bins_for_exe(
+            Some(&daemon_exe),
+            WorkerOverrides {
+                uplink: None,
+                infer: None,
+                engine: Some(&engine_exe),
+                updater: None,
+                proxy: None,
+            },
+            false,
+            &state_dir,
+        );
+        assert_eq!(with_override.engine.as_deref(), Some(engine_exe.as_path()));
+        assert_eq!(with_override.uplink, None);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unprotected_prefix_bin_discovers_engine_in_prefix_libexec() {
+    let root = fresh_root("user_prefix_libexec");
+    let prefix = root.join("prefix");
+    let bin_dir = prefix.join("bin");
+    let libexec_dir = prefix.join("libexec").join("grdr");
+    let state_dir = root.join("state");
+    create_private_dir(&bin_dir);
+    create_private_dir(&libexec_dir);
+    create_private_dir(&state_dir);
+
+    let platform = grdr_wire::data_dirs::current_platform();
+    let daemon_exe = bin_dir.join(grdr_wire::install_layout::worker_binary_filename(
+        "grdr-daemon",
+        platform,
+    ));
+    let engine_exe = libexec_dir.join(grdr_wire::install_layout::worker_binary_filename(
+        "grdr-engine",
+        platform,
+    ));
+    write_fake_worker(&daemon_exe, b"daemon");
+    write_fake_worker(&engine_exe, b"engine");
+
+    let resolved = resolve_worker_bins_for_exe(
+        Some(&daemon_exe),
+        WorkerOverrides {
+            uplink: None,
+            infer: None,
+            engine: None,
+            updater: None,
+            proxy: None,
+        },
+        false,
+        &state_dir,
+    );
+    assert_eq!(resolved.engine.as_deref(), Some(engine_exe.as_path()));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
