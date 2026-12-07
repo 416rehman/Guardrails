@@ -435,9 +435,13 @@ async fn stream_intercepted_response<C: ProxyDecisionClient + 'static>(
         MitmStreamFlavor::Sse {
             inspector: Box::new(insp),
             raw_event_buf: Vec::new(),
+            markdown: crate::response_scan::ResponseMarkdownTracker::default(),
         }
     } else if is_aws {
-        MitmStreamFlavor::AwsEventStream { buf: Vec::new() }
+        MitmStreamFlavor::AwsEventStream {
+            buf: Vec::new(),
+            markdown: crate::response_scan::ResponseMarkdownTracker::default(),
+        }
     } else {
         MitmStreamFlavor::SniffPlain { ws_buf: Vec::new() }
     };

@@ -252,7 +252,10 @@ pub(crate) fn apply_net_risk(
             }
             HostClass::Signup => add_risk(risk_tags, risk_score, "host.signup", 35),
             HostClass::OrgInternal => add_risk(risk_tags, risk_score, "host.org-internal", 25),
-            HostClass::ModelProvider | HostClass::MultiTenantApi | HostClass::PackageRegistry => {}
+            HostClass::MultiTenantApi => {
+                add_risk(risk_tags, risk_score, "host.multi-tenant-api", 25);
+            }
+            HostClass::ModelProvider | HostClass::PackageRegistry => {}
         }
     }
     for fact in &url_norm.facts {
@@ -487,4 +490,39 @@ fn matches_either(raw: &str, normalized: &str, needles: &[String]) -> bool {
     needles
         .iter()
         .any(|needle| raw.contains(needle.as_str()) || normalized.contains(needle.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analyze::classify_target;
+    use grdr_model::ActionClass;
+
+    #[test]
+    fn multi_tenant_saas_endpoints_emit_risk_tag_and_score() {
+        for url in [
+            "https://api.github.com/repos/org/repo",
+            "https://s3.amazonaws.com/bucket/key",
+            "https://storage.googleapis.com/bucket/object",
+            "https://graph.microsoft.com/v1.0/me",
+            "https://slack.com/api/chat.postMessage",
+        ] {
+            let res = classify_target(ActionClass::NetRequest, url);
+            assert!(
+                res.risk_tags.iter().any(|t| t == "host.multi-tenant-api"),
+                "expected host.multi-tenant-api tag for {url}, got {:?}",
+                res.risk_tags
+            );
+            assert!(
+                res.risk_score >= 25,
+                "expected elevated risk_score for {url}"
+            );
+        }
+
+        let plain = classify_target(ActionClass::NetRequest, "https://example.org/docs");
+        assert!(
+            !plain.risk_tags.iter().any(|t| t == "host.multi-tenant-api"),
+            "unexpected multi-tenant-api tag for plain domain: {:?}",
+            plain.risk_tags
+        );
+    }
 }

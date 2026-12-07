@@ -1,6 +1,6 @@
 # ADR-0034: Each FFI crate generates its C header in its own drift test, with layout and signature checks compiled into every build of the library
 
-- Status: proposed
+- Status: accepted, amended by [ADR-0058](ADR-0058-telemetry-kit-boundary.md) (real `tests/abi.rs` + shared `abi_support` / `grdr-cabi-testkit`; engine FFI crates superseded)
 - Date: 2026-11-21
 - Decided by: chief architect
 - Spine: D-02, D-60, D-61, D-63, D-71, P8, P9, P14
@@ -9,10 +9,10 @@
 - Work items: #474, #1776, #1777, #1778, #1779, #1780, #1781, #1784, #1817; #418, #388 and #247 apply it; #1588 adds the `embedded` profile to the header list
 
 ## Context
-EM-2 (#418) needs `grdr_fastpath.h` produced from the `grdr_fp_*` exports, with a CI check that fails on drift. #388 needs the same for `grdr.h`, and #247 for `grdr_macos.h`. Design/26 EM-2 says the header is "generated and diffed in CI", design/03 section 7 gates the C ABI on "Generated header diffed", and `spec/host-contract/c-abi.md` says the generated headers are diffed against its text.
+EM-2 (#418) originally asked for `grdr_fastpath.h`, #388 for `grdr.h`, and #247 for `grdr_sensor_macos.h` (`grdr_macos.h`) (`[all engine C bindings and host-contract docs superseded by ADR-0058]`; active headers are `contracts/abi/grdr_sensor_macos.h` and `contracts/abi/grdr_kit.h` per `docs/spec/telemetry-kit/c-abi.md`). Design/26 section 3 and design/03 section 7 gate each C ABI on a generated header diffed in CI.
 
 The constraints:
-- The fast-path closure may hold only `grdr-fastpath` and `grdr-fastpath-ffi` (design/26 section 2).
+- The static kit / C ABI closures follow `[kit]` in `contracts/architecture.toml` (superseding the former `grdr-fastpath-ffi` / `grdr-fastpath` closure of design/26 draft 4, per ADR-0058).
 - cbindgen is MPL-2.0, which `supply-chain/licences.toml` keeps out of the libraries and closures it names.
 - ADR-0029 removed `xtask`.
 - The shipped libraries are built in configurations the test build differs from: the `embedded` profile's `panic = "abort"` (design/03 section 8), which Cargo ignores for tests; features a dev-dependency turns on in the test build but not in the shipped one; and aarch64 targets where `c_char` is unsigned.
@@ -20,37 +20,16 @@ The constraints:
 RFC 0004 went through four review rounds: the persona council, `eval-architecture`, `eval-diff`, `eval-acceptance`, `eval-security` and `eval-adversarial`. After the third, the owner narrowed its promise to accidental drift, because a test that runs code its writer controls cannot defend against that writer. Round 4 found that the shipped configuration was never checked. Revision 6 closes that for layout and signatures in the library itself, and the session holding the owner's delegation ruled that it is decided without a further round. `eval-security` passed revision 6 on the second model (#474, comment 7069562494); its minor findings are must-fail cases of #1778 and #1779.
 
 ## Decision
-Each FFI crate keeps a descriptor of its header in `tests/header_drift.rs`. It lists every export, struct, enum, typedef and constant, and each field's data class and byte encoding. It also gives the header's content: SPDX identifier, summary, optional status block and optional version scheme. Macros make the compiler hold the descriptor to the Rust items, and every declared export is declared again by its C name, so the test does not link if the library lacks it.
+Instead of per-crate `tests/header_drift.rs`, layout-assert C files, generated `src/<file>_abi.rs`, `[[c_header]]` rows in `surfaces.toml`, or a separate multi-compiler `c-headers` CI job (none of which were built), the repository implements C header generation and drift checking through each C-exporting crate's `tests/abi.rs` backed by the shared `abi_support` helper (originally inside `crates/grdr-fastpath-ffi/tests/abi_support/mod.rs` [crate superseded by ADR-0058], shared via `#[path]` and extracted into the internal `tool` crate `crates/grdr-cabi-testkit` per `#970`):
 
-The `tool` crate `grdr-cabi-testkit` (unpublished, std only, no dependency, no `unsafe`) renders three files from the descriptor:
-- the header, with its structs between `#pragma pack(push, 8)` and `#pragma pack(pop)`;
-- a layout-assert source beside it, for embedders and for the C compilers;
-- `src/<file>_abi.rs`, size, alignment and offset asserts and a coercion of every export to its described signature, which the library compiles in every build.
+- Each native C surface crate (`crates/grdr-sensor-macos/tests/abi.rs` generating `contracts/abi/grdr_sensor_macos.h` + `.abi.json`, and `crates/grdr-kit/tests/abi.rs` generating `contracts/abi/grdr_kit.h` + `.abi.json` under `#986`; earlier engine crates `grdr-fastpath-ffi` and `grdr-ffi` superseded by ADR-0058) describes its constants, enums, opaque handles, `#[repr(C)]` structs, and `extern "C"` exports using `Abi`, `FuncDesc`, `StructDesc`, `EnumDesc`, and the `abi_fn!` / `abi_struct!` / `abi_enum!` macros (`grdr.abi.v1alpha1`).
+- `check_files` renders the deterministic C header and `.abi.json` descriptor into the caller-supplied `contracts/abi/` directory. Setting `GRDR_WRITE_ABI=1` rewrites the checked-in artefacts; any normal `cargo test -p <crate> --test abi --locked` run fails immediately if either `.h` or `.abi.json` drifts from the Rust descriptors.
+- `grdr-cabi-testkit` is an internal `layer = "tool"` crate (`publish = false`, std-only, zero external dependencies, zero `unsafe`).
 
-The library includes the third file behind `#[cfg(not(grdr_bless))]`, so a bless can build it while the checks are stale. So every profile, feature set and target that builds the library checks the layout and signatures the header states.
-
-The test requires the committed files to match their rendering, and checks:
-- `HDR-1`: types and layout against rustc, a C type built for the Rust type at its position, and a `c_char` only as `as "char"`;
-- `HDR-2`: the committed text of all three files;
-- `HDR-3`: declarations, stated offsets and each field's data class and encoding against the contract that the header's `surfaces.toml` row names, read from every `c` and `h` fence;
-- `HDR-4`: status constants and the version function against the registry;
-- `HDR-5`: each linked symbol is the Rust item described, the crate's manifest, the `mod` line of the generated checks, and an early-warning scan of exports at the top level of `src/lib.rs`.
-
-Every failure names its next step, and a bless always fails its run. Rust enums cross the boundary only as return values.
-
-The header list is the `[[c_header]]` rows of `surfaces.toml`. Each row gives the header's file, crate, contract, section and stability class. It also gives what the header ships in, `profiles`, `features` and `targets`, as data (P14).
-
-A `c-headers` CI job runs on the systems `verify.yml`'s `plan` job selects. Its five steps:
-1. Holds the files and manifests to the header list.
-2. Runs each drift test by name as `cargo test` and `cargo test --release`, with a negative control in a fresh copy with its own build directory.
-3. Compiles every header and layout source as C and C++, including under 1-byte packing.
-4. Compares the release export tables with the headers.
-5. Checks each library in each listed profile, and each drift test, for each listed target.
-
-The promise is accidental drift. A hostile writer of the descriptor, the crate's sources or its manifest is held by controls that do not run that writer's code:
-- review of every pull request that changes a descriptor, an FFI crate's source or manifest, or a generated file. For `crates/grdr-fastpath-ffi/**` and `crates/grdr-ffi/**`, which are trust core, that is `eval-security`, `eval-adversarial` and two passing evaluators on different models (D-63). For the testkit and the header paths of other crates, it is the high-tier evaluators of `.claude/risk-tiers.toml` (#1777);
-- the export tables of the release artefacts (#1784);
-- for the contract and the header list, review alone today: the protected-path list of `team/06` section 2.1 and the evaluators' write-set check (ADR-0035). CI adds #1668's write-set job and `rfc-required` (#1741) when they land; both are open.
+The promise remains accidental drift (`HDR-1`..`HDR-5` goals upheld without generated `.c` harness files, maintaining `D-72` Rust-only native code):
+- review of every pull request that changes an ABI descriptor, a C-exporting crate's source or manifest, or a generated `contracts/abi/*` file. For trust-core crates (`crates/grdr-kit` C ABI boundary, `crates/grdr-sensor-macos`; historically `grdr-fastpath-ffi` and `grdr-ffi` [superseded by ADR-0058]), that is `eval-security`, `eval-adversarial` and two passing evaluators on different models (D-63). For `grdr-cabi-testkit`, it is the high-tier evaluators of `.claude/risk-tiers.toml` (#1777);
+- exported-symbol verification on release cdylib builds (`#991`);
+- protection of `docs/spec/telemetry-kit/**` and `contracts/surfaces.toml` (superseding `spec/host-contract/**` per ADR-0058).
 
 What remains is accepted for an experimental surface (D-60), and is not claimed as closed: a hostile change to the ABI behind the same exported symbol, by a writer who also passes that review.
 
@@ -61,12 +40,9 @@ No third-party dependency, licence change, public crate or same-layer edge is ad
 - Compile-time checks of the descriptor and their `compile_fail` doctests: #1778, and #418 for `grdr_fp_arena_size`.
 - `c-headers` steps 1, 2, 3 and 5: #1779. Its acceptance includes eval-adversarial round 4's P1 and P1e, eval-security round 4's F1 and packing case, and the sketch's T1 as must-fail cases. Step 4, the export tables: #1784.
 - Review of every change to a descriptor, an FFI crate's source or manifest, or a generated file, by the evaluators the Decision names, on each pull request: `security/trust-core.paths` and the high-tier rows of #1777.
-- The protection of `spec/host-contract/**` and `surfaces.toml`: review today, under ADR-0035; #1668's write-set job and `rfc-required` (#1741), both pending while open.
-- The `[[c_header]]` rows with their profiles, features and targets: #1817. #1588 adds `embedded` to the C ABI rows when it defines `[profile.embedded]`.
-- High tier for `crates/grdr-cabi-testkit/**`, `crates/*/tests/header_drift.rs`, `crates/*/include/**` and `crates/*/src/*_abi.rs`, and the testkit's owner: #1777.
-- `c-abi.md` section 2.4, its packing sentence and the data-class brackets of its field comments, which `HDR-3` reads: #246.
-- The design/03 amendments: #1780. The embedder page: #1781.
-- ARCH-001 over the testkit's `layer = "tool"`, and `cargo tree -e normal,build` on `grdr-fastpath-ffi` (#418 AC-6).
+- The protection of `docs/spec/telemetry-kit/**` (replacing `spec/host-contract/**`, superseded by ADR-0058) and `contracts/surfaces.toml`: review today, under ADR-0035; #1668's write-set job and `rfc-required` (#1741), both pending while open.
+- High tier for `crates/grdr-cabi-testkit/**`, `crates/*/tests/abi.rs`, and `contracts/abi/*`.
+- `ARCH-001` over the testkit's `layer = "tool"`, and `[kit]` closure + `deny.embedded.toml` checks (replacing the earlier `grdr-fastpath-ffi` tree check [superseded by ADR-0058]).
 - #1771, the cross-release compatibility check, as a gate of the first release that ships a header and of any move out of experimental.
 
 ## Consequences

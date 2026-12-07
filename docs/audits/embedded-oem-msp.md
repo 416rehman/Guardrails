@@ -22,11 +22,13 @@ title: Audit - embedded, white-label, OEM and MSP use
 
 # Audit: embedded, white-label, OEM and MSP use
 
+> **Supersession note:** The L3 embedded policy-engine plan and issues `#480`, `#481`, `#482`, and `#483` examined below were closed as not planned by owner decision. `docs/design/26-embedding-oem-and-white-label.md` and `docs/decisions/ADR-0058-telemetry-kit-boundary.md` replace that plan with the output-only Agent Telemetry Kit (`grdr-kit`, specification at `docs/spec/telemetry-kit/`). Engine findings in this audit (the `HostProfile`, `grdr-ffi`, `grdr-wasm`, `grdr-fastpath-ffi`, `grdr.embed.v1alpha1`, and sidecar engine findings) are preserved below as historical record and superseded by ADR-0058. White-label (`#484`, `#485`), partner content relay (`#486`), `dist.toml` (`#487`), and provider tier (`#488` onward) findings remain active.
+
 Flow 14 of the audit epic (#202), audit issue #225. Standing instructions: `docs/product/MANDATE.md`. Governing designs: `docs/design/26-embedding-oem-and-white-label.md`, `docs/design/21-tenancy-keys-and-access.md` (section 16), `docs/design/32-saas-operations-and-economics.md`, `docs/design/36-legal-brand-and-commercial.md` (sections 2, 7, 8).
 
 The owner's reference point was Avira: a vendor that other companies build into their own products and resell under their own name. The question was whether a partner can do that with Guardrails today, and whether a managed service provider can run it for many customers. The short answer for this version is **no, on both counts**:
 
-- **The embedding interfaces are not the ones the specification promises.** `docs/spec/host-contract/c-abi.md` describes a versioned engine library with handles, load, step, snapshot and restore, and a protected-process fast path that loads verified tables. What ships is one JSON-in, JSON-out call that forgets everything between calls, a fast-path crate that cannot be built as a library, and a WebAssembly crate that cannot be built for WebAssembly.
+- **The embedding interfaces are not the ones the specification promises [Superseded by ADR-0058; `#480` to `#483` closed not planned].** `docs/spec/host-contract/c-abi.md` (now replaced by `docs/spec/telemetry-kit/`) described a versioned engine library with handles, load, step, snapshot and restore, and a protected-process fast path that loads verified tables. What shipped was one JSON-in, JSON-out call that forgot everything between calls, a fast-path crate that could not be built as a library, and a WebAssembly crate that could not be built for WebAssembly.
 - **Rebranding is a manual edit across installers, packages and programs.** The brand file exists and some programs read it (seven separate readers), but the Windows installer, the service list, the Linux packages, the Helm charts, exported events and command-line help carry "Guardrails" as literals. The check meant to stop this (ARCH-009) is not implemented.
 - **A partner cannot run its own content and update channel.** There is no relay, the content signing key is compiled in, and the distribution file's update sources and default channel are parsed and thrown away.
 - **The provider tier has no runtime co-branding, provisioning, limits, usage records, customer moves or PSA wiring.** Code for usage statements and customer moves exists in `grdr-saas`, but no program uses that crate.
@@ -203,21 +205,21 @@ Each finding issue carries an "Axiomatic design" section with its functional req
 | OCSF product and vendor names | `programs/grdr-server/src/exports.rs` | Brand file values | #484 |
 | Content signing key | `crates/grdr-comply/src/pack_loader.rs` (`include_str!` of `packs/trust-roots.toml`) | Roots from distribution configuration | #486 |
 | Distribution file key list | `crates/grdr-ports/src/dist_parse.rs::validate_known_dist_field` | Typed schema over one TOML reader | #487 |
-| "No packs means Essentials" fallback | `crates/grdr-ffi/src/lib.rs`, `crates/grdr-wasm/src/lib.rs` | Floor always loaded, host packs layered on it | #480 |
-| Fast-path rule shape fixed to one needle | `crates/grdr-fastpath-ffi/src/lib.rs` | The binary floor table format | #481 |
+| "No packs means Essentials" fallback | `crates/grdr-ffi/src/lib.rs`, `crates/grdr-wasm/src/lib.rs` | Superseded by ADR-0058 (telemetry kit emits no verdicts; `#480`, `#482` closed) | #480 |
+| Fast-path rule shape fixed to one needle | `crates/grdr-fastpath-ffi/src/lib.rs` | Superseded by ADR-0058 (L3 fast-path engine C ABI dropped; `#481` closed) | #481 |
 | Meter kinds and billing vendors | `crates/grdr-saas/src/usage.rs` (`UsageSampleKind`), `billing.rs` (`BillingProvider`) | Meter catalogue and connector declarations | #490 |
 | PSA ticket vendors | `crates/grdr-integrations/src/notifications.rs` (`TicketVendor`) | Connector declarations | #492 |
 
 **Duplicated sources of truth**
 - Brand values: seven separate readers of `brand.toml` and checked-in generated copies (#485); installer, services file and brand file each stating the Windows folders (#484).
-- Engine bindings: `FfiEvalRequest`, `WasmEvalInput` and the browser extension's own `wasm-core` (#482).
+- Engine bindings [Superseded by ADR-0058]: `FfiEvalRequest`, `WasmEvalInput` (`#482` closed not planned) versus the browser extension's own `wasm-core` (`grdr-browser-wasm`, kept).
 - Update origins: `[endpoints]` and `[[updates.sources]]` in `dist.toml` (#487).
 - Content trust: `packs/trust-roots.toml` and `dist.toml [trust]` (#486).
-- Engine contract: the written C ABI, the proto `EngineService` and the shipped JSON surface disagree (#480, #483).
+- Engine contract [Superseded by ADR-0058]: the written C ABI, the proto `EngineService` and the shipped JSON surface disagreed (`#480`, `#483` closed not planned).
 
 **Coupled designs**
-- The fast-path crate's portability is coupled to `std` being absent with no abort profile, so it cannot be a library at all (#481).
-- The embedded engine closure is coupled to `grdr-crypto` through `grdr-model`, so adding a signature helper to the model pulled OS randomness and a C library into every embedding target and blocked WebAssembly (#480, #482).
+- `[Superseded by ADR-0058]` The fast-path C library's portability was coupled to `std` being absent (`#481` closed not planned).
+- `[Superseded by ADR-0058]` The embedded engine closure was coupled to `grdr-crypto` through `grdr-model` (`#480`, `#482` closed not planned); the telemetry kit eliminates `aws-lc` symbols from static links (`ADR-0058`).
 - Packaging facts are coupled to three hand-kept files that must change together for every rebrand (#484).
 
 ### Out of scope, noted for other audits

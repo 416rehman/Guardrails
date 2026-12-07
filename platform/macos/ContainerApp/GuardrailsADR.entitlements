@@ -8,9 +8,13 @@
   <true/>
   <key>com.apple.developer.networking.networkextension</key>
   <array>
-    <string>content-filter-provider</string>
-    <string>dns-proxy</string>
-    <string>app-proxy-provider</string>
+    <string>content-filter-provider-systemextension</string>
+    <string>dns-proxy-systemextension</string>
+    <string>app-proxy-provider-systemextension</string>
+  </array>
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>$(TeamIdentifierPrefix)com.guardrailshq.grdr</string>
   </array>
   <key>com.apple.security.network.client</key>
   <true/>
