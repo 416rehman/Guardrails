@@ -510,13 +510,6 @@ values = ["Guardrails"]
 count = 4
 
 [[allow]]
-path = "programs/grdr-server/src/exports.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["Guardrails", "Guardrails ADR"]
-count = 4
-
-[[allow]]
 path = "programs/grdr-server/src/federation/oidc.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -738,13 +731,6 @@ path = "sdk/tools/render-typescript.mjs"
 owner = "#876"
 reason = "SDK generators write the copyright holder; read it from the brand file"
 values = ["The Guardrails ADR Authors"]
-count = 1
-
-[[allow]]
-path = "sdk/typescript/grdr-sdk/src/wasm.ts"
-owner = "#484"
-reason = "published SDK package names and generated headers"
-values = ["Guardrails"]
 count = 1
 
 [[allow]]

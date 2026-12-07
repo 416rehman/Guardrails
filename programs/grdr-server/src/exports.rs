@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use grdr_model::{
     ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity, Incident,
-    Verdict,
+    PolicyAuditChange, Verdict,
 };
 
 use crate::store::StoreData;
@@ -21,6 +21,23 @@ pub struct OcsfProduct {
     pub version: &'static str,
 }
 
+fn ocsf_product() -> OcsfProduct {
+    let (name, vendor_name) = grdr_schema::brand::embedded().map_or(
+        (grdr_strings::BRAND_NAME, grdr_strings::BRAND_SHORT_NAME),
+        |brand| {
+            (
+                brand.identity.product_name.as_str(),
+                brand.identity.short_name.as_str(),
+            )
+        },
+    );
+    OcsfProduct {
+        name,
+        vendor_name,
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct OcsfMetadata {
     pub version: &'static str,
@@ -30,15 +47,18 @@ pub struct OcsfMetadata {
 }
 
 #[derive(Debug, Serialize)]
-pub struct OcsfActorSession {
+pub struct OcsfUid {
     pub uid: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct OcsfActor {
-    pub app_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<OcsfActorSession>,
+    pub app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<OcsfUid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<OcsfUid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +100,11 @@ pub struct OcsfFindingInfo {
 }
 
 #[derive(Debug, Serialize)]
+pub struct OcsfEndpoint {
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Default)]
 pub struct OcsfUnmapped {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
@@ -91,6 +116,8 @@ pub struct OcsfUnmapped {
     pub key_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_change: Option<Box<PolicyAuditChange>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,7 +137,10 @@ pub struct OcsfEvent {
     pub status_code: String,
     pub status_detail: String,
     pub metadata: OcsfMetadata,
-    pub device: OcsfDevice,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<OcsfDevice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src_endpoint: Option<OcsfEndpoint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<OcsfActor>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +190,12 @@ pub fn build_ocsf_events(data: &StoreData) -> Vec<OcsfEvent> {
     for finding in &data.findings {
         events.push(finding_to_ocsf(finding));
     }
+    events.extend(data.audit.iter().filter_map(|entry| {
+        entry
+            .policy_change
+            .as_deref()
+            .map(|change| policy_to_ocsf(entry, change))
+    }));
     events
 }
 
@@ -271,19 +307,17 @@ fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -
             version: OCSF_VERSION,
             uid: attempt.id.clone(),
             event_code: attempt.action_class.as_str().to_string(),
-            product: OcsfProduct {
-                name: "Guardrails ADR",
-                vendor_name: "Guardrails",
-                version: env!("CARGO_PKG_VERSION"),
-            },
+            product: ocsf_product(),
         },
-        device: OcsfDevice {
+        device: Some(OcsfDevice {
             uid: attempt.device_id.clone(),
             hostname: Some(attempt.device_name.clone()),
-        },
+        }),
+        src_endpoint: None,
         actor: Some(OcsfActor {
-            app_name: attempt.agent_name.clone(),
-            session: Some(OcsfActorSession {
+            app_name: Some(attempt.agent_name.clone()),
+            user: None,
+            session: Some(OcsfUid {
                 uid: attempt.session_id.clone(),
             }),
         }),
@@ -307,6 +341,7 @@ fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -
             rule_id: receipt.and_then(|r| r.rule_id.clone()),
             key_id: receipt.and_then(|r| r.key_id.clone()),
             lifecycle: None,
+            policy_change: None,
         },
     }
 }
@@ -341,19 +376,17 @@ fn finding_to_ocsf(finding: &Finding) -> OcsfEvent {
                 (FindingClass::Other, Some(label)) if !label.trim().is_empty() => label.to_owned(),
                 _ => format!("{:?}", finding.class).to_lowercase(),
             },
-            product: OcsfProduct {
-                name: "Guardrails ADR",
-                vendor_name: "Guardrails",
-                version: env!("CARGO_PKG_VERSION"),
-            },
+            product: ocsf_product(),
         },
-        device: OcsfDevice {
+        device: Some(OcsfDevice {
             uid: finding.device_id.clone(),
             hostname: Some(finding.device_name.clone()),
-        },
+        }),
+        src_endpoint: None,
         actor: Some(OcsfActor {
-            app_name: finding.agent_name.clone(),
-            session: Some(OcsfActorSession {
+            app_name: Some(finding.agent_name.clone()),
+            user: None,
+            session: Some(OcsfUid {
                 uid: finding.session_id.clone(),
             }),
         }),
@@ -373,6 +406,71 @@ fn finding_to_ocsf(finding: &Finding) -> OcsfEvent {
             rule_id: finding.rule_id.clone(),
             key_id: None,
             lifecycle: Some(format!("{:?}", finding.lifecycle).to_lowercase()),
+            policy_change: None,
+        },
+    }
+}
+
+fn policy_to_ocsf(entry: &AuditEntry, change: &PolicyAuditChange) -> OcsfEvent {
+    let (activity_id, activity_name) = match (&change.before, &change.after) {
+        (None, Some(_)) => (1, "Create"),
+        (Some(_), None) => (4, "Delete"),
+        _ => (3, "Update"),
+    };
+    let source = change.source.as_str();
+    OcsfEvent {
+        class_uid: 6003,
+        class_name: "API Activity",
+        category_uid: 6,
+        category_name: "Application Activity",
+        activity_id,
+        activity_name,
+        type_uid: 600300 + u32::from(activity_id),
+        time: entry.timestamp.as_millisecond(),
+        time_dt: entry.timestamp.to_string(),
+        severity_id: 1,
+        severity: "Informational",
+        status_id: 1,
+        status_code: "SUCCESS".into(),
+        status_detail: entry.summary.clone(),
+        metadata: OcsfMetadata {
+            version: OCSF_VERSION,
+            uid: entry.id.clone(),
+            event_code: entry.kind.clone(),
+            product: ocsf_product(),
+        },
+        device: None,
+        src_endpoint: Some(OcsfEndpoint {
+            name: source.into(),
+        }),
+        actor: Some(OcsfActor {
+            app_name: None,
+            user: Some(OcsfUid {
+                uid: entry.actor.clone(),
+            }),
+            session: None,
+        }),
+        api: Some(OcsfApi {
+            operation: entry.kind.clone(),
+            request: OcsfApiRequest {
+                uid: change.change_id.clone(),
+            },
+            service: OcsfApiService {
+                name: "policy".into(),
+            },
+        }),
+        finding_info: None,
+        resources: vec![OcsfResource {
+            name: entry.target.clone(),
+            resource_type: if change.before.is_some() || change.after.is_some() {
+                "policy_rule"
+            } else {
+                "policy_pack"
+            },
+        }],
+        unmapped: OcsfUnmapped {
+            policy_change: Some(Box::new(change.clone())),
+            ..OcsfUnmapped::default()
         },
     }
 }

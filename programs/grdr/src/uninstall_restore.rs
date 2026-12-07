@@ -78,13 +78,36 @@ fn restore_person(
 ) {
     for target in targets {
         let journal = target.journal_path(state_dir);
-        if !matches!(fs.inspect_nofollow(&journal), Ok(RegularEntryKind::File)) {
-            continue;
+        match fs.inspect_nofollow(&journal) {
+            Ok(RegularEntryKind::Missing) => continue,
+            Ok(RegularEntryKind::File) => {}
+            Ok(RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther) => {
+                outcome.failures.push(format!(
+                    "{} in {}: refusing symlink or non-regular backup journal at {}",
+                    target.as_str(),
+                    home.display(),
+                    journal.display()
+                ));
+                continue;
+            }
+            Err(err) => {
+                outcome
+                    .failures
+                    .push(format!("{} in {}: {err}", target.as_str(), home.display()));
+                break;
+            }
         }
         match uninstall_hook_in_state_dir(target.clone(), home, state_dir, None, fs) {
             Ok(report) => {
                 if report.outcome == InstallOutcome::Applied {
-                    hand_back_to_owner(home, &report.config_path);
+                    if let Err(err) = hand_back_to_owner(home, &report.config_path) {
+                        outcome.failures.push(format!(
+                            "{} in {}: {err}",
+                            target.as_str(),
+                            home.display()
+                        ));
+                        continue;
+                    }
                     outcome.restored.push(RestoredFile {
                         agent: report.agent,
                         path: report.config_path,
@@ -102,14 +125,11 @@ fn restore_person(
 
 /// A restore run as an administrator must leave the file owned by the person it belongs to.
 #[cfg(unix)]
-fn hand_back_to_owner(home: &Path, file: &Path) {
-    use std::os::unix::fs::{MetadataExt, chown};
-    if let Ok(meta) = std::fs::metadata(home)
-        && std::fs::metadata(file).is_ok()
-    {
-        let _ = chown(file, Some(meta.uid()), Some(meta.gid()));
-    }
+pub(crate) fn hand_back_to_owner(home: &Path, file: &Path) -> Result<(), String> {
+    grdr_peer_os::unix_local_fs::hand_back_to_owner(home, file)
 }
 
 #[cfg(not(unix))]
-fn hand_back_to_owner(_home: &Path, _file: &Path) {}
+pub(crate) fn hand_back_to_owner(_home: &Path, _file: &Path) -> Result<(), String> {
+    Ok(())
+}

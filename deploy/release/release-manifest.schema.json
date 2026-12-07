@@ -168,6 +168,8 @@
             "type": "string",
             "enum": [
               "binary-tarball",
+              "user-archive",
+              "server-binary",
               "deb",
               "rpm",
               "macos-pkg",

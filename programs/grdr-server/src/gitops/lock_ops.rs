@@ -348,6 +348,9 @@ impl GitopsStore {
                     Some(&op.effective_hash_before),
                     PackChange::Operator {
                         operators: &approvers.join(","),
+                        source: grdr_model::PolicyAuditSource::Api,
+                        source_ref: None,
+                        change_id: &op.id,
                         operator_summary: &format!("GitOps EditAnyway bypass: {}", op.reason),
                         tenant_summary: "Policy packs edited outside the GitOps source with two-operator approval",
                         bypass: true,

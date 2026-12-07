@@ -13,6 +13,7 @@ import {
   scanRust,
   scanScript,
 } from "./structure-scan.mjs";
+import { runStructureCli } from "./structure-cli.mjs";
 
 export { evaluateStructureCommand };
 
@@ -461,16 +462,10 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  try {
-    const payload = JSON.parse(readFileSync(0, "utf8"));
-    const cwd = payload?.cwd ?? process.cwd();
-    const findings = evaluateStructurePayload(payload, cwd);
-    if (findings.length > 0) {
-      process.stderr.write(`${findings.join("\n")}\n`);
-      process.exit(2);
-    }
-  } catch (error) {
-    process.stderr.write(`structure-check skipped: ${error.message}\n`);
-    process.exit(0);
-  }
+  runStructureCli({
+    argv: process.argv.slice(2),
+    checkStructureContent,
+    evaluateStructurePayload,
+    normalizeRepoPath,
+  });
 }
