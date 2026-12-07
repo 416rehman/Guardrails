@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (661 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (662 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -585,6 +585,7 @@ Generated automatically from `contracts/codes/registry.toml` (661 registered cod
 | `GRDR-TOKEN-0001` | `grdr-ports` | `crates/grdr-ports/src/token_use.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-TRAY-0003` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
 | `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
 | `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |

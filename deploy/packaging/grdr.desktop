@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Guardrails ADR
+TryExec=/usr/bin/grdr-tray
+Exec=/usr/bin/grdr-tray --run-mode desktop-status
+Terminal=false
+Categories=System;Security;

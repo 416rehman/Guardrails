@@ -7,6 +7,8 @@
   <key>ProgramArguments</key>
   <array>
     <string>/Applications/Guardrails ADR.app/Contents/MacOS/grdr-tray</string>
+    <string>--run-mode</string>
+    <string>watch</string>
   </array>
   <key>LimitLoadToSessionType</key>
   <array>

@@ -4664,3 +4664,48 @@ lines = "59-82"
 invariant = "OpenThread with THREAD_SUSPEND_RESUME is checked for null and owned by OwnedHandle before ResumeThread; a u32::MAX return is reported as an error."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-tray"
+file = "programs/grdr-tray/src/macos_tray.rs"
+symbol = "<top-level>"
+lines = "37-42"
+invariant = "Declares MenuTarget as an Objective-C subclass of NSObject bound to the main thread for menu callbacks."
+owner = "endpoint"
+verification = ["cargo test -p grdr-tray --locked"]
+
+[[entry]]
+crate = "grdr-tray"
+file = "programs/grdr-tray/src/macos_tray.rs"
+symbol = "MenuTarget::select"
+lines = "46-51"
+invariant = "Objective-C selector is installed only on NSMenuItems with non-negative tag indices into MenuSelection.ids on the main thread."
+owner = "endpoint"
+verification = ["cargo test -p grdr-tray --locked"]
+
+[[entry]]
+crate = "grdr-tray"
+file = "programs/grdr-tray/src/macos_tray.rs"
+symbol = "MenuTarget::new"
+lines = "56-61"
+invariant = "Allocates MenuTarget on MainThreadMarker and invokes -[NSObject init] via super(target)."
+owner = "endpoint"
+verification = ["cargo test -p grdr-tray --locked"]
+
+[[entry]]
+crate = "grdr-tray"
+file = "programs/grdr-tray/src/macos_tray.rs"
+symbol = "TrayHost::dispatch_event"
+lines = "156-173"
+invariant = "Reads the immutable Foundation NSDefaultRunLoopMode global on the main thread inside an autorelease pool."
+owner = "endpoint"
+verification = ["cargo test -p grdr-tray --locked"]
+
+[[entry]]
+crate = "grdr-tray"
+file = "programs/grdr-tray/src/macos_tray.rs"
+symbol = "bind_menu_item"
+lines = "183-192"
+invariant = "Sets target to MenuTarget retained by TrayHost longer than the menu item and installs selector grdrSelectMenuItem:."
+owner = "endpoint"
+verification = ["cargo test -p grdr-tray --locked"]

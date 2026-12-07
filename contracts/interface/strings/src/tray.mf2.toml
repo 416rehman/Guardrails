@@ -21,6 +21,28 @@ msg = '''
 {{{$state}. {$summary}}}
 '''
 
+["tray.linux.no_host"]
+rust_variant = "TrayLinuxNoHost"
+desc = "First session notice when the Linux desktop has no panel icon host"
+max = 160
+risk = "normal"
+msg = '''
+.input {$brand :string}
+{{This desktop has no panel icon for {$brand}. Look for approval notifications and open {$brand} from your app launcher to review waiting requests.}}
+'''
+
+["tray.linux.status"]
+rust_variant = "TrayLinuxStatus"
+desc = "Device state and approval count shown from the Linux app launcher"
+max = 180
+risk = "normal"
+msg = '''
+.input {$state :string}
+.input {$summary :string}
+.input {$waiting :number}
+{{{$state}. {$summary}. Waiting approvals: {$waiting}.}}
+'''
+
 ["tray.menu.review_request"]
 rust_variant = "TrayMenuReviewRequest"
 desc = "Tray menu item that opens the approval for one waiting request"

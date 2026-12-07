@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Guardrails ADR Tray
+TryExec=/usr/bin/grdr-tray
+Exec=/usr/bin/grdr-tray --run-mode watch
+NoDisplay=true
+Terminal=false

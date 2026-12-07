@@ -1020,6 +1020,8 @@ export const MESSAGES = {
   "route.workbench.purpose": "What needs attention across the organisations we look after?",
   "tray.freeze.canonical_call": "Freeze every agent action on this device",
   "tray.freeze.why": "You asked to freeze agent actions on this device.",
+  "tray.linux.no_host": ".input {$brand :string}\n{{This desktop has no panel icon for {$brand}. Look for approval notifications and open {$brand} from your app launcher to review waiting requests.}}",
+  "tray.linux.status": ".input {$state :string}\n.input {$summary :string}\n.input {$waiting :number}\n{{{$state}. {$summary}. Waiting approvals: {$waiting}.}}",
   "tray.menu.activity": ".input {$summary :string}\n{{My activity ({$summary})}}",
   "tray.menu.diagnostics": "Run diagnostics",
   "tray.menu.freeze": "Freeze all agent actions (asks you to confirm)",
