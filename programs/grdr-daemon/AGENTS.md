@@ -36,7 +36,7 @@ Bounds in contracts/limits.toml: the `[endpoint.linux_sensor]` keys named under 
 
 ## Linux node sensor
 
-With no `GRDR_KERNEL_OBJECT` the daemon polls procfs and reports `linux-ebpf` as unavailable; the pod listing and the gVisor seccheck consumer (`node_pods`) run with either sensor. With one, `node_sensor` loads the signed object and reads its rings through `PlatformSensor`; a failure to load leaves procfs in place and reports `kernel_object_failed`. Each setting below is read once at start (`node_settings`); the Helm chart of `grdr-node-sensor` sets them from its values.
+With no `GRDR_KERNEL_OBJECT` the daemon polls procfs and reports `linux-ebpf` as unavailable; the pod listing and the gVisor seccheck consumer (`grdr_sensor_host::linux_pods`) run with either sensor. With one, `node_sensor` builds the [`grdr_sensor_host::LinuxSensorConfig`] for `SensorHost`, which loads the signed object and reads its rings; a failure to load leaves procfs in place and reports `kernel_object_failed`. Each setting below is read once at start (`node_settings`); the Helm chart of `grdr-node-sensor` sets them from its values.
 
 | Variable | Meaning |
 |---|---|

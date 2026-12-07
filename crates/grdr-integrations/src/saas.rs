@@ -336,7 +336,7 @@ fn build_connector_attempt(
         secondary_actions: Vec::new(),
         skill_used: tool_name.map(|t| sanitize_inert_text(t, MAX_INERT_TEXT_CHARS)),
         compaction: false,
-        workload: None,
+        ..ActionAttempt::default()
     }
 }
 

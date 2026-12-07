@@ -699,7 +699,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             secondary_actions: Vec::new(),
             skill_used: None,
             compaction: false,
-            workload: None,
+            ..Default::default()
         });
         guard.receipts.push(DecisionReceipt {
             receipt_id: "rcp-org2".into(),

@@ -4,18 +4,27 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
 export const DEFAULT_CHROME_EXTENSION_ID = "grdrkjhmpfghijklmno";
 export const DEFAULT_EDGE_EXTENSION_ID = "grdrkjhmpfghijklmno";
 export const DEFAULT_FIREFOX_EXTENSION_ID = "adr@guardrails.dev";
 export const DEFAULT_NATIVE_HOST_NAME = "grdr.browser";
-export const DEFAULT_ORG_ID = "org-corp-prod";
-
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(SCRIPT_DIR, "../package.json"), "utf8")).version;
 const DESTINATIONS_CATALOG = JSON.parse(
   readFileSync(resolve(SCRIPT_DIR, "../data/ai-destinations.json"), "utf8"),
 );
+const TENANT_PROVIDERS = new Map(
+  JSON.parse(readFileSync(resolve(SCRIPT_DIR, "../data/tenant-providers.json"), "utf8"))
+    .providers.map((provider) => [provider.id, provider]),
+);
+const MANAGED_STORAGE_FORMATS = new Set([
+  "chrome_enterprise",
+  "edge_enterprise",
+  "firefox_policies",
+  "hexnode_policy",
+]);
 
 export function xmlEscape(value) {
   return String(value)
@@ -27,19 +36,23 @@ export function xmlEscape(value) {
 }
 
 export function validateMirrorOrigin(origin) {
-  const raw = String(origin || "https://guardrails.internal:8443").trim();
+  const raw = typeof origin === "string" ? origin.trim() : "";
+  if (!raw) throw new Error("GRDR-EXT-0904 A mirror origin is required (--origin)");
   let parsed;
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error(`GRDR-EXT-0904 Invalid mirrorOrigin URL: ${raw}`);
+    throw new Error("GRDR-EXT-0904 Invalid mirror origin");
   }
   const host = parsed.hostname.toLowerCase();
-  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
     throw new Error(
       `GRDR-EXT-0905 Unsafe mirrorOrigin scheme (${parsed.protocol}); use https or loopback http`,
     );
+  }
+  if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    throw new Error("GRDR-EXT-0904 Specify only the mirror scheme, host and optional port");
   }
   return parsed.origin;
 }
@@ -51,30 +64,81 @@ function getCopilotAllowHosts() {
   return copilot?.hosts ?? ["copilot.microsoft.com", "m365.cloud.microsoft"];
 }
 
-function buildManagedStoragePayload(opts, normalizedOrigin) {
+function parseTenantFlags(flags, initial = {}) {
+  const merged = {};
+  for (const [provider, tokens] of Object.entries(initial)) {
+    merged[provider] = Array.isArray(tokens) ? [...tokens] : tokens;
+  }
+  for (const entry of flags) {
+    const eq = entry.indexOf("=");
+    if (eq <= 0 || eq === entry.length - 1) {
+      throw new Error("GRDR-EXT-0913 Invalid --tenant value; use <provider>=<tenant-id>");
+    }
+    const provider = entry.slice(0, eq).trim();
+    const token = entry.slice(eq + 1);
+    if (!provider || !token) {
+      throw new Error("GRDR-EXT-0913 Invalid --tenant value; use <provider>=<tenant-id>");
+    }
+    if (!Array.isArray(merged[provider])) {
+      merged[provider] = [];
+    }
+    merged[provider].push(token);
+  }
+  return merged;
+}
+
+function validateTenantRestrictions(restrictions) {
+  if (!restrictions || typeof restrictions !== "object" || Array.isArray(restrictions) ||
+      Object.keys(restrictions).length === 0) {
+    throw new Error("GRDR-EXT-0913 A non-empty tenant restriction map is required (--tenant or --tenant-file)");
+  }
+  for (const [id, tokens] of Object.entries(restrictions)) {
+    const provider = TENANT_PROVIDERS.get(id);
+    if (!provider) throw new Error("GRDR-EXT-0913 Unknown tenant restriction provider");
+    if (!Array.isArray(tokens) || tokens.length === 0 || tokens.some((token) =>
+      typeof token !== "string" || !/^[!-~]+$/.test(token) ||
+      token.includes(provider.multiValueSeparator) ||
+      (provider.omitConsumerAccountsHeader && token.toLowerCase() === "consumer_accounts")
+    )) {
+      throw new Error(`GRDR-EXT-0913 Invalid tenant restriction values for ${id}`);
+    }
+  }
+  return restrictions;
+}
+
+function buildManagedStoragePayload(opts, origin) {
+  const organizationId = typeof opts.orgId === "string" ? opts.orgId.trim() : "";
+  if (!organizationId) throw new Error("GRDR-EXT-0912 An organisation ID is required (--org)");
   return {
-    organizationId: opts.orgId || DEFAULT_ORG_ID,
+    organizationId,
     profileScope: opts.profileScope,
     organizationDomain: opts.organizationDomain,
-    serverOrigin: normalizedOrigin,
+    serverOrigin: origin,
     failClosedOnDegraded: Boolean(opts.failClosedOnDegraded),
     blockAnonymousSessions: opts.blockAnonymousSessions !== false,
-    tenantRestrictions: opts.tenantRestrictions || {
-      anthropic: ["org-corp-prod"],
-      openai_chatgpt: ["ws-corp-enterprise"],
-      google_workspace: ["corp.example"],
-      github_enterprise: ["corp-enterprise"],
-    },
-    appModes: opts.appModes || {
-      chatgpt: "ask",
-      "claude-web": "ask",
-      perplexity: "block",
-    },
+    tenantRestrictions: validateTenantRestrictions(opts.tenantRestrictions),
+    appModes: opts.appModes,
   };
 }
 
 export function renderBrowserMdmArtifact(format, options = {}) {
   const mirrorOrigin = validateMirrorOrigin(options.mirrorOrigin);
+  const managed = MANAGED_STORAGE_FORMATS.has(format)
+    ? buildManagedStoragePayload(options, mirrorOrigin)
+    : undefined;
+  return formatBrowserMdmArtifact(format, options, mirrorOrigin, managed);
+}
+
+export function renderBrowserMdmTemplate(format) {
+  return formatBrowserMdmArtifact(
+    format,
+    { nativeHostPathWin: "<required-host-path>", nativeHostPathUnix: "<required-host-path>" },
+    "<required-origin>",
+    { organizationId: null, serverOrigin: null, tenantRestrictions: {} },
+  );
+}
+
+function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
   const chromeId = String(options.chromeExtensionId || DEFAULT_CHROME_EXTENSION_ID).trim();
   const edgeId = String(options.edgeExtensionId || DEFAULT_EDGE_EXTENSION_ID).trim();
   const firefoxId = String(options.firefoxExtensionId || DEFAULT_FIREFOX_EXTENSION_ID).trim();
@@ -86,7 +150,6 @@ export function renderBrowserMdmArtifact(format, options = {}) {
     options.nativeHostPathWin || "C:\\Program Files\\Guardrails\\grdr-hook.exe",
   );
   const hostPathUnix = String(options.nativeHostPathUnix || "/usr/local/bin/grdr-hook");
-  const managed = buildManagedStoragePayload(options, mirrorOrigin);
 
   switch (format) {
     case "chrome_enterprise":
@@ -390,16 +453,45 @@ export const STATIC_MDM_OUTPUTS = [
 ];
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const args = process.argv.slice(2);
-  const formatIdx = args.indexOf("--format");
-  const originIdx = args.indexOf("--origin");
-  const orgIdx = args.indexOf("--org");
-  const scopeIdx = args.indexOf("--profile-scope");
-  const domainIdx = args.indexOf("--organization-domain");
-  const format = formatIdx >= 0 ? args[formatIdx + 1] : "chrome_enterprise";
-  const mirrorOrigin = originIdx >= 0 ? args[originIdx + 1] : "https://guardrails.internal:8443";
-  const orgId = orgIdx >= 0 ? args[orgIdx + 1] : DEFAULT_ORG_ID;
-  const profileScope = scopeIdx >= 0 ? args[scopeIdx + 1] : undefined;
-  const organizationDomain = domainIdx >= 0 ? args[domainIdx + 1] : undefined;
-  process.stdout.write(`${renderBrowserMdmArtifact(format, { mirrorOrigin, orgId, profileScope, organizationDomain })}\n`);
+  try {
+    const { values } = parseArgs({
+      options: {
+        format: { type: "string", default: "chrome_enterprise" },
+        origin: { type: "string" },
+        org: { type: "string" },
+        "profile-scope": { type: "string" },
+        "organization-domain": { type: "string" },
+        tenant: { type: "string", multiple: true },
+        "tenant-file": { type: "string" },
+      },
+    });
+    let tenantRestrictions;
+    if (values["tenant-file"] !== undefined) {
+      try {
+        tenantRestrictions = JSON.parse(readFileSync(values["tenant-file"], "utf8"));
+      } catch {
+        throw new Error("GRDR-EXT-0913 Could not read a JSON tenant restriction map from --tenant-file");
+      }
+    }
+    if (values.tenant?.length) {
+      if (tenantRestrictions !== undefined && (!tenantRestrictions || typeof tenantRestrictions !== "object" || Array.isArray(tenantRestrictions))) {
+        throw new Error("GRDR-EXT-0913 A non-empty tenant restriction map is required (--tenant or --tenant-file)");
+      }
+      tenantRestrictions = parseTenantFlags(values.tenant, tenantRestrictions);
+    }
+    const output = renderBrowserMdmArtifact(values.format, {
+      mirrorOrigin: values.origin,
+      orgId: values.org,
+      profileScope: values["profile-scope"],
+      organizationDomain: values["organization-domain"],
+      tenantRestrictions,
+    });
+    process.stdout.write(`${output}\n`);
+  } catch (error) {
+    const message = error.message.startsWith("GRDR-EXT-")
+      ? error.message
+      : "GRDR-EXT-0914 Supply valid renderer flags and values";
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+  }
 }

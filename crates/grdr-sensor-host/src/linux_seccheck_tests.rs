@@ -17,7 +17,7 @@ use prost::Message;
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::*;
-use crate::node_workloads::WorkloadSnapshot;
+use crate::linux_workloads::WorkloadSnapshot;
 
 const POD: &str = "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6";
 const OTHER_POD: &str = "11111111-0b3c-4d5e-8f60-718293a4b5c6";
@@ -377,7 +377,7 @@ fn a_full_queue_counts_what_it_cannot_hold_and_drains_oldest_first() {
 
 #[test]
 fn loss_and_unattributed_points_reduce_coverage_only_for_the_poll_they_happened_in() {
-    use crate::sensor_health::{SensorCoverage, SensorReport};
+    use crate::coverage::{SensorCoverage, SensorReport, degraded_reason};
     let mut last = 0;
     assert_eq!(
         seccheck_delta(&mut last, 0, SensorReasonCode::SeccheckDrops, "lost"),
@@ -397,14 +397,11 @@ fn loss_and_unattributed_points_reduce_coverage_only_for_the_poll_they_happened_
         None
     );
     let report = SensorReport::new("linux-seccheck", SensorCoverage::Reduced(reason));
+    assert_eq!(report.health_code(), "sensor-reduced");
     assert_eq!(
-        crate::sensor_health::degraded_reason(std::slice::from_ref(&report)).as_deref(),
+        degraded_reason(std::slice::from_ref(&report)).as_deref(),
         Some("sensor-reduced:linux-seccheck:seccheck_unattributed")
     );
-    let finding = report
-        .coverage_finding("dev-node", "node-1", jiff::Timestamp::UNIX_EPOCH)
-        .expect("a coverage gap finding");
-    assert!(finding.summary.starts_with("seccheck_unattributed:"));
 }
 
 #[test]

@@ -22,8 +22,8 @@ use grdr_sensor_linux::seccheck::{
 use grdr_sensor_linux::seccheck_listener::{Received, SeccheckConnection};
 use grdr_sensor_linux::seccheck_peer::PeerSandbox;
 
-use crate::node_seccheck::{SeccheckBounds, SeccheckFeed, WarnGate};
-use crate::node_workloads::{ContainerWorkloads, WorkloadSnapshot};
+use crate::linux_seccheck::{SeccheckBounds, SeccheckFeed, WarnGate};
+use crate::linux_workloads::{ContainerWorkloads, WorkloadSnapshot};
 
 /// Listings that must pass before a held point's container counts as never listed.
 const LISTINGS_TO_WAIT: u64 = 2;

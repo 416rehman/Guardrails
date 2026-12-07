@@ -69,6 +69,7 @@
     "protected": "reject_when_mitm_required",
     "default": "passthrough_on_ech"
   },
+  "non_tls_allowed_ports": [80],
   "intercept_eligible_hosts": [
     { "host_suffix": "api.anthropic.com", "provider_family": "anthropic_messages", "route_kind": "llm" },
     { "host_suffix": "api.openai.com", "provider_family": "openai_chat", "route_kind": "llm" },

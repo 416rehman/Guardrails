@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
+
 use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -102,6 +104,8 @@ pub struct ActionAttempt {
     pub compaction: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload: Option<Box<Workload>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
 }
 
 impl ProvenanceSource {
@@ -161,6 +165,7 @@ impl Default for ActionAttempt {
             skill_used: None,
             compaction: false,
             workload: None,
+            attributes: BTreeMap::new(),
         }
     }
 }

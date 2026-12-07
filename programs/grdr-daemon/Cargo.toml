@@ -26,9 +26,8 @@ grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
+grdr-sensor-host = { workspace = true }
 grdr-sensor-linux = { workspace = true }
-grdr-sensor-macos = { workspace = true }
-grdr-sensor-windows = { workspace = true }
 grdr-store-local = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
@@ -48,6 +47,3 @@ workspace = true
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-identity = { workspace = true, features = ["test-support"] }
 grdr-model = { workspace = true, features = ["testkit"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-socket2 = { version = "0.6", features = ["all"] }

@@ -36,19 +36,9 @@ mod local_dispatch;
 #[cfg(target_os = "linux")]
 mod node_fronts;
 #[cfg(target_os = "linux")]
-mod node_pods;
-#[cfg(target_os = "linux")]
-mod node_seccheck;
-#[cfg(target_os = "linux")]
-mod node_seccheck_stream;
-#[cfg(target_os = "linux")]
 mod node_sensor;
 #[cfg(target_os = "linux")]
-mod node_sensor_sync;
-#[cfg(target_os = "linux")]
 mod node_settings;
-#[cfg(target_os = "linux")]
-mod node_workloads;
 mod p8_scrub;
 mod peer_lineage;
 mod peer_transport;

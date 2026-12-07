@@ -326,6 +326,7 @@ pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
         skill_used: a.skill_used,
         compaction: a.compaction,
         workload: a.workload.map(proto_to_workload).transpose()?.map(Box::new),
+        ..ActionAttempt::default()
     })
 }
 

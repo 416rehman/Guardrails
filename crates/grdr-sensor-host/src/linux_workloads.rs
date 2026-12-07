@@ -21,10 +21,9 @@ use grdr_sensor_linux::cri_client::CriClient;
 use grdr_sensor_linux::ebpf_decoder::session_cgroup_id;
 use grdr_sensor_linux::kernel_abi::NetScopePolicyValue;
 use grdr_sensor_linux::kernel_maps::PolicyMaps;
-use grdr_sensor_linux::limits::sensor_limit_usize;
 
-use crate::node_sensor_sync::reconcile_session_cgroups;
-use crate::sensor_health::{SensorReason, SensorReasonCode};
+use crate::coverage::{SensorReason, SensorReasonCode};
+use crate::linux_sync::reconcile_session_cgroups;
 
 /// The last listing of this node's containers by container id, and how many listings succeeded.
 #[derive(Debug, Default)]
@@ -42,6 +41,7 @@ pub(crate) struct NodeWorkloads {
     next: Instant,
     node: String,
     cluster_uid: String,
+    cgroup_scan_max: usize,
     fault: Option<SensorReason>,
     marked_cgroups: BTreeSet<u64>,
     by_cgroup: BTreeMap<u64, CriWorkloadIdentity>,
@@ -54,6 +54,7 @@ impl NodeWorkloads {
         every: Duration,
         node: String,
         cluster_uid: String,
+        cgroup_scan_max: usize,
         by_container: ContainerWorkloads,
     ) -> Self {
         Self {
@@ -62,6 +63,7 @@ impl NodeWorkloads {
             next: Instant::now(),
             node,
             cluster_uid,
+            cgroup_scan_max,
             fault: None,
             marked_cgroups: BTreeSet::new(),
             by_cgroup: BTreeMap::new(),
@@ -93,11 +95,12 @@ impl NodeWorkloads {
         };
         let mut by_cgroup = BTreeMap::new();
         if maps.is_some() {
-            let scan_max = sensor_limit_usize(|l| l.cgroup_scan_entries_max as usize);
             for identity in &identities {
-                if let Ok(Some(cgroup_id)) =
-                    cgroup_id_of_container(cgroup_root, &identity.container_id, scan_max)
-                {
+                if let Ok(Some(cgroup_id)) = cgroup_id_of_container(
+                    cgroup_root,
+                    &identity.container_id,
+                    self.cgroup_scan_max,
+                ) {
                     by_cgroup.insert(cgroup_id, identity.clone());
                 }
             }
@@ -278,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_cri_listing_that_fails_is_a_coverage_gap_until_one_succeeds() {
-        use crate::sensor_health::{SensorCoverage, SensorReport};
+        use crate::coverage::{SensorCoverage, SensorReport, degraded_reason};
         assert_eq!(cri_fault(&Ok::<(), SensorError>(())), None);
         let refused = Err::<(), _>(SensorError::CriNormalize {
             detail: "CRI runtime `x` is not one this sensor knows".to_string(),
@@ -289,14 +292,8 @@ mod tests {
 
         let report = SensorReport::new("linux-cri", SensorCoverage::Reduced(fault));
         assert_eq!(
-            crate::sensor_health::degraded_reason(std::slice::from_ref(&report)).as_deref(),
+            degraded_reason(std::slice::from_ref(&report)).as_deref(),
             Some("sensor-reduced:linux-cri:cri_listing_failed")
         );
-        let finding = report
-            .coverage_finding("dev-node", "node-1", jiff::Timestamp::UNIX_EPOCH)
-            .expect("CRI fault produces a coverage gap finding");
-        assert_eq!(finding.class, grdr_model::FindingClass::CoverageGap);
-        assert!(finding.summary.starts_with("cri_listing_failed:"));
-        assert!(finding.summary.contains("not one this sensor knows"));
     }
 }

@@ -12,6 +12,10 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
+#[cfg(test)]
+pub(crate) use grdr_sensor_host::KERNEL_OBJECT_KEY_ID;
+use grdr_sensor_host::{DnsFrontConfig, LinuxPodConfig, SeccheckFrontConfig};
+
 const OBJECT_ENV: &str = "GRDR_KERNEL_OBJECT";
 const CRI_SOCKET_ENV: &str = "GRDR_CRI_SOCKET";
 const CLUSTER_ENV: &str = "GRDR_CLUSTER_NAME";
@@ -26,47 +30,15 @@ const DNS_LISTEN_ENV: &str = "GRDR_DNS_LISTEN";
 const DNS_UPSTREAM_ENV: &str = "GRDR_DNS_UPSTREAM";
 const POD_IP_ENV: &str = "GRDR_POD_IP";
 const HOST_NETWORK_ENV: &str = "GRDR_HOST_NETWORK";
-pub(crate) const DNS_CGROUP_ENV: &str = "GRDR_DNS_CGROUP";
-/// The id under which the release key of kernel objects sits in the daemon's trusted-key store.
-pub(crate) const KERNEL_OBJECT_KEY_ID: &str = "grdr-kernel-object-manifest";
+const DNS_CGROUP_ENV: &str = "GRDR_DNS_CGROUP";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NodeSensorSettings {
     /// The signed kernel object; without it the node runs the procfs sensor.
     pub(crate) object: Option<PathBuf>,
     pub(crate) fanotify_paths: Vec<PathBuf>,
-    pub(crate) dns: Option<DnsFrontSettings>,
-    pub(crate) pods: PodSettings,
-}
-
-/// The pod side of the node: who the containers are and what gVisor sandboxes do.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct PodSettings {
-    pub(crate) cri_socket: Option<PathBuf>,
-    pub(crate) cluster: String,
-    /// The uid of the cluster's `kube-system` namespace; empty when the operator gave none.
-    pub(crate) cluster_uid: String,
-    /// The Kubernetes node this daemon runs on; empty outside Kubernetes.
-    pub(crate) node: String,
-    /// A pod label whose value `true` marks an agent pod, beside the `agents.x-k8s.io` annotations.
-    pub(crate) agent_pod_label: Option<String>,
-    pub(crate) seccheck: Option<SeccheckSettings>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SeccheckSettings {
-    pub(crate) socket: PathBuf,
-    /// The executable names a peer of the socket may run, such as `runsc`.
-    pub(crate) peer_exes: Vec<String>,
-    /// The CRI runtime handlers of gVisor pods, such as `runsc`; each such pod must stream.
-    pub(crate) runtime_handlers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DnsFrontSettings {
-    pub(crate) listen: SocketAddr,
-    pub(crate) upstream: SocketAddr,
-    pub(crate) cgroup: PathBuf,
+    pub(crate) dns: Option<DnsFrontConfig>,
+    pub(crate) pods: LinuxPodConfig,
 }
 
 fn env_value(name: &str) -> Option<String> {
@@ -101,7 +73,7 @@ fn listen_allowed(listen: IpAddr, pod_ip: Option<IpAddr>, host_network: bool) ->
     listen.is_loopback() || (!host_network && pod_ip == Some(listen))
 }
 
-fn dns_settings_from_env() -> Result<Option<DnsFrontSettings>, String> {
+fn dns_settings_from_env() -> Result<Option<DnsFrontConfig>, String> {
     match (
         env_value(DNS_LISTEN_ENV),
         env_value(DNS_UPSTREAM_ENV),
@@ -122,7 +94,7 @@ fn dns_settings_from_env() -> Result<Option<DnsFrontSettings>, String> {
                     "{DNS_LISTEN_ENV} `{listen}` must be a loopback address, or {POD_IP_ENV} outside the host network"
                 ));
             }
-            Ok(Some(DnsFrontSettings {
+            Ok(Some(DnsFrontConfig {
                 listen,
                 upstream: parse_addr(DNS_UPSTREAM_ENV, &upstream)?,
                 cgroup: PathBuf::from(cgroup),
@@ -138,7 +110,7 @@ fn seccheck_settings(
     socket: Option<String>,
     peer_exes: Vec<String>,
     runtime_handlers: Vec<String>,
-) -> Result<Option<SeccheckSettings>, String> {
+) -> Result<Option<SeccheckFrontConfig>, String> {
     let Some(socket) = socket else {
         return Ok(None);
     };
@@ -147,7 +119,7 @@ fn seccheck_settings(
             "{SECCHECK_SOCKET_ENV} needs {SECCHECK_PEER_EXES_ENV} and {SECCHECK_RUNTIME_HANDLERS_ENV}"
         ));
     }
-    Ok(Some(SeccheckSettings {
+    Ok(Some(SeccheckFrontConfig {
         socket: PathBuf::from(socket),
         peer_exes,
         runtime_handlers,
@@ -156,7 +128,7 @@ fn seccheck_settings(
 
 impl NodeSensorSettings {
     pub(crate) fn from_env() -> Result<Self, String> {
-        let pods = PodSettings {
+        let pods = LinuxPodConfig {
             cri_socket: env_value(CRI_SOCKET_ENV).map(PathBuf::from),
             cluster: env_value(CLUSTER_ENV).unwrap_or_default(),
             cluster_uid: env_value(CLUSTER_UID_ENV).unwrap_or_default(),
@@ -185,7 +157,7 @@ mod tests {
 
     #[test]
     fn the_dns_front_listens_only_on_loopback_or_the_pod_address() {
-        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let ip = |text: &str| text.parse::<IpAddr>().expect("valid ip");
         assert!(listen_allowed(ip("127.0.0.1"), None, false));
         assert!(listen_allowed(ip("::1"), None, false));
         assert!(listen_allowed(ip("10.1.2.3"), Some(ip("10.1.2.3")), false));
@@ -196,7 +168,7 @@ mod tests {
 
     #[test]
     fn in_the_host_network_the_dns_front_listens_only_on_loopback() {
-        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let ip = |text: &str| text.parse::<IpAddr>().expect("valid ip");
         assert!(listen_allowed(ip("127.0.0.1"), Some(ip("10.1.2.3")), true));
         assert!(
             !listen_allowed(ip("10.1.2.3"), Some(ip("10.1.2.3")), true),

@@ -2,19 +2,17 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Live OS sensor instantiation (`SensorPort`), periodic polling, and dispatch
-//! into the daemon evaluation pipeline (`DecideRequestFrame`). Every coverage gap and
-//! every failure is published as a [`SensorReport`] instead of being swallowed. The sensor runs
-//! on its own thread: a batch of decisions can take seconds, and child supervision must still
-//! send the heartbeats the engine and the updater exit without.
+//! Periodic polling of [`grdr_sensor_host::SensorHost`] on a dedicated thread and dispatch into
+//! the daemon evaluation pipeline (`DecideRequestFrame`). Every coverage gap and failure is
+//! published as a [`SensorReport`] instead of being swallowed.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Finding};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_ports::SensorPort;
+use grdr_sensor_host::{FindingsSink, SensorHost, SensorHostConfig};
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
@@ -24,20 +22,7 @@ const MAX_SENSOR_BATCH: usize = 16;
 const SENSOR_POLL_PERIOD: Duration = Duration::from_secs(1);
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
-#[cfg(target_os = "linux")]
-type OsSensor = crate::node_sensor::LinuxOsSensor;
-#[cfg(target_os = "macos")]
-type OsSensor = grdr_sensor_macos::MacOsSensor<grdr_sensor_macos::MacOsTier1EventSource>;
-#[cfg(target_os = "windows")]
-type OsSensor = grdr_sensor_windows::WindowsSensor<grdr_sensor_windows::LiveWindowsEtwSource>;
-
-pub(crate) struct OsSensorSetup {
-    pub(crate) sensor: Option<OsSensor>,
-    pub(crate) reports: Vec<SensorReport>,
-    pub(crate) polled_source: &'static str,
-}
-
-/// The thread that polls the OS sensor and dispatches its events.
+/// The thread that polls the OS sensor host and dispatches its events.
 pub(crate) enum SensorThread {
     Running {
         stop: Sender<()>,
@@ -47,12 +32,13 @@ pub(crate) enum SensorThread {
 }
 
 pub(crate) struct PlatformSensor {
-    sensor: Option<OsSensor>,
-    baseline: Vec<SensorReport>,
-    polled_source: &'static str,
-    poll_fault: Option<SensorReason>,
+    host: SensorHost,
     dispatch_fault: Option<SensorReason>,
     hook_seq: u64,
+}
+
+struct DaemonFindingsSink {
+    state: DaemonState,
 }
 
 impl SensorThread {
@@ -103,7 +89,6 @@ impl SensorThread {
     /// answered from the floor at once instead of waiting on the engine.
     pub(crate) fn stop_after<T>(self, shutdown: impl FnOnce() -> T) -> T {
         let thread = match self {
-            // Dropping the sender wakes the thread, which then starts no new batch.
             Self::Running { stop, thread } => {
                 drop(stop);
                 Some(thread)
@@ -122,35 +107,25 @@ impl SensorThread {
 
 impl PlatformSensor {
     fn initialize(device_id: &str, device_name: &str, state: &DaemonState) -> Self {
-        let setup = os_sensor_setup(device_id, device_name, state);
+        let mut config = SensorHostConfig::observe(device_id, device_name);
+        config.findings_sink = Box::new(DaemonFindingsSink {
+            state: state.clone(),
+        });
+        #[cfg(target_os = "linux")]
+        {
+            let (linux, mode) = crate::node_sensor::linux_host_parts(state);
+            config.linux = linux;
+            config.mode = mode;
+        }
         Self {
-            sensor: setup.sensor,
-            baseline: setup.reports,
-            polled_source: setup.polled_source,
-            poll_fault: None,
+            host: SensorHost::start(config),
             dispatch_fault: None,
             hook_seq: 1,
         }
     }
 
-    /// Coverage as it stands now: the startup baseline, with the polled source and the decision
-    /// dispatch marked unavailable while they are failing.
     pub(crate) fn reports(&self) -> Vec<SensorReport> {
-        let mut reports: Vec<SensorReport> = self
-            .baseline
-            .iter()
-            .map(
-                |report| match (&self.poll_fault, report.source == self.polled_source) {
-                    (Some(fault), true) => SensorReport::new(
-                        &report.source,
-                        SensorCoverage::Unavailable(fault.clone()),
-                    ),
-                    _ => report.clone(),
-                },
-            )
-            .collect();
-        #[cfg(target_os = "linux")]
-        reports.extend(self.sensor.iter().flat_map(OsSensor::runtime_reports));
+        let mut reports = self.host.reports();
         if let Some(fault) = &self.dispatch_fault {
             reports.push(SensorReport::new(
                 DISPATCH_SOURCE,
@@ -159,109 +134,16 @@ impl PlatformSensor {
         }
         reports
     }
-
-    fn poll_attempts(&mut self) -> Vec<ActionAttempt> {
-        let Some(sensor) = self.sensor.as_mut() else {
-            return Vec::new();
-        };
-        match sensor.poll_events(MAX_SENSOR_BATCH) {
-            Ok(attempts) => {
-                self.poll_fault = None;
-                attempts
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, sensor = self.polled_source, "sensor poll failed");
-                self.poll_fault = Some(SensorReason::with_detail(
-                    SensorReasonCode::PollFailed,
-                    &err.to_string(),
-                ));
-                Vec::new()
-            }
-        }
-    }
 }
 
-#[cfg(target_os = "linux")]
-fn os_sensor_setup(device_id: &str, device_name: &str, state: &DaemonState) -> OsSensorSetup {
-    crate::node_sensor::linux_setup(device_id, device_name, state)
-}
-
-#[cfg(target_os = "macos")]
-fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> OsSensorSetup {
-    OsSensorSetup {
-        sensor: Some(grdr_sensor_macos::MacOsSensor::new(
-            grdr_sensor_macos::MacOsTier1EventSource::live(),
-            device_id,
-            device_name,
-        )),
-        reports: vec![SensorReport::new(
-            "macos-tier1",
-            SensorCoverage::Reduced(SensorReason::new(
-                SensorReasonCode::EndpointSecurityNotAttached,
-            )),
-        )],
-        polled_source: "macos-tier1",
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> OsSensorSetup {
-    use grdr_sensor_windows::{EtwSessionState, WindowsSensorError};
-
-    let start_failed = |err: WindowsSensorError| OsSensorSetup {
-        sensor: None,
-        reports: vec![SensorReport::new(
-            "windows-etw",
-            SensorCoverage::Unavailable(SensorReason::with_detail(
-                SensorReasonCode::EtwStartFailed,
-                &err.to_string(),
-            )),
-        )],
-        polled_source: "windows-etw",
-    };
-    let mut source = match grdr_sensor_windows::LiveWindowsEtwSource::with_default_descriptor() {
-        Ok(source) => source,
-        Err(err) => return start_failed(err),
-    };
-    let coverage = match source.start_session() {
-        Ok(status) if status.session_state == EtwSessionState::Running => {
-            if status.failed_providers == 0 {
-                SensorCoverage::Full
-            } else {
-                SensorCoverage::Reduced(SensorReason::with_detail(
-                    SensorReasonCode::EtwProvidersFailed,
-                    &status.failed_providers.to_string(),
-                ))
-            }
-        }
-        Ok(status) if status.session_state == EtwSessionState::DegradedUnprivilegedW0 => {
-            SensorCoverage::Reduced(SensorReason::with_detail(
-                SensorReasonCode::EtwSessionDegraded,
-                &status.detail,
-            ))
-        }
-        Ok(status) => SensorCoverage::Unavailable(SensorReason::with_detail(
-            SensorReasonCode::EtwSessionNotRunning,
-            &status.detail,
-        )),
-        Err(err) => SensorCoverage::Unavailable(SensorReason::with_detail(
-            SensorReasonCode::EtwStartFailed,
-            &err.to_string(),
-        )),
-    };
-    let sensor = match grdr_sensor_windows::WindowsSensor::new(source, device_id, device_name) {
-        Ok(sensor) => sensor,
-        Err(err) => return start_failed(err),
-    };
-    OsSensorSetup {
-        sensor: Some(sensor),
-        reports: vec![SensorReport::new("windows-etw", coverage)],
-        polled_source: "windows-etw",
+impl FindingsSink for DaemonFindingsSink {
+    fn record_findings(&mut self, findings: &[Finding]) {
+        self.state.record_sensor_findings(findings);
     }
 }
 
 fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
-    let attempts = sensor.poll_attempts();
+    let attempts = sensor.host.poll(MAX_SENSOR_BATCH);
     let mut first_dispatch_error = None;
     if !attempts.is_empty() {
         let mono_ms = SystemClock::new()

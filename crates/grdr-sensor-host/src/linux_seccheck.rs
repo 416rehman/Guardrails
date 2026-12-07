@@ -3,7 +3,7 @@
 
 //! The gVisor `seccheck` front: the node's consumer of the `runsc` remote sink. One thread takes
 //! sandboxes as they connect. Each peer is bound to its pod (`seccheck_peer`) before anything is
-//! allocated for it, and gets its own thread (`node_seccheck_stream`) up to
+//! allocated for it, and gets its own thread (`linux_seccheck_stream`) up to
 //! `seccheck_connections_max`. Actions wait in a bounded queue for the next poll. Every point
 //! that does not become an action is counted: points the sandbox dropped, the queue or a hold had
 //! no room for, or that did not decode are loss; points that name no container, a container of
@@ -19,20 +19,20 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use grdr_model::ActionAttempt;
-use grdr_sensor_linux::limits::EndpointLinuxSensorLimits;
 use grdr_sensor_linux::seccheck::SeccheckNode;
 use grdr_sensor_linux::seccheck_listener::{SeccheckListener, SeccheckPeer, SeccheckStopper};
 use grdr_sensor_linux::seccheck_peer::{PeerSandbox, sandbox_of_peer};
 
-use crate::node_fronts::FrontThread;
-use crate::node_seccheck_stream::{SandboxStream, StreamContext};
-use crate::node_workloads::ContainerWorkloads;
-use crate::sensor_health::{SensorReason, SensorReasonCode};
+use crate::config::SensorHostLimits;
+use crate::coverage::{SensorReason, SensorReasonCode};
+use crate::linux_fronts::FrontThread;
+use crate::linux_seccheck_stream::{SandboxStream, StreamContext};
+use crate::linux_workloads::ContainerWorkloads;
 
 /// How often a repeating front warning is logged.
 const WARN_EVERY: Duration = Duration::from_secs(60);
 
-/// What the connection threads hand to the daemon poll.
+/// What the connection threads hand to the host poll.
 #[derive(Clone)]
 pub(crate) struct SeccheckFeed {
     queue: Arc<Mutex<VecDeque<ActionAttempt>>>,
@@ -157,16 +157,15 @@ impl Drop for ConnectedPod {
 }
 
 impl SeccheckBounds {
-    pub(crate) fn from_limits(limits: &EndpointLinuxSensorLimits, max_skew: Duration) -> Self {
-        let to_usize = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+    pub(crate) fn from_limits(limits: &SensorHostLimits) -> Self {
         Self {
-            connections_max: to_usize(limits.seccheck_connections_max),
-            frame_max_bytes: to_usize(limits.seccheck_frame_max_bytes),
+            connections_max: limits.seccheck_connections_max,
+            frame_max_bytes: limits.seccheck_frame_max_bytes,
             container_id_max_bytes: limits.cri_field_max_bytes,
-            pending_max: to_usize(limits.seccheck_pending_max),
-            read_timeout: Duration::from_millis(u64::from(limits.seccheck_read_timeout_ms)),
-            accept_poll: Duration::from_millis(u64::from(limits.seccheck_accept_poll_ms)),
-            max_skew,
+            pending_max: limits.seccheck_pending_max,
+            read_timeout: limits.seccheck_read_timeout,
+            accept_poll: limits.seccheck_accept_poll,
+            max_skew: limits.seccheck_max_skew,
         }
     }
 }
@@ -193,10 +192,13 @@ impl WarnGate {
     }
 }
 
-/// Binds each peer through `/proc`: its executable must be one of `exe_names` and its cgroup
+/// Binds each peer through `proc_root`: its executable must be one of `exe_names` and its cgroup
 /// must name a pod.
-pub(crate) fn proc_peer_resolver(exe_names: Vec<String>, cgroup_max_bytes: usize) -> PeerResolver {
-    let proc_root = PathBuf::from("/proc");
+pub(crate) fn proc_peer_resolver(
+    proc_root: PathBuf,
+    exe_names: Vec<String>,
+    cgroup_max_bytes: usize,
+) -> PeerResolver {
     Arc::new(move |pid| {
         sandbox_of_peer(&proc_root, pid, &exe_names, cgroup_max_bytes)
             .map_err(|err| err.to_string())
@@ -331,5 +333,5 @@ pub(crate) fn stream_context(
 }
 
 #[cfg(test)]
-#[path = "node_seccheck_tests.rs"]
+#[path = "linux_seccheck_tests.rs"]
 mod tests;
