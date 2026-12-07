@@ -2,21 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::net::IpAddr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use grdr_schema::limits::{EgressDeliveryLimits, load_embedded_limits};
+use grdr_schema::limits::{EgressDeliveryLimits, LimitsConfig, load_embedded_limits};
 use ipnet::IpNet;
+use rustls::ClientConfig;
+use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 
 use crate::EgressError;
 use crate::address::{is_internal_ip, is_metadata_ip, overlaps_ipv4_carrying_v6};
+use crate::tls::{parse_pem_ca_roots, tls_client_config_with_roots};
 
-static EMBEDDED_LIMITS: LazyLock<Result<EgressDeliveryLimits, String>> = LazyLock::new(|| {
-    load_embedded_limits()
-        .map(|l| l.egress.delivery)
-        .map_err(|e| e.to_string())
-});
+static EMBEDDED_LIMITS: LazyLock<Result<LimitsConfig, String>> =
+    LazyLock::new(|| load_embedded_limits().map_err(|e| e.to_string()));
 
 /// What an organisation administrator may change about its outgoing deliveries. Unset
 /// timeouts take the `[egress.delivery]` defaults of `contracts/limits.toml`.
@@ -41,6 +41,7 @@ pub struct EgressPolicy {
     request_timeout: Duration,
     smtp_timeout: Duration,
     max_response_bytes: usize,
+    custom_tls_roots: Vec<CertificateDer<'static>>,
 }
 
 impl EgressPolicy {
@@ -53,6 +54,7 @@ impl EgressPolicy {
             request_timeout: Duration::from_millis(limits.request_timeout_ms),
             smtp_timeout: Duration::from_millis(limits.smtp_timeout_ms),
             max_response_bytes: limits.max_response_bytes,
+            custom_tls_roots: Vec::new(),
         }
     }
 
@@ -104,6 +106,21 @@ impl EgressPolicy {
         self
     }
 
+    /// Adds PEM root CA certificates for TLS endpoints; configured roots replace platform trust.
+    pub fn with_custom_ca_pem(mut self, ca_pem: &[u8]) -> Result<Self, EgressError> {
+        self.custom_tls_roots.extend(parse_pem_ca_roots(ca_pem)?);
+        Ok(self)
+    }
+
+    /// Returns a custom TLS client config when private CA roots were supplied.
+    pub fn tls_client_config(&self) -> Result<Option<Arc<ClientConfig>>, EgressError> {
+        if self.custom_tls_roots.is_empty() {
+            Ok(None)
+        } else {
+            tls_client_config_with_roots(&self.custom_tls_roots).map(Some)
+        }
+    }
+
     #[must_use]
     pub fn host_constraints(&self) -> &[String] {
         &self.host_constraints
@@ -147,10 +164,14 @@ impl EgressPolicy {
     }
 }
 
-fn embedded_limits() -> Result<&'static EgressDeliveryLimits, EgressError> {
+pub(crate) fn embedded_limits_config() -> Result<&'static LimitsConfig, EgressError> {
     EMBEDDED_LIMITS
         .as_ref()
         .map_err(|detail| EgressError::Settings(format!("embedded limits unusable: {detail}")))
+}
+
+fn embedded_limits() -> Result<&'static EgressDeliveryLimits, EgressError> {
+    embedded_limits_config().map(|cfg| &cfg.egress.delivery)
 }
 
 fn parse_allowed_ranges(
