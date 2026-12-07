@@ -1266,7 +1266,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:7aeb20939738117c990c5da23e07cf6728c903f4ba37c4e02df6d1a501bf0f35 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:80d9893b4c62ddd4b8da06ba488c4a5a5d45744c3a816ac89c06c5a11ce2fc26 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1288,7 +1288,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (665 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1650,6 +1650,8 @@ Generated automatically from `contracts/codes/registry.toml` (665 registered cod
 | `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KITSCHEMA-0001` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
+| `GRDR-KITSCHEMA-0002` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -1958,7 +1960,7 @@ Generated automatically from `contracts/codes/registry.toml` (665 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:e9bf4e627525eb4d188413f2abed0031d628dc3b884cdd519e71119586a7b0a2 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1978,10 +1980,11 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (69 registered crates).
+Generated automatically from `contracts/architecture.toml` (70 registered crates).
 
 | Layer | Crate |
 | --- | --- |
+| `0` | `grdr-kit-schema` |
 | `0` | `grdr-proto` |
 | `0` | `grdr-schema` |
 | `1` | `grdr-compat` |
@@ -2052,7 +2055,7 @@ Generated automatically from `contracts/architecture.toml` (69 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:c4a61d32ee8501632e6839badc27f1aff26d3e849bc8cc00856f1229ea4c2c97 -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2085,10 +2088,11 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (54)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
+| `grdr-kit-schema` | `experimental` | `Verdict-free telemetry kit protobuf and ProtoJSON codecs (contracts/proto/grdr/kit/*).` |
 | `grdr-proto` | `experimental` | `Generated protobuf wire and contract messages (contracts/proto/grdr/*).` |
 | `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts.` |
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
@@ -2117,6 +2121,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:common.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:entity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:event.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:kit.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:decision.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:finding.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:assurance.v1alpha1` | `experimental` | `contracts/proto/grdr` |

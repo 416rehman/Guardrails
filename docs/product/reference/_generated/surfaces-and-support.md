@@ -30,10 +30,11 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (54)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
+| `grdr-kit-schema` | `experimental` | `Verdict-free telemetry kit protobuf and ProtoJSON codecs (contracts/proto/grdr/kit/*).` |
 | `grdr-proto` | `experimental` | `Generated protobuf wire and contract messages (contracts/proto/grdr/*).` |
 | `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts.` |
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
@@ -62,6 +63,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:common.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:entity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:event.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:kit.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:decision.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:finding.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:assurance.v1alpha1` | `experimental` | `contracts/proto/grdr` |

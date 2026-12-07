@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (665 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -381,6 +381,8 @@ Generated automatically from `contracts/codes/registry.toml` (665 registered cod
 | `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KITSCHEMA-0001` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
+| `GRDR-KITSCHEMA-0002` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
