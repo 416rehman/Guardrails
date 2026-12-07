@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
@@ -163,6 +163,18 @@ impl AppState {
                         rule.id
                     ),
                     "Use policy exceptions or create a scoped rule instead.",
+                ));
+            }
+            if mode_rank(next_mode) > mode_rank(Mode::Watch) && !auth.allows_scope("policy:approve")
+            {
+                return Err(CodedError::new(
+                    CODE_UNAUTHORIZED,
+                    format!(
+                        "Promoting rule `{}` out of Watch to {} requires the approver role (`policy:approve`).",
+                        rule.id,
+                        next_mode.label()
+                    ),
+                    "Authenticate with a principal carrying `policy:approve` before promoting rules out of Watch.",
                 ));
             }
             if mode_rank(next_mode) < mode_rank(rule.mode) && !auth.confirmation.is_step_up() {

@@ -367,7 +367,7 @@ fn wildcard_seg_match(pat: &[u8], tgt: &[u8]) -> bool {
     pi == pat.len()
 }
 
-fn resolve_layer_setting(
+pub fn resolve_layer_setting(
     parent: LayerModeSetting,
     child: LayerModeSetting,
 ) -> Option<(LayerModeSetting, ChangePolarity)> {

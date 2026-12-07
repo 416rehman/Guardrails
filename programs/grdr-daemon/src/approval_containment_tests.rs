@@ -9,11 +9,17 @@ use std::path::PathBuf;
 use grdr_crypto::approver_test_keys::TestApproverKey;
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_model::{
-    ActionClass, ApprovalGrade, ApprovalState, InstallProfile, LocalApproval, LocalClickApproval,
-    Mode, PolicyPack, PolicyRule, RuleMatch,
+    ActionClass, ApprovalGrade, ApprovalState, GrantScope, InstallProfile, LocalApproval,
+    LocalClickApproval, Mode, PolicyPack, PolicyRule, RuleMatch,
 };
 use grdr_store_local::StoredContainment;
-use grdr_wire::approval_frames::{AnswerApprovalFrame, GetApprovalFrame};
+use grdr_wire::approval::{
+    ApprovalStatement, FREEZE_TARGET, ProofAlgorithm, RESUME_TARGET, SpecialActionClass,
+    StatementPurpose, StepUpNote, StepUpProof, VerificationMethod, rule_id_for_class,
+};
+use grdr_wire::approval_frames::{
+    AnswerApprovalFrame, GetApprovalFrame, QueuedApprovalChallenge, QueuedApprovalProof,
+};
 use grdr_wire::floor_bin::{FloorMatchKind, FloorRuleRecord};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
@@ -22,13 +28,20 @@ use grdr_wire::messages::{
 };
 use jiff::{SignedDuration, Timestamp};
 
+use crate::approval_ops::tests::{
+    command_statement, has_pending_challenge, install_approver, pending_count_for,
+};
+use crate::approval_ops::{
+    INVALID_APPROVAL, accept_command_proof, accept_grant_proof, accept_queued_proof,
+    prepare_approval, prepare_challenge,
+};
 use crate::approval_streaks::{frozen, refresh_expired};
 use crate::approvals::tests::{eligible_grants, prove, queue};
 use crate::approvals::{grant_visible, matches_grant};
 use crate::decision::ApprovalRequirement;
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, DecisionOrigin};
-use crate::types::Containment;
+use crate::types::{Containment, LocalAccess};
 
 const RULE_ID: &str = "local.contained";
 const NOT_FOUND: &str = "Approval request not found.";
@@ -508,4 +521,479 @@ fn a_contained_owner_survives_a_restart_and_manual_grants_follow_the_same_rule()
         .insert("grant-sandboxed".to_owned(), contained.clone());
     assert!(grant_visible(&data, "grant-sandboxed", contained));
     assert!(grant_visible(&data, "grant-sandboxed", standard));
+}
+
+fn sign_statement(statement: &ApprovalStatement, key: &TestApproverKey) -> StepUpNote {
+    let proof = StepUpProof {
+        method: VerificationMethod::WindowsHello,
+        algorithm: ProofAlgorithm::EcdsaP256Sha256,
+        credential_id: "test-approver".to_owned(),
+        signature_b64: key.sign_b64(&statement.challenge().unwrap()).unwrap(),
+    };
+    StepUpNote {
+        summary: statement.summary.clone(),
+        action_digest: statement.action_digest.clone(),
+        receipt_id: statement.receipt_id.clone(),
+        daemon_challenge: statement.daemon_challenge.clone(),
+        statement: Some(statement.clone()),
+        proof: Some(proof),
+    }
+}
+
+#[test]
+fn protected_mode_denies_step_up_and_prepare_approval_to_contained_callers() {
+    let base = TempBase(crate::dir_guard::private_ephemeral_base_dir().join(format!(
+        "grdr-approval-protected-{}",
+        uuid::Uuid::now_v7().simple()
+    )));
+    let state = DaemonState::initialize_unprivileged_for_test(
+        base.0.join("data"),
+        base.0.join("state"),
+        InstallProfile::Protected,
+    )
+    .unwrap();
+    let standard = CallerPrincipal {
+        uid: Some(501),
+        windows_sid: Some("S-1-5-21-7-8-9-501".to_owned()),
+        containment: Containment::Standard,
+    };
+    let contained = CallerPrincipal {
+        containment: Containment::Contained,
+        ..standard.clone()
+    };
+    let now = now_wall_checked().unwrap();
+    let ks_rule = rule_id_for_class(SpecialActionClass::KillSwitch).unwrap();
+    let standard_id = {
+        let mut data = state.inner.lock().unwrap();
+        install_approver(&mut data, ApprovalGrade::G2);
+        data.packs.push(review_pack());
+        enqueue(
+            &mut data,
+            &read("sess-prot", "/work/prot.txt"),
+            &standard,
+            now,
+        )
+    };
+    let freeze_statement = {
+        let data = state.inner.lock().unwrap();
+        command_statement(
+            &data,
+            StatementPurpose::KillSwitch,
+            ks_rule,
+            FREEZE_TARGET,
+            ApprovalGrade::G1,
+            now,
+        )
+    };
+    let freeze_payload = serde_json::to_vec(&freeze_statement).unwrap();
+
+    // Direct prepare_approval must refuse contained callers in Protected mode.
+    {
+        let mut data = state.inner.lock().unwrap();
+        assert_eq!(
+            prepare_approval(&mut data, &freeze_payload, &contained, now),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+        assert!(data.pending_approvals.is_empty());
+    }
+
+    // Standard caller with StepUp access can prepare its own challenge in Protected mode.
+    let prepared_reply = crate::local_dispatch::dispatch_with_access(
+        &LocalRequestFrame {
+            kind: LocalCommandKind::PrepareApproval as i32,
+            payload: freeze_payload.clone(),
+            ..LocalRequestFrame::default()
+        },
+        &state,
+        LocalAccess::StepUp,
+        &standard,
+    );
+    assert!(prepared_reply.ok, "{}", prepared_reply.message);
+    let prepared: ApprovalStatement = serde_json::from_slice(&prepared_reply.payload).unwrap();
+    assert!(has_pending_challenge(
+        &state.inner.lock().unwrap(),
+        &standard,
+        &prepared.daemon_challenge
+    ));
+
+    // Contained callers on the same account are downgraded to ReadOnly in Protected mode, even if
+    // StepUp or Privileged access is passed to local dispatch.
+    for access in [LocalAccess::StepUp, LocalAccess::Privileged] {
+        for (kind, payload) in [
+            (LocalCommandKind::PrepareApproval, freeze_payload.clone()),
+            (LocalCommandKind::ListApprovals, Vec::new()),
+            (
+                LocalCommandKind::GetApproval,
+                GetApprovalFrame::request_payload(standard_id.clone()),
+            ),
+            (
+                LocalCommandKind::PrepareQueuedApproval,
+                GetApprovalFrame::request_payload(standard_id.clone()),
+            ),
+            (
+                LocalCommandKind::AnswerApproval,
+                AnswerApprovalFrame::request_payload(standard_id.clone(), ApprovalAnswer::Deny),
+            ),
+            (LocalCommandKind::IssueGrant, Vec::new()),
+            (LocalCommandKind::RevokeGrant, Vec::new()),
+            (LocalCommandKind::SetKillSwitch, Vec::new()),
+            (LocalCommandKind::Reload, Vec::new()),
+        ] {
+            let reply = crate::local_dispatch::dispatch_with_access(
+                &LocalRequestFrame {
+                    kind: kind as i32,
+                    payload,
+                    ..LocalRequestFrame::default()
+                },
+                &state,
+                access,
+                &contained,
+            );
+            assert!(!reply.ok, "{access:?} {kind:?} unexpectedly succeeded");
+            assert_eq!(reply.error_code, "GRDR-DAEM-0004");
+        }
+        let status = crate::local_dispatch::dispatch_with_access(
+            &LocalRequestFrame {
+                kind: LocalCommandKind::Status as i32,
+                ..LocalRequestFrame::default()
+            },
+            &state,
+            access,
+            &contained,
+        );
+        assert!(status.ok);
+        let doc: serde_json::Value = serde_json::from_slice(&status.payload).unwrap();
+        assert_eq!(
+            doc.get("caller_privileged")
+                .and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+    }
+
+    let data = state.inner.lock().unwrap();
+    assert_eq!(pending_count_for(&data, &standard), 1);
+    assert_eq!(pending_count_for(&data, &contained), 0);
+    assert!(has_pending_challenge(
+        &data,
+        &standard,
+        &prepared.daemon_challenge
+    ));
+}
+
+#[test]
+fn contained_callers_never_overwrite_evict_or_answer_standard_pending_challenges() {
+    let fx = Fixture::new("challenge-containment");
+    let (standard, contained) = (&fx.standard, &fx.contained);
+    let now = Timestamp::from_millisecond(now_wall_checked().unwrap().as_millisecond()).unwrap();
+    let ks_rule = rule_id_for_class(SpecialActionClass::KillSwitch).unwrap();
+    let std_req = read("sess-ch-std", "/work/ch-std.txt");
+    let contained_req = read("sess-ch-low", "/work/ch-low.txt");
+
+    let (
+        std_cmd,
+        std_empty_id,
+        std_queued_id,
+        std_queued_ch,
+        std_grant_statement,
+        contained_queued_id,
+    ) = {
+        let mut data = fx.state.inner.lock().unwrap();
+        let device_id = data.device_id.clone();
+
+        // Standard command challenge (non-empty request_id).
+        let std_cmd_req = command_statement(
+            &data,
+            StatementPurpose::KillSwitch,
+            ks_rule,
+            FREEZE_TARGET,
+            ApprovalGrade::G0,
+            now,
+        );
+        let std_cmd: ApprovalStatement = serde_json::from_slice(
+            &prepare_approval(
+                &mut data,
+                &serde_json::to_vec(&std_cmd_req).unwrap(),
+                standard,
+                now,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Standard challenge with empty request_id (deduped by target_pattern).
+        let mut std_empty_req = command_statement(
+            &data,
+            StatementPurpose::KillSwitch,
+            ks_rule,
+            RESUME_TARGET,
+            ApprovalGrade::G0,
+            now,
+        );
+        std_empty_req.request_id.clear();
+        let std_empty_id: ApprovalStatement = serde_json::from_slice(
+            &prepare_challenge(&mut data, std_empty_req, standard, now, None).unwrap(),
+        )
+        .unwrap();
+
+        // Standard grant challenge via prepare_challenge.
+        let std_grant_req = ApprovalStatement {
+            purpose: StatementPurpose::Grant,
+            device_id,
+            request_id: "cfg-std-grant".to_owned(),
+            receipt_id: "rcp-cfg-std".to_owned(),
+            daemon_challenge: String::new(),
+            rule_id: "essentials.credential-stores".to_owned(),
+            session_id: "cli".to_owned(),
+            action_class: ActionClass::FileRead,
+            target_pattern: grdr_model::receipt_target_fingerprint("/work/std-grant.txt"),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            issued_at_unix_ms: u64::try_from(now.as_millisecond()).unwrap(),
+            action_digest: "cfg-digest".to_owned(),
+            summary: "Read file once".to_owned(),
+            expires_at: None,
+            remaining_uses: None,
+        };
+        let std_grant_statement: ApprovalStatement = serde_json::from_slice(
+            &prepare_challenge(&mut data, std_grant_req, standard, now, None).unwrap(),
+        )
+        .unwrap();
+
+        // Standard queued approval challenge via PrepareQueuedApproval path.
+        let std_queued_id = enqueue(&mut data, &std_req, standard, now);
+        let std_entry = data
+            .approvals
+            .iter()
+            .find(|entry| entry.approval.request.id == std_queued_id)
+            .unwrap()
+            .clone();
+        let std_queued_ch: QueuedApprovalChallenge = serde_json::from_slice(
+            &crate::queued_proofs::prepare(&mut data, &std_entry, standard, now).unwrap(),
+        )
+        .unwrap();
+
+        // Contained queued approval so both contained and standard can prepare on it.
+        let contained_queued_id = enqueue(&mut data, &contained_req, contained, now);
+
+        (
+            std_cmd,
+            std_empty_id,
+            std_queued_id,
+            std_queued_ch,
+            std_grant_statement,
+            contained_queued_id,
+        )
+    };
+
+    // Contained calls prepare_challenge with matching request_id, empty request_id + same
+    // target_pattern, and > MAX_PENDING_PER_CALLER distinct requests.
+    {
+        let mut data = fx.state.inner.lock().unwrap();
+        let mut dup_id = std_cmd.clone();
+        dup_id.daemon_challenge.clear();
+        prepare_challenge(&mut data, dup_id, contained, now, None).unwrap();
+
+        let mut dup_empty = std_empty_id.clone();
+        dup_empty.daemon_challenge.clear();
+        prepare_challenge(&mut data, dup_empty, contained, now, None).unwrap();
+
+        for idx in 0..40_usize {
+            let mut flood = command_statement(
+                &data,
+                StatementPurpose::KillSwitch,
+                ks_rule,
+                FREEZE_TARGET,
+                ApprovalGrade::G0,
+                now,
+            );
+            flood.request_id = format!("flood-contained-{idx}");
+            prepare_challenge(&mut data, flood, contained, now, None).unwrap();
+        }
+
+        // Standard's challenges remain untouched and un-evicted; contained is capped at 32.
+        assert_eq!(pending_count_for(&data, standard), 4);
+        assert_eq!(pending_count_for(&data, contained), 32);
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_cmd.daemon_challenge
+        ));
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_empty_id.daemon_challenge
+        ));
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_grant_statement.daemon_challenge
+        ));
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_queued_ch.statement.daemon_challenge
+        ));
+    }
+
+    // Valid signed proofs prepared for standard cannot be redeemed by contained, and stay valid
+    // for standard afterwards.
+    let std_cmd_note = sign_statement(&std_cmd, &fx.key);
+    let std_queued_proof = QueuedApprovalProof {
+        daemon_challenge: std_queued_ch.statement.daemon_challenge.clone(),
+        proof: sign_statement(&std_queued_ch.statement, &fx.key)
+            .proof
+            .unwrap(),
+    };
+    let std_grant_note = sign_statement(&std_grant_statement, &fx.key);
+    let std_grant = grdr_model::Grant {
+        grant_id: std_grant_statement.request_id.clone(),
+        rule_id: std_grant_statement.rule_id.clone(),
+        session_id: std_grant_statement.session_id.clone(),
+        device_id: std_grant_statement.device_id.clone(),
+        action_class: std_grant_statement.action_class,
+        target_pattern: std_grant_statement.target_pattern.clone(),
+        scope: std_grant_statement.scope,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: std_grant_statement.expires_at,
+        remaining_uses: std_grant_statement.remaining_uses,
+        note: serde_json::to_string(&std_grant_note).unwrap(),
+        key_id: None,
+        signature: None,
+    };
+
+    {
+        let mut data = fx.state.inner.lock().unwrap();
+        assert_eq!(
+            accept_command_proof(
+                &mut data,
+                &serde_json::to_string(&std_cmd_note).unwrap(),
+                StatementPurpose::KillSwitch,
+                contained,
+                now,
+            ),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+        assert_eq!(
+            accept_queued_proof(
+                &mut data,
+                &std_queued_id,
+                std_queued_proof.clone(),
+                contained,
+                now,
+            ),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+        assert_eq!(
+            accept_grant_proof(&mut data, &std_grant, contained, now),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_cmd.daemon_challenge
+        ));
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_queued_ch.statement.daemon_challenge
+        ));
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &std_grant_statement.daemon_challenge
+        ));
+
+        // Standard still redeems every one of its own challenges.
+        assert!(
+            accept_command_proof(
+                &mut data,
+                &serde_json::to_string(&std_cmd_note).unwrap(),
+                StatementPurpose::KillSwitch,
+                standard,
+                now,
+            )
+            .is_ok()
+        );
+        assert!(
+            accept_queued_proof(&mut data, &std_queued_id, std_queued_proof, standard, now).is_ok()
+        );
+        assert!(accept_grant_proof(&mut data, &std_grant, standard, now).is_ok());
+    }
+
+    // On a contained-owned queued approval, contained and standard keep independent challenges.
+    let (contained_ch, std_on_contained_ch) = {
+        let mut data = fx.state.inner.lock().unwrap();
+        let entry = data
+            .approvals
+            .iter()
+            .find(|entry| entry.approval.request.id == contained_queued_id)
+            .unwrap()
+            .clone();
+        let c1: QueuedApprovalChallenge = serde_json::from_slice(
+            &crate::queued_proofs::prepare(&mut data, &entry, contained, now).unwrap(),
+        )
+        .unwrap();
+        let c2: QueuedApprovalChallenge = serde_json::from_slice(
+            &crate::queued_proofs::prepare(&mut data, &entry, standard, now).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(c1.statement.daemon_challenge, c2.statement.daemon_challenge);
+        assert!(has_pending_challenge(
+            &data,
+            contained,
+            &c1.statement.daemon_challenge
+        ));
+        assert!(has_pending_challenge(
+            &data,
+            standard,
+            &c2.statement.daemon_challenge
+        ));
+        (c1, c2)
+    };
+    let contained_proof = QueuedApprovalProof {
+        daemon_challenge: contained_ch.statement.daemon_challenge.clone(),
+        proof: sign_statement(&contained_ch.statement, &fx.key)
+            .proof
+            .unwrap(),
+    };
+    let std_on_contained_proof = QueuedApprovalProof {
+        daemon_challenge: std_on_contained_ch.statement.daemon_challenge.clone(),
+        proof: sign_statement(&std_on_contained_ch.statement, &fx.key)
+            .proof
+            .unwrap(),
+    };
+    {
+        let mut data = fx.state.inner.lock().unwrap();
+        assert_eq!(
+            accept_queued_proof(
+                &mut data,
+                &contained_queued_id,
+                std_on_contained_proof.clone(),
+                contained,
+                now,
+            ),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+        assert_eq!(
+            accept_queued_proof(
+                &mut data,
+                &contained_queued_id,
+                contained_proof,
+                standard,
+                now,
+            ),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+    }
+    let answer_ok = fx.call(
+        LocalCommandKind::AnswerApproval,
+        AnswerApprovalFrame::request_payload_with_proof(
+            contained_queued_id,
+            ApprovalAnswer::ApproveOnce,
+            serde_json::to_vec(&std_on_contained_proof).unwrap(),
+        ),
+        standard,
+    );
+    assert!(answer_ok.ok, "{}", answer_ok.message);
 }

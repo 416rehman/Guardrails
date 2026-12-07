@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Unit tests for canonical sibling, `libexec`, and `self`-slot worker discovery.
+
+use std::path::{Path, PathBuf};
+
+use grdr_wire::endpoint::PlatformKind;
+use grdr_wire::install_layout::{
+    BrandInstallNames, InstallLayout, UpdateAuthorityKind, install_layout_for,
+};
+
+use super::discover_trusted_worker_with_layout;
+
+fn linux_layout() -> InstallLayout {
+    install_layout_for(
+        PlatformKind::Linux,
+        &BrandInstallNames {
+            namespace: "grdr".to_owned(),
+            windows_program_dir: "Guardrails ADR".to_owned(),
+            windows_data_dir: "Guardrails".to_owned(),
+        },
+    )
+}
+
+fn fresh_root(label: &str) -> PathBuf {
+    let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+        "grdr-worker-layout-{label}-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    grdr_peer_os::fs_open::create_private_dir_all(&root).expect("create private temp root");
+    root
+}
+
+fn create_private_dir(dir: &Path) {
+    grdr_peer_os::fs_open::create_private_dir_all(dir).expect("create private dir");
+}
+
+fn write_fake_worker(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write fake worker");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod fake worker");
+    }
+}
+
+#[test]
+fn linux_prefix_discovers_engine_in_libexec_and_companions_in_bin() {
+    let root = fresh_root("linux_libexec");
+    let prefix = root.join("prefix");
+    let bin_dir = prefix.join("bin");
+    let libexec_dir = prefix.join("libexec").join("grdr");
+    create_private_dir(&bin_dir);
+    create_private_dir(&libexec_dir);
+
+    let daemon_exe = bin_dir.join("grdr-daemon");
+    let engine_exe = libexec_dir.join("grdr-engine");
+    write_fake_worker(&daemon_exe, b"daemon");
+    write_fake_worker(&engine_exe, b"engine");
+    for worker in ["grdr-uplink", "grdr-updater", "grdr-proxy", "grdr-infer"] {
+        write_fake_worker(&bin_dir.join(worker), b"worker");
+    }
+
+    let layout = linux_layout();
+    let resolved_engine = discover_trusted_worker_with_layout(
+        &daemon_exe,
+        "grdr-engine",
+        false,
+        &layout,
+        UpdateAuthorityKind::Managed,
+        None,
+    );
+    assert_eq!(resolved_engine.as_deref(), Some(engine_exe.as_path()));
+
+    for worker in ["grdr-uplink", "grdr-updater", "grdr-proxy", "grdr-infer"] {
+        let resolved = discover_trusted_worker_with_layout(
+            &daemon_exe,
+            worker,
+            false,
+            &layout,
+            UpdateAuthorityKind::Managed,
+            None,
+        );
+        assert_eq!(
+            resolved.as_deref(),
+            Some(bin_dir.join(worker).as_path()),
+            "companion worker {worker}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn non_system_prefix_missing_engine_returns_none() {
+    let root = fresh_root("missing_engine");
+    let bin_dir = root.join("prefix").join("bin");
+    create_private_dir(&bin_dir);
+    let daemon_exe = bin_dir.join("grdr-daemon");
+    write_fake_worker(&daemon_exe, b"daemon");
+
+    let layout = linux_layout();
+    let resolved = discover_trusted_worker_with_layout(
+        &daemon_exe,
+        "grdr-engine",
+        false,
+        &layout,
+        UpdateAuthorityKind::Managed,
+        None,
+    );
+    assert_eq!(resolved, None);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn self_authority_resolves_active_slot_worker_before_libexec() {
+    let root = fresh_root("self_slot");
+    let sys_bin = root.join("usr_bin");
+    let sys_libexec = root.join("usr_libexec_grdr");
+    let slots_dir = root.join("slots");
+    let slot_libexec = slots_dir.join("slot_b").join("libexec").join("grdr");
+    create_private_dir(&sys_bin);
+    create_private_dir(&sys_libexec);
+    create_private_dir(&slot_libexec);
+
+    let daemon_exe = sys_bin.join("grdr-daemon");
+    let slot_engine = slot_libexec.join("grdr-engine");
+    let sys_engine = sys_libexec.join("grdr-engine");
+    write_fake_worker(&daemon_exe, b"daemon");
+    write_fake_worker(&slot_engine, b"slot-engine");
+    write_fake_worker(&sys_engine, b"sys-engine");
+
+    let layout = InstallLayout {
+        platform: PlatformKind::Linux,
+        namespace: "grdr".to_owned(),
+        system_bin_dirs: vec![sys_bin],
+        libexec_dir: sys_libexec,
+        slots_dir: slots_dir.clone(),
+        install_config_paths: Vec::new(),
+    };
+    write_fake_worker(&slots_dir.join("current"), b"b\n");
+    let active = grdr_wire::install_layout::resolve_active_slot(&slots_dir);
+    assert_eq!(active.as_deref(), Some("b"));
+
+    let resolved = discover_trusted_worker_with_layout(
+        &daemon_exe,
+        "grdr-engine",
+        false,
+        &layout,
+        UpdateAuthorityKind::SelfManaged,
+        active.as_deref(),
+    );
+    assert_eq!(resolved.as_deref(), Some(slot_engine.as_path()));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_bin_candidate_fails_closed_without_libexec_fallback() {
+    use std::os::unix::fs::symlink;
+
+    let root = fresh_root("symlink_refusal");
+    let prefix = root.join("prefix");
+    let bin_dir = prefix.join("bin");
+    let libexec_dir = prefix.join("libexec").join("grdr");
+    create_private_dir(&bin_dir);
+    create_private_dir(&libexec_dir);
+
+    let daemon_exe = bin_dir.join("grdr-daemon");
+    let real_engine = libexec_dir.join("grdr-engine");
+    write_fake_worker(&daemon_exe, b"daemon");
+    write_fake_worker(&real_engine, b"engine");
+    symlink(&real_engine, bin_dir.join("grdr-engine")).expect("symlink candidate");
+
+    let layout = linux_layout();
+    let resolved = discover_trusted_worker_with_layout(
+        &daemon_exe,
+        "grdr-engine",
+        false,
+        &layout,
+        UpdateAuthorityKind::Managed,
+        None,
+    );
+    assert_eq!(resolved, None);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
