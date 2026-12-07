@@ -3,6 +3,7 @@
 
 use jiff::Timestamp;
 
+use grdr_compat::load_embedded_lifecycle_contract;
 use grdr_comply::{
     parse_privacy_profile, parse_retention_preset,
     resolve_deployment_retention_default_with_defaults,
@@ -145,9 +146,24 @@ impl AppState {
         )?;
         let profile = parse_privacy_profile(&req.privacy_profile).map_err(comply_to_coded)?;
         let preset = parse_retention_preset(&req.retention_preset).map_err(comply_to_coded)?;
+        let lifecycle = load_embedded_lifecycle_contract().map_err(|err| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                err.to_string(),
+                "Restore a valid lifecycle.toml release contract.",
+            )
+        })?;
+        let Some(canonical_channel) = lifecycle.resolve_channel(&req.release_channel) else {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Unsupported release channel `{}`.", req.release_channel),
+                format!("Use one of: {}.", lifecycle.channels.allowed.join(", ")),
+            )
+            .into());
+        };
         let channel = validate_option_value(
             &self.defaults.config.options.release_channels,
-            &req.release_channel,
+            canonical_channel,
             "release channel",
         )?;
 

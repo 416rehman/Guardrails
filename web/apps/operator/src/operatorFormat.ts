@@ -4,6 +4,15 @@ import type { ConfigOption, OperatorRuntimeConfig } from "@grdr/api";
 
 export type EnumSelectOption = ConfigOption;
 
+export const RELEASE_CHANNEL_OPTIONS: readonly EnumSelectOption[] = [
+  { value: "nightly", label: "Nightly" },
+  { value: "canary", label: "Canary" },
+  { value: "beta", label: "Beta" },
+  { value: "stable", label: "Stable" },
+  { value: "lts", label: "LTS" },
+  { value: "airgap", label: "Air-gapped" },
+];
+
 const CAPTURE_RANK: Record<string, number> = {
   "metadata-only": 0,
   "metadata-and-signals": 1,

@@ -80,9 +80,12 @@ hipaa = "HIPAA Security Rule"
 "sox-itgc" = "SOX ITGC"
 
 [options.release_channels]
-order = ["stable", "canary", "airgap"]
-stable = "Stable"
+order = ["nightly", "canary", "beta", "stable", "lts", "airgap"]
+nightly = "Nightly"
 canary = "Canary"
+beta = "Beta"
+stable = "Stable"
+lts = "LTS"
 airgap = "Air-gapped"
 
 [options.residency_zones]
