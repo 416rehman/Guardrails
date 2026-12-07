@@ -148,6 +148,12 @@ where
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
         ctx
+    } else if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
     } else {
         return encode_connect_error(
             encoding,
@@ -158,6 +164,16 @@ where
             ),
         );
     };
+
+    if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE
+        && auth.principal_id.trim().is_empty()
+    {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
+    }
 
     if !public && let Err(err) = authorize_descriptor(desc, &auth, &state) {
         return encode_connect_error(encoding, &request_id, &err);

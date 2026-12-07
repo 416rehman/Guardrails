@@ -2949,17 +2949,16 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..240 {
+    let started = std::time::Instant::now();
+    loop {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-        if let Ok(link) =
-            connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
-        {
-            return Ok(link);
+        let attempt = connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts);
+        match attempt {
+            Ok(link) => return Ok(link),
+            Err(err) if started.elapsed() >= TEST_IPC_DEADLINE => return Err(err.into()),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
-    let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-    Ok(connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)?)
 }
 
 fn read_server_claims(

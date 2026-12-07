@@ -164,8 +164,6 @@ pub struct UpdateRuleRequest {
     pub reason_template: Option<String>,
     #[prost(string, optional, tag = "8")]
     pub cedar: Option<String>,
-    #[prost(string, optional, tag = "9")]
-    pub actor: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -195,8 +193,6 @@ pub struct UpdateRuleModeRequest {
     #[prost(enumeration = "crate::common::Mode", tag = "2")]
     #[serde(with = "mode_serde")]
     pub mode: i32,
-    #[prost(string, optional, tag = "3")]
-    pub actor: Option<String>,
     #[prost(bool, optional, tag = "4")]
     #[serde(alias = "replay_confirmed")]
     pub replay_confirmed: Option<bool>,

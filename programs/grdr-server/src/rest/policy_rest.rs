@@ -12,14 +12,15 @@ use grdr_model::proto_conv::{
     proto_to_rule_match, replay_to_proto, rule_to_proto,
 };
 use grdr_model::{
-    CreateRuleInput, UpdateBrowserAppPolicyInput, UpdateRuleInput, UpdateRuleModeInput,
+    CreateRuleInput, PolicyAuditSource, UpdateBrowserAppPolicyInput, UpdateRuleInput,
+    UpdateRuleModeInput,
 };
 use grdr_proto::api::policy::{CreateRuleRequest, UpdateRuleRequest};
 use grdr_proto::common::CollectionKind;
 
 use crate::auth::AuthContext;
 use crate::rpc::revision_for_ctx;
-use crate::store::AppState;
+use crate::store::{AppState, policy_ops::PolicyWriter};
 
 use super::super::gitops::{GitopsStore, api_error_json_response};
 use super::authz::{AssuranceRule, RestPolicy, authorize_rest};
@@ -115,7 +116,11 @@ pub async fn update_browser_policy(
         block_secret_paste,
         managed_extension_only,
     };
-    match state.update_browser_policy(&id, input).await {
+    let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
+        Ok(writer) => writer,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
+    match state.update_browser_policy(writer, &id, input).await {
         Ok(updated) => {
             state.bump_revision(CollectionKind::BrowserPolicies);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -138,6 +143,10 @@ pub async fn create_rule(
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
+    let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
+        Ok(writer) => writer,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     let Some(mode) = proto_to_mode(req.mode) else {
         return bad_arg("Invalid mode");
     };
@@ -148,6 +157,7 @@ pub async fn create_rule(
     };
     match state
         .create_rule(
+            writer,
             CreateRuleInput {
                 pack_id: req.pack_id,
                 title: req.title,
@@ -158,14 +168,10 @@ pub async fn create_rule(
                 reason_template: req.reason_template,
                 cedar: req.cedar,
             },
-            Some(&auth.principal_id),
         )
         .await
     {
-        Ok(rule) => {
-            state.bump_revision(CollectionKind::Packs);
-            Json(json!({ "rule": rule_to_proto(&rule) })).into_response()
-        }
+        Ok(rule) => Json(json!({ "rule": rule_to_proto(&rule) })).into_response(),
         Err(err) => api_error_json_response(&err.into()),
     }
 }
@@ -184,12 +190,17 @@ pub async fn update_rule(
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
+    let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
+        Ok(writer) => writer,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     let matcher = match req.matcher.map(proto_to_rule_match).transpose() {
         Ok(m) => m,
         Err(msg) => return bad_arg(&msg),
     };
     match state
         .update_rule(
+            writer,
             &id,
             UpdateRuleInput {
                 title: req.title,
@@ -199,15 +210,11 @@ pub async fn update_rule(
                 matcher,
                 reason_template: req.reason_template,
                 cedar: req.cedar,
-                actor: Some(auth.principal_id),
             },
         )
         .await
     {
-        Ok(rule) => {
-            state.bump_revision(CollectionKind::Packs);
-            Json(json!({ "rule": rule_to_proto(&rule) })).into_response()
-        }
+        Ok(rule) => Json(json!({ "rule": rule_to_proto(&rule) })).into_response(),
         Err(err) => api_error_json_response(&err.into()),
     }
 }
@@ -225,11 +232,12 @@ pub async fn delete_rule(
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
-    match state.delete_rule(&id, Some(&auth.principal_id)).await {
-        Ok(rule) => {
-            state.bump_revision(CollectionKind::Packs);
-            Json(json!({ "deleted": true, "id": rule.id })).into_response()
-        }
+    let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
+        Ok(writer) => writer,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
+    match state.delete_rule(writer, &id).await {
+        Ok(rule) => Json(json!({ "deleted": true, "id": rule.id })).into_response(),
         Err(err) => api_error_json_response(&err.into()),
     }
 }
@@ -263,22 +271,23 @@ pub async fn rule_action(
             let Some(mode) = obj.get("mode").and_then(parse_mode_value) else {
                 return bad_arg("Invalid mode");
             };
+            let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
+                Ok(writer) => writer,
+                Err(err) => return api_error_json_response(&err.into()),
+            };
             let replay_confirmed = obj_opt_bool(&obj, "replayConfirmed", "replay_confirmed");
             match state
                 .update_rule_mode(
+                    writer,
                     id,
                     UpdateRuleModeInput {
                         mode,
-                        actor: Some(auth.principal_id),
                         replay_confirmed,
                     },
                 )
                 .await
             {
-                Ok(rule) => {
-                    state.bump_revision(CollectionKind::Packs);
-                    Json(json!({ "rule": rule_to_proto(&rule) })).into_response()
-                }
+                Ok(rule) => Json(json!({ "rule": rule_to_proto(&rule) })).into_response(),
                 Err(err) => api_error_json_response(&err.into()),
             }
         }

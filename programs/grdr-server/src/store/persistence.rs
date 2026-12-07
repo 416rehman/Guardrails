@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::load_or_create_keypair;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{CodedError, Device, summarize_sessions};
+use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_sessions};
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
     TenantUserRecord,
@@ -24,6 +25,7 @@ use grdr_server_config::dir_lock::DirLock;
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
 use super::device_audit::AUDIT_KEY;
+use super::state_types::RuleAuthor;
 use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
@@ -39,6 +41,7 @@ pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
+const KV_KEY_RULE_AUTHORS: &str = "rule_authors";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
 
@@ -497,6 +500,46 @@ impl EmbeddedStorage {
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         self.lake.manifest(&read_ctx)
+    }
+
+    pub(crate) fn persist_policy_audit(
+        &self,
+        packs: &[PolicyPack],
+        removed_pack_ids: &[&str],
+        audit: &[AuditEntry],
+        rule_authors: &BTreeMap<String, RuleAuthor>,
+        finding: Option<&Finding>,
+    ) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        let signed_packs: Vec<PolicyPack> = packs
+            .iter()
+            .filter(|pack| pack.signature.is_some())
+            .cloned()
+            .collect();
+        let audit_json = serde_json::to_string(audit).map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "The server could not serialize the policy audit history.",
+                "Retry the policy change.",
+            )
+        })?;
+        let authors_json = serde_json::to_string(rule_authors).map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "The server could not serialize the policy rule author map.",
+                "Retry the policy change.",
+            )
+        })?;
+        self.relational.write_policy_audit(
+            &self.org_ctx,
+            &signed_packs,
+            removed_pack_ids,
+            &[
+                (KV_NAMESPACE_STATE, AUDIT_KEY, &audit_json),
+                (KV_NAMESPACE_STATE, KV_KEY_RULE_AUTHORS, &authors_json),
+            ],
+            finding,
+        )
     }
 }
 

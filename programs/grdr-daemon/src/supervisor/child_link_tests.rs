@@ -577,6 +577,29 @@ fn heartbeats_jump_a_queue_longer_than_the_queue_wait() {
 }
 
 #[test]
+fn transient_frame_io_timeouts_within_hang_after_deliver_reply() {
+    let budget = LinkBudget {
+        frame_io: Duration::from_millis(80),
+        queue_wait: Duration::from_secs(2),
+        hang_after: Duration::from_millis(800),
+        ..budget(Duration::from_millis(80))
+    };
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::from_millis(220),
+        },
+        Duration::from_secs(5),
+    );
+    let link = ChildLink::start(ChildRole::Engine, channel, budget).expect("link");
+    let reply = link
+        .forward_to_engine(forward(1))
+        .expect("transient frame_io read timeouts within hang_after must deliver reply");
+    assert_eq!(reply.attempt_id, "att-1");
+    drop(link);
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
 fn a_child_that_stops_answering_faults_the_link_and_frees_callers() {
     let budget = budget(Duration::from_millis(200));
     let (channel, engine) = connect_fake_engine(EngineBehaviour::StallOnForward, budget.frame_io);
@@ -2739,7 +2762,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     let _ = engine.release.try_send(());
     state.finish_bundle_resend();
     state.uplink_child.lock().expect("slot").child = None;
-    scheduler.finish_checkin();
+    scheduler.finish();
     uplink_proc.thread.join().expect("uplink thread");
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);

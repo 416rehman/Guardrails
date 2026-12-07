@@ -221,10 +221,10 @@ impl SupervisedChild {
         };
         let stream = ProtoIpcStream::with_timeouts(
             DuplexPipe::new(child_stdout, child_stdin),
-            budget.frame_io,
+            budget.hang_after,
             budget.frame_io,
         );
-        let channel = match open_child_channel(spec.role, stream) {
+        let mut channel = match open_child_channel(spec.role, stream) {
             Ok(channel) => channel,
             Err(err) => {
                 let _ = child.kill();
@@ -232,6 +232,16 @@ impl SupervisedChild {
                 return Err(err);
             }
         };
+        if let Err(err) = channel
+            .stream_mut()
+            .set_timeouts(budget.frame_io, budget.frame_io)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SupervisorError::ChildError(format!(
+                "configure child stream timeouts: {err}"
+            )));
+        }
         let mut supervised = Self::from_channel(spec, child, channel, budget, now)?;
         supervised.sandbox_partial_reason = containment
             .as_ref()

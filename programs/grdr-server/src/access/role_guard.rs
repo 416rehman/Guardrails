@@ -103,6 +103,7 @@ pub(crate) fn audit_entry(auth: &AuthContext, change: &RoleChange<'_>) -> AuditE
         actor: auth.principal_id.clone(),
         summary: summary(auth, change),
         target: format!("org/{}/role/{}", auth.tenant_id, change.role_id()),
+        policy_change: None,
     }
 }
 

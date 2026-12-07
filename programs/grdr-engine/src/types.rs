@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub(crate) const DEFAULT_MAX_ENGINE_SESSIONS: usize = 256;
-pub(crate) const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
+// Tolerates 4-vCPU CI scheduling stalls and initial daemon listener/sensor startup while still reaping orphaned engines promptly.
+pub(crate) const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const CREDIT_REPLENISH_BATCH: u32 = DEFAULT_INITIAL_CREDIT / 2;
 
 pub(crate) const RESERVED_INTERNAL_REQUEST_PREFIX: &str = "__grdr_";

@@ -177,15 +177,6 @@ fn run_inherited_loop(
     };
     let pending = accept(stream, &OsPeerClaims::Inherited, 0, &policy)
         .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
-    let (mut chan, _hello) = pending
-        .first_frame(
-            EndpointServiceKind::ProviderEngine,
-            "",
-            1,
-            HandoverStage::Normal,
-            max_frame_bytes,
-        )
-        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
 
     let clock = SystemClock::new();
     let initial_mono = mono_ms_checked(&clock)?;
@@ -201,6 +192,19 @@ fn run_inherited_loop(
         detect_mode,
         infer_bin,
     )?;
+
+    // Send ReadyFrame only after engine initialization completes so the daemon's
+    // post-handshake request budget never expires while rules compile on loaded hosts.
+    let (mut chan, _hello) = pending
+        .first_frame(
+            EndpointServiceKind::ProviderEngine,
+            "",
+            1,
+            HandoverStage::Normal,
+            max_frame_bytes,
+        )
+        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
+    engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
 
     loop {
         let now_mono = mono_ms_checked(&clock)?;

@@ -73,7 +73,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use grdr_model::InstallProfile;
@@ -103,6 +103,8 @@ use crate::sensor_loop::SensorThread;
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_launch::UplinkLauncher;
+
+const SUPERVISION_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -449,6 +451,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let clock = SystemClock::new();
     let mut scheduler = SchedulerCadence::new(&device_id);
     let mut hb_seq = 1u64;
+    let mut next_tick = advance_tick(Instant::now());
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
         let failure = listeners
             .iter()
@@ -459,6 +462,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             loop_err = Some(DaemonError::RuntimeFailed(err));
             break;
         }
+        // Keep child heartbeats ahead of periodic config/scheduler work on every tick.
+        supervise_children(&state, &clock, hb_seq);
         if take_reload_requested() {
             if let Err(err) = notify_systemd_msg("RELOADING=1\n") {
                 tracing::warn!(error = %err, "systemd RELOADING notify failed");
@@ -488,7 +493,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                 retire_slot(&state.updater_child);
             }
         }
-        supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
         scheduler.tick(hb_seq, &state, &state_dir);
         if scheduler.handover_requested {
@@ -498,7 +502,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             break;
         }
         hb_seq = hb_seq.saturating_add(1);
-        std::thread::sleep(Duration::from_secs(1));
+        let now_tick = Instant::now();
+        if let Some(remaining) = next_tick.checked_duration_since(now_tick) {
+            std::thread::sleep(remaining);
+            next_tick = advance_tick(next_tick);
+        } else {
+            next_tick = advance_tick(now_tick);
+        }
     }
 
     stop.store(true, Ordering::SeqCst);
@@ -510,14 +520,18 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     });
     state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
-    scheduler.finish_checkin();
     kill_slot(&state.updater_child);
+    scheduler.finish();
     let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {
         return Err(err);
     }
     listener_result?;
     stopping
+}
+
+fn advance_tick(from: Instant) -> Instant {
+    from.checked_add(SUPERVISION_TICK_INTERVAL).unwrap_or(from)
 }
 
 fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {

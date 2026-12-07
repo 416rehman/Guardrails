@@ -258,6 +258,15 @@ impl Refusal {
     }
 
     #[must_use]
+    pub fn is_frame_timeout(&self) -> bool {
+        matches!(
+            self.evidence(),
+            Evidence::FrameError { detail }
+                if detail.contains(crate::codes::CODE_WIRE_IPC_TIMED_OUT)
+        )
+    }
+
+    #[must_use]
     pub const fn category(&self) -> RefusalCategory {
         match self {
             Self::UnsafeEndpointPath(_)

@@ -307,6 +307,7 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
     fleet
         .runtime
         .block_on(fleet.state.create_rule(
+            crate::store::policy_ops::PolicyWriter::for_test("fleet-test"),
             CreateRuleInput {
                 pack_id: None,
                 title: "Observe Git commands".into(),
@@ -322,7 +323,6 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
                 reason_template: "Git command observed".into(),
                 cedar: None,
             },
-            None,
         ))
         .expect("publish reviewed policy");
     let grant = fleet.seed_grant_and_kill_switch();
@@ -734,6 +734,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
         let mut guard = fleet.state.inner.write().await;
         let template = guard.audit.first().cloned();
         let filler = template.unwrap_or_else(|| grdr_model::AuditEntry {
+            policy_change: None,
             id: "aud_seed".to_owned(),
             timestamp: Timestamp::now(),
             kind: "test.filler".to_owned(),

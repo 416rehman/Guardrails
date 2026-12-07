@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -219,4 +219,53 @@ test("CLI stdin contract exits 2 on denial and 0 on clean payload", () => {
   const allowPayload = '{"tool_name":"Bash","tool_input":{"command":"pnpm --dir web run test"}}';
   const allowed = spawnSync(process.execPath, [HOOK_SCRIPT], { input: allowPayload, encoding: "utf8" });
   assert.equal(allowed.status, 0);
+});
+
+test("CLI file flags inspect target files without waiting for stdin", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-cli-mode-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
+  const okFile = join(dir, "crates/grdr-core/src/ok.rs");
+  const badFile = join(dir, "crates/grdr-core/src/bad.rs");
+  writeFileSync(okFile, "pub fn clean() -> u32 { 1 }\n", "utf8");
+  writeFileSync(badFile, "pub fn boom(v: Option<u32>) -> u32 { v.unwrap() }\n", "utf8");
+
+  const okRes = spawnSync(
+    process.execPath,
+    [HOOK_SCRIPT, "--cwd", dir, "--files", "crates/grdr-core/src/ok.rs"],
+    { encoding: "utf8", timeout: 4000 },
+  );
+  assert.equal(okRes.status, 0);
+  assert.match(okRes.stdout, /1 file\(s\) ok/);
+
+  const badRes = spawnSync(
+    process.execPath,
+    [HOOK_SCRIPT, "--cwd", dir, "--file", badFile],
+    { encoding: "utf8", timeout: 4000 },
+  );
+  assert.equal(badRes.status, 2);
+  assert.match(badRes.stderr, /S6 \(crates\/grdr-core\/src\/bad\.rs:1\)/);
+});
+
+test("open stdin without EOF fails open after idle timeout instead of hanging", async () => {
+  const result = await new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [HOOK_SCRIPT], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stderr = "";
+    const killTimer = setTimeout(() => {
+      child.kill("SIGKILL");
+      rejectPromise(new Error("structure-check hung past 5s on open stdin"));
+    }, 5000);
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("close", (code) => {
+      clearTimeout(killTimer);
+      resolvePromise({ code, stderr });
+    });
+  });
+  assert.equal(result.code, 0);
+  assert.match(result.stderr, /no hook JSON received on stdin/);
 });

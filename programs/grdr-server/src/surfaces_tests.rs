@@ -2953,7 +2953,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             matcher: None,
             reason_template: None,
             cedar: None,
-            actor: Some("spoofed-actor@acme.example".into()),
         },
     )
     .await;
@@ -3004,7 +3003,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
         &UpdateRuleModeRequest {
             id: rule_mode.clone(),
             mode: ProtoMode::Watch as i32,
-            actor: Some("spoofed-mode-actor@acme.example".into()),
             replay_confirmed: None,
         },
     )
@@ -3023,6 +3021,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
                 actor: "sensor".into(),
                 summary: "noise".into(),
                 target: "unrelated".into(),
+                policy_change: None,
             });
         }
     }
@@ -3086,6 +3085,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             actor: "tech-a@acme.example".into(),
             summary: "Legacy promotion".into(),
             target: rule_legacy.clone(),
+            policy_change: None,
         });
     }
     let (st_leg_self, err_leg_self) = post_raw_json(

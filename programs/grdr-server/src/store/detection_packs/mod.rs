@@ -181,6 +181,7 @@ impl AppState {
                     resolved.pack_mode.label()
                 ),
                 target: content.pack_id.clone(),
+                policy_change: None,
             },
         );
         self.persist_store(&guard)?;
@@ -343,6 +344,7 @@ impl AppState {
                     layer
                 ),
                 target: pack_id.to_owned(),
+                policy_change: None,
             },
         );
         self.persist_store(&guard)?;
@@ -438,6 +440,7 @@ impl AppState {
                     next_effective.label()
                 ),
                 target: rule_id.to_owned(),
+                policy_change: None,
             },
         );
         self.persist_store(&guard)?;

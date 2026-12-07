@@ -503,6 +503,102 @@ max = 64
 risk = "normal"
 msg = "Open {$kind}: {$label}"
 
+["console.policy.history_open"]
+desc = "Rule history open label"
+max = 128
+risk = "normal"
+msg = "Rule history"
+
+["console.policy.history_close"]
+desc = "Rule history close label"
+max = 128
+risk = "normal"
+msg = "Close"
+
+["console.policy.history_loading"]
+desc = "Rule history loading label"
+max = 128
+risk = "normal"
+msg = "Loading rule history"
+
+["console.policy.history_error"]
+desc = "Rule history error label"
+max = 128
+risk = "normal"
+msg = "Could not load rule history."
+
+["console.policy.history_retry"]
+desc = "Rule history retry label"
+max = 128
+risk = "normal"
+msg = "Try again"
+
+["console.policy.history_empty"]
+desc = "Rule history empty label"
+max = 128
+risk = "normal"
+msg = "No recorded changes for this rule."
+
+["console.policy.history_more"]
+desc = "Rule history more label"
+max = 128
+risk = "normal"
+msg = "Load more"
+
+["console.policy.history_hide"]
+desc = "Rule history hide label"
+max = 128
+risk = "normal"
+msg = "Hide details"
+
+["console.policy.history_details"]
+desc = "Rule history details label"
+max = 128
+risk = "normal"
+msg = "View details"
+
+["console.policy.history_before"]
+desc = "Rule history before label"
+max = 128
+risk = "normal"
+msg = "Before"
+
+["console.policy.history_after"]
+desc = "Rule history after label"
+max = 128
+risk = "normal"
+msg = "After"
+
+["console.policy.history_no_rule"]
+desc = "Rule history no_rule label"
+max = 128
+risk = "normal"
+msg = "Rule absent"
+
+["console.policy.history_approver"]
+desc = "Rule history approver label"
+max = 128
+risk = "normal"
+msg = "Approved by {$value}"
+
+["console.policy.history_source"]
+desc = "Rule history source label"
+max = 128
+risk = "normal"
+msg = "Source {$value}"
+
+["console.policy.history_change"]
+desc = "Rule history change label"
+max = 128
+risk = "normal"
+msg = "Change {$value}"
+
+["console.policy.history_revision"]
+desc = "Rule history revision label"
+max = 128
+risk = "normal"
+msg = "Pack revision {$value}"
+
 ["console.notification.digest"]
 desc = "Notification title for the periodic compliance digest"
 max = 32

@@ -205,6 +205,7 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     assert!(checkin(&app, &endpoint).await.packs.is_empty());
     let rule = state
         .create_rule(
+            super::policy_ops::PolicyWriter::for_test("store-test"),
             CreateRuleInput {
                 pack_id: None,
                 title: "Observe Git".into(),
@@ -220,7 +221,6 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
                 reason_template: "Git command observed".into(),
                 cedar: None,
             },
-            None,
         )
         .await
         .unwrap();
