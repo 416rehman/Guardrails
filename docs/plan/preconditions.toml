@@ -19,11 +19,11 @@ fallback_while_unmet = "macOS operates at AL2/AL3 via hooks and Network Extensio
 
 [[precondition]]
 id = "pre-win-authenticode"
-area = "Windows Authenticode signing for MSI and services"
+area = "Windows Authenticode signing for MSI, MSIX bundle, and user-mode binaries"
 requires_internal = ["slice-7"]
-external_owner = "Free open-source code signing programme (SignPath / Azure Trusted Signing)"
+external_owner = "Owner applies to SignPath Foundation or Azure Artifact Signing for free open-source Authenticode signing (PEs, MSI, .msixbundle)"
 status = "unmet"
-fallback_while_unmet = "Distribute keyless Sigstore-signed MSI and ZIP archives marked not-platform-signed."
+fallback_while_unmet = "Distribute keyless Sigstore-signed MSI and MSIX bundles marked not-platform-signed alongside the verified User ZIP fallback; CI tests MSIX using an ephemeral per-run self-signed runner certificate."
 
 [[precondition]]
 id = "pre-win-driver"
