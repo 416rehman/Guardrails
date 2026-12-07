@@ -133,6 +133,8 @@
     "web/packages/tokens/src/index.ts",
     "web/packages/ui/src/generated-brand.ts",
     "web/packages/i18n/src/generated.ts",
+    "web/packages/i18n/src/routes.generated.ts",
+    "crates/grdr-ui-model/src/route_id.rs",
     "contracts/interface/generated/rune-theme.json",
     "contracts/interface/generated/routes.json",
     "contracts/interface/generated/cli-contract.json",

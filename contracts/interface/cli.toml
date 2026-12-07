@@ -115,7 +115,15 @@ effect = "mutate"
 [[command]]
 name = "doctor"
 kind = "top-level"
-desc = "Diagnose hook health, script fonts, daemon connectivity, and canary"
+desc = "Diagnose local service, daemon IPC, profile, enrolment, hooks, updates, and network"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+[[command]]
+name = "version"
+kind = "top-level"
+desc = "Print installed Guardrails ADR CLI and component versions"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
 effect = "read"

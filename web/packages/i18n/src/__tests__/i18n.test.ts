@@ -3,13 +3,13 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ALL_CONSOLE_ROUTES,
-  ALL_OPERATOR_ROUTES,
   BRAND_NAME,
+  BRAND_SHORT_NAME,
+  CONSOLE_RAIL,
   CONSOLE_ROUTES,
   HARNESS_CATALOG_ICONS,
-  INTERFACE_ROUTES,
   OPERATOR_ROUTES,
+  documentTitle,
   formatActionLabel,
   formatOsName,
   formatTimestamp,
@@ -24,9 +24,11 @@ import {
   presentSessionLabel,
   resolveHarnessCatalogEntry,
   resolveOsCatalogEntry,
-  routeLabel,
+  routePath,
+  routeTitle,
   setLocale,
   t,
+  validateRouteSearch,
 } from "../index";
 
 afterEach(() => {
@@ -34,19 +36,47 @@ afterEach(() => {
 });
 
 describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
-  it("exposes all 23 routes from routes.toml without fallback maps", () => {
-    expect(INTERFACE_ROUTES).toHaveLength(23);
-    expect(ALL_CONSOLE_ROUTES).toHaveLength(15);
-    expect(ALL_OPERATOR_ROUTES).toHaveLength(8);
-    expect(CONSOLE_ROUTES).toHaveLength(13);
-    expect(OPERATOR_ROUTES).toHaveLength(6);
+  it("titles every console and operator route from a language token", () => {
     expect(BRAND_NAME).toBe("Guardrails ADR");
-
-    for (const route of INTERFACE_ROUTES) {
-      const label = routeLabel(route.titleKey);
-      expect(label).not.toBe(route.titleKey);
+    for (const def of [...Object.values(CONSOLE_ROUTES), ...Object.values(OPERATOR_ROUTES)]) {
+      const label = routeTitle(def);
+      expect(label).not.toBe(def.title);
       expect(label.length).toBeGreaterThan(0);
     }
+    expect(routeTitle(CONSOLE_ROUTES.activity, "device")).toBe("My activity");
+    expect(routeTitle(CONSOLE_ROUTES.activity, "organisation")).toBe("Activity");
+  });
+
+  it("groups the rail by registry group and drops rows the web does not render", () => {
+    expect(CONSOLE_RAIL.map((group) => group.id)).toEqual(["monitor", "control", "administer", "provider"]);
+    const railIds = CONSOLE_RAIL.flatMap((group) => group.items);
+    expect(railIds).toContain("activity");
+    expect(railIds).not.toContain("integrations");
+    for (const id of railIds) expect(CONSOLE_ROUTES[id].kind).toBe("area");
+  });
+
+  it("builds paths, typed search and document titles from the registry", () => {
+    const session = CONSOLE_ROUTES["activity.sessions.session"];
+    expect(routePath(session, { sessionId: "ses 42" })).toBe("/activity/sessions/ses%2042");
+    expect(CONSOLE_ROUTES["activity.sessions.session.trace"].path).toBe("/activity/sessions/$sessionId");
+    expect(CONSOLE_ROUTES["activity.sessions.session.files"].path).toBe("/activity/sessions/$sessionId/files");
+
+    const sessions = CONSOLE_ROUTES["activity.sessions"];
+    expect(validateRouteSearch(sessions, { view: "trace", turn: "3", bogus: "x", range: " 7d " })).toEqual({
+      view: "trace",
+      turn: 3,
+      range: "7d",
+    });
+    expect(validateRouteSearch(sessions, { view: "graph", turn: "-1", selected: "<script>" })).toEqual({});
+
+    expect(documentTitle(CONSOLE_ROUTES, CONSOLE_ROUTES["respond.incidents"])).toBe(
+      `Incidents · ${BRAND_SHORT_NAME}`,
+    );
+    expect(
+      documentTitle(CONSOLE_ROUTES, CONSOLE_ROUTES["respond.incidents.incident.observables"], {
+        objectLabel: "inc_9f",
+      }),
+    ).toBe(`Observables · inc_9f · Incidents · ${BRAND_SHORT_NAME}`);
   });
 
   it("matches canonical 00-decisions AL0..AL4 assurance labels", () => {
@@ -63,13 +93,13 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
     expect(document.documentElement.getAttribute("lang")).toBe("ar");
     expect(document.documentElement.getAttribute("dir")).toBe("rtl");
     expect(document.documentElement.getAttribute("data-script")).toBe("arab");
-    expect(t("console.nav.home")).toBe("الرئيسية");
+    expect(t("route.respond.review_queue")).toBe("قائمة المراجعة");
     expect(t("common.count.sandboxed_devices", { count: 1 })).toContain("جهاز");
     expect(t("common.count.sandboxed_devices", { count: 2 })).toContain("جهازان");
 
     setLocale("de-DE");
     expect(document.documentElement.getAttribute("dir")).toBe("ltr");
-    expect(t("console.nav.home")).toBe("Start");
+    expect(t("route.respond.review_queue")).toBe("Prüfliste");
     expect(t("common.count.sandboxed_devices", { count: 1 })).toBe("1 eingegrenztes Gerät");
     expect(t("common.count.sandboxed_devices", { count: 3 })).toBe("3 eingegrenzte Geräte");
 
@@ -79,9 +109,9 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
   });
 
   it("isolates placeholders in ar-XB and decorates pseudo-locales", () => {
-    const xa = lookupMessage("en-XA", "console.nav.protect");
+    const xa = lookupMessage("en-XA", "route.protect");
     expect(xa).toBe("[Protect ~~~]");
-    const xc = lookupMessage("ja-XC", "console.nav.protect");
+    const xc = lookupMessage("ja-XC", "route.protect");
     expect(xc).toBe("「Protect」");
     const xb = lookupMessage("ar-XB", "kit.approval.confirm_prefix", {
       scopeLabel: "Allow once",

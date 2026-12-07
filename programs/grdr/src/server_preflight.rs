@@ -47,6 +47,52 @@ use grdr_ports::ProfileKind;
 
 pub(crate) use ssl_env::env_ssl_cert_file;
 
+pub(crate) fn probe_https_endpoint_tls(
+    host: &str,
+    port: u16,
+    cert_files: &[std::path::PathBuf],
+    ssl_cert_file: Option<&std::path::Path>,
+) -> Result<(), String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let thresholds = load_preflight_thresholds()?;
+    let dial_target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let addrs: Vec<_> = dial_target
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for `{dial_target}`: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("No addresses resolved for `{dial_target}`."));
+    }
+    let timeout = Duration::from_millis(thresholds.tcp_probe_timeout_ms);
+    let trust = probe_types::TlsTrust {
+        cert_files,
+        ssl_cert_file,
+    };
+    let mut last_err = String::from("no reachable non-forbidden address");
+    for addr in addrs {
+        if crate::enrol_tls::is_forbidden_origin_ip(addr.ip()) {
+            return Err(format!(
+                "Resolved address `{}` for `{host}` is a forbidden loopback, link-local, or metadata IP.",
+                addr.ip()
+            ));
+        }
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(tcp) => match tls_probes::connect_tls_on_tcp(host, tcp, trust, &thresholds) {
+                Ok(()) => return Ok(()),
+                Err(err) => last_err = err,
+            },
+            Err(err) => last_err = format!("TCP connect failed: {err}"),
+        }
+    }
+    Err(last_err)
+}
+
 use probe_types::{
     CODE_STORAGE, current_unix_s, load_preflight_thresholds, mk_check, normalize_path_for_overlap,
     push_raw, raw_to_check,

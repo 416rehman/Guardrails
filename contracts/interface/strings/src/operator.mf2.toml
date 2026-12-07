@@ -1,55 +1,289 @@
 # Operator plane UI language tokens (D-69, D-70).
 
-["operator.nav.overview"]
-desc = "Operator navigation item: Overview"
-max = 24
-risk = "normal"
-msg = "Overview"
-
-["operator.nav.health"]
-desc = "Operator navigation item: Health"
-max = 24
-risk = "normal"
-msg = "Health"
-
-["operator.nav.settings"]
-desc = "Operator navigation item: Settings"
-max = 24
-risk = "normal"
-msg = "Settings"
-
-["operator.nav.upgrades"]
-desc = "Operator navigation item: Upgrades"
-max = 24
-risk = "normal"
-msg = "Upgrades"
-
-["operator.nav.orgs"]
-desc = "Operator navigation item: Organisations"
-max = 24
-risk = "normal"
-msg = "Organisations"
-
-["operator.nav.keys"]
-desc = "Operator navigation item: Keys"
-max = 24
-risk = "normal"
-msg = "Keys"
-
-["operator.nav.backups"]
-desc = "Operator navigation item: Backups"
-max = 24
-risk = "normal"
-msg = "Backups"
-
-["operator.nav.audit"]
-desc = "Operator navigation item: Audit log"
-max = 24
-risk = "normal"
-msg = "Audit log"
-
 ["operator.context.banner"]
 desc = "Locked operator realm context isolation banner"
 max = 140
 risk = "safety"
 msg = "Operator context: Deployment administration realm only. No route to tenant prompts or agent content."
+
+["operator.route.group.monitor"]
+desc = "Navigation rail group heading: Monitor"
+max = 28
+risk = "normal"
+msg = "Monitor"
+
+["operator.route.group.operate"]
+desc = "Navigation rail group heading: Operate"
+max = 28
+risk = "normal"
+msg = "Operate"
+
+["operator.route.group.deployment"]
+desc = "Settings navigation group heading: Deployment"
+max = 28
+risk = "normal"
+msg = "Deployment"
+
+["operator.route.overview"]
+desc = "Route title (area): Overview"
+max = 32
+risk = "normal"
+msg = "Overview"
+
+["operator.route.overview.purpose"]
+desc = "Route purpose (area op.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is this deployment healthy, and does anything need me?"
+
+["operator.route.health"]
+desc = "Route title (area): Health"
+max = 32
+risk = "normal"
+msg = "Health"
+
+["operator.route.health.purpose"]
+desc = "Route purpose (area op.health): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which targets and checks are failing, and since when?"
+
+["operator.route.activity"]
+desc = "Route title (area): Deployment activity"
+max = 32
+risk = "normal"
+msg = "Deployment activity"
+
+["operator.route.activity.purpose"]
+desc = "Route purpose (area op.activity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who changed this deployment, and can the record be trusted?"
+
+["operator.route.organisations"]
+desc = "Route title (area): Organisations"
+max = 32
+risk = "normal"
+msg = "Organisations"
+
+["operator.route.organisations.purpose"]
+desc = "Route purpose (area op.organisations): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which organisations live here, and in which state?"
+
+["operator.route.upgrades"]
+desc = "Route title (area): Upgrades"
+max = 32
+risk = "normal"
+msg = "Upgrades"
+
+["operator.route.upgrades.purpose"]
+desc = "Route purpose (area op.upgrades): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is a newer bundle available, and is it safe to apply?"
+
+["operator.route.upgrades.available"]
+desc = "Route title (object tab): Available"
+max = 32
+risk = "normal"
+msg = "Available"
+
+["operator.route.upgrades.available.purpose"]
+desc = "Route purpose (object tab op.upgrades.available): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which bundle is offered, and what changes?"
+
+["operator.route.upgrades.preflight"]
+desc = "Route title (object tab): Preflight"
+max = 32
+risk = "normal"
+msg = "Preflight"
+
+["operator.route.upgrades.preflight.purpose"]
+desc = "Route purpose (object tab op.upgrades.preflight): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Would this upgrade work with what is deployed?"
+
+["operator.route.upgrades.import"]
+desc = "Route title (object tab): Import"
+max = 32
+risk = "normal"
+msg = "Import"
+
+["operator.route.upgrades.import.purpose"]
+desc = "Route purpose (object tab op.upgrades.import): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How do I bring in an offline bundle?"
+
+["operator.route.upgrades.history"]
+desc = "Route title (object tab): History"
+max = 32
+risk = "normal"
+msg = "History"
+
+["operator.route.upgrades.history.purpose"]
+desc = "Route purpose (object tab op.upgrades.history): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which upgrades ran, and how did they go?"
+
+["operator.route.keys"]
+desc = "Route title (area): Keys"
+max = 32
+risk = "normal"
+msg = "Keys"
+
+["operator.route.keys.purpose"]
+desc = "Route purpose (area op.keys): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which keys does this deployment trust, and when were they rotated?"
+
+["operator.route.keys.root"]
+desc = "Route title (object tab): Root & delegations"
+max = 32
+risk = "normal"
+msg = "Root & delegations"
+
+["operator.route.keys.root.purpose"]
+desc = "Route purpose (object tab op.keys.root): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which root key and cell delegations are in force?"
+
+["operator.route.keys.kek"]
+desc = "Route title (object tab): KEK versions"
+max = 32
+risk = "normal"
+msg = "KEK versions"
+
+["operator.route.keys.kek.purpose"]
+desc = "Route purpose (object tab op.keys.kek): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which key encryption key versions exist?"
+
+["operator.route.keys.passkeys"]
+desc = "Route title (object tab): Passkeys"
+max = 32
+risk = "normal"
+msg = "Passkeys"
+
+["operator.route.keys.passkeys.purpose"]
+desc = "Route purpose (object tab op.keys.passkeys): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which passkeys may sign in to this plane?"
+
+["operator.route.keys.rotation"]
+desc = "Route title (object tab): Rotation"
+max = 32
+risk = "normal"
+msg = "Rotation"
+
+["operator.route.keys.rotation.purpose"]
+desc = "Route purpose (object tab op.keys.rotation): the question the page answers"
+max = 96
+risk = "normal"
+msg = "When are keys due for rotation?"
+
+["operator.route.backups"]
+desc = "Route title (area): Backups"
+max = 32
+risk = "normal"
+msg = "Backups"
+
+["operator.route.backups.purpose"]
+desc = "Route purpose (area op.backups): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Can we restore this deployment, and when did we last prove it?"
+
+["operator.route.backups.backups"]
+desc = "Route title (object tab): Backups"
+max = 32
+risk = "normal"
+msg = "Backups"
+
+["operator.route.backups.backups.purpose"]
+desc = "Route purpose (object tab op.backups.backups): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which backups exist, and are they complete?"
+
+["operator.route.backups.drills"]
+desc = "Route title (object tab): Restore drills"
+max = 32
+risk = "normal"
+msg = "Restore drills"
+
+["operator.route.backups.drills.purpose"]
+desc = "Route purpose (object tab op.backups.drills): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Did the last restore drill pass?"
+
+["operator.route.settings"]
+desc = "Route title (area): Settings"
+max = 32
+risk = "normal"
+msg = "Settings"
+
+["operator.route.settings.purpose"]
+desc = "Route purpose (area op.settings): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How is this deployment configured, and what changed?"
+
+["operator.route.settings.runtime"]
+desc = "Route title (settings page): Runtime revisions"
+max = 32
+risk = "normal"
+msg = "Runtime revisions"
+
+["operator.route.settings.runtime.purpose"]
+desc = "Route purpose (settings page op.settings.runtime): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which runtime configuration is live, and what would change?"
+
+["operator.route.settings.sign_on"]
+desc = "Route title (settings page): Operator sign-on"
+max = 32
+risk = "normal"
+msg = "Operator sign-on"
+
+["operator.route.settings.sign_on.purpose"]
+desc = "Route purpose (settings page op.settings.sign_on): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How do operators sign in?"
+
+["operator.route.settings.mail"]
+desc = "Route title (settings page): Mail"
+max = 32
+risk = "normal"
+msg = "Mail"
+
+["operator.route.settings.mail.purpose"]
+desc = "Route purpose (settings page op.settings.mail): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How does this deployment send mail?"
+
+["operator.route.settings.verification_keys"]
+desc = "Route title (settings page): Verification keys"
+max = 32
+risk = "normal"
+msg = "Verification keys"
+
+["operator.route.settings.verification_keys.purpose"]
+desc = "Route purpose (settings page op.settings.verification_keys): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which keys verify signed receipts here?"

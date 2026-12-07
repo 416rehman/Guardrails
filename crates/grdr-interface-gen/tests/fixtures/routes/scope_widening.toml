@@ -1,0 +1,13 @@
+# expect: adds scope 'provider'
+
+[[route]]
+id = "protect.provider_only"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+scopes = ["provider"]

@@ -650,13 +650,6 @@ values = ["privacy@guardrailshq.com"]
 count = 2
 
 [[allow]]
-path = "programs/grdr/src/doctor.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails"]
-count = 1
-
-[[allow]]
 path = "programs/grdr/src/egress.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"

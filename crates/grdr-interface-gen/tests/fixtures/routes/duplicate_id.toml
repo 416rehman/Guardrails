@@ -1,0 +1,12 @@
+# expect: route id 'protect.rules' is used twice
+
+[[route]]
+id = "protect.rules"
+parent = "protect"
+kind = "page"
+segment = "rules-two"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"

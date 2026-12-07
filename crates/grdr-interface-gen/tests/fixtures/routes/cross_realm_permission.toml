@@ -1,0 +1,13 @@
+# expect: realms never share permissions (D-70)
+
+[[route]]
+id = "protect.peek"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+permission = "operator.health.read"

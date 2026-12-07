@@ -41,7 +41,7 @@ test("shows steps with missing origin as unverified", async ({ page, request }, 
   const widths = project === "mobile" ? [390] : [1280, 768];
   for (const width of widths) {
     await page.setViewportSize({ width, height: project === "mobile" ? 844 : 900 });
-    await page.goto(`${getBaseUrl()}/sessions/trace?sessionId=${sessionId}`);
+    await page.goto(`${getBaseUrl()}/activity/sessions?view=trace&sessionId=${sessionId}`);
     const steps = page.locator(".trace-span-card");
     await expect(
       steps.filter({ hasText: "Read release notes" }).getByText("Unverified", { exact: true }),

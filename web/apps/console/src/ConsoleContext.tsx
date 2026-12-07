@@ -30,7 +30,7 @@ export interface ConsoleWorkspaceContextValue {
   onOpenEntity: (target: EntityTarget) => void;
   onOpenSessionTurn: (sessionId: string, turnIndex: number) => void;
   onExplainReceipt: (reference: string) => void;
-  onNavigateRoute: (route: ConsoleRouteId, childId?: string) => void;
+  onNavigateRoute: (route: ConsoleRouteId, search?: Partial<ConsoleSearchParams>) => void;
   onUpdateSearch: (patch: Partial<ConsoleSearchParams>) => void;
   onDecideApproval: (
     id: string,

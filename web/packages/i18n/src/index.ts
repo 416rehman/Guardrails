@@ -7,7 +7,6 @@ import {
   HARNESS_CATALOG_ICONS,
   ICON_REGISTRY,
   INTERFACE_LIMITS,
-  INTERFACE_ROUTES,
   MESSAGES,
   OS_CATALOG_ICONS,
   PRESENTATION_REGISTRY,
@@ -23,16 +22,11 @@ import {
   subscribeLocale,
   syncDocumentLocale,
   t,
-  type AllConsoleRouteId,
-  type AllOperatorRouteId,
-  type ConsoleRouteId,
-  type InterfaceRouteId,
   type LocaleCode,
   type LocaleDirection,
   type LocaleScript,
   type MessageArgs,
   type MessageKey,
-  type OperatorRouteId,
 } from "./generated";
 import { capitalizeLabel, resolveOsCatalogEntry } from "./present";
 
@@ -42,7 +36,6 @@ export {
   HARNESS_CATALOG_ICONS,
   ICON_REGISTRY,
   INTERFACE_LIMITS,
-  INTERFACE_ROUTES,
   MESSAGES,
   OS_CATALOG_ICONS,
   PRESENTATION_REGISTRY,
@@ -58,145 +51,16 @@ export {
   subscribeLocale,
   syncDocumentLocale,
   t,
-  type AllConsoleRouteId,
-  type AllOperatorRouteId,
-  type ConsoleRouteId,
-  type InterfaceRouteId,
   type LocaleCode,
   type LocaleDirection,
   type LocaleScript,
   type MessageArgs,
   type MessageKey,
-  type OperatorRouteId,
 };
 
 export * from "./present";
-
-export type InventorySectionId =
-  | "endpoints"
-  | "agents"
-  | "mcps"
-  | "skills"
-  | "connect";
-
-export type SessionsSectionId = "graph" | "trace" | "timeline";
-
-export type ProtectSectionId = "rules" | "browser";
-
-export interface ConsoleNavChild {
-  id: string;
-  labelKey: MessageKey;
-  iconKey: string;
-}
-
-export interface ConsoleNavItem {
-  id: ConsoleRouteId;
-  labelKey: MessageKey;
-  iconKey: string;
-  children?: ReadonlyArray<ConsoleNavChild>;
-}
-
-export interface ConsoleNavGroup {
-  id: "overview" | "fleet" | "protection";
-  labelKey: MessageKey;
-  items: ReadonlyArray<ConsoleNavItem>;
-}
-
-export function routeLabel(key: MessageKey | string, locale?: LocaleCode): string {
-  if (key in MESSAGES) {
-    return t(key as MessageKey, undefined, locale ?? getLocale());
-  }
-  return key;
-}
-
-export const ALL_CONSOLE_ROUTES = INTERFACE_ROUTES.filter((r) => r.area === "console");
-export const ALL_OPERATOR_ROUTES = INTERFACE_ROUTES.filter((r) => r.area === "operator");
-
-export const CONSOLE_ROUTES: ReadonlyArray<{
-  id: ConsoleRouteId;
-  labelKey: MessageKey;
-  iconKey: string;
-  path: string;
-}> = INTERFACE_ROUTES.filter((r) => r.area === "console" && r.shellNav).map((r) => ({
-  id: r.id as ConsoleRouteId,
-  labelKey: r.titleKey as MessageKey,
-  iconKey: r.iconKey,
-  path: r.path,
-}));
-
-export const OPERATOR_ROUTES: ReadonlyArray<{
-  id: OperatorRouteId;
-  labelKey: MessageKey;
-  iconKey: string;
-  path: string;
-}> = INTERFACE_ROUTES.filter((r) => r.area === "operator" && r.shellNav).map((r) => ({
-  id: r.id as OperatorRouteId,
-  labelKey: r.titleKey as MessageKey,
-  iconKey: r.iconKey,
-  path: r.path,
-}));
-
-export const CONSOLE_NAV_GROUPS: ReadonlyArray<ConsoleNavGroup> = [
-  {
-    id: "overview",
-    labelKey: "console.nav.group.overview",
-    items: [
-      { id: "home", labelKey: "console.nav.home", iconKey: "nav.home" },
-      { id: "first-run", labelKey: "console.nav.first_run", iconKey: "nav.first_run" },
-      { id: "coverage", labelKey: "console.nav.coverage", iconKey: "nav.coverage" },
-    ],
-  },
-  {
-    id: "fleet",
-    labelKey: "console.nav.group.fleet",
-    items: [
-      { id: "users", labelKey: "console.nav.users", iconKey: "nav.users" },
-      {
-        id: "inventory",
-        labelKey: "console.nav.inventory",
-        iconKey: "nav.inventory",
-        children: [
-          { id: "endpoints", labelKey: "console.nav.inventory.endpoints", iconKey: "hard-drive" },
-          { id: "agents", labelKey: "console.nav.inventory.agents", iconKey: "cpu" },
-          { id: "mcps", labelKey: "console.nav.inventory.mcps", iconKey: "plug" },
-          { id: "skills", labelKey: "console.nav.inventory.skills", iconKey: "file-code" },
-          { id: "connect", labelKey: "console.nav.inventory.connect", iconKey: "key-round" },
-        ],
-      },
-      {
-        id: "sessions",
-        labelKey: "console.nav.sessions",
-        iconKey: "nav.sessions",
-        children: [
-          { id: "graph", labelKey: "console.nav.sessions.graph", iconKey: "git-branch" },
-          { id: "trace", labelKey: "console.nav.sessions.trace", iconKey: "route" },
-          { id: "timeline", labelKey: "console.nav.sessions.timeline", iconKey: "list" },
-        ],
-      },
-      { id: "provider", labelKey: "console.nav.provider", iconKey: "nav.provider" },
-    ],
-  },
-  {
-    id: "protection",
-    labelKey: "console.nav.group.protection",
-    items: [
-      {
-        id: "protect",
-        labelKey: "console.nav.protect",
-        iconKey: "nav.protect",
-        children: [
-          { id: "rules", labelKey: "console.nav.protect.rules", iconKey: "shield" },
-          { id: "browser", labelKey: "console.nav.protect.browser", iconKey: "globe" },
-        ],
-      },
-      { id: "review", labelKey: "console.nav.review", iconKey: "nav.review" },
-      { id: "respond", labelKey: "console.nav.respond", iconKey: "nav.respond" },
-      { id: "compliance", labelKey: "console.nav.compliance", iconKey: "nav.compliance" },
-      { id: "settings", labelKey: "console.nav.settings", iconKey: "nav.settings" },
-      { id: "tester", labelKey: "console.nav.tester", iconKey: "nav.tester" },
-    ],
-  },
-];
+export * from "./routes.generated";
+export * from "./routing";
 
 function toIntlLocaleTag(locale: LocaleCode): string {
   switch (locale) {

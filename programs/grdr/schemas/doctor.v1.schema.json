@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:grdr:schema:doctor:v1",
+  "title": "Guardrails ADR Doctor Report",
+  "description": "Versioned JSON contract for `grdr doctor --json` payload (`data` field inside the `grdr.cli.v1alpha1` envelope).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "device_name",
+    "os",
+    "arch",
+    "install_profile",
+    "tamper_grade",
+    "verdict",
+    "verdict_line",
+    "worst_severity",
+    "sections",
+    "discovered_agent_count",
+    "discovered_mcp_count",
+    "checked_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "grdr.doctor.v1"
+    },
+    "device_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "os": {
+      "type": "string",
+      "minLength": 1
+    },
+    "arch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "install_profile": {
+      "type": "string",
+      "enum": ["user", "protected"]
+    },
+    "tamper_grade": {
+      "type": "string",
+      "enum": ["user", "admin", "platform"]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["ready", "degraded", "not_protected"]
+    },
+    "verdict_line": {
+      "type": "string",
+      "minLength": 1
+    },
+    "next_step": {
+      "type": "string",
+      "minLength": 1
+    },
+    "worst_severity": {
+      "type": "string",
+      "enum": ["info", "advisory", "error"]
+    },
+    "section_filter": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/section"
+      }
+    },
+    "discovered_agent_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "discovered_mcp_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "checked_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "state",
+        "severity",
+        "requirement",
+        "reason_code",
+        "summary",
+        "details"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "enum": ["pass", "advisory", "fail", "not_applicable"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "advisory", "error"]
+        },
+        "requirement": {
+          "type": "string",
+          "enum": ["required", "required_when_configured", "advisory_only"]
+        },
+        "reason_code": {
+          "type": "string",
+          "pattern": "^GRDR-[A-Z0-9]+-[0-9]{4}$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

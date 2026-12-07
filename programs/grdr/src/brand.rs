@@ -44,9 +44,19 @@ pub(crate) enum IpcCallError {
 }
 
 pub(crate) struct BrandPaths {
+    pub(crate) namespace: &'static str,
+    pub(crate) product_name: &'static str,
     pub(crate) short_name: &'static str,
     #[cfg(windows)]
+    pub(crate) windows_daemon_service: &'static str,
+    #[cfg(windows)]
     pub(crate) windows_data_dir: &'static str,
+    #[cfg(target_os = "macos")]
+    pub(crate) macos_daemon_label: &'static str,
+    #[cfg(target_os = "macos")]
+    pub(crate) macos_agent_label: &'static str,
+    #[cfg(target_os = "linux")]
+    pub(crate) linux_systemd_unit_prefix: &'static str,
     #[cfg(windows)]
     pub(crate) scm_service_names: Vec<String>,
     #[cfg(any(target_os = "linux", test))]
@@ -75,12 +85,25 @@ impl IpcCallError {
     }
 }
 
+pub(crate) fn brand_short_name() -> &'static str {
+    brand_paths().map_or(grdr_strings::BRAND_SHORT_NAME, |p| p.short_name)
+}
+
 pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     let brand = grdr_schema::brand::embedded().map_err(|err| format!("GRDR-CLI-0001: {err}"))?;
     let short_name = brand.identity.short_name.as_str();
     let product_name = brand.identity.product_name.as_str();
+    let namespace = brand.identity.namespace.as_str();
+    #[cfg(windows)]
+    let windows_daemon_service = brand.os_identity.windows_daemon_service.as_str();
     #[cfg(windows)]
     let windows_data_dir = brand.os_identity.windows_data_dir.as_str();
+    #[cfg(target_os = "macos")]
+    let macos_daemon_label = brand.os_identity.macos_daemon_label.as_str();
+    #[cfg(target_os = "macos")]
+    let macos_agent_label = brand.os_identity.macos_agent_label.as_str();
+    #[cfg(target_os = "linux")]
+    let linux_systemd_unit_prefix = brand.os_identity.linux_systemd_unit_prefix.as_str();
 
     if short_name != BRAND_SHORT_NAME || product_name != BRAND_NAME {
         return Err(format!(
@@ -104,9 +127,19 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     };
 
     Ok(BrandPaths {
+        namespace,
+        product_name,
         short_name,
         #[cfg(windows)]
+        windows_daemon_service,
+        #[cfg(windows)]
         windows_data_dir,
+        #[cfg(target_os = "macos")]
+        macos_daemon_label,
+        #[cfg(target_os = "macos")]
+        macos_agent_label,
+        #[cfg(target_os = "linux")]
+        linux_systemd_unit_prefix,
         #[cfg(windows)]
         scm_service_names,
         #[cfg(any(target_os = "linux", test))]

@@ -8,8 +8,8 @@ use std::process::Command;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::{Locale, MessageKey};
 use grdr_ui_model::{
-    MessageRef, NotificationKind, NotificationVm, PauseState, RenderTier, TrayVm, detect_locale,
-    kill_switch_approval_args, say,
+    MessageRef, NotificationKind, NotificationVm, PauseState, RenderTier, RouteId, TrayVm,
+    detect_locale, kill_switch_approval_args, say,
 };
 use grdr_wire::limits::{EmbeddedLimits, embedded_limits};
 use grdr_wire::messages::LocalCommandKind;
@@ -31,7 +31,7 @@ pub use crate::shell_os::{
 pub enum TrayAction {
     StatusBanner,
     OpenApprovalPrompt { request_id: String },
-    OpenMainUi { route: String },
+    OpenMainUi { route: RouteId },
     OpenActivity,
     OpenPrivacy,
     SnoozeApprovals { minutes: u16 },
@@ -250,9 +250,7 @@ impl TrayShell for NativeOsTrayShell {
                 spawn_checked(&mut cmd, "grdr-approve")
             }
             TrayAction::OpenMainUi { route } => {
-                if !is_valid_ui_route(route) {
-                    return Err(TrayError::InvalidDeepLink(route.clone()));
-                }
+                let route = route.as_id();
                 match tier {
                     RenderTier::Full | RenderTier::Lite => {
                         if let Ok(desktop_bin) =
@@ -272,13 +270,13 @@ impl TrayShell for NativeOsTrayShell {
             }
             TrayAction::OpenActivity => self.launch_action(
                 &TrayAction::OpenMainUi {
-                    route: "activity".to_owned(),
+                    route: RouteId::Activity,
                 },
                 tier,
             ),
             TrayAction::OpenPrivacy => self.launch_action(
                 &TrayAction::OpenMainUi {
-                    route: "privacy".to_owned(),
+                    route: RouteId::SettingsPrivacy,
                 },
                 tier,
             ),
@@ -445,7 +443,7 @@ pub fn build_tray_menu(
         MessageRef::new(MessageKey::TrayMenuOpen, &[]),
         true,
         TrayAction::OpenMainUi {
-            route: "home".to_owned(),
+            route: RouteId::Home,
         },
     ));
     entries.push(entry(
@@ -547,11 +545,4 @@ fn current_wall_epoch_s() -> i64 {
         .now_wall()
         .map(|t| t.as_second())
         .unwrap_or(0)
-}
-
-fn is_valid_ui_route(route: &str) -> bool {
-    matches!(
-        route,
-        "home" | "first-run" | "activity" | "rules" | "privacy" | "settings"
-    )
 }

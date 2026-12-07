@@ -1,0 +1,12 @@
+# expect: segment 'rules' repeats under 'protect'
+
+[[route]]
+id = "protect.rules_again"
+parent = "protect"
+kind = "page"
+segment = "rules"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
