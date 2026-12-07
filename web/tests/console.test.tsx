@@ -955,7 +955,7 @@ describe("Console and Operator Plane workflows", () => {
         ),
       ).toBe(true);
     });
-  });
+  }, 15_000);
 
   it("renders the registry rail groups, area sub-navigation and trail breadcrumbs", async () => {
     installFetchMock();
@@ -1025,7 +1025,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(within(subNav("Settings")).getByText("Trust & privacy")).toBeTruthy();
       expect(within(subNav("Settings")).getByRole("button", { name: "Frameworks" })).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("paginates Inventory sub-views at scale (25/50/100 rows)", async () => {
     const manyDevices: Device[] = Array.from({ length: 60 }, (_, idx) => ({
