@@ -4273,7 +4273,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "FilterEnumGuard::drop"
-lines = "59-67"
+lines = "105-113"
 invariant = "Calls FwpmFilterDestroyEnumHandle0 once with the engine and enum handle created by FwpmFilterCreateEnumHandle0."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4282,7 +4282,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "session_filter_ids"
-lines = "90-150"
+lines = "318-378"
 invariant = "Enumerates filters in bounded pages; each FwpmFilterEnum0 page is read for at most the returned count and freed once with FwpmFreeMemory0."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4291,7 +4291,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "is_ours"
-lines = "152-163"
+lines = "380-391"
 invariant = "Reads providerKey of a non-null FWPM_FILTER0 returned by FwpmFilterEnum0 only when the pointer is non-null."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4300,16 +4300,34 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "on_bfe_status"
-lines = "165-182"
-invariant = "SCM notify APC: context is the boxed AtomicBool owned by WfpBfeWatch, which outlives every armed notification because close_handles drains APCs before it is dropped."
+lines = "393-410"
+invariant = "SCM notify APC: context is the boxed AtomicBool owned by Win32BfeHandles, which outlives every armed notification because Win32BfeHandles::drop closes handles and drains APCs before notify and fired drop."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
-symbol = "WfpBfeWatch::wait"
-lines = "199-216"
+symbol = "Win32BfeHandles::drop"
+lines = "135-145"
+invariant = "Closes the service and SCM handles once, then drains pending notify APCs with SleepEx(0, 1) before notify and fired drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "Win32BfeChannel::arm"
+lines = "155-169"
+invariant = "NotifyServiceStatusChangeW receives the open service handle and the boxed SERVICE_NOTIFY_2W inside Win32BfeHandles, whose address stays put until handles close in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "Win32BfeChannel::poll_status"
+lines = "171-194"
 invariant = "SleepEx with alertable=1 only delivers queued APCs on this thread."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4317,26 +4335,8 @@ verification = ["cargo test -p grdr-sensor-windows"]
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
-symbol = "WfpBfeWatch::arm"
-lines = "218-251"
-invariant = "NotifyServiceStatusChangeW receives the open service handle and the boxed SERVICE_NOTIFY_2W, whose address is stable for the life of the watch."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
-symbol = "WfpBfeWatch::close_handles"
-lines = "253-264"
-invariant = "Closes the service and SCM handles once, then drains pending notify APCs with SleepEx(0, 1) before the boxes are freed."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
 symbol = "open_bfe_service"
-lines = "273-302"
+lines = "422-456"
 invariant = "OpenSCManagerW/OpenServiceW take NUL-terminated UTF-16 names; the SCM handle is closed once if the service cannot be opened."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
