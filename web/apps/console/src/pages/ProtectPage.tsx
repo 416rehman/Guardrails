@@ -11,7 +11,7 @@ import {
   type PolicyRule,
   type ReplaySummary,
 } from "@grdr/api";
-import { pluralize, type ProtectSectionId } from "@grdr/i18n";
+import { CONSOLE_ROUTES, pluralize, routeTitle, type ConsoleRouteId } from "@grdr/i18n";
 import { type EntityTarget, ModeControl, Quoted } from "@grdr/kit";
 import {
   Badge,
@@ -28,7 +28,14 @@ import type { ConsoleSearchParams } from "../searchSchema";
 import { BrowserPoliciesSection } from "./BrowserPoliciesSection";
 import { CedarProjectionPanel, ReplayImpactCard, RuleEditorCard } from "./ProtectRuleViews";
 
-type EditorViewMode = "simple" | "advanced" | "code";
+type EditorViewMode = (typeof CONSOLE_ROUTES)["protect.rules"]["views"][number];
+
+/** The protect routes this screen renders. */
+export type ProtectPageId = Extract<ConsoleRouteId, "protect.rules" | "protect.browser">;
+
+function isEditorViewMode(value: string | undefined): value is EditorViewMode {
+  return CONSOLE_ROUTES["protect.rules"].views.some((view) => view === value);
+}
 
 type RuleDialogState =
   | { kind: "idle" }
@@ -47,8 +54,8 @@ type ProtectFeedback =
 export function ProtectPage({
   packs,
   devices,
-  section = "rules",
-  onSectionChange,
+  page,
+  onNavigatePage,
   urlSearch,
   onUpdateSearch,
   prefillAttempt,
@@ -59,8 +66,8 @@ export function ProtectPage({
 }: {
   packs: PolicyPack[];
   devices: Device[];
-  section?: ProtectSectionId;
-  onSectionChange?: (next: ProtectSectionId) => void;
+  page: ProtectPageId;
+  onNavigatePage?: (next: ConsoleRouteId) => void;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
   prefillAttempt: ActionAttempt | null;
@@ -74,10 +81,12 @@ export function ProtectPage({
   const [replay, setReplay] = useState<ReplayState>({ kind: "idle" });
   const [feedback, setFeedback] = useState<ProtectFeedback>({ kind: "none" });
   const [fallbackEditorMode, setFallbackEditorMode] = useState<EditorViewMode>("simple");
-  const editorMode = urlSearch?.editor ?? fallbackEditorMode;
+  const editorMode = isEditorViewMode(urlSearch?.view) ? urlSearch.view : fallbackEditorMode;
   const setEditorMode = (next: EditorViewMode) => {
     setFallbackEditorMode(next);
-    onUpdateSearch?.({ editor: next === "simple" ? undefined : next });
+    onUpdateSearch?.({
+      view: next === CONSOLE_ROUTES["protect.rules"].views[0] ? undefined : next,
+    });
   };
   const [dialog, setDialog] = useState<RuleDialogState>(() =>
     prefillAttempt ? { kind: "creating" } : { kind: "idle" },
@@ -97,7 +106,7 @@ export function ProtectPage({
 
   useEffect(() => {
     if (prefillAttempt) {
-      onSectionChange?.("rules");
+      onNavigatePage?.("protect.rules");
       setDialog({ kind: "creating" });
       setTitle(`Govern ${prefillAttempt.action_class} on ${prefillAttempt.agent_name}`);
       setActionClass(prefillAttempt.action_class);
@@ -105,13 +114,13 @@ export function ProtectPage({
       setMode("ask");
       setReason(`Rule created from observed ${prefillAttempt.action_class} attempt.`);
     }
-  }, [prefillAttempt, onSectionChange]);
+  }, [prefillAttempt, onNavigatePage]);
 
   const boundaryDevices = devices.filter((d) => d.install_profile === "protected").length;
   const appHookAgents = devices
     .flatMap((d) => d.agents)
     .filter((a) => !a.assurance.control.includes("boundary")).length;
-  const isBrowserSection = section === "browser";
+  const isBrowserSection = page === "protect.browser";
 
   async function handleModeChange(ruleId: string, currentMode: Mode, nextMode: Mode) {
     setFeedback({ kind: "none" });
@@ -204,7 +213,7 @@ export function ProtectPage({
     <VStack gap={4}>
       <div className="page-header">
         <div>
-          <Heading level={1}>Protect</Heading>
+          <Heading level={1}>{routeTitle(CONSOLE_ROUTES[page])}</Heading>
           <Text color="secondary">
             {isBrowserSection
               ? "Govern file uploads, pasted secrets, and extension locks across hosted browser AI apps."

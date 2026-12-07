@@ -98,7 +98,7 @@ pub fn resolve_agent_icon_key(catalogue_kind: &str, surfaces: &[String]) -> Stri
         .any(|s| s.eq_ignore_ascii_case("terminal") || s.eq_ignore_ascii_case("cli"))
         || kind == "cli"
     {
-        return "nav.tester".to_owned();
+        return "nav.test".to_owned();
     }
     "nav.inventory".to_owned()
 }

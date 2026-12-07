@@ -5,6 +5,7 @@ use grdr_messages::BlockCard;
 use grdr_strings::Locale;
 use serde::{Deserialize, Serialize};
 
+use crate::route_id::RouteId;
 use crate::sync::LiveSyncInput;
 
 pub const PAGING_MOUNT_CAP: usize = 500;
@@ -497,7 +498,7 @@ pub enum Intent {
         text: String,
     },
     OpenWebConsole {
-        route: String,
+        route: RouteId,
     },
     InspectReceipt {
         reference: String,
@@ -547,7 +548,7 @@ pub enum Effect {
         text: String,
     },
     OpenWebConsole {
-        route: String,
+        route: RouteId,
     },
     InspectWhyCard {
         reference: String,

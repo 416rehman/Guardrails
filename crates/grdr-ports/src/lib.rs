@@ -23,6 +23,7 @@ mod schema_steps;
 pub mod seal;
 pub mod server_boot;
 pub mod tenant;
+pub mod transport;
 
 use serde::{Deserialize, Serialize};
 

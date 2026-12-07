@@ -1,0 +1,11 @@
+# expect: tabs cannot nest
+
+[[route]]
+id = "protect.rules.rule.edit.diff"
+parent = "protect.rules.rule.edit"
+kind = "tab"
+segment = "diff"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"

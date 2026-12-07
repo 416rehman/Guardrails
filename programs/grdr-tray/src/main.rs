@@ -275,21 +275,8 @@ fn handle_deep_link(url: &str, cli: &Cli) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Ok(DeepLinkTarget::Screen(screen)) => {
-            let route = match screen {
-                grdr_ui_model::Screen::Home => "home",
-                grdr_ui_model::Screen::FirstRun => "first-run",
-                grdr_ui_model::Screen::MyActivity => "activity",
-                grdr_ui_model::Screen::Rules => "rules",
-                grdr_ui_model::Screen::Privacy => "privacy",
-                grdr_ui_model::Screen::Settings => "settings",
-            };
-            if let Err(err) = shell.launch_action(
-                &TrayAction::OpenMainUi {
-                    route: route.to_owned(),
-                },
-                tier,
-            ) {
+        Ok(DeepLinkTarget::Route(route)) => {
+            if let Err(err) = shell.launch_action(&TrayAction::OpenMainUi { route }, tier) {
                 eprintln!("{err}");
                 return ExitCode::from(5);
             }

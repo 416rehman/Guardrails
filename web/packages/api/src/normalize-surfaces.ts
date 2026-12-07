@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import {
   normMode,
   normVerdict,
@@ -66,7 +68,7 @@ export function normWhyExplanation(raw: RawRecord): WhyExplanation {
     key_id: optStr(raw.keyId ?? raw.key_id),
     signature_status: str(raw.signatureStatus ?? raw.signature_status, "unsigned"),
     primary_action_label: str(raw.primaryActionLabel ?? raw.primary_action_label, "Inspect"),
-    primary_action_route: str(raw.primaryActionRoute ?? raw.primary_action_route, "/sessions"),
+    primary_action_route: str(raw.primaryActionRoute ?? raw.primary_action_route),
     approval_id: optStr(raw.approvalId ?? raw.approval_id),
     approver_label: optStr(raw.approverLabel ?? raw.approver_label),
   };

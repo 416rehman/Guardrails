@@ -1,0 +1,1429 @@
+# Console route titles, purposes and navigation group headings (design/27 section 3.7).
+
+["route.group.monitor"]
+desc = "Navigation rail group heading: Monitor"
+max = 28
+risk = "normal"
+msg = "Monitor"
+
+["route.group.control"]
+desc = "Navigation rail group heading: Control"
+max = 28
+risk = "normal"
+msg = "Control"
+
+["route.group.administer"]
+desc = "Navigation rail group heading: Administer"
+max = 28
+risk = "normal"
+msg = "Administer"
+
+["route.group.provider"]
+desc = "Navigation rail group heading: Provider"
+max = 28
+risk = "normal"
+msg = "Provider"
+
+["route.group.organisation"]
+desc = "Settings navigation group heading: Organisation"
+max = 28
+risk = "normal"
+msg = "Organisation"
+
+["route.group.trust_privacy"]
+desc = "Settings navigation group heading: Trust & privacy"
+max = 28
+risk = "normal"
+msg = "Trust & privacy"
+
+["route.group.compliance_audit"]
+desc = "Settings navigation group heading: Compliance & audit"
+max = 28
+risk = "normal"
+msg = "Compliance & audit"
+
+["route.group.data_plan"]
+desc = "Settings navigation group heading: Data & plan"
+max = 28
+risk = "normal"
+msg = "Data & plan"
+
+["route.group.you"]
+desc = "Settings navigation group heading: You"
+max = 28
+risk = "normal"
+msg = "You"
+
+["route.home"]
+desc = "Route title (area): Home"
+max = 32
+risk = "normal"
+msg = "Home"
+
+["route.home.purpose"]
+desc = "Route purpose (area home): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is everything working, and does anything need me?"
+
+["route.setup"]
+desc = "Route title (flow): Setup"
+max = 32
+risk = "normal"
+msg = "Setup"
+
+["route.setup.purpose"]
+desc = "Route purpose (flow setup): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is left to finish before protection is complete?"
+
+["route.why"]
+desc = "Route title (object page): Why"
+max = 32
+risk = "normal"
+msg = "Why"
+
+["route.why.purpose"]
+desc = "Route purpose (object page why): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Why was this action blocked, held or allowed?"
+
+["route.activity"]
+desc = "Route title (area): Activity"
+max = 32
+risk = "normal"
+msg = "Activity"
+
+["route.activity.purpose"]
+desc = "Route purpose (area activity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What have agents been doing?"
+
+["route.activity.device"]
+desc = "Route title at device scope: My activity"
+max = 32
+risk = "normal"
+msg = "My activity"
+
+["route.activity.overview.purpose"]
+desc = "Route purpose (page activity.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How much agent activity is there, and where is it concentrated?"
+
+["route.activity.events"]
+desc = "Route title (page): Events"
+max = 32
+risk = "normal"
+msg = "Events"
+
+["route.activity.events.purpose"]
+desc = "Route purpose (page activity.events): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agent actions match what I am looking for?"
+
+["route.activity.sessions.purpose"]
+desc = "Route purpose (page activity.sessions): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agent sessions ran, and what did each one do?"
+
+["route.activity.patterns"]
+desc = "Route title (page): Patterns"
+max = 32
+risk = "normal"
+msg = "Patterns"
+
+["route.activity.patterns.purpose"]
+desc = "Route purpose (page activity.patterns): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which behaviours repeat across devices and agents?"
+
+["route.activity.hunt"]
+desc = "Route title (page): Hunt"
+max = 32
+risk = "normal"
+msg = "Hunt"
+
+["route.activity.hunt.purpose"]
+desc = "Route purpose (page activity.hunt): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Does this behaviour appear anywhere in the organisation?"
+
+["route.activity.sessions.session"]
+desc = "Route title (object page): Session"
+max = 32
+risk = "normal"
+msg = "Session"
+
+["route.activity.sessions.session.purpose"]
+desc = "Route purpose (object page activity.sessions.session): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What happened in this session, step by step?"
+
+["route.activity.sessions.session.trace.purpose"]
+desc = "Route purpose (object tab activity.sessions.session.trace): the question the page answers"
+max = 96
+risk = "normal"
+msg = "In what order did the agent act, and what was decided?"
+
+["route.activity.sessions.session.files.purpose"]
+desc = "Route purpose (object tab activity.sessions.session.files): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which files did the session read or change?"
+
+["route.activity.sessions.session.findings.purpose"]
+desc = "Route purpose (object tab activity.sessions.session.findings): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which Findings did this session raise?"
+
+["route.activity.sessions.session.receipts.purpose"]
+desc = "Route purpose (object tab activity.sessions.session.receipts): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which signed Receipts prove the decisions in this session?"
+
+["route.activity.events.event"]
+desc = "Route title (object page): Event"
+max = 32
+risk = "normal"
+msg = "Event"
+
+["route.activity.events.event.purpose"]
+desc = "Route purpose (object page activity.events.event): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What exactly did the agent try, and what was decided?"
+
+["route.activity.events.event.summary.purpose"]
+desc = "Route purpose (object tab activity.events.event.summary): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What happened in one sentence?"
+
+["route.activity.events.event.decision.purpose"]
+desc = "Route purpose (object tab activity.events.event.decision): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which rule decided, and why?"
+
+["route.activity.events.event.content.purpose"]
+desc = "Route purpose (object tab activity.events.event.content): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What did the agent send or receive?"
+
+["route.activity.events.event.evidence.purpose"]
+desc = "Route purpose (object tab activity.events.event.evidence): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What evidence was kept for this event?"
+
+["route.activity.events.event.raw.purpose"]
+desc = "Route purpose (object tab activity.events.event.raw): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is the full event record?"
+
+["route.respond"]
+desc = "Route title (area): Respond"
+max = 32
+risk = "normal"
+msg = "Respond"
+
+["route.respond.purpose"]
+desc = "Route purpose (area respond): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What needs a decision or a response now?"
+
+["route.respond.approvals"]
+desc = "Route title (page): Approvals"
+max = 32
+risk = "normal"
+msg = "Approvals"
+
+["route.respond.approvals.purpose"]
+desc = "Route purpose (page respond.approvals): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agent requests are waiting for my decision?"
+
+["route.respond.review_queue"]
+desc = "Route title (page): Review queue"
+max = 32
+risk = "normal"
+msg = "Review queue"
+
+["route.respond.review_queue.purpose"]
+desc = "Route purpose (page respond.review_queue): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agents and actions should I review and decide on?"
+
+["route.respond.findings.purpose"]
+desc = "Route purpose (page respond.findings): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which Findings are open, and how severe are they?"
+
+["route.respond.incidents"]
+desc = "Route title (page): Incidents"
+max = 32
+risk = "normal"
+msg = "Incidents"
+
+["route.respond.incidents.purpose"]
+desc = "Route purpose (page respond.incidents): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which Incidents are open, and who is working on them?"
+
+["route.respond.kill_switch"]
+desc = "Route title (page): Kill switch"
+max = 32
+risk = "normal"
+msg = "Kill switch"
+
+["route.respond.kill_switch.purpose"]
+desc = "Route purpose (page respond.kill_switch): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is anything frozen, and what would freezing stop?"
+
+["route.respond.approvals.approval"]
+desc = "Route title (object page): Approval"
+max = 32
+risk = "normal"
+msg = "Approval"
+
+["route.respond.approvals.approval.purpose"]
+desc = "Route purpose (object page respond.approvals.approval): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Should this agent request be allowed?"
+
+["route.respond.findings.finding"]
+desc = "Route title (object page): Finding"
+max = 32
+risk = "normal"
+msg = "Finding"
+
+["route.respond.findings.finding.purpose"]
+desc = "Route purpose (object page respond.findings.finding): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What was found, and what should happen next?"
+
+["route.respond.findings.finding.summary.purpose"]
+desc = "Route purpose (object tab respond.findings.finding.summary): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What was found, and how sure are we?"
+
+["route.respond.findings.finding.evidence.purpose"]
+desc = "Route purpose (object tab respond.findings.finding.evidence): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which events support this Finding?"
+
+["route.respond.findings.finding.sessions.purpose"]
+desc = "Route purpose (object tab respond.findings.finding.sessions): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which sessions are involved?"
+
+["route.respond.findings.finding.history.purpose"]
+desc = "Route purpose (object tab respond.findings.finding.history): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who changed this Finding, and when?"
+
+["route.respond.incidents.incident"]
+desc = "Route title (object page): Incident"
+max = 32
+risk = "normal"
+msg = "Incident"
+
+["route.respond.incidents.incident.purpose"]
+desc = "Route purpose (object page respond.incidents.incident): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is the scope of this Incident, and what has been done?"
+
+["route.respond.incidents.incident.summary.purpose"]
+desc = "Route purpose (object tab respond.incidents.incident.summary): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is this Incident about, and how severe is it?"
+
+["route.respond.incidents.incident.sessions.purpose"]
+desc = "Route purpose (object tab respond.incidents.incident.sessions): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which sessions belong to this Incident?"
+
+["route.respond.incidents.incident.observables.purpose"]
+desc = "Route purpose (object tab respond.incidents.incident.observables): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which hosts, files and endpoints are involved?"
+
+["route.respond.incidents.incident.response.purpose"]
+desc = "Route purpose (object tab respond.incidents.incident.response): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which response actions were taken?"
+
+["route.respond.incidents.incident.timeline.purpose"]
+desc = "Route purpose (object tab respond.incidents.incident.timeline): the question the page answers"
+max = 96
+risk = "normal"
+msg = "In what order did things happen?"
+
+["route.respond.kill_switch.new"]
+desc = "Route title (flow): Freeze"
+max = 32
+risk = "normal"
+msg = "Freeze"
+
+["route.respond.kill_switch.new.purpose"]
+desc = "Route purpose (flow respond.kill_switch.new): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What should be frozen, and for how long?"
+
+["route.protect"]
+desc = "Route title (area): Protect"
+max = 32
+risk = "normal"
+msg = "Protect"
+
+["route.protect.purpose"]
+desc = "Route purpose (area protect): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which rules protect us, and in which Mode?"
+
+["route.protect.rules.purpose"]
+desc = "Route purpose (page protect.rules): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which rules are in force, and what does each one do?"
+
+["route.protect.packs"]
+desc = "Route title (page): Packs"
+max = 32
+risk = "normal"
+msg = "Packs"
+
+["route.protect.packs.purpose"]
+desc = "Route purpose (page protect.packs): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which rule packs are installed, and at which version?"
+
+["route.protect.grants"]
+desc = "Route title (page): Grants & exceptions"
+max = 32
+risk = "normal"
+msg = "Grants & exceptions"
+
+["route.protect.grants.purpose"]
+desc = "Route purpose (page protect.grants): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which Grants and exceptions are active, and when do they end?"
+
+["route.protect.rollouts"]
+desc = "Route title (page): Rollouts"
+max = 32
+risk = "normal"
+msg = "Rollouts"
+
+["route.protect.rollouts.purpose"]
+desc = "Route purpose (page protect.rollouts): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which policy changes are rolling out, and how far have they got?"
+
+["route.protect.browser"]
+desc = "Route title (page): Browser"
+max = 32
+risk = "normal"
+msg = "Browser"
+
+["route.protect.browser.purpose"]
+desc = "Route purpose (page protect.browser): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which browser controls apply to AI sites and extensions?"
+
+["route.protect.test"]
+desc = "Route title (page): Test a rule"
+max = 32
+risk = "normal"
+msg = "Test a rule"
+
+["route.protect.test.purpose"]
+desc = "Route purpose (page protect.test): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What would the rules decide for this action?"
+
+["route.protect.rules.rule"]
+desc = "Route title (object page): Rule"
+max = 32
+risk = "normal"
+msg = "Rule"
+
+["route.protect.rules.rule.purpose"]
+desc = "Route purpose (object page protect.rules.rule): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What does this rule do, and in which Mode?"
+
+["route.protect.rules.rule.overview.purpose"]
+desc = "Route purpose (object tab protect.rules.rule.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What does this rule do, and in which Mode?"
+
+["route.protect.rules.rule.edit.purpose"]
+desc = "Route purpose (object tab protect.rules.rule.edit): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How should this rule change?"
+
+["route.protect.rules.rule.replay.purpose"]
+desc = "Route purpose (object tab protect.rules.rule.replay): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What would this rule have decided on past activity?"
+
+["route.protect.rules.rule.hits.purpose"]
+desc = "Route purpose (object tab protect.rules.rule.hits): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which actions did this rule match?"
+
+["route.protect.rules.rule.history.purpose"]
+desc = "Route purpose (object tab protect.rules.rule.history): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who changed this rule, and when?"
+
+["route.protect.rules.new"]
+desc = "Route title (flow): New rule"
+max = 32
+risk = "normal"
+msg = "New rule"
+
+["route.protect.rules.new.purpose"]
+desc = "Route purpose (flow protect.rules.new): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What should the new rule watch for, and what should it do?"
+
+["route.protect.packs.pack"]
+desc = "Route title (object page): Pack"
+max = 32
+risk = "normal"
+msg = "Pack"
+
+["route.protect.packs.pack.purpose"]
+desc = "Route purpose (object page protect.packs.pack): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What does this pack contain, and what changed?"
+
+["route.protect.packs.pack.rules.purpose"]
+desc = "Route purpose (object tab protect.packs.pack.rules): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which rules does this pack contain?"
+
+["route.protect.packs.pack.versions.purpose"]
+desc = "Route purpose (object tab protect.packs.pack.versions): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which versions of this pack exist?"
+
+["route.protect.packs.pack.changes.purpose"]
+desc = "Route purpose (object tab protect.packs.pack.changes): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What changed between versions?"
+
+["route.inventory"]
+desc = "Route title (area): Inventory"
+max = 32
+risk = "normal"
+msg = "Inventory"
+
+["route.inventory.purpose"]
+desc = "Route purpose (area inventory): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices, agents and tools do we have?"
+
+["route.inventory.devices.purpose"]
+desc = "Route purpose (page inventory.devices): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices are enrolled, and are they healthy?"
+
+["route.inventory.agents.purpose"]
+desc = "Route purpose (page inventory.agents): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agents run here, and at which Assurance level?"
+
+["route.inventory.mcp_servers"]
+desc = "Route title (page): MCP servers"
+max = 32
+risk = "normal"
+msg = "MCP servers"
+
+["route.inventory.mcp_servers.purpose"]
+desc = "Route purpose (page inventory.mcp_servers): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which MCP servers do agents connect to?"
+
+["route.inventory.skills"]
+desc = "Route title (page): Skills"
+max = 32
+risk = "normal"
+msg = "Skills"
+
+["route.inventory.skills.purpose"]
+desc = "Route purpose (page inventory.skills): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which skills and agent files are installed?"
+
+["route.inventory.model_endpoints"]
+desc = "Route title (page): Model endpoints"
+max = 32
+risk = "normal"
+msg = "Model endpoints"
+
+["route.inventory.model_endpoints.purpose"]
+desc = "Route purpose (page inventory.model_endpoints): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which model providers do agents call?"
+
+["route.inventory.users"]
+desc = "Route title (page): Users"
+max = 32
+risk = "normal"
+msg = "Users"
+
+["route.inventory.users.purpose"]
+desc = "Route purpose (page inventory.users): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who uses agents, and on which devices?"
+
+["route.inventory.devices.add"]
+desc = "Route title (flow): Add devices"
+max = 32
+risk = "normal"
+msg = "Add devices"
+
+["route.inventory.devices.add.purpose"]
+desc = "Route purpose (flow inventory.devices.add): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How do I enrol more devices?"
+
+["route.inventory.devices.device"]
+desc = "Route title (object page): Device"
+max = 32
+risk = "normal"
+msg = "Device"
+
+["route.inventory.devices.device.purpose"]
+desc = "Route purpose (object page inventory.devices.device): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is this device protected, and what runs on it?"
+
+["route.inventory.devices.device.overview.purpose"]
+desc = "Route purpose (object tab inventory.devices.device.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is this device protected and healthy?"
+
+["route.inventory.devices.device.agents.purpose"]
+desc = "Route purpose (object tab inventory.devices.device.agents): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agents run on this device?"
+
+["route.inventory.devices.device.activity.purpose"]
+desc = "Route purpose (object tab inventory.devices.device.activity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What have agents done on this device?"
+
+["route.inventory.devices.device.findings.purpose"]
+desc = "Route purpose (object tab inventory.devices.device.findings): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which Findings involve this device?"
+
+["route.inventory.devices.device.commands.purpose"]
+desc = "Route purpose (object tab inventory.devices.device.commands): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which commands were sent to this device?"
+
+["route.inventory.agents.agent"]
+desc = "Route title (object page): Agent"
+max = 32
+risk = "normal"
+msg = "Agent"
+
+["route.inventory.agents.agent.purpose"]
+desc = "Route purpose (object page inventory.agents.agent): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is this agent, and how well can we control it?"
+
+["route.inventory.agents.agent.overview.purpose"]
+desc = "Route purpose (object tab inventory.agents.agent.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is this agent, and where does it run?"
+
+["route.inventory.agents.agent.assurance.purpose"]
+desc = "Route purpose (object tab inventory.agents.agent.assurance): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which Assurance level does this agent reach, and why?"
+
+["route.inventory.agents.agent.devices.purpose"]
+desc = "Route purpose (object tab inventory.agents.agent.devices): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices run this agent?"
+
+["route.inventory.agents.agent.activity.purpose"]
+desc = "Route purpose (object tab inventory.agents.agent.activity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What has this agent done?"
+
+["route.inventory.agents.agent.rules.purpose"]
+desc = "Route purpose (object tab inventory.agents.agent.rules): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which rules apply to this agent?"
+
+["route.inventory.mcp_servers.mcp_server"]
+desc = "Route title (object page): MCP server"
+max = 32
+risk = "normal"
+msg = "MCP server"
+
+["route.inventory.mcp_servers.mcp_server.purpose"]
+desc = "Route purpose (object page inventory.mcp_servers.mcp_server): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What does this MCP server expose, and who uses it?"
+
+["route.inventory.mcp_servers.mcp_server.overview.purpose"]
+desc = "Route purpose (object tab inventory.mcp_servers.mcp_server.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is this MCP server, and is it trusted?"
+
+["route.inventory.mcp_servers.mcp_server.tools.purpose"]
+desc = "Route purpose (object tab inventory.mcp_servers.mcp_server.tools): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which tools does this MCP server offer?"
+
+["route.inventory.mcp_servers.mcp_server.devices.purpose"]
+desc = "Route purpose (object tab inventory.mcp_servers.mcp_server.devices): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices connect to this MCP server?"
+
+["route.inventory.mcp_servers.mcp_server.activity.purpose"]
+desc = "Route purpose (object tab inventory.mcp_servers.mcp_server.activity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which calls went to this MCP server?"
+
+["route.inventory.skills.skill"]
+desc = "Route title (object page): Skill"
+max = 32
+risk = "normal"
+msg = "Skill"
+
+["route.inventory.skills.skill.purpose"]
+desc = "Route purpose (object page inventory.skills.skill): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What does this skill do, and where is it installed?"
+
+["route.inventory.skills.skill.overview.purpose"]
+desc = "Route purpose (object tab inventory.skills.skill.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What does this skill do?"
+
+["route.inventory.skills.skill.versions.purpose"]
+desc = "Route purpose (object tab inventory.skills.skill.versions): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which versions of this skill exist?"
+
+["route.inventory.skills.skill.devices.purpose"]
+desc = "Route purpose (object tab inventory.skills.skill.devices): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices have this skill installed?"
+
+["route.inventory.users.user"]
+desc = "Route title (object page): User"
+max = 32
+risk = "normal"
+msg = "User"
+
+["route.inventory.users.user.purpose"]
+desc = "Route purpose (object page inventory.users.user): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices and agents does this person use?"
+
+["route.inventory.users.user.overview.purpose"]
+desc = "Route purpose (object tab inventory.users.user.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who is this person in the directory?"
+
+["route.inventory.users.user.devices.purpose"]
+desc = "Route purpose (object tab inventory.users.user.devices): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which devices and agents does this person use?"
+
+["route.inventory.users.user.activity.purpose"]
+desc = "Route purpose (object tab inventory.users.user.activity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What have this person's agents done?"
+
+["route.coverage"]
+desc = "Route title (area): Coverage"
+max = 32
+risk = "normal"
+msg = "Coverage"
+
+["route.coverage.purpose"]
+desc = "Route purpose (area coverage): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Where are we protected, and where are we blind?"
+
+["route.coverage.overview.purpose"]
+desc = "Route purpose (page coverage.overview): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How much of our agent use is covered?"
+
+["route.coverage.matrix"]
+desc = "Route title (page): Matrix"
+max = 32
+risk = "normal"
+msg = "Matrix"
+
+["route.coverage.matrix.purpose"]
+desc = "Route purpose (page coverage.matrix): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which agent and operating system pairs reach which Assurance level?"
+
+["route.coverage.blind_spots"]
+desc = "Route title (page): Blind spots"
+max = 32
+risk = "normal"
+msg = "Blind spots"
+
+["route.coverage.blind_spots.purpose"]
+desc = "Route purpose (page coverage.blind_spots): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Where can we not see agent activity, and why?"
+
+["route.coverage.deployment_health"]
+desc = "Route title (page): Deployment health"
+max = 32
+risk = "normal"
+msg = "Deployment health"
+
+["route.coverage.deployment_health.purpose"]
+desc = "Route purpose (page coverage.deployment_health): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Are sensors installed, current and reporting?"
+
+["route.integrations"]
+desc = "Route title (area): Integrations"
+max = 32
+risk = "normal"
+msg = "Integrations"
+
+["route.integrations.purpose"]
+desc = "Route purpose (area integrations): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which tools do we send data to or receive data from?"
+
+["route.integrations.integration"]
+desc = "Route title (object page): Integration"
+max = 32
+risk = "normal"
+msg = "Integration"
+
+["route.integrations.integration.purpose"]
+desc = "Route purpose (object page integrations.integration): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is this integration set up and delivering?"
+
+["route.integrations.integration.configuration.purpose"]
+desc = "Route purpose (object tab integrations.integration.configuration): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How is this integration set up?"
+
+["route.integrations.integration.delivery_health.purpose"]
+desc = "Route purpose (object tab integrations.integration.delivery_health): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Is data arriving on time?"
+
+["route.integrations.integration.log.purpose"]
+desc = "Route purpose (object tab integrations.integration.log): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What did this integration send and receive?"
+
+["route.settings"]
+desc = "Route title (area): Settings"
+max = 32
+risk = "normal"
+msg = "Settings"
+
+["route.settings.purpose"]
+desc = "Route purpose (area settings): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How is Guardrails set up for us?"
+
+["route.settings.general"]
+desc = "Route title (settings page): General"
+max = 32
+risk = "normal"
+msg = "General"
+
+["route.settings.general.purpose"]
+desc = "Route purpose (settings page settings.general): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is our organisation called, and where is its data kept?"
+
+["route.settings.members"]
+desc = "Route title (settings page): Members & roles"
+max = 32
+risk = "normal"
+msg = "Members & roles"
+
+["route.settings.members.purpose"]
+desc = "Route purpose (settings page settings.members): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who can sign in, and what may each person do?"
+
+["route.settings.enrolment"]
+desc = "Route title (settings page): Enrolment"
+max = 32
+risk = "normal"
+msg = "Enrolment"
+
+["route.settings.enrolment.purpose"]
+desc = "Route purpose (settings page settings.enrolment): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which deployment keys can enrol devices?"
+
+["route.settings.workload_identity"]
+desc = "Route title (settings page): Workload identity"
+max = 32
+risk = "normal"
+msg = "Workload identity"
+
+["route.settings.workload_identity.purpose"]
+desc = "Route purpose (settings page settings.workload_identity): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which workloads may act for us, and how are they proven?"
+
+["route.settings.branding"]
+desc = "Route title (settings page): Branding"
+max = 32
+risk = "normal"
+msg = "Branding"
+
+["route.settings.branding.purpose"]
+desc = "Route purpose (settings page settings.branding): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How does the console look for our people?"
+
+["route.settings.privacy"]
+desc = "Route title (settings page): Privacy"
+max = 32
+risk = "normal"
+msg = "Privacy"
+
+["route.settings.privacy.purpose"]
+desc = "Route purpose (settings page settings.privacy): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What is collected, who can read it, and who looked?"
+
+["route.settings.reidentification"]
+desc = "Route title (settings page): Re-identification"
+max = 32
+risk = "normal"
+msg = "Re-identification"
+
+["route.settings.reidentification.purpose"]
+desc = "Route purpose (settings page settings.reidentification): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who asked to see a real name, and was it approved?"
+
+["route.settings.disclosure"]
+desc = "Route title (settings page): Disclosure ledger"
+max = 32
+risk = "normal"
+msg = "Disclosure ledger"
+
+["route.settings.disclosure.purpose"]
+desc = "Route purpose (settings page settings.disclosure): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which content was disclosed, to whom and why?"
+
+["route.settings.keys"]
+desc = "Route title (settings page): Keys & roster"
+max = 32
+risk = "normal"
+msg = "Keys & roster"
+
+["route.settings.keys.purpose"]
+desc = "Route purpose (settings page settings.keys): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which keys protect our data, and who may approve?"
+
+["route.settings.audit_log"]
+desc = "Route title (settings page): Audit log"
+max = 32
+risk = "normal"
+msg = "Audit log"
+
+["route.settings.audit_log.purpose"]
+desc = "Route purpose (settings page settings.audit_log): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who changed what, and when?"
+
+["route.settings.frameworks"]
+desc = "Route title (settings page): Frameworks"
+max = 32
+risk = "normal"
+msg = "Frameworks"
+
+["route.settings.frameworks.purpose"]
+desc = "Route purpose (settings page settings.frameworks): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How do our controls map to the frameworks we report against?"
+
+["route.settings.evidence"]
+desc = "Route title (settings page): Evidence"
+max = 32
+risk = "normal"
+msg = "Evidence"
+
+["route.settings.evidence.purpose"]
+desc = "Route purpose (settings page settings.evidence): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which signed evidence can we hand to an auditor?"
+
+["route.settings.legal_holds"]
+desc = "Route title (settings page): Legal holds"
+max = 32
+risk = "normal"
+msg = "Legal holds"
+
+["route.settings.legal_holds.purpose"]
+desc = "Route purpose (settings page settings.legal_holds): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which records must be kept, and until when?"
+
+["route.settings.subject_requests"]
+desc = "Route title (settings page): Subject requests"
+max = 32
+risk = "normal"
+msg = "Subject requests"
+
+["route.settings.subject_requests.purpose"]
+desc = "Route purpose (settings page settings.subject_requests): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which data subject requests are open?"
+
+["route.settings.usage"]
+desc = "Route title (settings page): Usage"
+max = 32
+risk = "normal"
+msg = "Usage"
+
+["route.settings.usage.purpose"]
+desc = "Route purpose (settings page settings.usage): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How much are we using, against which quota?"
+
+["route.settings.retention"]
+desc = "Route title (settings page): Retention"
+max = 32
+risk = "normal"
+msg = "Retention"
+
+["route.settings.retention.purpose"]
+desc = "Route purpose (settings page settings.retention): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How long is each kind of data kept?"
+
+["route.settings.export"]
+desc = "Route title (settings page): Export & delete"
+max = 32
+risk = "normal"
+msg = "Export & delete"
+
+["route.settings.export.purpose"]
+desc = "Route purpose (settings page settings.export): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How do we take our data out or delete it?"
+
+["route.settings.plan"]
+desc = "Route title (settings page): Plan"
+max = 32
+risk = "normal"
+msg = "Plan"
+
+["route.settings.plan.purpose"]
+desc = "Route purpose (settings page settings.plan): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which plan are we on, and what does it include?"
+
+["route.settings.preferences"]
+desc = "Route title (settings page): Preferences"
+max = 32
+risk = "normal"
+msg = "Preferences"
+
+["route.settings.preferences.purpose"]
+desc = "Route purpose (settings page settings.preferences): the question the page answers"
+max = 96
+risk = "normal"
+msg = "How should Guardrails look and behave for me?"
+
+["route.settings.shortcuts"]
+desc = "Route title (settings page): Shortcuts"
+max = 32
+risk = "normal"
+msg = "Shortcuts"
+
+["route.settings.shortcuts.purpose"]
+desc = "Route purpose (settings page settings.shortcuts): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which keys do what?"
+
+["route.settings.reidentification.new"]
+desc = "Route title (flow): Request re-identification"
+max = 32
+risk = "normal"
+msg = "Request re-identification"
+
+["route.settings.reidentification.new.purpose"]
+desc = "Route purpose (flow settings.reidentification.new): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Whose real name is needed, and for which Incident?"
+
+["route.workbench"]
+desc = "Route title (area): Workbench"
+max = 32
+risk = "normal"
+msg = "Workbench"
+
+["route.workbench.purpose"]
+desc = "Route purpose (area workbench): the question the page answers"
+max = 96
+risk = "normal"
+msg = "What needs attention across the organisations we look after?"
+
+["route.organisations"]
+desc = "Route title (area): Organisations"
+max = 32
+risk = "normal"
+msg = "Organisations"
+
+["route.organisations.purpose"]
+desc = "Route purpose (area organisations): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which organisations do we look after, and are they healthy?"
+
+["route.rollout_rings"]
+desc = "Route title (area): Rollout rings"
+max = 32
+risk = "normal"
+msg = "Rollout rings"
+
+["route.rollout_rings.purpose"]
+desc = "Route purpose (area rollout_rings): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which baseline reaches which organisations, and when?"
+
+["route.reports"]
+desc = "Route title (area): Reports"
+max = 32
+risk = "normal"
+msg = "Reports"
+
+["route.reports.purpose"]
+desc = "Route purpose (area reports): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which reports do we send to the organisations we look after?"
+
+["route.tab.activity"]
+desc = "Shared route title: Activity"
+max = 32
+risk = "normal"
+msg = "Activity"
+
+["route.tab.agents"]
+desc = "Shared route title: Agents"
+max = 32
+risk = "normal"
+msg = "Agents"
+
+["route.tab.assurance"]
+desc = "Shared route title: Assurance"
+max = 32
+risk = "normal"
+msg = "Assurance"
+
+["route.tab.changes"]
+desc = "Shared route title: Changes"
+max = 32
+risk = "normal"
+msg = "Changes"
+
+["route.tab.commands"]
+desc = "Shared route title: Commands"
+max = 32
+risk = "normal"
+msg = "Commands"
+
+["route.tab.configuration"]
+desc = "Shared route title: Configuration"
+max = 32
+risk = "normal"
+msg = "Configuration"
+
+["route.tab.content"]
+desc = "Shared route title: Content"
+max = 32
+risk = "normal"
+msg = "Content"
+
+["route.tab.decision"]
+desc = "Shared route title: Decision"
+max = 32
+risk = "normal"
+msg = "Decision"
+
+["route.tab.delivery_health"]
+desc = "Shared route title: Delivery health"
+max = 32
+risk = "normal"
+msg = "Delivery health"
+
+["route.tab.devices"]
+desc = "Shared route title: Devices"
+max = 32
+risk = "normal"
+msg = "Devices"
+
+["route.tab.devices_agents"]
+desc = "Shared route title: Devices & agents"
+max = 32
+risk = "normal"
+msg = "Devices & agents"
+
+["route.tab.edit"]
+desc = "Shared route title: Edit"
+max = 32
+risk = "normal"
+msg = "Edit"
+
+["route.tab.evidence"]
+desc = "Shared route title: Evidence"
+max = 32
+risk = "normal"
+msg = "Evidence"
+
+["route.tab.files"]
+desc = "Shared route title: Files"
+max = 32
+risk = "normal"
+msg = "Files"
+
+["route.tab.findings"]
+desc = "Shared route title: Findings"
+max = 32
+risk = "normal"
+msg = "Findings"
+
+["route.tab.history"]
+desc = "Shared route title: History"
+max = 32
+risk = "normal"
+msg = "History"
+
+["route.tab.hits"]
+desc = "Shared route title: Hits"
+max = 32
+risk = "normal"
+msg = "Hits"
+
+["route.tab.log"]
+desc = "Shared route title: Log"
+max = 32
+risk = "normal"
+msg = "Log"
+
+["route.tab.observables"]
+desc = "Shared route title: Observables"
+max = 32
+risk = "normal"
+msg = "Observables"
+
+["route.tab.overview"]
+desc = "Shared route title: Overview"
+max = 32
+risk = "normal"
+msg = "Overview"
+
+["route.tab.raw"]
+desc = "Shared route title: Raw"
+max = 32
+risk = "normal"
+msg = "Raw"
+
+["route.tab.receipts"]
+desc = "Shared route title: Receipts"
+max = 32
+risk = "normal"
+msg = "Receipts"
+
+["route.tab.replay"]
+desc = "Shared route title: Replay"
+max = 32
+risk = "normal"
+msg = "Replay"
+
+["route.tab.response"]
+desc = "Shared route title: Response"
+max = 32
+risk = "normal"
+msg = "Response"
+
+["route.tab.rules"]
+desc = "Shared route title: Rules"
+max = 32
+risk = "normal"
+msg = "Rules"
+
+["route.tab.rules_in_force"]
+desc = "Shared route title: Rules in force"
+max = 32
+risk = "normal"
+msg = "Rules in force"
+
+["route.tab.sessions"]
+desc = "Shared route title: Sessions"
+max = 32
+risk = "normal"
+msg = "Sessions"
+
+["route.tab.summary"]
+desc = "Shared route title: Summary"
+max = 32
+risk = "normal"
+msg = "Summary"
+
+["route.tab.timeline"]
+desc = "Shared route title: Timeline"
+max = 32
+risk = "normal"
+msg = "Timeline"
+
+["route.tab.tools"]
+desc = "Shared route title: Tools"
+max = 32
+risk = "normal"
+msg = "Tools"
+
+["route.tab.trace"]
+desc = "Shared route title: Trace"
+max = 32
+risk = "normal"
+msg = "Trace"
+
+["route.tab.versions"]
+desc = "Shared route title: Versions"
+max = 32
+risk = "normal"
+msg = "Versions"

@@ -224,7 +224,7 @@ fn execute_effect(
             MessageKey::DesktopNoticeCopiedReference,
             &[("count", &text.len().to_string())],
         )),
-        grdr_ui_model::Effect::OpenWebConsole { route } => launch_web_console(profile, route),
+        grdr_ui_model::Effect::OpenWebConsole { route } => launch_web_console(profile, *route),
         grdr_ui_model::Effect::InspectWhyCard { reference } => Ok(tr_with(
             MessageKey::DesktopNoticeInspectingWhy,
             &[("reference", reference)],

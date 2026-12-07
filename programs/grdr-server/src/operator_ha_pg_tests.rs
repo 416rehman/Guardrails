@@ -5,12 +5,13 @@
 //! holding the writer lease changes it, and an `If-Match` read on either replica is refused once
 //! the other changed the state.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use grdr_ports::ProfileKind;
+use grdr_ports::{OperatorKvRepo as _, ProfileKind};
 use grdr_proto::api::operator::{GetOperatorStateRequest, StageConfigRevisionRequest};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -22,6 +23,21 @@ use crate::store::{AppState, StorageBackend};
 const OPERATOR_TOKEN: &str = "ha-operator-token";
 const STATE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
 const STAGE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision";
+static HA_PG_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+struct LeaseCleanup<'a>(&'a AppState);
+
+impl Drop for LeaseCleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(storage) = &self.0.storage {
+            storage.release_store_writer();
+        }
+    }
+}
+
+fn ha_transport_policy() -> grdr_ports::transport::BackendTransportPolicy {
+    grdr_ports::transport::BackendTransportPolicy::for_profile(ProfileKind::Ha).unwrap()
+}
 
 /// Applies the schema first when `GRDR_TEST_POSTGRES_OWNER_DSN` names the migration owner, so
 /// the tests also run against an empty database.
@@ -30,11 +46,38 @@ fn ensure_schema(dsn: &str) {
         grdr_rel_postgres::PostgresRelationalStore::apply_schema_for_runtime_with_ca(
             dsn,
             &owner,
+            ha_transport_policy(),
             None,
             grdr_ports::SchemaApply::Additive,
         )
         .unwrap();
     }
+}
+
+async fn begin_ha_pg_test(
+    prefix: &str,
+) -> (
+    tokio::sync::MutexGuard<'static, ()>,
+    String,
+    std::path::PathBuf,
+) {
+    let guard = HA_PG_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+    ensure_schema(&dsn);
+    let cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
+        .unwrap()
+        .with_transport_policy(ha_transport_policy());
+    let pg = grdr_rel_postgres::PostgresRelationalStore::connect(cfg).unwrap();
+    for &ns in grdr_ports::operator_namespaces::OPERATOR_ONLY_NAMESPACES {
+        for (key, _) in pg.list_operator_kv(ns).unwrap() {
+            pg.delete_operator_kv(ns, &key).unwrap();
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()));
+    (guard, dsn, dir)
 }
 
 /// One replica of a cluster. Replicas share the cluster's `signing.key`, as every replica's state
@@ -128,10 +171,11 @@ fn stage(summary: &str) -> Value {
 #[tokio::test]
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
 async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
-    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
-    let dir = std::env::temp_dir().join(format!("grdr-operator-ha-{}", uuid::Uuid::now_v7()));
+    let (_guard, dsn, dir) = begin_ha_pg_test("grdr-operator-ha").await;
     let (writer, app_a) = replica(&dsn, &dir, "a");
-    let (_standby, app_b) = replica(&dsn, &dir, "b");
+    let _writer_guard = LeaseCleanup(&writer);
+    let (standby, app_b) = replica(&dsn, &dir, "b");
+    let _standby_guard = LeaseCleanup(&standby);
 
     let seen = etag(&app_a).await;
     assert_eq!(
@@ -183,10 +227,11 @@ async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
     use grdr_model::IdentityMode;
 
-    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
-    let dir = std::env::temp_dir().join(format!("grdr-ceiling-ha-{}", uuid::Uuid::now_v7()));
+    let (_guard, dsn, dir) = begin_ha_pg_test("grdr-ceiling-ha").await;
     let (writer, _) = replica(&dsn, &dir, "a");
+    let _writer_guard = LeaseCleanup(&writer);
     let (other, _) = replica(&dsn, &dir, "b");
+    let _other_guard = LeaseCleanup(&other);
     other.inner.write().await.privacy.identity_mode = IdentityMode::Named;
     let operator = AuthContext {
         principal_id: "op-admin".into(),

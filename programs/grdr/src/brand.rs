@@ -46,9 +46,19 @@ pub(crate) enum IpcCallError {
 }
 
 pub(crate) struct BrandPaths {
+    pub(crate) namespace: &'static str,
+    pub(crate) product_name: &'static str,
     pub(crate) short_name: &'static str,
     #[cfg(windows)]
+    pub(crate) windows_daemon_service: &'static str,
+    #[cfg(windows)]
     pub(crate) windows_data_dir: &'static str,
+    #[cfg(target_os = "macos")]
+    pub(crate) macos_daemon_label: &'static str,
+    #[cfg(target_os = "macos")]
+    pub(crate) macos_agent_label: &'static str,
+    #[cfg(target_os = "linux")]
+    pub(crate) linux_systemd_unit_prefix: &'static str,
     #[cfg(windows)]
     pub(crate) scm_service_names: Vec<String>,
     #[cfg(any(target_os = "linux", test))]
@@ -80,10 +90,17 @@ impl IpcCallError {
 pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     let short_name = require_toml_value("identity", "short_name")?;
     let product_name = require_toml_value("identity", "product_name")?;
+    let namespace = require_toml_value("identity", "namespace")?;
     #[cfg(windows)]
     let windows_daemon_service = require_toml_value("os_identity", "windows_daemon_service")?;
     #[cfg(windows)]
     let windows_data_dir = require_toml_value("os_identity", "windows_data_dir")?;
+    #[cfg(target_os = "macos")]
+    let macos_daemon_label = require_toml_value("os_identity", "macos_daemon_label")?;
+    #[cfg(target_os = "macos")]
+    let macos_agent_label = require_toml_value("os_identity", "macos_agent_label")?;
+    #[cfg(target_os = "linux")]
+    let linux_systemd_unit_prefix = require_toml_value("os_identity", "linux_systemd_unit_prefix")?;
 
     if short_name != BRAND_SHORT_NAME || product_name != BRAND_NAME {
         return Err(format!(
@@ -114,9 +131,19 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     };
 
     Ok(BrandPaths {
+        namespace,
+        product_name,
         short_name,
         #[cfg(windows)]
+        windows_daemon_service,
+        #[cfg(windows)]
         windows_data_dir,
+        #[cfg(target_os = "macos")]
+        macos_daemon_label,
+        #[cfg(target_os = "macos")]
+        macos_agent_label,
+        #[cfg(target_os = "linux")]
+        linux_systemd_unit_prefix,
         #[cfg(windows)]
         scm_service_names,
         #[cfg(any(target_os = "linux", test))]
