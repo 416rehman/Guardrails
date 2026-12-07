@@ -9,6 +9,7 @@ use zeroize::Zeroize;
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
+use grdr_ports::transport::BackendTransportPolicy;
 
 use crate::nkey::{parse_nats_creds, validate_nkey_seed};
 use crate::tls::validate_ca_pem;
@@ -91,6 +92,8 @@ pub struct NatsConfig {
     pub tls_handshake: NatsTlsHandshake,
     #[serde(default)]
     pub auth: Option<NatsAuthConfig>,
+    #[serde(default)]
+    pub transport_policy: BackendTransportPolicy,
 }
 
 impl Drop for NatsAuthConfig {
@@ -153,6 +156,7 @@ impl NatsConfig {
             tls_ca_pem: None,
             tls_handshake: NatsTlsHandshake::TlsFirst,
             auth: None,
+            transport_policy: BackendTransportPolicy::default(),
         }
     }
 
@@ -199,41 +203,8 @@ impl NatsConfig {
         Ok(cfg)
     }
 
-    /// Builds the distributed server's verified NATS connection settings.
-    pub fn for_server(
-        server_url: &str,
-        ca_pem: Option<&str>,
-        credentials: Option<&str>,
-    ) -> Result<Self, CodedError> {
-        let mut config = Self::parse_url(server_url)?;
-        config.tls_ca_pem = ca_pem.map(str::to_owned);
-        if let Some(credentials) = credentials {
-            config = config.with_creds_bundle(credentials)?;
-        }
-        config.validate_for_server()?;
-        Ok(config)
-    }
-
-    /// Requires a remote TLS transport for distributed server storage.
-    pub fn validate_for_server(&self) -> Result<(), CodedError> {
-        self.verified_server_url()?;
-        self.validate()
-    }
-
-    pub(crate) fn verified_server_url(&self) -> Result<&str, CodedError> {
-        match &self.transport {
-            NatsTransportMode::JetStreamTcp { server_url } if server_url.starts_with("tls://") => {
-                Ok(server_url)
-            }
-            _ => Err(CodedError::new(
-                CODE_NATS_CONFIG,
-                "Distributed server storage requires a TLS NATS endpoint.",
-                "Set storage.bus.url to tls://host:port.",
-            )),
-        }
-    }
-
     pub fn validate(&self) -> Result<(), CodedError> {
+        self.check_transport_policy()?;
         self.listener_guard.validate()?;
         if self.client_name.trim().is_empty()
             || self

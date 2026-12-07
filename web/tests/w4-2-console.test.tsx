@@ -620,6 +620,7 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
       <GrdrThemeProvider>
         <QueryClientProvider client={qc}>
           <RespondPage
+            page="respond.kill_switch"
             approvals={[]}
             incidents={[]}
             findings={[]}
@@ -641,6 +642,7 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
       <GrdrThemeProvider>
         <QueryClientProvider client={qc}>
           <RespondPage
+            page="respond.kill_switch"
             approvals={[]}
             incidents={[]}
             findings={[]}

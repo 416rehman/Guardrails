@@ -104,8 +104,8 @@ pub(crate) fn prepare_postgres_migration_config(
             "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file.",
         )
     })?;
-    Ok(PostgresConfig::parse_verified_dsn(dsn.as_str())?
-        .with_default_ca_cert_pem(ca_pem.as_deref()))
+    let policy = grdr_ports::transport::BackendTransportPolicy::for_profile(boot.profile)?;
+    PostgresConfig::parse_dsn_for_policy(dsn.as_str(), policy, ca_pem.as_deref())
 }
 
 fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) {

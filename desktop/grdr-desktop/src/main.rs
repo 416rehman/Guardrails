@@ -19,7 +19,7 @@ mod viz;
 mod words;
 
 use grdr_strings::MessageKey;
-use grdr_ui_model::{AppVm, Intent, Screen, ThemeChoice, ViewState, detect_locale};
+use grdr_ui_model::{AppVm, Intent, RouteId, Screen, ThemeChoice, ViewState, detect_locale};
 use kit::DesktopApp;
 
 pub type SceneSpec = (&'static str, fn(&mut DesktopApp));
@@ -43,15 +43,7 @@ where
         } else {
             continue;
         };
-        return match raw.trim() {
-            "home" => Some(Screen::Home),
-            "first-run" => Some(Screen::FirstRun),
-            "activity" | "sessions" => Some(Screen::MyActivity),
-            "rules" => Some(Screen::Rules),
-            "privacy" => Some(Screen::Privacy),
-            "settings" => Some(Screen::Settings),
-            _ => None,
-        };
+        return RouteId::from_id(raw.trim()).and_then(Screen::for_route);
     }
     None
 }
@@ -165,7 +157,7 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme, compact: bool) -> Optio
                 t,
                 |s| {
                     s.dispatch(Intent::OpenWebConsole {
-                        route: "home".to_owned(),
+                        route: RouteId::Home,
                     });
                 },
             ));
@@ -421,16 +413,22 @@ mod tests {
             parse_route_arg([
                 "grdr-desktop".to_owned(),
                 "--route".to_owned(),
-                "privacy".to_owned()
+                "settings.privacy".to_owned()
             ]),
             Some(Screen::Privacy)
         );
         assert_eq!(
-            parse_route_arg(["grdr-desktop".to_owned(), "--route=rules".to_owned()]),
+            parse_route_arg([
+                "grdr-desktop".to_owned(),
+                "--route=protect.rules".to_owned()
+            ]),
             Some(Screen::Rules)
         );
         assert_eq!(
-            parse_route_arg(["grdr-desktop".to_owned(), "--route=sessions".to_owned()]),
+            parse_route_arg([
+                "grdr-desktop".to_owned(),
+                "--route=activity.sessions".to_owned()
+            ]),
             Some(Screen::MyActivity)
         );
         assert_eq!(

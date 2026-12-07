@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
 use grdr_ports::ProfileKind;
+use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
 use grdr_rel_postgres::{PostgresConfig, PostgresTransport};
 use grdr_server_config::state_layout::{self, resolve_cluster_dirs};
 use zeroize::Zeroizing;
@@ -62,6 +63,16 @@ pub enum StorageBackend {
     },
 }
 
+/// Settings that reach back ends beyond the storage backend itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BackendTrust<'a> {
+    /// Deployment `tls.ca_file` bundle, pinned when a connection names no roots of its own.
+    pub ca_pem: Option<&'a str>,
+    pub bus_credentials: Option<&'a str>,
+    /// `storage.object_store.endpoint`, checked here and by `grdr server preflight`.
+    pub object_store_endpoint: Option<&'a str>,
+}
+
 impl ProfileAdapterSet {
     pub fn expected_for_profile(profile: ProfileKind) -> Self {
         match profile {
@@ -87,15 +98,22 @@ impl ProfileAdapterSet {
     }
 
     pub fn for_backend(backend: &StorageBackend) -> Self {
-        match backend {
-            StorageBackend::Memory | StorageBackend::Disk(_) => {
-                Self::expected_for_profile(ProfileKind::Embedded)
-            }
-            StorageBackend::Ha { .. } => Self::expected_for_profile(ProfileKind::Ha),
-            StorageBackend::Distributed { .. } => {
-                Self::expected_for_profile(ProfileKind::Distributed)
-            }
+        Self::expected_for_profile(backend.profile())
+    }
+}
+
+impl StorageBackend {
+    pub fn profile(&self) -> ProfileKind {
+        match self {
+            Self::Memory | Self::Disk(_) => ProfileKind::Embedded,
+            Self::Ha { .. } => ProfileKind::Ha,
+            Self::Distributed { .. } => ProfileKind::Distributed,
         }
+    }
+
+    /// The transport rule `contracts/support.toml` declares for this backend's profile.
+    pub fn transport_policy(&self) -> Result<BackendTransportPolicy, CodedError> {
+        BackendTransportPolicy::for_profile(self.profile())
     }
 }
 
@@ -122,17 +140,19 @@ pub fn validate_profile_adapters(
 pub fn validate_backend_endpoints(
     profile: ProfileKind,
     backend: &StorageBackend,
+    trust: BackendTrust<'_>,
 ) -> Result<(), CodedError> {
     validate_profile_adapters(profile, &ProfileAdapterSet::for_backend(backend))?;
+    let policy = backend.transport_policy()?;
     match backend {
-        StorageBackend::Memory | StorageBackend::Disk(_) => Ok(()),
+        StorageBackend::Memory | StorageBackend::Disk(_) => {}
         StorageBackend::Ha {
             postgres_dsn,
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_verified_dsn(postgres_dsn)?.validate()?;
-            validate_separated_dirs(object_store_dir, state_dir, "HA")
+            PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
+            validate_separated_dirs(object_store_dir, state_dir, "HA")?;
         }
         StorageBackend::Distributed {
             postgres_dsn,
@@ -140,11 +160,19 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_verified_dsn(postgres_dsn)?.validate()?;
-            NatsConfig::parse_url(nats_url)?.validate_for_server()?;
-            validate_separated_dirs(object_store_dir, state_dir, "Distributed")
+            PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
+            NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
+            validate_separated_dirs(object_store_dir, state_dir, "Distributed")?;
         }
     }
+    if let Some(endpoint) = trust
+        .object_store_endpoint
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+    {
+        policy.check(BackendConnection::S3, s3_endpoint_verification(endpoint))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_ha_dirs(

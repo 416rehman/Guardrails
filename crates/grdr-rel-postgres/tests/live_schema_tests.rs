@@ -50,7 +50,10 @@ fn dsn() -> Option<String> {
 }
 
 fn connect(dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
-    PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)
+    PostgresRelationalStore::connect(
+        PostgresConfig::parse_dsn(dsn)?
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault),
+    )
 }
 
 fn versions(store: &PostgresRelationalStore) -> Result<Vec<u32>, CodedError> {
@@ -276,6 +279,7 @@ fn live_postgres_start_upgrade_and_rollback() {
     let cred_err = PostgresRelationalStore::apply_schema_for_runtime(
         &runtime_dsn,
         &dsn,
+        grdr_ports::transport::BackendTransportPolicy::RequireVerifiedTls,
         SchemaApply::Additive,
     )
     .unwrap_err();

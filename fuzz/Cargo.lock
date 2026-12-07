@@ -977,6 +977,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-compat"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
@@ -1260,6 +1269,7 @@ dependencies = [
 name = "grdr-ports"
 version = "0.1.0"
 dependencies = [
+ "grdr-compat",
  "grdr-model",
  "grdr-schema",
  "jiff 1.1.0",
