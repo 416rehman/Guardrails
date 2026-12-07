@@ -443,11 +443,9 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let mut acceptor = WindowsNamedPipeAcceptor::bind(
-            &endpoint,
-            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
-        )
-        .unwrap();
+        let sid = grdr_peer_os::win_peer::current_process_sid().unwrap();
+        let sddl = format!("O:{sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(&endpoint, &sddl).unwrap();
         let handle = std::thread::spawn(move || -> Result<(), String> {
             let link = acceptor
                 .accept(Duration::from_secs(30))

@@ -1713,12 +1713,10 @@ fn live_os_ipc_prepare_approval_and_submit_round_trip() {
         use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
         use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 
+        let sid = grdr_peer_os::win_peer::current_process_sid().unwrap();
+        let sddl = format!("O:{sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
         let pipe_name = format!(r"\\.\pipe\grdr-user-aprv-dec-{}-{seq}", std::process::id());
-        let mut acceptor = WindowsNamedPipeAcceptor::bind(
-            &pipe_name,
-            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
-        )
-        .unwrap();
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl).unwrap();
         let handle = std::thread::spawn(move || -> Result<(), String> {
             let mut stored_stmt: Option<ApprovalStatement> = None;
             for step in 0..2 {
