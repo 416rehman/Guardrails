@@ -1955,7 +1955,7 @@ Generated automatically from `contracts/codes/registry.toml` (662 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:79ae72751abbbefd0b35017e12832878dc6106657d6c3d076643d6ff5f0b5b4b -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1975,7 +1975,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (69 registered crates).
+Generated automatically from `contracts/architecture.toml` (70 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2019,6 +2019,7 @@ Generated automatically from `contracts/architecture.toml` (69 registered crates
 | `3` | `grdr-rel-sqlite` |
 | `3` | `grdr-saas` |
 | `3` | `grdr-sandbox-engine` |
+| `3` | `grdr-sensor-host` |
 | `3` | `grdr-sensor-linux` |
 | `3` | `grdr-sensor-macos` |
 | `3` | `grdr-sensor-windows` |
