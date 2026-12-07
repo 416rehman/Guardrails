@@ -31,7 +31,7 @@ Consolidate the repository root into four primary non-code domains (`contracts/`
 | `supply-chain/` | `security/supply-chain/` | `security/` (tool pins, licence allow-list, fixtures) |
 | `deny.toml` | `security/deny.toml` | `security/` (cargo-deny policy) |
 | `osv-scanner.toml` | `security/osv-scanner.toml` | `security/` (workspace OSV ignores) |
-| `spec/host-contract/` | `docs/spec/host-contract/` | `docs/` (`ADR-0054`, C ABI & table spec) |
+| `spec/host-contract/` | `docs/spec/telemetry-kit/` | `docs/` ([ADR-0058](ADR-0058-telemetry-kit-boundary.md) telemetry kit spec; originally consolidated as `docs/spec/host-contract/` under `ADR-0054`) |
 | `MAINTAINERS.md` | `docs/governance/MAINTAINERS.md` | `docs/` (maintainer registry) |
 
 Additional cleanup in the same change:

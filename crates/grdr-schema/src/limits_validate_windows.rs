@@ -1,8 +1,115 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_parse::{SectionMap, req_u16, req_u32, req_u64, req_usize};
 use crate::limits_types::{EndpointWindowsSensorLimits, LimitsError};
 use crate::limits_validate::{ensure_le, ensure_positive_u64};
+
+pub(crate) const WINDOWS_SENSOR_SECTION: &str = "endpoint.windows_sensor";
+pub(crate) const WINDOWS_SENSOR_KEYS: &[&str] = &[
+    "etw_buffer_size_kb",
+    "etw_min_buffers",
+    "etw_max_buffers",
+    "etw_flush_timer_secs",
+    "etw_channel_cap",
+    "etw_agent_keys_max",
+    "etw_member_handles_max",
+    "etw_delivery_horizon_s",
+    "amsi_client_timeout_ms",
+    "amsi_server_io_timeout_ms",
+    "amsi_server_max_clients",
+    "amsi_fault_trip_count",
+    "amsi_fault_window_s",
+    "amsi_max_stream_bytes",
+    "amsi_stream_overlap_bytes",
+    "amsi_lineage_max_processes",
+    "driver_reply_deadline_ms",
+    "driver_reply_deadline_max_ms",
+    "driver_clean_uptime_reset_s",
+    "driver_max_early_bugchecks",
+    "driver_tracked_pids_max",
+    "driver_floor_patterns_max",
+    "driver_floor_pattern_max_chars",
+    "driver_max_payload_bytes",
+    "max_buffered_findings",
+    "wfp_sublayer_weight",
+    "wfp_weight_block_all",
+    "wfp_weight_allow_proxy",
+    "wfp_weight_block_console_loopback",
+    "wfp_bfe_lag_rearm_max_attempts",
+    "wsl_enroll_token_ttl_s",
+    "wsl_max_pending_tokens",
+    "wsl_guest_io_timeout_ms",
+    "wsl_guest_max_connections",
+    "wsl_guest_max_connections_per_vm",
+    "wsl_pipe_poll_ms",
+    "eventlog_xml_queue_max",
+    "ai_payload_max_chars",
+    "odr_output_max_bytes",
+    "odr_timeout_ms",
+    "odr_dollar_accounts_max",
+    "process_snapshot_max",
+];
+pub(crate) const WINDOWS_SENSOR_ALLOWED_SECTION: (&str, &[&str]) =
+    (WINDOWS_SENSOR_SECTION, WINDOWS_SENSOR_KEYS);
+
+pub(crate) fn parse_windows_sensor(
+    sections: &SectionMap<'_>,
+) -> Result<EndpointWindowsSensorLimits, LimitsError> {
+    let ws = WINDOWS_SENSOR_SECTION;
+    Ok(EndpointWindowsSensorLimits {
+        etw_buffer_size_kb: req_u32(sections, ws, "etw_buffer_size_kb")?,
+        etw_min_buffers: req_u32(sections, ws, "etw_min_buffers")?,
+        etw_max_buffers: req_u32(sections, ws, "etw_max_buffers")?,
+        etw_flush_timer_secs: req_u32(sections, ws, "etw_flush_timer_secs")?,
+        etw_channel_cap: req_usize(sections, ws, "etw_channel_cap")?,
+        etw_agent_keys_max: req_usize(sections, ws, "etw_agent_keys_max")?,
+        etw_member_handles_max: req_usize(sections, ws, "etw_member_handles_max")?,
+        etw_delivery_horizon_s: req_u64(sections, ws, "etw_delivery_horizon_s")?,
+        amsi_client_timeout_ms: req_u32(sections, ws, "amsi_client_timeout_ms")?,
+        amsi_server_io_timeout_ms: req_u32(sections, ws, "amsi_server_io_timeout_ms")?,
+        amsi_server_max_clients: req_u32(sections, ws, "amsi_server_max_clients")?,
+        amsi_fault_trip_count: req_u32(sections, ws, "amsi_fault_trip_count")?,
+        amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
+        amsi_max_stream_bytes: req_usize(sections, ws, "amsi_max_stream_bytes")?,
+        amsi_stream_overlap_bytes: req_usize(sections, ws, "amsi_stream_overlap_bytes")?,
+        amsi_lineage_max_processes: req_usize(sections, ws, "amsi_lineage_max_processes")?,
+        driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
+        driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
+        driver_clean_uptime_reset_s: req_u64(sections, ws, "driver_clean_uptime_reset_s")?,
+        driver_max_early_bugchecks: req_u32(sections, ws, "driver_max_early_bugchecks")?,
+        driver_tracked_pids_max: req_usize(sections, ws, "driver_tracked_pids_max")?,
+        driver_floor_patterns_max: req_usize(sections, ws, "driver_floor_patterns_max")?,
+        driver_floor_pattern_max_chars: req_usize(sections, ws, "driver_floor_pattern_max_chars")?,
+        driver_max_payload_bytes: req_u32(sections, ws, "driver_max_payload_bytes")?,
+        max_buffered_findings: req_usize(sections, ws, "max_buffered_findings")?,
+        wfp_sublayer_weight: req_u16(sections, ws, "wfp_sublayer_weight")?,
+        wfp_weight_block_all: req_u64(sections, ws, "wfp_weight_block_all")?,
+        wfp_weight_allow_proxy: req_u64(sections, ws, "wfp_weight_allow_proxy")?,
+        wfp_weight_block_console_loopback: req_u64(
+            sections,
+            ws,
+            "wfp_weight_block_console_loopback",
+        )?,
+        wfp_bfe_lag_rearm_max_attempts: req_u32(sections, ws, "wfp_bfe_lag_rearm_max_attempts")?,
+        wsl_enroll_token_ttl_s: req_u64(sections, ws, "wsl_enroll_token_ttl_s")?,
+        wsl_max_pending_tokens: req_usize(sections, ws, "wsl_max_pending_tokens")?,
+        wsl_guest_io_timeout_ms: req_u32(sections, ws, "wsl_guest_io_timeout_ms")?,
+        wsl_guest_max_connections: req_usize(sections, ws, "wsl_guest_max_connections")?,
+        wsl_guest_max_connections_per_vm: req_usize(
+            sections,
+            ws,
+            "wsl_guest_max_connections_per_vm",
+        )?,
+        wsl_pipe_poll_ms: req_u32(sections, ws, "wsl_pipe_poll_ms")?,
+        eventlog_xml_queue_max: req_usize(sections, ws, "eventlog_xml_queue_max")?,
+        ai_payload_max_chars: req_usize(sections, ws, "ai_payload_max_chars")?,
+        odr_output_max_bytes: req_usize(sections, ws, "odr_output_max_bytes")?,
+        odr_timeout_ms: req_u32(sections, ws, "odr_timeout_ms")?,
+        odr_dollar_accounts_max: req_usize(sections, ws, "odr_dollar_accounts_max")?,
+        process_snapshot_max: req_usize(sections, ws, "process_snapshot_max")?,
+    })
+}
 
 pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Result<(), LimitsError> {
     for (k, v) in [
@@ -129,6 +236,10 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
         (
             "endpoint.windows_sensor.wfp_weight_block_console_loopback",
             ws.wfp_weight_block_console_loopback,
+        ),
+        (
+            "endpoint.windows_sensor.wfp_bfe_lag_rearm_max_attempts",
+            u64::from(ws.wfp_bfe_lag_rearm_max_attempts),
         ),
         (
             "endpoint.windows_sensor.wsl_guest_io_timeout_ms",
