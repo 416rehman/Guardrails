@@ -872,7 +872,10 @@ mod tests {
             Some("claude-claim-1")
         );
         let root_sid = parent_verdict.root_session_id.clone().unwrap();
-        assert!(root_sid.starts_with("obs-"), "{root_sid}");
+        assert!(
+            root_sid.starts_with("obs-"),
+            "parent verdict root_session_id must carry obs- prefix"
+        );
 
         let child_caller = make_held_caller(401, 60);
         let child_req = DecideRequestFrame {
