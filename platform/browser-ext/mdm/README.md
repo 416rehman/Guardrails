@@ -1,6 +1,6 @@
 # Guardrails Browser Extension MDM Deployment Templates
 
-Use the templates the build writes to `dist/mdm/`, or `render-mdm.mjs` for a custom mirror, to force-install the Guardrails MV3 extension and register the `grdr.browser` Native Messaging host across managed endpoints.
+Use `render-mdm.mjs` to generate policies for force-installing the Guardrails MV3 extension and registering the `grdr.browser` Native Messaging host across managed endpoints. The build writes reference templates to `dist/mdm/` with intentionally invalid placeholders for deployment values.
 
 ## Merge hygiene for Chromium policies
 Never overwrite an existing `ExtensionInstallForcelist` array or third-party keys inside `ExtensionSettings`. Merge the Guardrails extension ID entry additively so existing enterprise security or SSO extensions stay intact.
@@ -16,6 +16,8 @@ The extension version in the update manifest and the install links is the `versi
 
 ## Custom mirror rendering
 ```bash
-node platform/browser-ext/mdm/render-mdm.mjs --format chrome_enterprise --origin https://mirror.corp.internal:8443 --org org_corp
+node platform/browser-ext/mdm/render-mdm.mjs --format chrome_enterprise --origin "$MIRROR_ORIGIN" --org "$ORGANISATION_ID" --tenant-file "$TENANT_FILE"
 ```
+Set `MIRROR_ORIGIN` to your update mirror's HTTPS origin. Formats that carry managed storage (Chrome, Edge, Firefox policies and Hexnode) also require your Guardrails organisation ID and tenant identifiers supplied via `--tenant-file` (a JSON object mapping provider keys to non-empty arrays) or repeated `--tenant <provider>=<id>` flags. The supported keys are `anthropic`, `openai_chatgpt`, `google_workspace`, `entra_id` and `github_enterprise`. Include only the providers your organisation restricts. Pass each identifier as its own array entry or `--tenant` flag.
+
 To cover work profiles only, pass `--profile-scope work-only --organization-domain your-company.example` when rendering a policy. Use the exact browser account email domain for your organisation. Profiles with an unverifiable account stay outside coverage.

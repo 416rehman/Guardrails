@@ -539,6 +539,7 @@ wfp_sublayer_weight = 28672
 wfp_weight_block_all = 100
 wfp_weight_allow_proxy = 200
 wfp_weight_block_console_loopback = 300
+wfp_bfe_lag_rearm_max_attempts = 3
 wsl_enroll_token_ttl_s = 60
 wsl_max_pending_tokens = 64
 wsl_guest_io_timeout_ms = 2000

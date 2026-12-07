@@ -75,7 +75,7 @@ The groups below are areas of the product, not stages: a capability is built acr
 
 *Scope.* Windows complete (08 E2 to E7, WSL); Cursor and Copilot CLI; user-mode WFP; MCP broker and explicit proxy (17 N1 to N4, N7); containment where the corpus passes (10 E5, 09 E2, 08 E3); behavioural discovery on three systems; incumbent importers (25 IMP-1 to IMP-4); L0 and L1 (26 E4, 04-26); generic sinks (25 EXP-1, EXP-2); tray; Rune desktop if S-19 passes; the judge back-end trait, off by default (19, D-29); tier B self-hosted runners on the owner's and the buddy's machines, with incumbent licences only through design partners or free vendor programmes (D-64).
 
-*Requires.* Daemon and OS sensors; S-10 and S-11 verdicts for containment; a Falcon tenant for S-04's Falcon arm, else R-10's response; a review of the `cgroup_sock` program for the Linux network fence (section 4, R-40), or, without it, a launcher-added network namespace where unprivileged user namespaces are available (10 section 7); for behavioural discovery on macOS, the Network Extension (D-18 tier 2). An MVI-member partner is the precondition for the L3 pilot and the Windows platform questions, not for this group (D-41).
+*Requires.* Daemon and OS sensors; S-10 and S-11 verdicts for containment; a Falcon tenant for S-04's Falcon arm, else R-10's response; a review of the `cgroup_sock` program for the Linux network fence (section 4, R-40), or, without it, a launcher-added network namespace where unprivileged user namespaces are available (10 section 7); for behavioural discovery on macOS, the Network Extension (D-18 tier 2). Building and publishing the L3 telemetry kit waits on no MVI-member partner (`ADR-0058`); an MVI-member partner remains relevant only for Windows AL4 WESP/driver questions (`D-17`, `D-41`).
 
 *Acceptance.* (1) Coexistence pack and ceiling matrix published; zero alerts from Defender, Falcon and a third incumbent on three systems (D-23), with cells lacking a licence marked untested. (2) Held-out discovery recall 85%, precision 95%, on Linux and Windows. (3) Hook-against-OS false rate under 1% on benign sessions on three systems. (4) S-08 met per Tier 1 shared-host agent, else instance-level. (5) Sandbox conformance green for every claimed class. (6) Windows hook row met beside Defender and one more EDR. (7) An outsider lands a Watch detection from the guide (03 G2). (8) D-62 review complete for every component leaving the internal ring.
 
@@ -89,11 +89,11 @@ The groups below are areas of the product, not stages: a capability is built acr
 
 #### 2.5 Enterprise and provider
 
-*Scope.* Provider tier and co-branding (21 P); `distributed` (20 X-1), supported for self-hosters above the `ha` ceiling (D-33, D-58); credential broker and token service (15 E4); labels and sink gating beyond Essentials (16 C4); Endpoint Security (09 E4); Kubernetes and CI (10 E7, E8); one review stage (19 E3) and the natural-language authoring model step (19, R-34); compliance evidence (29 E5); browser extension (17 N6); L3 pilot and L4 connector (26); further SaaS connectors with the credential halves of T12 and T16 (R-39), and registry connectors.
+*Scope.* Provider tier and co-branding (21 P); `distributed` (20 X-1), supported for self-hosters above the `ha` ceiling (D-33, D-58); credential broker and token service (15 E4); labels and sink gating beyond Essentials (16 C4); Endpoint Security (09 E4); Kubernetes and CI (10 E7, E8); one review stage (19 E3) and the natural-language authoring model step (19, R-34); compliance evidence (29 E5); browser extension (17 N6); L3 telemetry kit external pilot & L4 connector (26); further SaaS connectors with the credential halves of T12 and T16 (R-39), and registry connectors.
 
-*Requires.* Server; S-ID-1, S-ID-3 and S-ID-4 verdicts for the credential broker; the launcher and the server's `identity` and `keys` targets for the token service; S-14 for sink gating; the G-ES decision and Apple's entitlement for Endpoint Security; an MVI-member partner for the L3 pilot and L4; each browser's extension store account; for model tiers, the organisation's chosen judge back end.
+*Requires.* Server; S-ID-1, S-ID-3 and S-ID-4 verdicts for the credential broker; the launcher and the server's `identity` and `keys` targets for the token service; S-14 for sink gating; the G-ES decision and Apple's entitlement for Endpoint Security; an external EDR/MDR partner for the L3 telemetry kit pilot (to graduate stability out of `0.x`) and L4 connector (and an MVI-member partner only if Windows WESP/driver evaluation applies); each browser's extension store account; for model tiers, the organisation's chosen judge back end.
 
-*Acceptance.* (1) One embed pilot complete, the partner passing all three host-contract kits (D-60). (2) Provider onboarding targets met. (3) `distributed` load test (S-24) meets D-56. (4) Each review-stage gate of 19 passed, or the stage stays off. (5) S-28, S-29 and S-30 pass before an organisation spans cells or a multi-cell installation is supported (D-35, D-58).
+*Acceptance.* (1) One L3 telemetry kit or L4 pilot complete, with conformance suites green (golden `grdr.kit.v1alpha1` vectors, per-agent catalogue checks, 3-OS e2e, and L2 provider kit where used, D-60). (2) Provider onboarding targets met. (3) `distributed` load test (S-24) meets D-56. (4) Each review-stage gate of 19 passed, or the stage stays off. (5) S-28, S-29 and S-30 pass before an organisation spans cells or a multi-cell installation is supported (D-35, D-58).
 
 #### 2.6 Hosted service
 
@@ -118,7 +118,7 @@ The product is built in end-to-end slices, never one layer after another (skill 
 | 6 | Network and MCP | Traffic through the endpoint proxy, MCP calls through the broker or gateway, recorded and shown | 17 |
 | 7 | Fleet and updates | Enrolment, ringed policy, content and binary updates with no protection gap, device health, halting a rollout | 22, 24 |
 | 8 | Response and SOC | Response actions and the scoped kill switch; session-centred incidents worked from the review queue | 18 |
-| 9 | Integrations and embedding | Imports, SIEM export, an enhancer pack, an embedded engine or broker up to a white-label build | 04, 25, 26 |
+| 9 | Integrations and embedding | Imports, SIEM export, an enhancer pack, the L3 telemetry kit or L2 broker up to a white-label build | 04, 25, 26 |
 | 10 | Scale, tenancy and hosted | `ha` and `distributed` with many organisations, the provider tier, compliance evidence, the hosted service with cells | 20, 21, 29, 32 |
 
 Slice 0 puts the thinnest working form of every layer in place, and each later slice widens layers that already run. The slices do not replace the edges below: a component is built when its upstream interfaces are at `v1alpha1` and the spikes it depends on have verdicts, whichever slice builds it. Inside a slice and across slices, an issue is "blocked by" the issues that build what its component requires and by the spikes that can overturn it (section 7), and a slice whose scenario needs a component builds the form of it the scenario needs together with that form's prerequisites. Spine section 7 holds the full component table with external preconditions; the table below adds the epic-level edges.
@@ -141,7 +141,7 @@ Slice 0 puts the thinnest working form of every layer in place, and each later s
 | Windows sensor (08) | Daemon; S-04 |
 | Containment (10, 09, 08) | Launcher; S-10; S-11 |
 | MCP broker and proxy (17) | Daemon |
-| Mappings, L0, L1, sinks (04, 26, 25) | Schema; content packs |
+| Mappings, L0, L1, telemetry kit, sinks (04, 26, 25) | Schema (`grdr.kit.v1alpha1`, `grdr-schema::mapping`); content packs (for L0/L5/L6) |
 | Storage (20) | S-01; S-02; S-03 |
 | Server and API (20 to 23) | Storage; wire |
 | Fleet and rings (22) | Server; packs and TUF |
@@ -207,7 +207,7 @@ Highest level for a Tier 1 agent in the Protected profile, with what each level 
 | macOS | AL4 | Tier 3: the Program and the Endpoint Security entitlement |
 | Windows | AL2 at Tier 2 | S-04's Defender and free-EDR arm |
 | Windows | AL3 (WFP, job objects, sandbox principals) for agents that pass S-10 | Containment routes |
-| Windows | AL4 | The optional driver (sponsor or partner) or an L3 partner's sensor |
+| Windows | AL4 | The optional driver (`D-17`) |
 | Off the laptop | Containers on a Linux host AL2 to AL3; runc nodes AL4 where T1 or T2 attaches; sidecar, gVisor, Kata, Fargate at most AL2; SaaS agents AL1 (D-13) | Linux sensor; Kubernetes mode; connectors |
 
 ### 5. Standalone acceptance
@@ -242,7 +242,7 @@ Things outside the team's control, stated as conditions. Status is tracked in `p
 | Counsel: assignment, export, copyright and inbound terms, KEV terms | First release (assignment, export); scorecard publication; stable channel; KEV mirroring | Owner | Free foundation legal programmes first |
 | Self-hosted runners (tier B) | Snapshot-revert Windows guests; Windows Defender runs if hosted runners lack real-time protection; tests marked "requires hardware" | Owner, buddy, `lab` | The owner's and the buddy's own machines, when available (D-64) |
 | Incumbent licences (Falcon, SentinelOne) | S-04's Falcon arm; D-23 interference test | Owner | Only through a design partner or free vendor test programme (D-64, R-61); Defender, Elastic, Wazuh and Santa are free (g05) |
-| MVI-member partner | L3 pilot, Windows platform questions, WESP | Owner | A pilot letter |
+| Partner for Windows WESP (`D-17`) and L4/pilot validation | L4 connector pilot, `D-60` stability graduation, Windows platform WESP questions (building and shipping `0.x` telemetry kit waits on no partner) | Owner | A pilot letter |
 | External security review | Nothing waits on it: it adds evidence to the evaluator route for kernel components, the penetration test and the `cgroup_sock` program (owner instruction 7) | Owner | Free programmes for open-source projects (for example OSTIF, OpenSSF Alpha-Omega) or a documented review by a qualified volunteer (D-62) |
 | CRA reporting process | Any paid line; steward reporting | Owner, `security` | Manufacturer reporting under Article 14 has applied since 2026-09-11 and likely reaches the free sensor as soon as any paid hosted or intelligence line exists; steward reporting under Article 24(3) applies from 2027-12-11 (brief 28 verification 3, caution 1; legal dates, not plan dates). The process is written before either applies to Loonaro |
 | Counsel: CRA class, support period, hosted terms, sanctions | Paid offers, hosted service | Owner | Free legal help first |
@@ -267,7 +267,7 @@ Human actions that unblock work (`team/06` section 11). None blocks building, re
 | Hardware-backed two-factor authentication on the owner's GitHub account, which every agent uses (a platform authenticator such as the TPM or Secure Enclave where no separate security key is available) | Account security (35 section 8) |
 | Optional: per-role GitHub Apps; a Claude Code token for agent runs on GitHub-hosted runners (`claude setup-token` needs a browser) | Separate identities per role; hosted agent runs. The orchestrating session runs every agent on the owner's `gh` login and logged-in Claude Code and needs neither (owner instruction 23) |
 | Counsel through free legal programmes | First release, scorecard, stable channel |
-| First EDR or MDR conversation; design-partner letter (LBC-22) | Falcon arm, L3 pilot, WESP |
+| First EDR or MDR conversation; design-partner letter (LBC-22) | Falcon arm, L4 connector, `D-60` stability pilot, WESP |
 | Willingness-to-pay conversations (LBC-12) | G-licence |
 | KEV terms read (14 Q6) | Mirrored intelligence |
 | IANA PEN request | Structured identifiers in exports |
@@ -299,7 +299,7 @@ None is scheduled. Each runs once its prerequisites exist and is due before the 
 | S-18 Uplink | A stub (22-2), then the real server (22-9) | Kill in 60 s everywhere | D-36 | Failing rung named with a fix (22-2); that topology is published as unsupported until the fix passes, and no server release ships with one open |
 | S-19 Rune | Rig; view-model crate | Idle under 1%; flat 48 h | D-43 | Web-only desktop |
 | S-20 Calibration | WI-0019 with three writers | Usage per accepted item measured per risk tier; no owner step per item; gap under 5; no item fails because of a usage limit | D-47, D-63 | Writers stay three |
-| S-21 Fast path | Fast-path library | Fast-path row; 90% agreement | D-41, D-60 | L3 sidecar only |
+| S-21 Fast path (superseded by ADR-0058) | Superseded (`#480` to `#483` closed not planned) | Dropped with L3 embedded engine | D-41, D-60 | Telemetry kit (`grdr-kit` + `docs/spec/telemetry-kit/`) |
 | S-22 Outsider build | WI-0002 | The gates green on a clean clone in under 15 min; fix merged with no private help | Spine section 5 | None: the first public release requires it |
 | S-23 Fleet herd simulation | The uplink scheduler crate; the fleet herd simulator at 1 million devices on a free runner, 10 million on a tier B machine | After every common event, no request class above 2× its steady per-cell rate and new TLS connections under 2,000 a second per cell; kill on 99% of online devices within 10 s | P15, D-36, D-37, D-56 | None: a change to the scheduler, admission, nudge pacing or rollout ramp does not land, and no release ships, while it fails |
 | S-24 Cell load test | `uplink-sim`; one `distributed` cell from donated capacity (D-64); a 5,000-uplink `ha` arm on a free runner | Each dimension of the cell's capacity vector published at 70% of its first failing point; `decision` acknowledgement p99 under 2 s throughout | D-33, D-35, D-58 | The cell cap stays at 50,000 endpoints and self-hosted `distributed` and multi-cell installations stay gated; on failure the cap drops to the largest size that passes |
@@ -339,7 +339,7 @@ L and I are low, medium or high; high impact means a release cannot ship or a ho
 | R-08 | Prompts exceed budget; users switch off | M | H | Dogfood median over 3 or p95 over 8 per developer-day | Watch first; replay before promotion; demote noisy rules | `content` lead |
 | R-09 | Incumbent alerts on our install | M | H | Any alert in an interference run | Coexistence pack; publisher exclusions; broad release blocked | `endpoint` lead |
 | R-10 | No incumbent licences for testing | H | M | No Falcon tenant when the S-04 Falcon arm is otherwise ready (manual) | Partner tenant or free vendor programme; ceiling matrix marks the cells untested; Windows stays Tier 2 | Owner |
-| R-11 | No MVI-member partner | M | M | No pilot letter on record (manual) | Offer L1 and L4; Windows AL4 requires the driver | Owner |
+| R-11 | No EDR/MDR design partner | M | M | No pilot letter on record (manual) | L3 telemetry kit builds and ships `0.x` publicly without waiting; offer L0/L1 and telemetry kit publicly; Windows AL4 relies on the optional driver | Owner |
 | R-12 | Entitlement withheld | M | M | Refusal recorded (manual) | Endpoint Security only through a partner; macOS keeps tiers 1 and 2 | Owner |
 | R-13 | Test fitting or held-out leakage | M | H | Margin above 5 points; canary GUID in a context | Release blocked; set rotated | `lab` lead |
 | R-14 | Harness silently tests nothing (Claude Code's docs say `--bare`, which skips hooks, will become the `-p` default; g08 verification 8) | M | H | Hook-fired canary missing | Flags pinned per scenario; scenario fails without a hook | `lab` lead |
@@ -391,7 +391,7 @@ Every figure is a target until the scorecard publishes it as measured, with its 
 |---|---|---|
 | Foundations | Slice scenarios; zero silent fail-open in slice faults; policy evaluation p99 under 1 ms at 1,000 policies (S-15) | No owner minutes on any item; held-out gap under 5; usage baseline |
 | Standalone | Standalone acceptance in five minutes; Essentials 99.9%; hook p50 10 ms, p99 50 ms on Linux and macOS; footprint under 1% of a core idle, 250 MB resident, 1 GB disk; prompts median 3 or fewer and p95 8 or fewer per developer-day on the development fleet and cohort | Cohort of 10 active (34 DP-3); four of five reach a block from docs alone (34 DOC-7) |
-| Breadth and containment | Discovery 85% recall, 95% precision on Linux and Windows, at most one triage item per ten endpoints a week; cross-check false rate under 1%; shared-host attribution 99% precision with at most 5% undetermined, else instance-level (S-08); Windows hook p50 25 ms, p99 100 ms; proxy and broker added p99 under 20 ms; build overhead under 3%, 2% per incumbent; fast path p99 under 100 µs cached (S-21) | Pilot letter; outsider detection (03 G2); three consecutive monthly partner reports (34 DP-1) |
+| Breadth and containment | Discovery 85% recall, 95% precision on Linux and Windows, at most one triage item per ten endpoints a week; cross-check false rate under 1%; shared-host attribution 99% precision with at most 5% undetermined, else instance-level (S-08); Windows hook p50 25 ms, p99 100 ms; proxy and broker added p99 under 20 ms; build overhead under 3%, 2% per incumbent; fast path p99 under 100 µs cached | Pilot letter; outsider detection (03 G2); three consecutive monthly partner reports (34 DP-1) |
 | Server and self-hosted platform | Storage row at both volumes, under USD 0.05 per endpoint-month; discovery row on macOS; findings within 2 min for 99%; worth-a-look under 2% of sessions; stable rules 90% precision | External schema consumer; foundation RFC |
 | Enterprise and provider | Provider onboarding 10 min and 60 min; D-56 under the `distributed` load test | Embed pilot complete |
 | Hosted service | D-56 over 28 days | SOC 2 Type I, then Type II, given revenue or a sponsor |
@@ -436,7 +436,7 @@ owner = "programme-manager"
 
 ## Behaviour by deployment shape
 
-Standalone requires the standalone capabilities and nothing else. The self-hosted platform runs in `embedded` and `ha`, and in `distributed` above the `ha` ceiling once the load test passes. The hosted service requires the `distributed` load test and the section 2.6 preconditions, including funded infrastructure. Embedded offers L0 and L1 with only the sensor and content, and L2 to L6 each with an embedding partner (D-41). Self-hosted releases add storage, upgrade and restore drills; hosted adds D-63's people and legal preconditions; embedded adds the host-contract kits (D-60).
+Standalone requires the standalone capabilities and nothing else. The self-hosted platform runs in `embedded` and `ha`, and in `distributed` above the `ha` ceiling once the load test passes. The hosted service requires the `distributed` load test and the section 2.6 preconditions, including funded infrastructure. Embedded offers L0, L1 and the `0.x` L3 telemetry kit directly, and L2, L4, L5, L6 (and `D-60` stability graduation) with an embedding partner (D-41, `ADR-0058`). Self-hosted releases add storage, upgrade and restore drills; hosted adds D-63's people and legal preconditions; embedded adds the telemetry kit conformance suites and provider kit (D-60).
 
 ## Extension points
 

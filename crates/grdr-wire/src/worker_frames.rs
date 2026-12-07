@@ -4,6 +4,8 @@
 
 //! Messages exchanged with the daemon's engine and updater workers.
 
+use std::collections::BTreeMap;
+
 use crate::messages::{WireActionClass, WireControlPoint, WireVerdict};
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -40,6 +42,8 @@ pub struct EngineForwardFrame {
     pub device_id: String,
     #[prost(string, repeated, tag = "14")]
     pub eligible_grant_ids: Vec<String>,
+    #[prost(btree_map = "string, string", tag = "15")]
+    pub attributes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
