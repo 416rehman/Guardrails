@@ -1262,7 +1262,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:9ce7230b2eeaa9913e7d0b534b40379bf015ab75bfc501865abecb2da863f3bd -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:8bbd6d00c60c3ea2a57f44540e869753c56348cbbeba5a2dba71fa248b74a751 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1284,7 +1284,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (625 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (659 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1472,7 +1472,41 @@ Generated automatically from `contracts/codes/registry.toml` (625 registered cod
 | `GRDR-DLP-0004` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0005` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DOC-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_telemetry.rs` |
-| `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor.rs` |
+| `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0003` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0010` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0011` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0012` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0013` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0020` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0021` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0022` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0023` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0030` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0031` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0040` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0041` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0042` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0043` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0044` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0045` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0050` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0051` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0052` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0053` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0054` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0060` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0061` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0070` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0071` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0072` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0080` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0081` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0090` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0091` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0100` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0101` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0102` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
