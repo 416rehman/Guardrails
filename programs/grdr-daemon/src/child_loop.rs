@@ -4,7 +4,7 @@
 
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -13,7 +13,8 @@ use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::create_private_dir_all;
-use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
+use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+use grdr_sandbox_engine::worker::engine_worker_spec;
 use grdr_store_local::fs_hardening::redact_path_label;
 use jiff::Timestamp;
 
@@ -25,6 +26,8 @@ use crate::supervisor::child_link::ChildLink;
 use crate::supervisor::link_fault::LinkFault;
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
 
+#[cfg(test)]
+mod containment_tests;
 pub(crate) mod pinned_binary;
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
@@ -53,10 +56,11 @@ pub(crate) struct UplinkArgSpec<'a> {
     pub tls_ca_file: Option<&'a Path>,
 }
 
-/// A child command ready to start, with the checked binary handle it must be started from.
+/// A child command ready to start, with the checked binary handle it must be started from and,
+/// for the engine, the containment that must be attached to it and outlive it.
 pub(crate) struct PreparedChild {
     pub(crate) command: Command,
-    pub(crate) sandbox_partial_reason: Option<String>,
+    pub(crate) containment: Option<ContainedLaunch>,
     pub(crate) binary: VerifiedBinary,
 }
 
@@ -89,22 +93,17 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
             .map_err(SupervisorError::ChildError)?
             .to_string_lossy()
             .into_owned();
-        let sandbox = SandboxSpec {
-            session_id: "daemon-engine".to_string(),
-            agent_name: "grdr-daemon".to_string(),
-            mode: ContainmentMode::WorkspaceContained,
-            strip_secret_env: true,
-            extra_allow_env: vec!["RUST_LOG".to_string()],
-            workdir: Some(spec.work_dir.clone()),
-        };
-        let (mut command, report) =
-            prepare_contained_command(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
+        let install_dirs = install_dirs(spec);
+        let sandbox = engine_worker_spec(spec.work_dir.clone(), install_dirs)
+            .map_err(|err| SupervisorError::ChildError(format!("engine sandbox spec: {err}")))?;
+        let mut contained =
+            prepare_contained_spawn(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
                 |err| SupervisorError::ChildError(format!("sandbox prepare failed: {err}")),
             )?;
-        binary.name_process(&mut command);
+        binary.name_process(&mut contained.command);
         return Ok(PreparedChild {
-            command,
-            sandbox_partial_reason: report.partial_reason,
+            command: contained.command,
+            containment: Some(contained.launch),
             binary,
         });
     }
@@ -117,9 +116,22 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
     }
     Ok(PreparedChild {
         command,
-        sandbox_partial_reason: None,
+        containment: None,
         binary,
     })
+}
+
+/// The folders of the child's binary and of every helper it starts, each once.
+fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
+        if let Some(dir) = bin.parent()
+            && !dirs.iter().any(|known| known == dir)
+        {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    dirs
 }
 
 pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_seq: u64) {
@@ -465,6 +477,7 @@ pub(crate) fn build_updater_spec(
         work_dir: state_dir.to_path_buf(),
         ladder_path: data_dir.join("updater-ladder.bin"),
         protected_profile: is_protected,
+        helper_bins: Vec::new(),
     })
 }
 

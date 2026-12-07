@@ -39,6 +39,8 @@ const TBS_FACILITY_MASK: u32 = 0x8029_0000;
 pub(crate) const HR_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
 pub(crate) const HR_NTE_EXISTS: i32 = 0x8009_000F_u32 as i32;
 const HR_NTE_PERM: i32 = 0x8009_0010_u32 as i32;
+const HR_TBS_ACCESS_DENIED: i32 = 0x8028_4012_u32 as i32;
+const HR_TPMAPI_ACCESS_DENIED: i32 = 0x8029_0108_u32 as i32;
 pub(crate) const HR_NTE_NOT_SUPPORTED: i32 = 0x8009_0029_u32 as i32;
 pub(crate) const HR_NTE_DEVICE_NOT_READY: i32 = 0x8009_0030_u32 as i32;
 pub(crate) const HR_NOT_SUPPORTED: i32 = 0x8007_0032_u32 as i32;
@@ -436,7 +438,12 @@ pub(crate) fn encode_wide_nul(s: &str) -> Result<Vec<u16>, DeviceKeyError> {
 
 pub(crate) fn map_hresult(hr: i32, scope: KeyFileScope, op: &str) -> DeviceKeyError {
     let raw = hr as u32;
-    if scope == KeyFileScope::Protected && (hr == HR_ACCESS_DENIED || hr == HR_NTE_PERM) {
+    if scope == KeyFileScope::Protected
+        && matches!(
+            hr,
+            HR_ACCESS_DENIED | HR_NTE_PERM | HR_TBS_ACCESS_DENIED | HR_TPMAPI_ACCESS_DENIED
+        )
+    {
         return DeviceKeyError::PreconditionUnmet {
             backend: DeviceKeyBackendKind::WindowsCngTpm,
             precondition: "administrator_or_system_privilege_for_machine_tpm_key".into(),
@@ -519,8 +526,15 @@ mod tests {
         );
         assert!(matches!(tpm_ref, DeviceKeyError::Unavailable { .. }));
 
-        let precond = map_hresult(HR_ACCESS_DENIED, KeyFileScope::Protected, "NCryptOpenKey");
-        assert!(matches!(precond, DeviceKeyError::PreconditionUnmet { .. }));
+        for denied in [
+            HR_ACCESS_DENIED,
+            HR_NTE_PERM,
+            HR_TBS_ACCESS_DENIED,
+            HR_TPMAPI_ACCESS_DENIED,
+        ] {
+            let precond = map_hresult(denied, KeyFileScope::Protected, "NCryptOpenKey");
+            assert!(matches!(precond, DeviceKeyError::PreconditionUnmet { .. }));
+        }
 
         for absent in HR_TPM_ABSENT {
             assert!(matches!(

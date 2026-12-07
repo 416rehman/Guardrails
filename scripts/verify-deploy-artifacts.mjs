@@ -31,7 +31,6 @@ const REQUIRED_FILES = [
   "deploy/release/release-manifest.schema.json",
   "deploy/docker/Containerfile.server",
   "deploy/docker/Containerfile.node-sensor",
-  "deploy/docker/Containerfile.keys-pkcs11",
   "deploy/compose/embedded.yml",
   "deploy/compose/ha.yml",
   "deploy/helm/grdr-server/Chart.yaml",
@@ -259,11 +258,39 @@ json.loads(Path("deploy/packaging/windows/grdr-services.json").read_text("utf-8"
   }
 }
 
+function workspacePackageNames() {
+  const names = new Set();
+  for (const base of ["crates", "programs"]) {
+    const dir = join(ROOT, base);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      const manifest = join(dir, entry, "Cargo.toml");
+      if (!existsSync(manifest)) continue;
+      const name = readFileSync(manifest, "utf8").match(/^\s*name\s*=\s*"([^"]+)"/m);
+      if (name) names.add(name[1]);
+    }
+  }
+  return names;
+}
+
+function checkDanglingReferences(errors) {
+  const dist = readRel("deploy/release/dist.toml");
+  for (const m of dist.matchAll(/^\s*\w+_path\s*=\s*"([^"]+)"/gm)) {
+    if (!existsSync(join(ROOT, m[1]))) errors.push(`deploy/release/dist.toml: path "${m[1]}" does not exist`);
+  }
+  const packages = workspacePackageNames();
+  const dockerDir = join(ROOT, "deploy/docker");
+  for (const file of readdirSync(dockerDir).filter((f) => f.startsWith("Containerfile."))) {
+    for (const m of readRel(`deploy/docker/${file}`).matchAll(/^\s*ARG\s+\w*PACKAGE\w*=(\S+)/gm)) {
+      if (!packages.has(m[1])) errors.push(`deploy/docker/${file}: build package "${m[1]}" is not in the workspace`);
+    }
+  }
+}
+
 function checkContainersAndCompose(errors) {
   for (const cf of [
     "deploy/docker/Containerfile.server",
     "deploy/docker/Containerfile.node-sensor",
-    "deploy/docker/Containerfile.keys-pkcs11",
   ]) {
     const txt = readRel(cf);
     for (const line of txt.split(/\r?\n/)) {
@@ -279,13 +306,6 @@ function checkContainersAndCompose(errors) {
   }
   if (!readRel("deploy/docker/Containerfile.server").includes("FROM scratch")) {
     errors.push("deploy/docker/Containerfile.server: runtime stage must use scratch");
-  }
-  const pkcs11Code = readRel("deploy/docker/Containerfile.keys-pkcs11")
-    .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith("#"))
-    .join("\n");
-  if (pkcs11Code.includes("grdr-server")) {
-    errors.push("deploy/docker/Containerfile.keys-pkcs11: must not alias grdr-server");
   }
 
   for (const comp of ["deploy/compose/embedded.yml", "deploy/compose/ha.yml"]) {
@@ -756,7 +776,6 @@ function checkPackagingUnits(errors) {
 const ROOT_CONTEXT_CONTAINERFILES = [
   "deploy/docker/Containerfile.server",
   "deploy/docker/Containerfile.node-sensor",
-  "deploy/docker/Containerfile.keys-pkcs11",
   "deploy/release/fips/Containerfile.server-fips",
 ];
 
@@ -916,6 +935,7 @@ function main() {
   checkHygiene(errors, targetFiles);
   checkTomlAndSchemas(errors, findPython());
   checkContainersAndCompose(errors);
+  checkDanglingReferences(errors);
   checkImageBuildContext(errors);
   checkHelmCharts(errors);
   checkReplicaSafety(errors);

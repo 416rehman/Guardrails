@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use grdr_sensor_windows::{WindowsBrandConfig, windows_sensor_limits};
 
 use crate::registry::read_string;
+use crate::scan::StreamBudget;
 
 const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\";
 const GLOBAL_MAP_PREFIX: &str = r"Global\";
@@ -22,6 +23,8 @@ pub(crate) struct AmsiConfig {
     pub client_timeout_ms: u32,
     pub fault_trip_count: usize,
     pub fault_window_100ns: u64,
+    pub stream: StreamBudget,
+    pub lineage_slots: usize,
 }
 
 static CONFIG: OnceLock<Option<AmsiConfig>> = OnceLock::new();
@@ -59,6 +62,11 @@ impl AmsiConfig {
             fault_window_100ns: limits
                 .amsi_fault_window_s
                 .checked_mul(FILETIME_TICKS_PER_SECOND)?,
+            stream: StreamBudget {
+                max_stream_bytes: limits.amsi_max_stream_bytes,
+                overlap_bytes: limits.amsi_stream_overlap_bytes,
+            },
+            lineage_slots: limits.amsi_lineage_max_processes,
         })
     }
 }

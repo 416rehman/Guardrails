@@ -38,15 +38,6 @@ enum CliExit {
     Unreachable,
 }
 
-impl CliExit {
-    fn into_exit_code(self) -> ExitCode {
-        match self {
-            Self::Success => ExitCode::SUCCESS,
-            Self::Unreachable => ExitCode::from(EXIT_UNREACHABLE),
-        }
-    }
-}
-
 #[derive(Debug, Parser)]
 #[command(
     name = "grdr-updater",
@@ -115,6 +106,15 @@ enum UpdaterCommand {
         #[arg(long)]
         deployment_id: Option<String>,
     },
+}
+
+impl CliExit {
+    fn into_exit_code(self) -> ExitCode {
+        match self {
+            Self::Success => ExitCode::SUCCESS,
+            Self::Unreachable => ExitCode::from(EXIT_UNREACHABLE),
+        }
+    }
 }
 
 fn main() -> ExitCode {

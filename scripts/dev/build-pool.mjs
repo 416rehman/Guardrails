@@ -4,18 +4,30 @@
 
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
 import { formatPlan, planVerify } from "./verify-plan.mjs";
 
-const NUM_RUST_SLOTS = 3;
 const NUM_PRIO_SLOTS = 2;
 const NUM_PNPM_SLOTS = 3;
+const MAX_RUST_SLOTS = 8;
 const MIN_FREE_GB = 10;
 const STALE_LOCK_MS = 5000;
+const CARGO_WRAPPER_SUBCMDS = new Set(["build", "check", "clippy", "test", "bench", "run"]);
+
+export function resolveRustSlotCount(env = process.env, threads = availableParallelism()) {
+  const raw = env?.GRDR_RUST_SLOTS;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return Math.min(MAX_RUST_SLOTS, Math.max(1, parsed));
+    }
+  }
+  return threads >= 16 ? 5 : 3;
+}
 
 export function resolveBuildRoot(env = process.env) {
   if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
@@ -23,6 +35,7 @@ export function resolveBuildRoot(env = process.env) {
 }
 
 export function resolveKachePath(env = process.env) {
+  if (env?.GRDR_NO_KACHE === "1") return "";
   if (env.RUSTC_WRAPPER && env.RUSTC_WRAPPER.trim()) return env.RUSTC_WRAPPER.trim();
   const exe = process.platform === "win32" ? "kache.exe" : "kache";
   const cargoBin = join(homedir(), ".cargo", "bin", exe);
@@ -126,10 +139,22 @@ export function buildSlotEnv({ buildRoot, slotName, prio = false, env = process.
   next.CARGO_TERM_COLOR = "never";
   next.GH_PROMPT_DISABLED = "1";
   if (slotName) next.CARGO_TARGET_DIR = resolve(buildRoot, slotName);
-  next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "5");
+  next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "4");
   const kache = resolveKachePath(env);
-  if (kache) next.RUSTC_WRAPPER = kache;
+  if (kache) {
+    next.RUSTC_WRAPPER = kache;
+  } else if (env?.GRDR_NO_KACHE === "1") {
+    delete next.RUSTC_WRAPPER;
+    delete next.CARGO_BUILD_RUSTC_WRAPPER;
+  }
   return next;
+}
+
+export function withNoKacheCargoArgs(args, env = process.env) {
+  if (env?.GRDR_NO_KACHE !== "1" || !Array.isArray(args) || args.length < 2) return args;
+  const exe = basename(args[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (exe !== "cargo" || !CARGO_WRAPPER_SUBCMDS.has(args[1] || "")) return args;
+  return [args[0], args[1], "--config", 'build.rustc-wrapper=""', ...args.slice(2)];
 }
 
 export function classifyCommandKind(cmdArgs) {
@@ -159,9 +184,10 @@ function resolvePnpmArgs(restArgs) {
 }
 
 function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
-  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(args[0]))
-    ? resolvePnpmArgs(args.slice(1))
-    : args;
+  const cargoAdjusted = withNoKacheCargoArgs(args, env);
+  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(cargoAdjusted[0]))
+    ? resolvePnpmArgs(cargoAdjusted.slice(1))
+    : cargoAdjusted;
   const res = spawnSync(execArgs[0], execArgs.slice(1), {
     cwd,
     env,
@@ -185,7 +211,7 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   }
   const slotsDir = join(buildRoot, ".slots");
   const prefix = kind === "pnpm" ? "pnpm" : prio ? "prio" : "slot";
-  const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : NUM_RUST_SLOTS;
+  const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : resolveRustSlotCount(env);
   const slot = acquireSlot(slotsDir, prefix, count);
   const slotDirName = kind === "pnpm" ? "" : prio ? `pool-p${slot.index}` : `pool-${slot.index}`;
   const slotEnv = buildSlotEnv({ buildRoot, slotName: slotDirName, prio, env });

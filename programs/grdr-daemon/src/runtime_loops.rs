@@ -463,7 +463,7 @@ pub(crate) fn record_updater_custody_from_frame(state: &DaemonState, frame: &Wir
     }
 }
 
-/// Extract a catalogued `GRDR-UPDATER-NNNN` code or fall back to `GRDR-DAEM-0005` for `grdr status`.
+/// Extract the updater's error code or fall back to the daemon child error code for `grdr status`.
 pub(crate) fn record_updater_start_error(state: &DaemonState, raw_error: &str) {
     let code = extract_updater_error_code(raw_error);
     match state.inner.lock() {

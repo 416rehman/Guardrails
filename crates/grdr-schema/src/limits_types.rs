@@ -143,6 +143,12 @@ pub struct EndpointWindowsSensorLimits {
     pub amsi_server_max_clients: u32,
     pub amsi_fault_trip_count: u32,
     pub amsi_fault_window_s: u64,
+    /// Largest AMSI content, in bytes, streamed to the daemon; the rest is reported truncated.
+    pub amsi_max_stream_bytes: usize,
+    /// Bytes each AMSI chunk repeats from the previous one so a match across a boundary is seen.
+    pub amsi_stream_overlap_bytes: usize,
+    /// Agent-lineage processes the shared AMSI lineage table holds at once.
+    pub amsi_lineage_max_processes: usize,
     pub driver_reply_deadline_ms: u32,
     pub driver_reply_deadline_max_ms: u32,
     pub driver_clean_uptime_reset_s: u64,
@@ -179,6 +185,7 @@ pub struct EndpointSandboxLimits {
     pub bridge_io_timeout_s: u32,
     pub bridge_accept_poll_ms: u32,
     pub bridge_connections_max: u32,
+    pub helper_exec_wait_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

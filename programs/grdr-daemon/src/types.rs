@@ -130,7 +130,7 @@ pub struct DaemonData {
     pub device_keystore: grdr_os_keystore::device_keystore::ResolvedDeviceKeyStore,
     /// How the updater holds its journal key, as its last reply reported it.
     pub updater_journal_key_custody: Option<grdr_os_keystore::device_keystore::KeyCustodyTier>,
-    /// Error code when the updater worker failed to start (for example `GRDR-UPDATER-0017`).
+    /// Error code reported when the updater worker fails to start.
     pub updater_journal_key_error: Option<String>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
@@ -241,19 +241,30 @@ impl CallerPrincipal {
     /// caller only when the owner was contained too.
     #[must_use]
     pub fn may_use_grants_of(&self, owner: &Self) -> bool {
-        self.same_account(owner)
-            && (self.containment == Containment::Standard
-                || owner.containment == Containment::Contained)
+        self.same_account(owner) && self.containment.may_use_grants_of(owner.containment)
+    }
+
+    /// [`CallerPrincipal::may_use_grants_of`] for a persisted owner, without copying it.
+    #[must_use]
+    pub(crate) fn may_use_grants_of_stored(&self, owner: &StoredPrincipal) -> bool {
+        self.is_account(owner.uid, owner.windows_sid.as_deref())
+            && self
+                .containment
+                .may_use_grants_of(Containment::from(owner.containment))
+    }
+
+    /// The persisted owner itself: the same account at the same containment.
+    #[must_use]
+    pub(crate) fn is_stored_owner(&self, owner: &StoredPrincipal) -> bool {
+        self.is_account(owner.uid, owner.windows_sid.as_deref())
+            && self.containment == Containment::from(owner.containment)
     }
 
     pub(crate) fn to_stored(&self) -> StoredPrincipal {
         StoredPrincipal {
             uid: self.uid,
             windows_sid: self.windows_sid.clone(),
-            containment: match self.containment {
-                Containment::Standard => StoredContainment::Standard,
-                Containment::Contained => StoredContainment::Contained,
-            },
+            containment: self.containment.into(),
         }
     }
 
@@ -261,10 +272,33 @@ impl CallerPrincipal {
         Self {
             uid: stored.uid,
             windows_sid: stored.windows_sid,
-            containment: match stored.containment {
-                StoredContainment::Standard => Containment::Standard,
-                StoredContainment::Contained => Containment::Contained,
-            },
+            containment: stored.containment.into(),
+        }
+    }
+}
+
+impl Containment {
+    /// A standard caller may spend any Grant of its account; a contained one only contained ones.
+    #[must_use]
+    pub fn may_use_grants_of(self, owner: Self) -> bool {
+        self == Self::Standard || owner == Self::Contained
+    }
+}
+
+impl From<StoredContainment> for Containment {
+    fn from(stored: StoredContainment) -> Self {
+        match stored {
+            StoredContainment::Standard => Self::Standard,
+            StoredContainment::Contained => Self::Contained,
+        }
+    }
+}
+
+impl From<Containment> for StoredContainment {
+    fn from(containment: Containment) -> Self {
+        match containment {
+            Containment::Standard => Self::Standard,
+            Containment::Contained => Self::Contained,
         }
     }
 }

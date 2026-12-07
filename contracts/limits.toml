@@ -459,6 +459,9 @@ amsi_server_io_timeout_ms = 500
 amsi_server_max_clients = 16
 amsi_fault_trip_count = 3
 amsi_fault_window_s = 86400
+amsi_max_stream_bytes = 16777216
+amsi_stream_overlap_bytes = 4096
+amsi_lineage_max_processes = 4096
 driver_reply_deadline_ms = 50
 driver_reply_deadline_max_ms = 1000
 driver_clean_uptime_reset_s = 600
@@ -504,6 +507,8 @@ default_cgroup_pids_max = 256
 bridge_io_timeout_s = 30
 bridge_accept_poll_ms = 10
 bridge_connections_max = 32
+# How long a launcher waits for the macOS Seatbelt helper to exec the contained program.
+helper_exec_wait_ms = 2000
 
 [endpoint.proxy_mitm]
 body_read_deadline_s = 60

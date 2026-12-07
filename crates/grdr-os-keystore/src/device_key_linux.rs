@@ -429,7 +429,7 @@ mod tests {
         flushed: Mutex<Vec<u32>>,
         seen_digests: Mutex<Vec<[u8; 32]>>,
         next_handle: Mutex<u32>,
-        fail_rc: Option<u32>,
+        fail_rc: Option<(Option<u32>, u32)>,
         key: TestApproverKey,
         payload_for_sign: Vec<u8>,
     }
@@ -441,6 +441,14 @@ mod tests {
 
     impl MockTpm2Transport {
         fn new(fail_rc: Option<u32>, domain: &str, message: &[u8]) -> Self {
+            Self::with_failure(fail_rc.map(|rc| (None, rc)), domain, message)
+        }
+
+        fn fail_command(cc: u32, rc: u32, domain: &str, message: &[u8]) -> Self {
+            Self::with_failure(Some((Some(cc), rc)), domain, message)
+        }
+
+        fn with_failure(fail_rc: Option<(Option<u32>, u32)>, domain: &str, message: &[u8]) -> Self {
             Self {
                 flushed: Mutex::new(Vec::new()),
                 seen_digests: Mutex::new(Vec::new()),
@@ -481,8 +489,9 @@ mod tests {
     impl Tpm2Session for MockTpm2Session<'_> {
         fn transmit(&mut self, command: &[u8]) -> Result<Vec<u8>, DeviceKeyError> {
             let cc = u32::from_be_bytes(command[6..10].try_into().unwrap());
-            if let Some(rc) = self.parent.fail_rc
+            if let Some((target_cc, rc)) = self.parent.fail_rc
                 && cc != TPM2_CC_FLUSH_CONTEXT
+                && target_cc.is_none_or(|expected| expected == cc)
             {
                 return Ok(MockTpm2Transport::wrap_resp(TPM2_ST_NO_SESSIONS, rc, &[]));
             }
@@ -681,15 +690,41 @@ mod tests {
             Err(DeviceKeyError::Unavailable { .. })
         ));
 
-        // Permanent owner-auth failure during key creation maps to PreconditionUnmet for file fallback.
-        let bad_auth = LinuxTpm2Store::with_transport(
-            MockTpm2Transport::new(Some(0x0000_09A2), "test.tpm2.v1", b"attest"),
+        // Permanent owner-auth failure during key creation maps to PreconditionUnmet while probe still passes.
+        let owner_auth = LinuxTpm2Store::with_transport(
+            MockTpm2Transport::fail_command(
+                TPM2_CC_CREATE_PRIMARY,
+                0x0000_09A2,
+                "test.tpm2.v1",
+                b"attest",
+            ),
             &dir,
         );
+        owner_auth.probe_availability().unwrap();
+        assert!(
+            owner_auth
+                .load_existing_key("node-tpm-auth", KeyFileScope::Protected)
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
-            bad_auth.load_or_create_key("node-tpm-auth", KeyFileScope::Protected),
-            Err(DeviceKeyError::PreconditionUnmet { .. })
+            owner_auth.load_or_create_key("node-tpm-auth", KeyFileScope::Protected),
+            Err(DeviceKeyError::PreconditionUnmet { ref precondition, .. })
+                if precondition == "tpm_2_0_empty_owner_auth"
         ));
+        let resolved = crate::device_keystore::open_device_key_store_with_primary(
+            Some(Box::new(owner_auth)),
+            &dir,
+            "node-tpm-auth",
+            KeyFileScope::User,
+        )
+        .unwrap();
+        assert_eq!(resolved.custody_tier(), KeyCustodyTier::SoftwareFallback);
+        assert!(
+            resolved
+                .fallback_reason()
+                .is_some_and(|r| r.contains("tpm_2_0_empty_owner_auth"))
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

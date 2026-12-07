@@ -7,7 +7,7 @@ use grdr_export::mapping::{
     MappingSchemaRef, find_mapping_manifest, receipt_to_ocsf19_with_identity,
 };
 use grdr_export::redaction::{
-    RedactionPolicy, default_secret_markers, embedded_brand_identity, redact_untrusted_text,
+    RedactionPolicy, embedded_brand_identity, export_field_max_chars, redact_untrusted_text,
     strip_control_and_bidi,
 };
 use grdr_export::{
@@ -243,7 +243,7 @@ fn record_json(record: &FeedRecord) -> Result<(MappingSchemaRef, Value), CodedEr
 fn native<T: serde::Serialize>(record: &T) -> Result<(MappingSchemaRef, Value), CodedError> {
     let mut value = serde_json::to_value(record)
         .map_err(|e| invalid(format!("A record could not be encoded for export: {e}")))?;
-    sanitize_strings(&mut value, default_secret_markers().max_redacted_chars);
+    sanitize_strings(&mut value, export_field_max_chars());
     Ok((
         MappingSchemaRef {
             dialect: NATIVE_DIALECT.to_owned(),

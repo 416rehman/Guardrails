@@ -146,7 +146,8 @@ fn path_body_len(text: &str, separators: &[char]) -> usize {
 }
 
 fn has_file_extension(word: &str) -> bool {
-    let Some((stem, ext)) = word.rsplit_once('.') else {
+    let trimmed = word.trim_end_matches([':', '.', '!', '?']);
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
         return false;
     };
     !stem.is_empty()
@@ -215,6 +216,11 @@ mod tests {
             redact_paths("open failed C:\\ProgramData\\grdr\\keys\\my key.tpm failed"),
             "open failed <path> failed"
         );
+        assert_eq!(
+            redact_paths("open failed C:\\ProgramData\\grdr\\keys\\my key.tpm: denied"),
+            "open failed <path> denied"
+        );
+        assert_eq!(redact_paths("open /home/ana/my key.tpm."), "open <path>");
         assert_eq!(
             redact_paths("open /home/ana/My Keys, denied"),
             "open <path>, denied"
