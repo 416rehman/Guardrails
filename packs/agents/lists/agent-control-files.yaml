@@ -154,3 +154,12 @@ lists:
     - "CONVENTIONS.md"
     - "GEMINI.md"
     - "opencode.json"
+  protected_transcript_paths:
+    - ".aider.chat.history.md"
+    - ".claude/projects"
+    - ".codex/sessions"
+    - ".continue/sessions"
+    - ".factory/sessions"
+    - ".gemini/antigravity/brain"
+    - ".gemini/tmp"
+    - ".pi/agent/sessions"

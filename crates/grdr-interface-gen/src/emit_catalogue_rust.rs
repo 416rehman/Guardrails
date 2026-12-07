@@ -24,7 +24,7 @@ pub fn render_model_catalogue_rs(needles: &[&str]) -> String {
     let mut out = format!("{HEADER}\n");
     push_doc(
         &mut out,
-        "Substrings the fast floor matches for agent control files: paths and `/`-prefixed bare names.",
+        "Paths, directory stems, and bare filenames matched whole-segment by the fast floors.",
     );
     push_str_const(
         &mut out,
@@ -40,7 +40,7 @@ pub fn render_fastpath_catalogue_rs(catalogue: &AgentCatalogue, needles: &[&str]
     let mut out = format!("{HEADER}\n");
     push_doc(
         &mut out,
-        "Substrings the fast floor matches for agent control files: paths and `/`-prefixed bare names.",
+        "Paths, directory stems, and bare filenames matched whole-segment by the fast floors.",
     );
     push_str_const(
         &mut out,
@@ -113,6 +113,11 @@ pub fn render_macos_harnesses_rs(catalogue: &AgentCatalogue) -> String {
             .macos
             .as_ref()
             .map_or_else(|| "None".to_owned(), |p| format!("Some({p:?})"));
+        let hook_config_rel = if a.hook.config_rel.is_empty() {
+            "None".to_owned()
+        } else {
+            format!("Some({:?})", a.hook.config_rel)
+        };
         let fields = [
             ("id", format!("{:?}", a.id)),
             ("aliases", str_slice(&a.aliases)),
@@ -130,11 +135,13 @@ pub fn render_macos_harnesses_rs(catalogue: &AgentCatalogue) -> String {
             ("model_hosts", str_slice(&a.routes.net)),
             ("state_dirs", str_slice(&a.routes.state_dirs)),
             ("config_paths", str_slice(&a.routes.config_paths)),
+            ("mcp_config_paths", str_slice(&a.routes.mcp_config_paths)),
             ("admin_config_path_macos", admin),
             (
                 "transcript_dirs",
                 str_slice(&a.routes.artifacts.transcripts),
             ),
+            ("hook_config_rel", hook_config_rel),
         ];
         out.push_str("    StaticHarnessSpec {\n");
         for (name, value) in fields {

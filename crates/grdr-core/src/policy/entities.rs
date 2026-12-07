@@ -165,7 +165,7 @@ pub(crate) fn build_entities(
     let resource_type = resource_entity_type_for_action(attempt.action_class.as_str());
     let resource_id = non_empty_or(&attempt.id, "target");
     let resource_uid = if attempt.action_class == ActionClass::AgentSpawn {
-        let child_lower = attempt.target.trim().to_ascii_lowercase();
+        let child_lower = agent_entity_id(&attempt.target);
         let child_id = non_empty_or(&child_lower, "child-agent");
         let child_uid = if child_id == agent_id {
             entity_uid("Grdr::Agent", &format!("{child_id}:child"))?

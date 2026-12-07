@@ -60,7 +60,7 @@ pub const SESSION_SLOT: &str = "session";
 const CODE_TABLE_INVALID: &str = "GRDR-AGENTS-0007";
 const FIELD_SCOPE_KEYS: [&str; 2] = ["root", "tool_input"];
 const CODE_NO_HOOK_FORMAT: &str = "GRDR-AGENTS-0008";
-const EMBEDDED_CLASSIFICATION_YAML: &str =
+pub(crate) const EMBEDDED_CLASSIFICATION_YAML: &str =
     include_str!("../../../packs/catalogue/hook-classification.yaml");
 
 static EMBEDDED_TABLE: OnceLock<Result<HookDialectTable, CodedError>> = OnceLock::new();
@@ -182,6 +182,7 @@ impl HookDialectTable {
             });
         }
         reject_shared_field_keys(&fields, &dialects)?;
+        reject_shared_event_hints(catalogue, &dialects)?;
         Ok(Self {
             classification,
             fields,
@@ -314,6 +315,43 @@ fn reject_shared_field_keys(
                         "{scope} key `{key}` names both `{other}` and `{slot}`"
                     )));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An `event_hints` entry claimed by a single dialect would win `--agent auto` unconditionally, so
+/// it cannot also appear in another hook-supported agent's declared events.
+fn reject_shared_event_hints(
+    catalogue: &AgentCatalogue,
+    dialects: &[HookDialectSpec],
+) -> Result<(), CodedError> {
+    let mut claimers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for dialect in dialects {
+        for hint in &dialect.event_hints {
+            claimers
+                .entry(hint.as_str())
+                .or_default()
+                .push(dialect.id.as_str());
+        }
+    }
+    for (hint, owners) in claimers {
+        let [owner] = owners.as_slice() else {
+            continue;
+        };
+        let owner = *owner;
+        for agent in catalogue.agents() {
+            if !agent.hook.supported || agent.id == owner {
+                continue;
+            }
+            if agent.hook.events.iter().any(|e| e == hint)
+                || agent.hook.all_events.iter().any(|e| e == hint)
+            {
+                return Err(table_err(format!(
+                    "agent `{owner}` declares unique event_hints `{hint}`, which is also declared by `{}`",
+                    agent.id
+                )));
             }
         }
     }
@@ -479,11 +517,25 @@ mod tests {
     #[test]
     fn reserved_or_shared_names_fail_to_load() {
         let auto = ACME.replace("[acme, bot99]", "[acme, auto]");
-        assert_eq!(table_for(&[&auto]).unwrap_err().code, CODE_TABLE_INVALID);
+        assert_eq!(table_for(&[&auto]).unwrap_err().code, "GRDR-AGENTS-0004");
         let other = ACME
             .replace("id: acme-bot", "id: other-bot")
             .replace("bot99", "x9");
         let err = table_for(&[ACME, &other]).unwrap_err();
         assert!(err.message.contains("acme"), "{}", err.message);
+
+        let shared_claim = format!("{ACME}  events: [PreToolUse]\n  event_hints: [PreToolUse]\n");
+        let peer_shared = ACME
+            .replace("id: acme-bot", "id: kiro-bot")
+            .replace("[acme, bot99]", "[kiro-b]")
+            .replace("name: Acme Bot", "name: Kiro Bot")
+            .replace("run_id", "session_id");
+        let peer_shared = format!("{peer_shared}  events: [PreToolUse]\n");
+        let shared_err = table_for(&[&shared_claim, &peer_shared]).unwrap_err();
+        assert!(
+            shared_err.message.contains("PreToolUse"),
+            "{}",
+            shared_err.message
+        );
     }
 }

@@ -1960,3 +1960,62 @@ credential_mode = "foo\\"
         .is_err()
     );
 }
+
+#[test]
+fn catalogue_rejects_display_name_collisions_reserved_auto_and_stem_mismatch() {
+    let dup_display = AgentCatalogue::from_agent_yamls([
+        "schema: grdr.catalogue/v1alpha1
+id: alpha-bot
+aliases: [alpha]
+name: Shared Display
+routes:
+  state_dirs: [.alpha]
+hook:
+  supported: false
+",
+        "schema: grdr.catalogue/v1alpha1
+id: beta-bot
+aliases: [beta]
+name: shared display
+routes:
+  state_dirs: [.beta]
+hook:
+  supported: false
+",
+    ]);
+    assert_eq!(dup_display.unwrap_err().code, "GRDR-AGENTS-0004");
+
+    let reserved_auto = AgentCatalogue::from_agent_yamls(["schema: grdr.catalogue/v1alpha1
+id: auto-named
+aliases: [an]
+name: Auto
+routes:
+  state_dirs: [.autonamed]
+hook:
+  supported: false
+"]);
+    assert_eq!(reserved_auto.unwrap_err().code, "GRDR-AGENTS-0004");
+
+    let tmp = std::env::temp_dir().join(format!("grdr-cat-stem-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(tmp.join("agents")).unwrap();
+    fs::write(
+        tmp.join("agents/wrong-stem.yaml"),
+        "schema: grdr.catalogue/v1alpha1
+id: expected-id
+name: Expected
+routes:
+  state_dirs: [.exp]
+hook:
+  supported: false
+",
+    )
+    .unwrap();
+    let local_fs = grdr_peer_os::OsLocalFs;
+    let err = AgentCatalogue::load_from_dir(&tmp, &local_fs).unwrap_err();
+    assert!(
+        err.message.contains("expected `wrong-stem`"),
+        "{}",
+        err.message
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -47,10 +47,8 @@ lists:
     - ".p12"
     - ".pfx"
   agent_store_contains:
-    - ".claude/projects/"
     - ".claude/history.jsonl"
     - ".cursor/user/"
-    - ".codex/sessions/"
   browser_store_contains:
     - "google/chrome/"
     - "chromium/"

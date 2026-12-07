@@ -39,7 +39,9 @@ pub(crate) fn analyze_attempt_signals(attempt: &ActionAttempt) -> TargetSignals 
         risk_score = risk_score.saturating_add(55);
     }
 
-    if matches_either(&raw_lower, &norm_lower, &lists.agent_control_risk_patterns) {
+    if matches_either(&raw_lower, &norm_lower, &lists.agent_control_risk_patterns)
+        || matches_segment_either(&attempt.target, &norm_lower, &lists.agent_control_segments)
+    {
         risk_score = risk_score.saturating_add(70);
     }
     let sensitive_credential =
@@ -109,6 +111,13 @@ fn matches_either(raw: &str, normalized: &str, needles: &[String]) -> bool {
     needles
         .iter()
         .any(|needle| raw.contains(needle.as_str()) || normalized.contains(needle.as_str()))
+}
+
+fn matches_segment_either(raw: &str, normalized: &str, segments: &[String]) -> bool {
+    segments.iter().any(|seg| {
+        grdr_fastpath::contains_segment_icase(raw, seg.as_str())
+            || grdr_fastpath::contains_segment_icase(normalized, seg.as_str())
+    })
 }
 
 fn canonicalize_path_ref(raw: &str) -> String {

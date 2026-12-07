@@ -6,6 +6,7 @@ classification:
     - beforeMCPExecution
   prompt_events:
     - beforeSubmitPrompt
+    - PromptSubmit
     - UserPromptSubmit
     - BeforeAgent
   post_event_prefixes:

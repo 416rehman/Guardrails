@@ -1125,6 +1125,65 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
     if !r1.matches(FastActionClass::Elevate, "codex", "sudo id") {
         return Err("Any floor rule must match regardless of pattern".into());
     }
+    let seg_rules = [
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: ".claude.json".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "AGENTS.md".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: ".cursor/".into(),
+            agents: Vec::new(),
+        },
+    ];
+    for hit in [".claude.json", "AGENTS.md", "/ws/.cursor", ".cursor"] {
+        if !seg_rules
+            .iter()
+            .any(|r| r.matches(FastActionClass::FileWrite, "claude-code", hit))
+        {
+            return Err(format!("wire floor missed segment/dir target {hit}").into());
+        }
+    }
+    if seg_rules.iter().any(|r| {
+        r.matches(
+            FastActionClass::FileWrite,
+            "claude-code",
+            "docs/subagents.md",
+        )
+    }) {
+        return Err("wire floor false-matched docs/subagents.md".into());
+    }
+    let alias_rule = FloorRuleRecord {
+        action_class: FastActionClass::FileRead,
+        verdict: FastVerdict::Deny,
+        match_kind: FloorMatchKind::Prefix,
+        rule_id: "ALIAS-WIRE".into(),
+        pattern: "/vault/".into(),
+        agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+    };
+    for canon in ["gemini-cli", "claude-code", "github-copilot"] {
+        if !alias_rule.matches(FastActionClass::FileRead, canon, "/vault/k") {
+            return Err(format!("wire floor missed canonical agent {canon}").into());
+        }
+    }
+    if alias_rule.matches(FastActionClass::FileRead, "codex", "/vault/k") {
+        return Err("wire floor false-matched codex".into());
+    }
 
     let dir_chain = vec![
         PathComponentFact {

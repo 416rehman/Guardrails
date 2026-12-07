@@ -146,6 +146,13 @@ entries = [
   "CRED_PATH|.env.production",
   "CONTROL_PATH|.grdr/",
   "CONTROL_PATH|grdr-data/",
+  "CONTROL_PATH|security/",
+  "CONTROL_PATH|/etc/grdr/",
+  "CONTROL_PATH|/var/lib/grdr/",
+  "CONTROL_PATH|.local/share/grdr/",
+  "CONTROL_PATH|/etc/guardrails/",
+  "CONTROL_PATH|programdata/grdr/",
+  "CONTROL_PATH|programdata/guardrails/",
 ]
 
 # Format: action_kind | verdict | needle | rule_id | reason
@@ -154,6 +161,12 @@ entries = [
   "control_file|deny|.grdr/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
   "control_file|deny|grdr-data/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
   "control_file|deny|security/|essentials.agent-control-files|Fail-safe blocked agent security file mutation.",
+  "control_file|deny|/etc/grdr/|essentials.agent-control-files|Fail-safe blocked Guardrails control path mutation.",
+  "control_file|deny|/var/lib/grdr/|essentials.agent-control-files|Fail-safe blocked Guardrails control path mutation.",
+  "control_file|deny|.local/share/grdr/|essentials.agent-control-files|Fail-safe blocked Guardrails control path mutation.",
+  "control_file|deny|/etc/guardrails/|essentials.agent-control-files|Fail-safe blocked Guardrails control path mutation.",
+  "control_file|deny|programdata/grdr/|essentials.agent-control-files|Fail-safe blocked Guardrails control path mutation.",
+  "control_file|deny|programdata/guardrails/|essentials.agent-control-files|Fail-safe blocked Guardrails control path mutation.",
   "hook_bypass|deny|--dangerously-skip-permissions|essentials.hook-bypass|Fail-safe blocked permission bypass flag.",
   "hook_bypass|deny|--no-sandbox|essentials.hook-bypass|Fail-safe blocked sandbox bypass flag.",
   "hook_bypass|deny|--disable-sandbox|essentials.hook-bypass|Fail-safe blocked sandbox bypass flag.",

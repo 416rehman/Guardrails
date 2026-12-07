@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (659 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (660 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -37,6 +37,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-AGENTS-0006` | `grdr-agents` | `crates/grdr-agents/src/mdm_render.rs` |
 | `GRDR-AGENTS-0007` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
 | `GRDR-AGENTS-0008` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
+| `GRDR-AGENTS-0009` | `grdr-agents` | `crates/grdr-agents/src/derived_lists.rs` |
 | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |

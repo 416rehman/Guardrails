@@ -72,8 +72,10 @@ pub(crate) struct StaticHarnessSpec {
     pub(crate) model_hosts: &'static [&'static str],
     pub(crate) state_dirs: &'static [&'static str],
     pub(crate) config_paths: &'static [&'static str],
+    pub(crate) mcp_config_paths: &'static [&'static str],
     pub(crate) admin_config_path_macos: Option<&'static str>,
     pub(crate) transcript_dirs: &'static [&'static str],
+    pub(crate) hook_config_rel: Option<&'static str>,
 }
 
 impl HarnessEntry {

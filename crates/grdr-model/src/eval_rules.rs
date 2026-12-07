@@ -6,14 +6,25 @@ use crate::policy::{PolicyRule, RuleMatch};
 
 use crate::catalogue_generated::AGENT_CONTROL_FLOOR_NEEDLES;
 
+const GRDR_CONTROL_FLOOR_NEEDLES: &[&str] = &[
+    ".grdr/",
+    "grdr-data/",
+    "security/",
+    "/etc/grdr/",
+    "/var/lib/grdr/",
+    ".local/share/grdr/",
+    "/etc/guardrails/",
+    "programdata/grdr/",
+    "programdata/guardrails/",
+];
+
 /// The Essentials rules, with the catalogue's agent control paths in the fast floor.
 pub fn essentials_rules() -> Vec<PolicyRule> {
     essentials_rules_with(AGENT_CONTROL_FLOOR_NEEDLES)
 }
 
-/// The Essentials rules with `agent_floor_needles`, the substrings the fast floor matches for
-/// agent control files: paths holding a `/`, and bare file names as `/<name>` so `AGENTS.md`
-/// never matches `docs/subagents.md`. The generator passes freshly derived needles here.
+/// The Essentials rules with `agent_floor_needles`: directory stems, subpaths, and bare filenames
+/// matched whole-segment by the fast floors. The generator passes freshly derived needles here.
 pub fn essentials_rules_with(agent_floor_needles: &[&str]) -> Vec<PolicyRule> {
     vec![
         PolicyRule {
@@ -34,7 +45,7 @@ pub fn essentials_rules_with(agent_floor_needles: &[&str]) -> Vec<PolicyRule> {
                 target_contains: agent_floor_needles
                     .iter()
                     .copied()
-                    .chain(["grdr-data/", "security/"])
+                    .chain(GRDR_CONTROL_FLOOR_NEEDLES.iter().copied())
                     .map(str::to_owned)
                     .collect(),
                 agents: vec![],

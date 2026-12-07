@@ -165,6 +165,39 @@ class RootsConfigTest(unittest.TestCase):
         self.assertFalse(snapshot._is_ignored("reg://hkcu/software/grdr", ignored, snapshot.OsName.WINDOWS))
         self.assertFalse(snapshot._is_ignored("reg://hkcu/software/grdr::version", ignored, snapshot.OsName.WINDOWS))
 
+    def test_windows_ignore_paths_cover_hosted_runner_appx_churn(self) -> None:
+        env = {
+            "LOCALAPPDATA": "C:\\Users\\runneradmin\\AppData\\Local",
+            "APPDATA": "C:\\Users\\runneradmin\\AppData\\Roaming",
+            "ProgramFiles": "C:\\Program Files",
+            "ProgramData": "C:\\ProgramData",
+        }
+        ignored = [
+            snapshot.normalize_for_match(
+                snapshot.expand_path(p, snapshot.OsName.WINDOWS, env),
+                snapshot.OsName.WINDOWS,
+            )
+            for p in self.cfg["os"]["windows"]["ignore_paths"]
+        ]
+        churn = [
+            "C:\\Program Files\\WindowsApps\\Microsoft.WindowsFeedbackHub_1.2407.12002.0_x64__8wekyb3d8bbwe",
+            "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\Microsoft.NET.Native.Framework.2.2_8wekyb3d8bbwe",
+            "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\TempState\\StartUnifiedTileModelCache.dat",
+            "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe",
+            "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\TempState\\SearchUnifiedTileModelCache.dat",
+        ]
+        for path in churn:
+            norm = snapshot.normalize_for_match(path, snapshot.OsName.WINDOWS)
+            self.assertTrue(snapshot._is_ignored(norm, ignored, snapshot.OsName.WINDOWS), f"expected ignored: {path}")
+        non_ignored = "C:\\Program Files\\Guardrails\\grdr.exe"
+        self.assertFalse(
+            snapshot._is_ignored(
+                snapshot.normalize_for_match(non_ignored, snapshot.OsName.WINDOWS),
+                ignored,
+                snapshot.OsName.WINDOWS,
+            )
+        )
+
     def test_windows_non_symlink_reparse_point_records_unreadable(self) -> None:
         fake_stat = unittest.mock.Mock(
             st_mode=0o100666,

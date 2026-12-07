@@ -56,7 +56,7 @@ hook:
   response_format: hook-specific-output
   modify_field: updatedInput
   default_event: PreToolUse
-  event_hints: [PreToolUse, PostToolUse, SessionStart, SessionEnd, UserPromptSubmit, PermissionRequest, ConfigChange]
+  event_hints: [UserPromptSubmit, PermissionRequest, ConfigChange]
   timeout_ms: 250
   timeout_unit_secs: true
   append_agent_flag: false

@@ -3,7 +3,7 @@
 
 //! Dynamic P14 agent catalogue and building-block manifest loader (`docs/design/05`, `docs/design/07`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -243,14 +243,41 @@ impl AgentCatalogue {
             ));
         }
         agents.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut names = BTreeSet::new();
+        let mut owners: BTreeMap<String, &str> = BTreeMap::new();
         for agent in &agents {
+            let mut own_aliases = BTreeSet::new();
             for name in std::iter::once(&agent.id).chain(&agent.aliases) {
-                if !names.insert(name.to_ascii_lowercase()) {
+                if !own_aliases.insert(name.trim().to_ascii_lowercase()) {
                     return Err(cat_err(
                         "GRDR-AGENTS-0004",
                         format!(
-                            "name `{name}` of agent `{}` is already used by another catalogue agent",
+                            "name `{name}` of agent `{}` is repeated in its id or aliases",
+                            agent.id
+                        ),
+                    ));
+                }
+            }
+            for raw_name in std::iter::once(&agent.id)
+                .chain(&agent.aliases)
+                .chain(std::iter::once(&agent.name))
+            {
+                let key = raw_name.trim().to_ascii_lowercase();
+                if key == crate::hook_dialects::AUTO_DETECT_NAME {
+                    return Err(cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!(
+                            "agent `{}` uses reserved auto-detection name `{raw_name}`",
+                            agent.id
+                        ),
+                    ));
+                }
+                if let Some(prev_id) = owners.insert(key, agent.id.as_str())
+                    && prev_id != agent.id
+                {
+                    return Err(cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!(
+                            "name `{raw_name}` of agent `{}` is already used by catalogue agent `{prev_id}`",
                             agent.id
                         ),
                     ));
@@ -314,8 +341,28 @@ impl AgentCatalogue {
         entries.sort();
         let mut agents = Vec::with_capacity(entries.len());
         for path in entries {
+            let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
+                cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!(
+                        "catalogue entry {} has an invalid file name",
+                        path.display()
+                    ),
+                )
+            })?;
             let raw = read_bounded_regular_yaml(&path, fs)?;
-            agents.push(Self::parse_agent_yaml(&raw)?);
+            let manifest = Self::parse_agent_yaml(&raw)?;
+            if manifest.id != stem {
+                return Err(cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!(
+                        "catalogue entry {} declares id `{}`, expected `{stem}`",
+                        path.display(),
+                        manifest.id
+                    ),
+                ));
+            }
+            agents.push(manifest);
         }
         Self::from_agents(agents)
     }

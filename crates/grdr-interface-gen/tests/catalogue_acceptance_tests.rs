@@ -122,8 +122,10 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
         "the WASM Essentials pack denies a write to the new agent's settings",
     )?;
     ensure(
-        write_denied(&pack, "/work/repo/ACME.md")?,
-        "the WASM Essentials pack denies a write to the new agent's rules file",
+        write_denied(&pack, "/work/repo/ACME.md")?
+            && write_denied(&pack, "ACME.md")?
+            && write_denied(&pack, "/work/repo/.acme-coder")?,
+        "the WASM Essentials pack denies writes to the new agent's rules file and state dir",
     )?;
     ensure(
         !write_denied(&pack, "/work/repo/docs/NOT-ACME.md.txt")?,
@@ -135,7 +137,7 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
     ] {
         let table = read(rel)?;
         ensure(
-            table.contains("\".acme-coder/\"") && table.contains("\"/ACME.md\""),
+            table.contains("\".acme-coder/\"") && table.contains("\"ACME.md\""),
             format!("{rel} carries the new agent's floor needles"),
         )?;
     }

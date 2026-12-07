@@ -305,11 +305,10 @@ pub fn probe_hooks(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let mut no_format_ids = Vec::new();
 
     for agent in &ctx.discovery.agents {
-        let hook_format = tables.as_ref().ok().and_then(|catalogue| {
-            catalogue
-                .resolve(&agent.kind)
-                .map(HookFormatState::of)
-        });
+        let hook_format = tables
+            .as_ref()
+            .ok()
+            .and_then(|catalogue| catalogue.resolve(&agent.kind).map(HookFormatState::of));
         let answerable = !matches!(
             hook_format,
             Some(HookFormatState::NoHookFormat | HookFormatState::NoNativeHook)

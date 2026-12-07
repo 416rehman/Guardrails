@@ -381,6 +381,10 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
     let agents = ["claude-code", "cursor", "codex", "unknown-agent"];
     let samples = [
         (ActionClass::FileWrite, ".claude/settings.json"),
+        (ActionClass::FileWrite, ".claude.json"),
+        (ActionClass::FileWrite, "AGENTS.md"),
+        (ActionClass::FileWrite, "/ws/.cursor"),
+        (ActionClass::FileWrite, "docs/subagents.md"),
         (ActionClass::FileWrite, "src/main.rs"),
         (ActionClass::FileDelete, ".claude/hooks/pre.js"),
         (ActionClass::FileDelete, "tmp/scratch.txt"),

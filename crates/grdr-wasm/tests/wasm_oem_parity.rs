@@ -310,3 +310,112 @@ fn wasm_c_abi_roundtrip_handles_minimal_sdk_attempt_and_bounds() {
     }
     assert!(grdr_alloc(0).is_null());
 }
+
+#[test]
+fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
+    let pack: WasmPolicyPack = serde_json::from_str(&essentials_pack_json().unwrap()).unwrap();
+    let mut engine = WasmEngine::new(32);
+    engine
+        .load(
+            vec![pack],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            String::new(),
+        )
+        .unwrap();
+    for target in [
+        ".claude.json",
+        "AGENTS.md",
+        "/ws/.cursor",
+        ".cursor",
+        "/etc/grdr/cfg.toml",
+        "/var/lib/grdr/state.db",
+        "~/.local/share/grdr/keys.json",
+        "/etc/guardrails/policy.yaml",
+        r"C:\ProgramData\grdr\config.toml",
+        r"C:\ProgramData\Guardrails\policy.yaml",
+        ".grdr/state.json",
+        "grdr-data/events.db",
+        "security/trust-roots.toml",
+    ] {
+        let attempt: WasmActionAttempt =
+            via_json(&sample_attempt("seg-hit", ActionClass::FileWrite, target));
+        let out = engine.step(&attempt).unwrap();
+        assert_eq!(out.receipt.verdict, WasmVerdict::Deny, "missed {target}");
+        assert_eq!(
+            out.receipt.rule_id.as_deref(),
+            Some("essentials.agent-control-files")
+        );
+    }
+    for safe in ["docs/subagents.md", "/ws/.cursor-backup/mcp.json"] {
+        let attempt: WasmActionAttempt =
+            via_json(&sample_attempt("seg-miss", ActionClass::FileWrite, safe));
+        let out = engine.step(&attempt).unwrap();
+        assert_ne!(
+            out.receipt.verdict,
+            WasmVerdict::Deny,
+            "false-matched {safe}"
+        );
+    }
+
+    let alias_pack = WasmPolicyPack {
+        id: "wasm.alias".into(),
+        name: "Alias".into(),
+        description: String::new(),
+        version: "1.0.0".into(),
+        channel: "custom".into(),
+        rules: vec![WasmPolicyRule {
+            id: "wasm.alias.read".into(),
+            title: "Alias".into(),
+            description: String::new(),
+            mode: WasmMode::Block,
+            min_grade: via_json(&grdr_model::ApprovalGrade::G2),
+            enabled: true,
+            locked: true,
+            matcher: WasmRuleMatch {
+                action_classes: vec![via_json(&ActionClass::FileRead)],
+                target_prefixes: vec!["/vault/".into()],
+                target_contains: Vec::new(),
+                agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let mut alias_engine = WasmEngine::new(16);
+    alias_engine
+        .load(
+            vec![alias_pack],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            String::new(),
+        )
+        .unwrap();
+    for canon in ["gemini-cli", "claude-code", "github-copilot"] {
+        let mut att = sample_attempt("w-al", ActionClass::FileRead, "/vault/key");
+        att.agent_name = canon.into();
+        let out = alias_engine.step(&via_json(&att)).unwrap();
+        assert_eq!(
+            out.receipt.verdict,
+            WasmVerdict::Deny,
+            "wasm missed {canon}"
+        );
+    }
+    let mut codex = sample_attempt("w-miss", ActionClass::FileRead, "/vault/key");
+    codex.agent_name = "codex".into();
+    assert_ne!(
+        alias_engine
+            .step(&via_json(&codex))
+            .unwrap()
+            .receipt
+            .verdict,
+        WasmVerdict::Deny
+    );
+}

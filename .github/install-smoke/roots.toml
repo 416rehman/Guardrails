@@ -204,9 +204,11 @@ grdr_search_paths = [
 ignore_paths = [
   "%LOCALAPPDATA%\\Temp",
   "%LOCALAPPDATA%\\Microsoft",
+  "%LOCALAPPDATA%\\Packages\\Microsoft*",
   "%LOCALAPPDATA%\\CrashDumps",
   "%LOCALAPPDATA%\\Mozilla",
   "%APPDATA%\\Mozilla",
+  "%ProgramFiles%\\WindowsApps\\Microsoft*",
   "%ProgramData%\\USOPrivate",
   "%ProgramData%\\USOShared",
   "%ProgramData%\\Microsoft",

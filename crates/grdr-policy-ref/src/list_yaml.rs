@@ -28,6 +28,7 @@ const MAX_PATTERNS_PER_LIST: usize = 2_048;
 pub struct RefSignalLists {
     pub(crate) opaque_command_patterns: Vec<String>,
     pub(crate) agent_control_risk_patterns: Vec<String>,
+    pub(crate) agent_control_segments: Vec<String>,
     pub(crate) credential_risk_patterns: Vec<String>,
     pub(crate) hook_bypass_risk_patterns: Vec<String>,
     pub(crate) destructive_risk_patterns: Vec<String>,
@@ -52,13 +53,20 @@ impl RefSignalLists {
         let sec = parse_policy_lists(sec_yaml)?;
 
         let mut agent_control = extract(&sig, "agent_control_risk_patterns");
-        // Only agent paths holding a `/` are substring patterns; bare names such as `AGENTS.md`
-        // would match `docs/subagents.md`.
         extend_unique(
             &mut agent_control,
             extract(&agt, "protected_control_paths")
                 .into_iter()
                 .map(|p| p.to_ascii_lowercase())
+                .collect(),
+        );
+        let mut agent_control_segments = extract(&sig, "extra_control_segments");
+        extend_unique(
+            &mut agent_control_segments,
+            extract(&agt, "protected_control_paths")
+                .into_iter()
+                .chain(extract(&agt, "protected_control_names"))
+                .map(|p| p.trim_end_matches('/').to_ascii_lowercase())
                 .collect(),
         );
 
@@ -80,6 +88,7 @@ impl RefSignalLists {
         Ok(Self {
             opaque_command_patterns: extract(&sig, "opaque_command_patterns"),
             agent_control_risk_patterns: agent_control,
+            agent_control_segments,
             credential_risk_patterns: credential,
             hook_bypass_risk_patterns: hook_bypass,
             destructive_risk_patterns: destructive,

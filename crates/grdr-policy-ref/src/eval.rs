@@ -492,8 +492,9 @@ fn rule_matches_attempt(rule: &PolicyRule, attempt: &ActionAttempt) -> bool {
         !p.is_empty() && (raw_lower.starts_with(&p) || norm_lower.starts_with(&p))
     });
     let contains_hit = rule.matcher.target_contains.iter().any(|needle| {
-        let n = needle.replace('\\', "/").to_ascii_lowercase();
-        !n.is_empty() && (raw_lower.contains(&n) || norm_lower.contains(&n))
+        !needle.is_empty()
+            && (grdr_fastpath::target_matches_contain_needle(&rule.id, &attempt.target, needle)
+                || grdr_fastpath::target_matches_contain_needle(&rule.id, &norm_lower, needle))
     });
     prefix_hit || contains_hit
 }

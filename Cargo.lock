@@ -2726,6 +2726,7 @@ dependencies = [
  "clap",
  "grdr-agents",
  "grdr-core",
+ "grdr-fastpath",
  "grdr-model",
  "grdr-peer-os",
  "grdr-wasm",

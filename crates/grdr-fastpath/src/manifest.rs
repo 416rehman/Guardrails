@@ -19,7 +19,7 @@ pub const EMBEDDED_DESTRUCTIVE_YAML: &str =
 pub const EMBEDDED_SUPPLY_CHAIN_YAML: &str =
     include_str!("../../../packs/supply-chain/lists/supply-chain-patterns.yaml");
 
-const AGENT_CONTROL_RULE_ID: &str = "essentials.agent-control-files";
+pub(crate) const AGENT_CONTROL_RULE_ID: &str = "essentials.agent-control-files";
 const AGENT_CONTROL_FAILSAFE_REASON: &str = "Fail-safe blocked agent control file mutation.";
 const CONTROL_FILE_MASK: u32 = FastActionClass::FileWrite.bit()
     | FastActionClass::FileDelete.bit()

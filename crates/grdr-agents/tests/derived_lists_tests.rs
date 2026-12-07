@@ -207,10 +207,51 @@ fn bare_agent_file_names_match_whole_names_only() -> TestResult {
             format!("a write to {target} is not denied by any floor"),
         )?;
     }
-    for target in ["/repo/AGENTS.md", "/repo/.rules", "/home/u/.claude.json"] {
+    for target in [
+        "/repo/AGENTS.md",
+        "AGENTS.md",
+        ".claude.json",
+        ".clinerules",
+        "/repo/.clinerules",
+        "/repo/.clinerules/01.md",
+        "/repo/.rules",
+        "/home/u/.claude.json",
+        "/ws/.cursor",
+        ".cursor",
+    ] {
         ensure(
             write_denied(target)? == [true; 3],
             format!("a write to {target} is denied by every floor"),
+        )?;
+    }
+    let cat = AgentCatalogue::embedded()?;
+    for name in agent_control_paths(&cat)?.names {
+        ensure(
+            write_denied(&name)? == [true; 3],
+            format!("relative bare control name `{name}` must be denied by every floor"),
+        )?;
+    }
+    let base_paths = read_repo("packs/lists/protected-paths.yaml")?;
+    ensure(
+        !base_paths.contains(".claude/projects/") && !base_paths.contains(".codex/sessions/"),
+        "protected-paths.yaml must not duplicate catalogue transcript stores",
+    )?;
+    let full_paths = shipped_protected_paths()?;
+    for transcript in [
+        "/home/u/.aider.chat.history.md",
+        "/home/u/.claude/projects/s1.jsonl",
+        "/home/u/.codex/sessions/2026.json",
+        "/home/u/.continue/sessions/s1.json",
+        "/home/u/.factory/sessions/s1.json",
+        "/home/u/.gemini/antigravity/brain/conv/log",
+        "/home/u/.gemini/tmp/s1.json",
+        "/home/u/.pi/agent/sessions/s1.json",
+    ] {
+        ensure(
+            full_paths
+                .classify(transcript)
+                .contains(&ProtectedPathClass::AgentStore),
+            format!("transcript path {transcript} must classify as AgentStore"),
         )?;
     }
     Ok(())
@@ -331,8 +372,14 @@ fn every_agent_named_in_packs_and_contracts_is_catalogued() -> TestResult {
     let mut unknown = Vec::new();
     for file in files.iter().filter(|f| !f.starts_with(&agents_dir)) {
         let raw = fs::read_to_string(file)?;
+        let is_cedar = file.extension().and_then(|x| x.to_str()) == Some("cedar");
         for name in referenced_agent_names(file, &raw)? {
-            if catalogue.resolve(&name).is_none() {
+            let valid = if is_cedar {
+                catalogue.resolve(&name).is_some_and(|a| a.id == name)
+            } else {
+                catalogue.resolve(&name).is_some()
+            };
+            if !valid {
                 unknown.push(format!("{}: {name}", file.display()));
             }
         }

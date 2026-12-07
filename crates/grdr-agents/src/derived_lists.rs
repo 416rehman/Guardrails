@@ -134,13 +134,29 @@ pub fn l0_agent_images(catalogue: &AgentCatalogue) -> Vec<String> {
     out
 }
 
+/// Every transcript store path declared under `routes.artifacts.transcripts`, normalised
+/// so `agent_store_contains` does not duplicate what the catalogue already declares.
+pub fn agent_transcript_paths(catalogue: &AgentCatalogue) -> Result<Vec<String>, CodedError> {
+    let mut paths = BTreeSet::new();
+    for agent in catalogue.agents() {
+        for raw in &agent.routes.artifacts.transcripts {
+            let entry = normalise(raw);
+            check_entry(&agent.id, &entry)?;
+            paths.insert(entry);
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
 /// The content of `packs/agents/lists/agent-control-files.yaml`.
 pub fn render_agent_control_list(catalogue: &AgentCatalogue) -> Result<String, CodedError> {
     let control = agent_control_paths(catalogue)?;
+    let transcripts = agent_transcript_paths(catalogue)?;
     let mut out =
         format!("{GENERATED_HEADER}format: grdr.policy-lists.v1\npack_id: grdr.agents\nlists:\n");
     push_list(&mut out, "protected_control_paths", &control.paths);
     push_list(&mut out, "protected_control_names", &control.names);
+    push_list(&mut out, "protected_transcript_paths", &transcripts);
     Ok(out)
 }
 
@@ -179,9 +195,16 @@ fn check_entry(agent_id: &str, entry: &str) -> Result<(), CodedError> {
     let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
     let reason = if segments.is_empty() {
         Some("names the root or nothing")
-    } else if segments.iter().all(|s| SHARED_FOLDERS.contains(s)) {
+    } else if segments
+        .iter()
+        .all(|s| SHARED_FOLDERS.iter().any(|f| f.eq_ignore_ascii_case(s)))
+    {
         Some("names only folders other programs share")
-    } else if !entry.contains('/') && SHARED_FILE_NAMES.contains(&entry) {
+    } else if !entry.contains('/')
+        && SHARED_FILE_NAMES
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(entry))
+    {
         Some("is a file name other programs use")
     } else if entry
         .chars()
@@ -202,10 +225,11 @@ fn check_entry(agent_id: &str, entry: &str) -> Result<(), CodedError> {
 
 fn normalise(raw: &str) -> String {
     let mut path = raw.trim().replace('\\', "/");
-    while let Some(rest) = PATH_PREFIXES
-        .iter()
-        .find_map(|prefix| path.strip_prefix(prefix))
-    {
+    while let Some(rest) = PATH_PREFIXES.iter().find_map(|prefix| {
+        path.get(..prefix.len())
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .and_then(|_| path.get(prefix.len()..))
+    }) {
         path = rest.to_owned();
     }
     path
@@ -239,6 +263,12 @@ mod tests {
             normalise("/etc/codex/requirements.toml"),
             "/etc/codex/requirements.toml"
         );
+        assert_eq!(normalise("$workspace/AGENTS.md"), "AGENTS.md");
+        assert_eq!(
+            normalise(r"%programdata%\Acme\managed.json"),
+            "Acme/managed.json"
+        );
+        assert_eq!(normalise("~/.cursor/mcp.json"), ".cursor/mcp.json");
     }
 
     #[test]
@@ -247,9 +277,13 @@ mod tests {
             "/",
             "",
             "Code/",
+            "code/",
             ".config/",
             "Library/Application Support/",
             "settings.json",
+            "SETTINGS.JSON",
+            "config.json",
+            "CONFIG.JSON",
             "a\"b.json",
         ] {
             let err = check_entry("acme", bad).unwrap_err();

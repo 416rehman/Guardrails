@@ -396,6 +396,12 @@ mod tests {
                 "repo/src/../../.claude/settings.json",
                 true,
             ),
+            (ActionClass::FileWrite, ".claude.json", true),
+            (ActionClass::FileWrite, "AGENTS.md", true),
+            (ActionClass::FileWrite, "/ws/.cursor", true),
+            (ActionClass::FileWrite, "/etc/grdr", true),
+            (ActionClass::FileWrite, r"C:\ProgramData\grdr", true),
+            (ActionClass::FileWrite, "docs/subagents.md", false),
             (
                 ActionClass::Exec,
                 "claude --dangerously-skip-permissions",

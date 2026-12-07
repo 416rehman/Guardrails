@@ -41,6 +41,7 @@ pub fn validate_cedar_rule(source: &str) -> Result<Policy, PolicyError> {
     }
     let mut set = PolicySet::new();
     let pid = policy.id().to_string();
+    super::lint::check_canonical_agent_entities(&pid, &policy.to_string())?;
     add_policy_to_set(&mut set, policy.clone(), &pid)?;
     validate_policy_set(schema, &set, &pid)?;
     Ok(policy)

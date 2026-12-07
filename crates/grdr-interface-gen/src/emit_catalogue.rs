@@ -98,26 +98,38 @@ pub fn render_catalogue_artifacts(repo_root: &Path) -> Result<Vec<GeneratedArtif
     Ok(out)
 }
 
-/// The substrings the fast floors match for agent control files: every path holding a `/`, and
-/// each bare name as `/<name>`, so `AGENTS.md` matches `/repo/AGENTS.md` and never
-/// `docs/subagents.md`. A needle holding a shorter one (`.claude/settings.json` holds `.claude/`)
-/// matches nothing more and is left out, so the signed floor table stays under its rule limit.
+/// Path needles matched by the fast floors for agent control files: every subpath or folder
+/// (`dir/`), and each bare name (`AGENTS.md`, `.claude.json`) unprefixed so fast floors can match
+/// whole segments and directory stems directly. A needle subsumed under segment semantics by a
+/// shorter needle is omitted so the signed floor table stays under its rule limit.
 #[must_use]
 pub fn floor_needles(control: &AgentControlPaths) -> Vec<String> {
     let mut all: Vec<String> = control.paths.clone();
-    all.extend(control.names.iter().map(|name| format!("/{name}")));
-    all.sort();
+    all.extend(control.names.iter().cloned());
+    all.sort_by(|a, b| {
+        a.trim_end_matches('/')
+            .len()
+            .cmp(&b.trim_end_matches('/').len())
+            .then_with(|| a.len().cmp(&b.len()))
+            .then_with(|| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()))
+            .then_with(|| a.cmp(b))
+    });
     all.dedup();
-    let lowered: Vec<String> = all.iter().map(|n| n.to_ascii_lowercase()).collect();
-    all.iter()
-        .zip(&lowered)
-        .filter(|(_, low)| {
-            !lowered
-                .iter()
-                .any(|other| other != *low && low.contains(other.as_str()))
-        })
-        .map(|(needle, _)| needle.clone())
-        .collect()
+    let mut kept: Vec<String> = Vec::new();
+    let mut kept_lower: Vec<String> = Vec::new();
+    for needle in all {
+        let low = needle.to_ascii_lowercase();
+        if kept_lower
+            .iter()
+            .any(|other| grdr_fastpath::contains_segment_icase(&low, other.as_str()))
+        {
+            continue;
+        }
+        kept.push(needle);
+        kept_lower.push(low);
+    }
+    kept.sort();
+    kept
 }
 
 fn render_wasm_essentials(needles: &[&str]) -> Result<String, GenError> {

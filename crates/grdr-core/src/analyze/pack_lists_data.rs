@@ -169,11 +169,13 @@ impl ProtectedPathCatalog {
         let agt = parse_lists_map(agents_yaml)?;
         let sec = parse_lists_map(secrets_yaml)?;
 
-        let mut grdr_control = PathRulePatterns {
-            contains: extract_list(&base, "grdr_control_contains"),
-            ..PathRulePatterns::default()
-        };
-        grdr_control.extend_unique_contains(extract_list(&ess, "grdr_control"));
+        let mut grdr_control = PathRulePatterns::default();
+        for item in extract_list(&base, "grdr_control_contains")
+            .into_iter()
+            .chain(extract_list(&ess, "grdr_control"))
+        {
+            grdr_control.push_path(&item);
+        }
 
         let mut agent_control = PathRulePatterns {
             contains: extract_list(&base, "agent_control_contains"),
@@ -227,10 +229,13 @@ impl ProtectedPathCatalog {
             }
         }
 
-        let agent_store = PathRulePatterns {
+        let mut agent_store = PathRulePatterns {
             contains: extract_list(&base, "agent_store_contains"),
             ..PathRulePatterns::default()
         };
+        for item in extract_list(&agt, "protected_transcript_paths") {
+            agent_store.push_path(&item);
+        }
         let browser_store = PathRulePatterns {
             contains: extract_list(&base, "browser_store_contains"),
             ..PathRulePatterns::default()
