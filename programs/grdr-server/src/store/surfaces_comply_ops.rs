@@ -374,6 +374,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
     guard.audit.insert(
         0,
         AuditEntry {
+            policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "compliance.capture.activated".to_owned(),

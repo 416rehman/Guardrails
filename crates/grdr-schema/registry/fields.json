@@ -3604,18 +3604,6 @@
       "sealable": false
     },
     {
-      "path": "grdr.api.policy.v1alpha1.UpdateRuleModeRequest.actor",
-      "package": "grdr.api.policy.v1alpha1",
-      "message": "UpdateRuleModeRequest",
-      "field": "actor",
-      "number": 3,
-      "data_class": "identifier",
-      "content_kind": null,
-      "commitment_class": "identifier",
-      "policy_readable": false,
-      "sealable": true
-    },
-    {
       "path": "grdr.api.policy.v1alpha1.UpdateRuleModeRequest.id",
       "package": "grdr.api.policy.v1alpha1",
       "message": "UpdateRuleModeRequest",
@@ -3662,18 +3650,6 @@
       "commitment_class": "structural",
       "policy_readable": false,
       "sealable": false
-    },
-    {
-      "path": "grdr.api.policy.v1alpha1.UpdateRuleRequest.actor",
-      "package": "grdr.api.policy.v1alpha1",
-      "message": "UpdateRuleRequest",
-      "field": "actor",
-      "number": 9,
-      "data_class": "identifier",
-      "content_kind": null,
-      "commitment_class": "identifier",
-      "policy_readable": false,
-      "sealable": true
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpdateRuleRequest.cedar",
@@ -8824,6 +8800,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.common.v1alpha1.AuditEntry.policy_change",
+      "package": "grdr.common.v1alpha1",
+      "message": "AuditEntry",
+      "field": "policy_change",
+      "number": 7,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.common.v1alpha1.AuditEntry.summary",
       "package": "grdr.common.v1alpha1",
       "message": "AuditEntry",
@@ -10838,6 +10826,102 @@
       "commitment_class": "structural",
       "policy_readable": true,
       "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.after",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "after",
+      "number": 8,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.approver",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "approver",
+      "number": 4,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": true
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.before",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "before",
+      "number": 7,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.change_id",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "change_id",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.pack_id",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "pack_id",
+      "number": 5,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.revision_digest",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "revision_digest",
+      "number": 6,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.source",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "source",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyAuditChange.source_ref",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyAuditChange",
+      "field": "source_ref",
+      "number": 3,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": true
     },
     {
       "path": "grdr.common.v1alpha1.PolicyPack.channel",

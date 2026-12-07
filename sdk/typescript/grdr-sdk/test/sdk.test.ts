@@ -17,9 +17,9 @@ import {
   claudeAgentSdkHook,
   langGraphToolMiddleware,
   openAiAgentsGuardrail,
+  parseFailurePolicy,
   parseVerdict,
 } from "../src/index.ts";
-import { createWasmFloorEvaluator } from "../src/wasm.ts";
 import type { AgentDeclaration } from "../src/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -180,6 +180,27 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
   });
 
   it("supports GRDR_ON_UNREACHABLE policies and framework middleware", async () => {
+    const prevPolicy = process.env.GRDR_ON_UNREACHABLE;
+    delete process.env.GRDR_ON_UNREACHABLE;
+    try {
+      const failClosedClient = new GuardrailsClient({
+        endpoint: "http://127.0.0.1:1",
+        timeoutMs: 150,
+      });
+      const closedRes = await failClosedClient.decide({
+        agent_name: "a",
+        action_class: "exec",
+        target: "echo ok",
+      });
+      assert.equal(closedRes.verdict, "block");
+      assert.equal(closedRes.rule_id, "sdk.fail_closed");
+      assert.equal(closedRes.degraded, true);
+    } finally {
+      if (prevPolicy !== undefined) {
+        process.env.GRDR_ON_UNREACHABLE = prevPolicy;
+      }
+    }
+
     const failOpenClient = new GuardrailsClient({
       endpoint: "http://127.0.0.1:1",
       timeoutMs: 150,
@@ -191,34 +212,8 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
       target: "echo ok",
     });
     assert.equal(openRes.verdict, "allow");
+    assert.equal(openRes.rule_id, "sdk.fail_open");
     assert.equal(openRes.degraded, true);
-
-    const floorClient = new GuardrailsClient(
-      {
-        endpoint: "http://127.0.0.1:1",
-        timeoutMs: 150,
-        onUnreachable: "local_floor",
-      },
-      (attempt) => ({
-        id: "floor-1",
-        verdict: attempt.target.includes("id_rsa") ? "block" : "allow",
-        rule_id: "floor.secret",
-        reason: "local floor decision",
-        session_id: attempt.session_id ?? "",
-        mode: "Block",
-        degraded: true,
-      }),
-    );
-    assert.equal(
-      (
-        await floorClient.decide({
-          agent_name: "a",
-          action_class: "file.read",
-          target: "~/.ssh/id_rsa",
-        })
-      ).verdict,
-      "block",
-    );
 
     const client = new GuardrailsClient({ endpoint });
     const lgMiddleware = langGraphToolMiddleware(client, {
@@ -276,42 +271,30 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     }
   });
 
-  it("rejects null pointer from grdr_alloc without writing to WASM linear memory offset 0", () => {
-    const memory = new WebAssembly.Memory({ initial: 1 });
-    const bytes = new Uint8Array(memory.buffer);
-    bytes.set([0xaa, 0xbb, 0xcc, 0xdd], 0);
-    let freeCalls = 0;
-    let evalCalls = 0;
-    const fakeInstance = {
-      exports: {
-        memory,
-        grdr_alloc: () => 0,
-        grdr_free: () => {
-          freeCalls += 1;
-        },
-        grdr_wasm_eval_attempt: () => {
-          evalCalls += 1;
-          return 0;
-        },
-        grdr_result_ptr: () => 0,
-        grdr_result_len: () => 0,
-      },
-    } as unknown as WebAssembly.Instance;
+  it("rejects GRDR_ON_UNREACHABLE=local_floor", () => {
+    assert.throws(() => parseFailurePolicy("local_floor"), GuardrailsError);
+    assert.throws(() => parseFailurePolicy("local-floor"), GuardrailsError);
+    const prevPolicy = process.env.GRDR_ON_UNREACHABLE;
+    process.env.GRDR_ON_UNREACHABLE = "local_floor";
+    try {
+      assert.throws(() => new GuardrailsClient({ endpoint }), GuardrailsError);
+    } finally {
+      if (prevPolicy === undefined) {
+        delete process.env.GRDR_ON_UNREACHABLE;
+      } else {
+        process.env.GRDR_ON_UNREACHABLE = prevPolicy;
+      }
+    }
+  });
 
-    const evaluator = createWasmFloorEvaluator(fakeInstance, "[]");
-    assert.throws(
-      () =>
-        evaluator({
-          agent_name: "a",
-          action_class: "file.read",
-          target: "README.md",
-        }),
-      (err: unknown) =>
-        err instanceof GuardrailsError &&
-        err.message.includes("WASM input exceeds allocation budget"),
-    );
-    assert.deepEqual(Array.from(bytes.subarray(0, 4)), [0xaa, 0xbb, 0xcc, 0xdd]);
-    assert.equal(freeCalls, 0);
-    assert.equal(evalCalls, 0);
+  it("strips multiple trailing slashes from endpoint and rejects slash-only input", async () => {
+    const client = new GuardrailsClient({ endpoint: `${endpoint}///` });
+    const receipt = await client.decide({
+      agent_name: "a",
+      action_class: "exec",
+      target: "echo ok",
+    });
+    assert.equal(receipt.verdict, "allow");
+    assert.throws(() => new GuardrailsClient({ endpoint: "///" }), GuardrailsError);
   });
 });
