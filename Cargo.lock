@@ -2507,6 +2507,7 @@ dependencies = [
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-proto",
  "grdr-sandbox-engine",
  "grdr-sensor-linux",
  "grdr-sensor-macos",
@@ -2916,6 +2917,8 @@ dependencies = [
 name = "grdr-peer-os"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "grdr-crypto",
  "grdr-model",
  "grdr-os-clock",
  "grdr-ports",
@@ -3371,6 +3374,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "grdr-wire",
  "jiff 1.1.0",
  "serde",
  "serde_json",
@@ -3414,6 +3418,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-ports",
  "grdr-proto",
  "grdr-wire",
  "jiff 1.1.0",

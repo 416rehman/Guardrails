@@ -43,7 +43,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         } => ("import", Some("run")),
         Command::Airgap { .. } => ("airgap", None),
         Command::VerifyArtefact(_) => ("verify-artefact", None),
-        Command::Update { .. } => ("update", Some("import")),
+        Command::Update { action } => ("update", Some(action.contract_verb())),
         Command::Join(_) => ("join", None),
         Command::Leave(_) => ("leave", None),
         Command::Uninstall(_) => ("uninstall", None),

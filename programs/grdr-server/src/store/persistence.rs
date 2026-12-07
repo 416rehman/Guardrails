@@ -338,6 +338,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "surfaces")? {
             data.surfaces = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "update_reports")? {
+            data.update_reports = v;
+        }
         Ok(data)
     }
 
@@ -419,7 +422,21 @@ impl EmbeddedStorage {
             .collect();
         put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "update_reports",
+            &data.update_reports,
+        )?;
         Ok(())
+    }
+
+    pub(super) fn persist_update_reports(
+        &self,
+        reports: &[grdr_model::UpdateReport],
+    ) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        put_kv_json(&self.relational, &self.org_ctx, "update_reports", reports)
     }
 
     pub(crate) fn inventory_device(&self, id: &str) -> Result<Option<Device>, CodedError> {
@@ -500,7 +517,7 @@ fn load_kv_json<T: DeserializeOwned>(
     Ok(Some(parsed))
 }
 
-fn put_kv_json<T: Serialize>(
+fn put_kv_json<T: Serialize + ?Sized>(
     store: &ServerRelational,
     ctx: &SingleCtx,
     key: &str,

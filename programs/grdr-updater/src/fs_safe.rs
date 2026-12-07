@@ -18,8 +18,22 @@ use crate::error::UpdaterError;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
-/// Write `bytes` atomically inside `parent` (`create_new` nonce temp -> `sync_all` -> atomic `rename`).
+/// Write `bytes` atomically with `0o600` private permissions.
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), UpdaterError> {
+    atomic_write_mode_bytes(path, bytes, 0o600)
+}
+
+/// Write an executable binary atomically (`0o755` on Unix, `0o755` masked).
+pub fn atomic_write_executable_bytes(path: &Path, bytes: &[u8]) -> Result<(), UpdaterError> {
+    atomic_write_mode_bytes(path, bytes, 0o755)
+}
+
+/// Write `bytes` atomically inside `parent` with an explicit Unix permission mask (`& 0o777`).
+pub fn atomic_write_mode_bytes(
+    path: &Path,
+    bytes: &[u8],
+    unix_mode: u32,
+) -> Result<(), UpdaterError> {
     reject_parent_traversal(path)?;
     let parent = path.parent().ok_or_else(|| UpdaterError::PathUnsafe {
         detail: format!("missing parent directory for {}", path.display()),
@@ -62,8 +76,10 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), UpdaterError>
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
+        opts.mode(unix_mode & 0o777);
     }
+    #[cfg(not(unix))]
+    let _ = unix_mode;
     let write_res: Result<(), UpdaterError> = (|| {
         let mut file = opts.open(&tmp_path).map_err(|e| UpdaterError::Io {
             detail: format!("failed to create staging file {}: {e}", tmp_path.display()),
@@ -592,6 +608,26 @@ mod tests {
         ));
 
         assert_eq!(std::fs::read(&real_file).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_slot_binaries_receive_0o755_mode_and_private_files_0o600() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base =
+            private_test_base_dir().join(format!("grdr-fs-mode-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let exec_path = base.join("grdr-daemon");
+        atomic_write_executable_bytes(&exec_path, b"#!/bin/sh\nexit 0\n").unwrap();
+        let exec_mode = std::fs::metadata(&exec_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(exec_mode, 0o755);
+
+        let priv_path = base.join("secret.bin");
+        atomic_write_bytes(&priv_path, b"secret").unwrap();
+        let priv_mode = std::fs::metadata(&priv_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(priv_mode, 0o600);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

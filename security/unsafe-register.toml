@@ -628,8 +628,26 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-os-clock"
 file = "crates/grdr-os-clock/src/lib.rs"
 symbol = "probe_os_boot_uptime_ns"
-lines = "280-286, 288-310"
+lines = "302-308, 310-332"
 invariant = "Win32 GetTickCount64 accepts no pointers; POSIX/Darwin clock_gettime uses valid stack libc::timespec and checks rc != 0 before reading."
+owner = "endpoint"
+verification = ["cargo test -p grdr-os-clock"]
+
+[[entry]]
+crate = "grdr-os-clock"
+file = "crates/grdr-os-clock/src/lib.rs"
+symbol = "HkeyGuard::drop"
+lines = "362-373"
+invariant = "Calls Win32 RegCloseKey only when HKEY handle opened by RegOpenKeyExW is non-null, once on Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-os-clock"]
+
+[[entry]]
+crate = "grdr-os-clock"
+file = "crates/grdr-os-clock/src/lib.rs"
+symbol = "probe_os_boot_id"
+lines = "376-429, 431-461"
+invariant = "Windows queries volatile HKLM\\HARDWARE timestamp using NUL-terminated UTF-16 key and stack FILETIME; macOS queries fixed c\"kern.bootsessionuuid\" into stack buffer with bounded slice length check."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-clock"]
 
@@ -2871,6 +2889,78 @@ file = "crates/grdr-peer-os/src/unix_adopt.rs"
 symbol = "adopt_unix_listener_fd"
 lines = "9-112"
 invariant = "Rejects fd < 3, sets FD_CLOEXEC, validates S_IFSOCK, AF_UNIX, SOCK_STREAM, and SO_ACCEPTCONN before transferring ownership to UnixListener via from_raw_fd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "prepare_fd_for_exec"
+lines = "116-152"
+invariant = "Rejects fd < 3, validates socket fd via fstat S_IFMT == S_IFSOCK, and clears FD_CLOEXEC without taking descriptor ownership."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "prepare_listeners_for_exec"
+lines = "156-215"
+invariant = "Duplicates valid listening socket descriptors to disjoint temporary fds >= 3+N before atomic dup2 onto 3..3+N and wrapping resulting fds once with OwnedFd::from_raw_fd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_registry.rs"
+symbol = "RegKeyGuard::drop"
+lines = "27-35"
+invariant = "Closes a non-null HKEY opened via RegOpenKeyExW at most once on drop via RegCloseKey."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_registry.rs"
+symbol = "read_hklm_update_authority"
+lines = "38-85"
+invariant = "Passes null-terminated UTF-16 subkey and value strings to RegOpenKeyExW and RegQueryValueExW into a stack 256-byte buffer bounded by buf_len while RegKeyGuard owns hkey."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "WvtGuard::drop"
+lines = "199-216"
+invariant = "Calls WinVerifyTrust with WTD_STATEACTION_CLOSE using valid mutable WinTrustData only when active is true and h_wvt_state_data is non-null, then clears active."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "verify_windows_authenticode_cache_only"
+lines = "134-314"
+invariant = "Opens a non-reparse regular file handle and passes live stack Guid, WinTrustFileInfo, and WinTrustData structures to WinVerifyTrust with WvtGuard closing any state handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "CfGuard::drop"
+lines = "358-364"
+invariant = "Releases a non-null retained CoreFoundation or Security object pointer via CFRelease once on drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "verify_macos_sec_static_code"
+lines = "316-427"
+invariant = "Passes validated binary path bytes and non-null CFURL and SecStaticCode handles to CoreFoundation and Security.framework FFI APIs with every retained object owned by CfGuard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 

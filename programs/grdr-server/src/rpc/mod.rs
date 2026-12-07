@@ -109,14 +109,10 @@ where
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
-    let (parts, body) = request.with_limited_body().into_parts();
-    let request_id = extract_request_id(&parts.headers);
-    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
-        Ok(enc) => enc,
-        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
-    };
-
     let Some(desc) = find_method(method_path) else {
+        let request_id = extract_request_id(request.headers());
+        let encoding = negotiate_encoding(request.method(), request.headers(), request.uri())
+            .unwrap_or(WireEncoding::Json);
         return encode_connect_error(
             encoding,
             &request_id,
@@ -130,6 +126,28 @@ where
                 metadata: std::collections::BTreeMap::new(),
             }),
         );
+    };
+    run_rpc_descriptor(desc, state, request, handler).await
+}
+
+pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: AppState,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
+{
+    let method_path = desc.path;
+    let (parts, body) = request.with_limited_body().into_parts();
+    let request_id = extract_request_id(&parts.headers);
+    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
+        Ok(enc) => enc,
+        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
     };
 
     let auth = if method_path == PUBLIC_HEALTH_PATH {

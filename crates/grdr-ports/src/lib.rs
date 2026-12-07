@@ -44,8 +44,9 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, ProfileAdapterRule, ProfileClosureRequest,
-    ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml, resolve_profile_closure,
+    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistUpdateSource, ProfileAdapterRule,
+    ProfileClosureRequest, ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml,
+    resolve_profile_closure,
 };
 pub use dlp::{
     BaselineLifecycle, CODE_DLP_BASELINE_FAILED, CODE_DLP_DECLASSIFY_MISMATCH, CODE_DLP_HONEYTOKEN,

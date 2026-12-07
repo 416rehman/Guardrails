@@ -74,6 +74,12 @@ fn reset_signed_state(state_root: &Path, journals: &[&SignedJournal]) -> Result<
             })?;
         }
     }
+    let slots_dir = state_root.join(crate::slot_store::SLOTS_DIR);
+    if path_exists_nofollow(&slots_dir)? {
+        std::fs::remove_dir_all(&slots_dir).map_err(|e| UpdaterError::Io {
+            detail: format!("remove pre-GA slot directory {}: {e}", slots_dir.display()),
+        })?;
+    }
     tracing::warn!(
         state_root = %state_root.display(),
         "retired pre-GA updater state signed by the legacy journal key; starting over"

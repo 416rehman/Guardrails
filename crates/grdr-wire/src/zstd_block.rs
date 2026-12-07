@@ -3,9 +3,9 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
-//! RFC 8878 `block_type = 2` (Compressed Block) literals and sequences decoder (`D-22`).
+//! RFC 8878 `block_type = 2` (Compressed Block) literals and sequences decoder/encoder (`D-22`).
 
-use crate::error::UplinkError;
+use crate::WireError;
 use crate::zstd_fse::{FseTable, HuffmanTable, RevBitReader, read_fse_ncount, zstd_err};
 use crate::zstd_literals::decode_literals_section;
 
@@ -92,10 +92,11 @@ impl FrameDecodeState {
 
 pub(crate) fn decode_compressed_block(
     block: &[u8],
+    prefix: &[u8],
     state: &mut FrameDecodeState,
     budget: usize,
     out: &mut Vec<u8>,
-) -> Result<(), UplinkError> {
+) -> Result<(), WireError> {
     let block_start = out.len();
     let (literals, mut pos) = decode_literals_section(block, &mut state.huffman)?;
     let seq_slice = block
@@ -211,7 +212,7 @@ pub(crate) fn decode_compressed_block(
         append_literals_bounded(out, lit_chunk, block_start, budget)?;
 
         let offset = compute_match_offset(offset_val, ll, &mut state.repeat_offsets)?;
-        execute_match_copy(out, offset, ml, block_start, budget)?;
+        execute_match_copy(out, prefix, offset, ml, block_start, budget)?;
     }
 
     if reader.bits_left() != 0 {
@@ -223,12 +224,127 @@ pub(crate) fn decode_compressed_block(
     append_literals_bounded(out, rem_lits, block_start, budget)
 }
 
+/// Encodes one RFC 8878 compressed block containing `literals` plus one `(ll, offset, ml)` match
+/// copy against the decoded window/prefix using RLE sequence tables.
+pub(crate) fn encode_single_match_block(
+    literals: &[u8],
+    offset: usize,
+    match_len: usize,
+) -> Result<Vec<u8>, WireError> {
+    if literals.len() > ZSTD_BLOCK_MAX_BYTES
+        || literals.len().saturating_add(match_len) > ZSTD_BLOCK_MAX_BYTES
+    {
+        return Err(zstd_err("compressed patch block exceeds 128 KiB limit"));
+    }
+    if offset == 0 || match_len < 3 {
+        return Err(zstd_err(
+            "compressed patch sequence requires offset >= 1 and ml >= 3",
+        ));
+    }
+    let mut block = Vec::with_capacity(literals.len().saturating_add(32));
+    write_raw_literals_header(&mut block, literals.len())?;
+    block.extend_from_slice(literals);
+
+    let offset_val = u64::try_from(offset)
+        .map_err(|_| zstd_err("patch match offset overflow"))?
+        .checked_add(3)
+        .ok_or_else(|| zstd_err("patch match offset overflow"))?;
+    let of_code = u8::try_from(63u32.saturating_sub(offset_val.leading_zeros())).unwrap_or(0);
+    let of_extra = offset_val.saturating_sub(1u64 << of_code);
+    let (ll_sym, ll_extra, ll_bits) = encode_ll_params(literals.len())?;
+    let (ml_sym, ml_extra, ml_bits) = encode_ml_params(match_len)?;
+
+    block.push(1);
+    block.push(0x54);
+    block.push(ll_sym);
+    block.push(of_code);
+    block.push(ml_sym);
+
+    let mut bits: Vec<u8> = Vec::new();
+    push_lsb_bits(&mut bits, ll_extra, ll_bits);
+    push_lsb_bits(&mut bits, ml_extra, ml_bits);
+    push_lsb_bits(&mut bits, of_extra, usize::from(of_code));
+    bits.push(1);
+    let byte_len = bits.len().div_ceil(8);
+    let base_idx = block.len();
+    block.resize(base_idx.saturating_add(byte_len), 0u8);
+    for (idx, bit) in bits.into_iter().enumerate() {
+        if bit != 0
+            && let Some(slot) = block.get_mut(base_idx.saturating_add(idx / 8))
+        {
+            *slot |= 1u8 << (idx % 8);
+        }
+    }
+    Ok(block)
+}
+
+fn write_raw_literals_header(out: &mut Vec<u8>, len: usize) -> Result<(), WireError> {
+    if len < 32 {
+        let len_u8 = u8::try_from(len).map_err(|_| zstd_err("literal len overflow"))?;
+        out.push(len_u8 << 3);
+    } else if len < 4096 {
+        let val = u16::try_from(len << 4).map_err(|_| zstd_err("literal len overflow"))? | 0x04;
+        out.extend_from_slice(&val.to_le_bytes());
+    } else {
+        let val = u32::try_from(len << 4).map_err(|_| zstd_err("literal len overflow"))? | 0x0C;
+        let le = val.to_le_bytes();
+        out.extend_from_slice(le.get(..3).unwrap_or(&[]));
+    }
+    Ok(())
+}
+
+fn push_lsb_bits(bits: &mut Vec<u8>, val: u64, count: usize) {
+    for i in 0..count {
+        bits.push(u8::try_from((val >> i) & 1).unwrap_or(0));
+    }
+}
+
+fn encode_ll_params(ll: usize) -> Result<(u8, u64, usize), WireError> {
+    if ll <= 15 {
+        return Ok((u8::try_from(ll).unwrap_or(0), 0, 0));
+    }
+    for (idx, &(base, bits)) in LL_EXTRA_TABLE.iter().enumerate() {
+        let span = 1usize << bits;
+        if ll >= base && ll < base.saturating_add(span) {
+            let sym = u8::try_from(16usize.saturating_add(idx))
+                .map_err(|_| zstd_err("literal len code overflow"))?;
+            return Ok((
+                sym,
+                u64::try_from(ll.saturating_sub(base)).unwrap_or(0),
+                bits,
+            ));
+        }
+    }
+    Err(zstd_err(
+        "literal length exceeds RFC 8878 single block table",
+    ))
+}
+
+fn encode_ml_params(ml: usize) -> Result<(u8, u64, usize), WireError> {
+    if (3..=34).contains(&ml) {
+        return Ok((u8::try_from(ml.saturating_sub(3)).unwrap_or(0), 0, 0));
+    }
+    for (idx, &(base, bits)) in ML_EXTRA_TABLE.iter().enumerate() {
+        let span = 1usize << bits;
+        if ml >= base && ml < base.saturating_add(span) {
+            let sym = u8::try_from(32usize.saturating_add(idx))
+                .map_err(|_| zstd_err("match len code overflow"))?;
+            return Ok((
+                sym,
+                u64::try_from(ml.saturating_sub(base)).unwrap_or(0),
+                bits,
+            ));
+        }
+    }
+    Err(zstd_err("match length exceeds RFC 8878 single block table"))
+}
+
 fn append_literals_bounded(
     out: &mut Vec<u8>,
     bytes: &[u8],
     block_start: usize,
     budget: usize,
-) -> Result<(), UplinkError> {
+) -> Result<(), WireError> {
     let next_len = out
         .len()
         .checked_add(bytes.len())
@@ -247,12 +363,14 @@ fn append_literals_bounded(
 
 fn execute_match_copy(
     out: &mut Vec<u8>,
+    prefix: &[u8],
     offset: usize,
     ml: usize,
     block_start: usize,
     budget: usize,
-) -> Result<(), UplinkError> {
-    if offset == 0 || offset > out.len() {
+) -> Result<(), WireError> {
+    let available = prefix.len().saturating_add(out.len());
+    if offset == 0 || offset > available {
         return Err(zstd_err("zstd match offset out of decoded window range"));
     }
     let next_len = out
@@ -268,11 +386,14 @@ fn execute_match_copy(
         ));
     }
     for _ in 0..ml {
-        let src_idx = out.len().saturating_sub(offset);
-        let b = out
-            .get(src_idx)
-            .copied()
-            .ok_or_else(|| zstd_err("zstd match copy index out of bounds"))?;
+        let total = prefix.len().saturating_add(out.len());
+        let src_idx = total.saturating_sub(offset);
+        let b = if src_idx < prefix.len() {
+            prefix.get(src_idx).copied()
+        } else {
+            out.get(src_idx.saturating_sub(prefix.len())).copied()
+        }
+        .ok_or_else(|| zstd_err("zstd match copy index out of bounds"))?;
         out.push(b);
     }
     Ok(())
@@ -282,7 +403,7 @@ fn compute_match_offset(
     offset_val: u64,
     ll: usize,
     rep: &mut [usize; 3],
-) -> Result<usize, UplinkError> {
+) -> Result<usize, WireError> {
     if offset_val > 3 {
         let offset = usize::try_from(offset_val.saturating_sub(3))
             .map_err(|_| zstd_err("zstd offset exceeds addressable size"))?;
@@ -330,7 +451,7 @@ fn compute_match_offset(
     Ok(temp)
 }
 
-fn read_num_sequences(slice: &[u8]) -> Result<(usize, usize), UplinkError> {
+fn read_num_sequences(slice: &[u8]) -> Result<(usize, usize), WireError> {
     let b0 = *slice
         .first()
         .ok_or_else(|| zstd_err("missing zstd number of sequences byte"))?;
@@ -364,7 +485,7 @@ fn resolve_seq_table(
     default_norm: &[i16],
     max_sym: usize,
     max_log: u8,
-) -> Result<FseTable, UplinkError> {
+) -> Result<FseTable, WireError> {
     let tbl = match mode {
         0 => {
             let log = if max_sym == 31 { 5 } else { 6 };
@@ -395,7 +516,7 @@ fn resolve_seq_table(
     Ok(tbl)
 }
 
-fn ll_code_params(code: u8) -> Result<(usize, usize), UplinkError> {
+fn ll_code_params(code: u8) -> Result<(usize, usize), WireError> {
     if code <= 15 {
         return Ok((usize::from(code), 0));
     }
@@ -405,7 +526,7 @@ fn ll_code_params(code: u8) -> Result<(usize, usize), UplinkError> {
         .ok_or_else(|| zstd_err("zstd literal length code exceeds 35"))
 }
 
-fn ml_code_params(code: u8) -> Result<(usize, usize), UplinkError> {
+fn ml_code_params(code: u8) -> Result<(usize, usize), WireError> {
     if code <= 31 {
         return Ok((usize::from(code).saturating_add(3), 0));
     }

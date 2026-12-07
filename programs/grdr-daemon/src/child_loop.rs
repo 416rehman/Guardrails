@@ -409,23 +409,46 @@ pub(crate) fn build_updater_args(
     deployment_id: Option<&str>,
     install_profile: InstallProfile,
 ) -> Result<Vec<String>, DaemonError> {
+    #[cfg(windows)]
+    let registry_authority = grdr_peer_os::win_registry::read_windows_update_authority();
+    #[cfg(not(windows))]
+    let registry_authority = None;
+    let env_authority = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
+    let update_env = grdr_wire::install_settings::resolve_update_environment(
+        install_profile,
+        data_dir,
+        Some(state_dir),
+        registry_authority,
+        env_authority.as_deref(),
+    );
+    let channel = update_env
+        .settings
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("stable")
+        .to_string();
+
     let updater_root = state_dir.join("updater-slots");
     let mut args = vec![
         "daemon-worker".to_string(),
         "--state-root".to_string(),
         updater_root.display().to_string(),
         "--authority".to_string(),
-        "self".to_string(),
+        update_env.authority.as_str().to_string(),
         "--install-profile".to_string(),
         install_profile.as_str().to_string(),
+        "--handover-dir".to_string(),
+        state_dir.display().to_string(),
+        "--channel".to_string(),
+        channel,
     ];
-    let proj_root = data_dir.join("project-root.json");
-    if proj_root.is_file() {
+    if let Some(proj_root) = update_env.project_root_path {
         args.push("--project-root-json".to_string());
         args.push(proj_root.display().to_string());
     }
-    let dep_root = data_dir.join("deployment-root.json");
-    if dep_root.is_file() {
+    if let Some(dep_root) = update_env.deployment_root_path {
         args.push("--deployment-root-json".to_string());
         args.push(dep_root.display().to_string());
     }
@@ -553,6 +576,44 @@ mod tests {
             protected_args
                 .windows(2)
                 .any(|w| w == ["--install-profile", "protected"])
+        );
+        let expected_protected_auth = if cfg!(target_os = "linux") {
+            "managed"
+        } else {
+            "self"
+        };
+        assert!(
+            protected_args
+                .windows(2)
+                .any(|w| w == ["--authority", expected_protected_auth]),
+            "protected authority must follow OS default when unconfigured: {protected_args:?}"
+        );
+        std::fs::write(
+            data_dir.join("install.toml"),
+            "[updates]\nauthority = \"image\"\nchannel = \"canary\"\n",
+        )
+        .unwrap();
+        let configured_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            Some("dep-prod-1"),
+            InstallProfile::Protected,
+        )
+        .unwrap();
+        assert!(
+            configured_args
+                .windows(2)
+                .any(|w| w == ["--authority", "image"])
+        );
+        assert!(
+            configured_args
+                .windows(2)
+                .any(|w| w == ["--channel", "canary"])
+        );
+        assert!(
+            configured_args
+                .windows(2)
+                .any(|w| w == ["--handover-dir", &state_dir.display().to_string()])
         );
         assert!(args.windows(2).any(|w| w
             == [

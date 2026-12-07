@@ -340,6 +340,11 @@ impl UnixDomainAcceptor {
             stopped: false,
         })
     }
+
+    #[must_use]
+    pub fn into_listener(self) -> UnixListener {
+        self.listener
+    }
 }
 
 impl Acceptor for UnixDomainAcceptor {

@@ -134,6 +134,42 @@ pub mod fleet_defs {
         #[prost(message, repeated, tag = "1")]
         pub commands: Vec<CommandEnvelope>,
     }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct UpdateReport {
+        #[prost(string, tag = "1")]
+        pub device_id: String,
+        #[prost(string, tag = "2")]
+        pub report_id: String,
+        #[prost(string, tag = "3")]
+        pub channel: String,
+        #[prost(string, tag = "4")]
+        pub outcome: String,
+        #[prost(string, tag = "5")]
+        pub from_version: String,
+        #[prost(string, tag = "6")]
+        pub target_version: String,
+        #[prost(string, tag = "7")]
+        pub active_slot: String,
+        #[prost(string, tag = "8")]
+        pub authority: String,
+        #[prost(string, tag = "9")]
+        pub reason_code: String,
+        #[prost(string, tag = "10")]
+        pub reason: String,
+        #[prost(message, optional, tag = "11")]
+        pub reported_at: Option<ProtoTimestamp>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct ReportUpdateResponse {
+        #[prost(bool, tag = "1")]
+        pub accepted: bool,
+        #[prost(message, optional, tag = "2")]
+        pub server_time: Option<ProtoTimestamp>,
+    }
 }
 
 pub mod identity_defs {

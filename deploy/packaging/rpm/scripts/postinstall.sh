@@ -19,6 +19,10 @@ if command -v systemd-sysusers >/dev/null 2>&1; then
 fi
 
 ensure_safe_dir /etc/grdr root root 0750
+if [ -L /etc/grdr/project-root.json ]; then
+  echo "GRDR-PKG-0001: refusing to follow symlink /etc/grdr/project-root.json" >&2
+  exit 1
+fi
 ensure_safe_dir /var/lib/grdr root root 0750
 ensure_safe_dir /run/guardrails root root 0755
 

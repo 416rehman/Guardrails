@@ -23,7 +23,7 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
 use crate::dialect::escape_json;
-pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms};
+pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms_for_profile};
 
 const MAX_OFFLINE_REASON_LEN: usize = 96;
 const OFFLINE_LOCK_TIMEOUT: Duration = Duration::from_millis(50);

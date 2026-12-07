@@ -154,6 +154,12 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+    pub update_authority: grdr_model::UpdateAuthority,
+    pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
+    pub update_missing_root_reason: Option<String>,
+    pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
+    pub executed_command_ids: VecDeque<String>,
+    pub handover_consumed: bool,
 }
 
 impl DaemonLifecycle {

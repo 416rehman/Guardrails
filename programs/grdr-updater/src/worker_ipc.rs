@@ -19,7 +19,7 @@ use grdr_wire::peer_auth::{
     Evidence, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
 };
 
-use crate::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
+use crate::worker::{UpdaterWorkerConfig, UpdaterWorkerRuntimeOptions, UpdaterWorkerState};
 
 /// Run the inherited-channel updater worker loop with default config.
 pub fn run_stdio_daemon_worker(state_root: &Path) -> Result<(), String> {
@@ -31,10 +31,24 @@ pub fn run_stdio_daemon_worker_with_config(
     state_root: &Path,
     config: UpdaterWorkerConfig,
 ) -> Result<(), String> {
+    run_stdio_daemon_worker_with_runtime(state_root, config, UpdaterWorkerRuntimeOptions::default())
+}
+
+/// Run the inherited-channel updater worker loop with explicit authority, TUF roots, and runtime options.
+pub fn run_stdio_daemon_worker_with_runtime(
+    state_root: &Path,
+    config: UpdaterWorkerConfig,
+    runtime: UpdaterWorkerRuntimeOptions,
+) -> Result<(), String> {
     let clock = SystemClock::new();
     let limits = embedded_limits().map_err(|e| e.to_string())?;
-    let mut state = UpdaterWorkerState::open_with_config(state_root.to_path_buf(), config, &clock)
-        .map_err(|e| e.to_string())?;
+    let mut state = UpdaterWorkerState::open_with_runtime_options(
+        state_root.to_path_buf(),
+        config,
+        runtime,
+        &clock,
+    )
+    .map_err(|e| e.to_string())?;
     let read_timeout = Duration::from_millis(limits.read_timeout_ms.max(1));
     let pipe = inherited_stdio_pipe().map_err(|e| format!("GRDR-UPDATER-0005: {e}"))?;
     let stream = ProtoIpcStream::with_timeouts(pipe, read_timeout, read_timeout);

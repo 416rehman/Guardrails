@@ -54,6 +54,13 @@ ensure_dir "/Library/Logs/grdr" 0755 "root:wheel"
 ensure_dir "/var/lib/grdr-server" 0750 "_grdr-server:_grdr-server"
 ensure_dir "/Library/Logs/grdr/server" 0750 "_grdr-server:_grdr-server"
 
+PROJECT_ROOT="/Library/Application Support/grdr/project-root.json"
+refuse_if_symlink "${PROJECT_ROOT}"
+if [ -f "${PROJECT_ROOT}" ]; then
+  chmod 0644 "${PROJECT_ROOT}"
+  chown root:wheel "${PROJECT_ROOT}"
+fi
+
 UNINSTALL="/Library/Application Support/grdr/uninstall.sh"
 refuse_if_symlink "${UNINSTALL}"
 cat > "${UNINSTALL}" <<'SH'

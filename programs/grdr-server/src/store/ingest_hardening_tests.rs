@@ -402,3 +402,102 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn report_update_persists_audits_deduplicates_and_rejects_mismatch() {
+    use axum::http::StatusCode;
+    use tower::ServiceExt as _;
+
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-srv-report-upd-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "upd-rep-dev");
+    endpoint.enrol(&app, &state, "upd-host").await;
+
+    let report = grdr_model::UpdateReport {
+        device_id: endpoint.id.clone(),
+        report_id: "upd-rep-001".into(),
+        channel: "binary".into(),
+        outcome: grdr_model::UpdateAttemptOutcome::Applied,
+        from_version: "0.1.0".into(),
+        target_version: "0.2.0".into(),
+        active_slot: "slot_b".into(),
+        authority: grdr_model::UpdateAuthority::SelfManaged,
+        reason_code: String::new(),
+        reason: "activated slot_b".into(),
+        reported_at: Timestamp::now(),
+    };
+    let proto_req = grdr_model::proto_conv::update_report_to_proto(&report);
+    let req = endpoint.request(
+        grdr_wire::device_request::REPORT_UPDATE_PATH,
+        &proto_req,
+        None,
+    );
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().contains_key("x-grdr-server-time"));
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let ack: grdr_proto::canonical::fleet::ReportUpdateResponse =
+        serde_json::from_slice(&bytes).unwrap();
+    assert!(ack.accepted);
+
+    let dup_req = endpoint.request(
+        grdr_wire::device_request::REPORT_UPDATE_PATH,
+        &proto_req,
+        None,
+    );
+    let dup_resp = app.clone().oneshot(dup_req).await.unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::OK);
+
+    let mut mismatched = proto_req.clone();
+    mismatched.device_id = "dev-foreign".into();
+    let bad_req = endpoint.request(
+        grdr_wire::device_request::REPORT_UPDATE_PATH,
+        &mismatched,
+        None,
+    );
+    let bad_resp = app.clone().oneshot(bad_req).await.unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::FORBIDDEN);
+
+    let unauth_req = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://{}{}",
+            crate::device_auth_tests::HOST,
+            grdr_wire::device_request::REPORT_UPDATE_PATH
+        ))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&proto_req).unwrap(),
+        ))
+        .unwrap();
+    let unauth_resp = app.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(guard.update_reports.len(), 1);
+        assert_eq!(guard.update_reports[0].report_id, "upd-rep-001");
+        assert!(
+            guard
+                .audit
+                .iter()
+                .any(|a| a.kind == "device.update_report" && a.target == endpoint.id)
+        );
+    }
+
+    drop(app);
+    drop(state);
+    let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let reopened_guard = reopened.inner.read().await;
+    assert_eq!(reopened_guard.update_reports.len(), 1);
+    assert_eq!(reopened_guard.update_reports[0].target_version, "0.2.0");
+    drop(reopened_guard);
+    let _ = std::fs::remove_dir_all(&dir);
+}

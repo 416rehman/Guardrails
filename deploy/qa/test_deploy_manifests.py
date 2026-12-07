@@ -381,8 +381,12 @@ class DeployManifestTests(unittest.TestCase):
             r"$(var.BinDir)\grdr-infer.exe",
             r"$(var.BinDir)\grdr-proxy.exe",
             r"$(var.BinDir)\grdr-tray.exe",
+            r"$(var.TufProjectRoot)",
         ):
             self.assertIn(exe, wxs_sources)
+        wixproj = (ROOT / "deploy/packaging/wix/Package.wixproj").read_text("utf-8")
+        self.assertIn(r"TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json", wixproj)
+        self.assertIn('Name="project-root.json"', wxs_text)
 
         expected_bins = (
             "grdr",
@@ -412,6 +416,8 @@ class DeployManifestTests(unittest.TestCase):
             nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
             for b in expected_bins:
                 self.assertIn(f"${{GRDR_BIN_DIR}}/{b}", nfpm_txt)
+            self.assertIn('src: "deploy/release/tuf/1.root.json"', nfpm_txt)
+            self.assertIn('dst: "/etc/grdr/project-root.json"', nfpm_txt)
             self.assertIn("/var/lib/grdr", nfpm_txt)
             self.assertIn("owner: root", nfpm_txt)
             self.assertNotIn("owner: grdr", nfpm_txt)
@@ -431,12 +437,16 @@ class DeployManifestTests(unittest.TestCase):
                 post_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertNotIn("chown -R", post_txt)
                 self.assertIn("if [ -L", post_txt)
+            ep_post = (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8")
+            self.assertIn("/etc/grdr/project-root.json", ep_post)
             srv_post = (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall-server.sh").read_text("utf-8")
             self.assertIn("/usr/lib/sysusers.d/grdr-server.conf", srv_post)
             self.assertNotIn("/usr/lib/sysusers.d/grdr.conf", srv_post)
             for script in ("preremove.sh", "preremove-server.sh"):
                 pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertIn("|| true", pre_txt)
+        macos_ep_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        self.assertIn("/Library/Application Support/grdr/project-root.json", macos_ep_post)
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (

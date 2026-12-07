@@ -67,6 +67,7 @@ pub trait Clock: Send + Sync {
     fn now_wall(&self) -> Result<Timestamp, ClockError>;
     fn now_monotonic(&self) -> Result<MonotonicInstant, ClockError>;
     fn boot_uptime(&self) -> Result<Duration, ClockError>;
+    fn boot_id(&self) -> Result<String, ClockError>;
     fn reading(&self) -> Result<BootClockReading, ClockError>;
 }
 
@@ -80,6 +81,7 @@ struct ManualClockState {
     wall_ns: i128,
     mono_ns: u64,
     boot_ns: u64,
+    boot_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +161,10 @@ impl Clock for SystemClock {
         Ok(Duration::from_nanos(os_boot_ns))
     }
 
+    fn boot_id(&self) -> Result<String, ClockError> {
+        probe_os_boot_id()
+    }
+
     fn reading(&self) -> Result<BootClockReading, ClockError> {
         let wall_time = self.now_wall()?;
         let monotonic = self.now_monotonic()?;
@@ -182,8 +188,19 @@ impl ManualClock {
                 wall_ns: initial_wall.as_nanosecond(),
                 mono_ns: 0,
                 boot_ns,
+                boot_seq: 1,
             })),
         }
+    }
+
+    /// Simulates a host reboot: advances boot identifier, resets monotonic counter, and sets new uptime.
+    pub fn reboot(&self, new_boot_uptime: Duration) -> Result<String, ClockError> {
+        let boot_ns = u64::try_from(new_boot_uptime.as_nanos()).unwrap_or(u64::MAX);
+        let mut guard = self.inner.lock().map_err(|_| ClockError::StatePoisoned)?;
+        guard.boot_seq = guard.boot_seq.saturating_add(1);
+        guard.mono_ns = 0;
+        guard.boot_ns = boot_ns;
+        Ok(format!("boot-{}", guard.boot_seq))
     }
 
     pub fn advance(&self, delta: Duration) -> Result<(), ClockError> {
@@ -219,6 +236,11 @@ impl Clock for ManualClock {
     fn boot_uptime(&self) -> Result<Duration, ClockError> {
         let guard = self.inner.lock().map_err(|_| ClockError::StatePoisoned)?;
         Ok(Duration::from_nanos(guard.boot_ns))
+    }
+
+    fn boot_id(&self) -> Result<String, ClockError> {
+        let guard = self.inner.lock().map_err(|_| ClockError::StatePoisoned)?;
+        Ok(format!("boot-{}", guard.boot_seq))
     }
 
     fn reading(&self) -> Result<BootClockReading, ClockError> {
@@ -316,6 +338,135 @@ fn probe_os_boot_uptime_ns() -> Result<u64, ClockError> {
     ))
 }
 
+#[cfg(target_os = "linux")]
+fn probe_os_boot_id() -> Result<String, ClockError> {
+    let raw = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| {
+        ClockError::MonotonicUnavailable(format!(
+            "cannot read /proc/sys/kernel/random/boot_id: {e}"
+        ))
+    })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ClockError::MonotonicUnavailable(
+            "empty Linux boot_id".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[cfg(target_os = "windows")]
+struct HkeyGuard(windows_sys::Win32::System::Registry::HKEY);
+
+#[cfg(target_os = "windows")]
+impl Drop for HkeyGuard {
+    #[allow(
+        unsafe_code,
+        reason = "Closes Win32 HKEY handle opened by RegOpenKeyExW"
+    )]
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was opened by `RegOpenKeyExW` and has not yet been closed.
+            unsafe {
+                let _ = windows_sys::Win32::System::Registry::RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(
+    unsafe_code,
+    reason = "Queries volatile HKLM\\HARDWARE key timestamp for current Windows boot ID"
+)]
+fn probe_os_boot_id() -> Result<String, ClockError> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegOpenKeyExW, RegQueryInfoKeyW,
+    };
+
+    let subkey: Vec<u16> = "HARDWARE\0".encode_utf16().collect();
+    let mut hkey: HKEY = null_mut();
+    // SAFETY: `subkey` is null-terminated UTF-16 and `hkey` receives the opened key handle.
+    let open_rc =
+        unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if open_rc != ERROR_SUCCESS || hkey.is_null() {
+        return Err(ClockError::MonotonicUnavailable(format!(
+            "RegOpenKeyExW(HKLM\\HARDWARE) failed with Win32 status {open_rc}"
+        )));
+    }
+    let _guard = HkeyGuard(hkey);
+    let mut ft = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    // SAFETY: `hkey` is open and `ft` is valid writable storage while all unused out-pointers are null.
+    let info_rc = unsafe {
+        RegQueryInfoKeyW(
+            hkey,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut ft,
+        )
+    };
+    if info_rc != ERROR_SUCCESS {
+        return Err(ClockError::MonotonicUnavailable(format!(
+            "RegQueryInfoKeyW(HKLM\\HARDWARE) failed with Win32 status {info_rc}"
+        )));
+    }
+    Ok(format!(
+        "winboot-{:08x}{:08x}",
+        ft.dwHighDateTime, ft.dwLowDateTime
+    ))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "Queries macOS kern.bootsessionuuid sysctl for current boot ID"
+)]
+fn probe_os_boot_id() -> Result<String, ClockError> {
+    let mut buf = [0u8; 128];
+    let mut len = buf.len();
+    // SAFETY: `kern.bootsessionuuid` is a fixed NUL-terminated ASCII sysctl name and `buf` is stack storage of size `len`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == 0 && len > 0 && len <= buf.len() {
+        let slice = buf.get(..len).unwrap_or(&[]);
+        let text = String::from_utf8_lossy(slice);
+        let trimmed = text.trim_end_matches('\0').trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_owned());
+        }
+    }
+    Err(ClockError::MonotonicUnavailable(format!(
+        "sysctlbyname(kern.bootsessionuuid) failed: {}",
+        std::io::Error::last_os_error()
+    )))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn probe_os_boot_id() -> Result<String, ClockError> {
+    Err(ClockError::MonotonicUnavailable(
+        "OS boot_id probe unavailable on target platform".into(),
+    ))
+}
+
 pub fn parse_proc_uptime_ns(raw: &str) -> Option<u64> {
     let first = raw.split_whitespace().next()?;
     let (secs_str, frac_str) = match first.split_once('.') {
@@ -352,6 +503,23 @@ mod tests {
         assert!(r2.monotonic >= r1.monotonic);
         assert!(r2.wall_time.as_second() > 1_600_000_000);
         assert_eq!(r1.source, ClockSourceKind::SystemMonotonicAndWall);
+        let b1 = clock.boot_id().unwrap();
+        let b2 = clock.boot_id().unwrap();
+        assert!(!b1.is_empty());
+        assert_eq!(b1, b2);
+    }
+
+    #[test]
+    fn manual_clock_reboot_advances_boot_id_and_resets_uptime() {
+        let start = Timestamp::from_second(1_700_000_000).unwrap();
+        let clock = ManualClock::new(start, Duration::from_secs(120));
+        let b1 = clock.boot_id().unwrap();
+        clock.advance(Duration::from_secs(45)).unwrap();
+        let b2 = clock.reboot(Duration::from_secs(5)).unwrap();
+        assert_ne!(b1, b2);
+        assert_eq!(clock.boot_id().unwrap(), b2);
+        assert_eq!(clock.boot_uptime().unwrap(), Duration::from_secs(5));
+        assert_eq!(clock.now_monotonic().unwrap().nanos, 0);
     }
 
     #[test]
