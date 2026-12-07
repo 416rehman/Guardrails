@@ -723,6 +723,8 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         guard.respond.ticket_manifests.push(TicketSyncManifest {
             vendor_id: "jira".into(),

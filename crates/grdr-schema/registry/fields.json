@@ -8896,6 +8896,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.common.v1alpha1.DecisionReceipt.claimed_session_id",
+      "package": "grdr.common.v1alpha1",
+      "message": "DecisionReceipt",
+      "field": "claimed_session_id",
+      "number": 22,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.common.v1alpha1.DecisionReceipt.control_point",
       "package": "grdr.common.v1alpha1",
       "message": "DecisionReceipt",
@@ -9021,6 +9033,18 @@
       "message": "DecisionReceipt",
       "field": "receipt_id",
       "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.DecisionReceipt.root_session_id",
+      "package": "grdr.common.v1alpha1",
+      "message": "DecisionReceipt",
+      "field": "root_session_id",
+      "number": 23,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",

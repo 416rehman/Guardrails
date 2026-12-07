@@ -718,6 +718,8 @@ fn mcp_and_llm_brokers_validate_tool_mismatch_uri_injection_and_modify_verdict()
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         }
     }
@@ -975,6 +977,8 @@ capabilities:
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         }
     }
@@ -1326,6 +1330,8 @@ capabilities:
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         }
     }

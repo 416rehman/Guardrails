@@ -177,8 +177,17 @@ pub fn authenticate_accepted_stream(
         auth.service,
         pre_claims.peer_started_at_100ns,
         win_elevated_admin,
+        chan.peer().pid().map(|pid| {
+            std::sync::Arc::new(grdr_peer_os::peer_hold::PeerProcessHold::from_windows(
+                pid,
+                chan.peer()
+                    .started_at_ticks()
+                    .or(pre_claims.peer_started_at_100ns)
+                    .unwrap_or(0),
+                proc_hold,
+            ))
+        }),
     );
-    drop(proc_hold);
     Ok((chan, info))
 }
 
@@ -304,13 +313,15 @@ pub fn authenticate_accepted_stream(
             )
             .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?
     };
+    let expected_started_at_ticks = peer_hold.chain_started_at_ticks();
+    confirm_peer_unchanged(&peer_hold)?;
     let info = authorize_client(
         &chan,
         auth.service,
-        peer_hold.chain_started_at_ticks(),
+        expected_started_at_ticks,
         None,
+        grdr_peer_os::peer_hold::PeerProcessHold::from_unix(peer_hold).map(std::sync::Arc::new),
     );
-    confirm_peer_unchanged(&peer_hold)?;
     Ok((chan, info))
 }
 

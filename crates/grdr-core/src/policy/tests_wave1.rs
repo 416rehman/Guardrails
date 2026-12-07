@@ -2799,6 +2799,10 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let dup_entry = crate::policy::SessionSnapshotEntry {
             session_id: "sess-dup".into(),
             labels: BTreeSet::new(),
+            inherited_labels: BTreeSet::new(),
+            inherited_extra_labels: BTreeSet::new(),
+            parent_session_id: None,
+            root_session_id: None,
             denial_count: 0,
             step_up_count: 0,
             event_seq: 0,

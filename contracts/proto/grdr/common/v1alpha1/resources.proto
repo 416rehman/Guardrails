@@ -265,6 +265,10 @@ message DecisionReceipt {
   optional bool signature_verified = 20 [(data_class) = DATA_CLASS_DERIVED];
   // RFC 3339 decision timestamp.
   string decided_at = 21 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Client-claimed session identifier recorded as a claim before process-tree resolution.
+  optional string claimed_session_id = 22 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Process-tree observed root session identifier resolved by the broker.
+  optional string root_session_id = 23 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

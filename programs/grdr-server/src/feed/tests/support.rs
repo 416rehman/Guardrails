@@ -151,6 +151,8 @@ pub(super) fn denied_receipt(id: &str) -> DecisionReceipt {
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

@@ -508,6 +508,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         let payload = serde_json::to_vec(&receipt).expect("serialize receipt");
         let rec = QueuedRecord {

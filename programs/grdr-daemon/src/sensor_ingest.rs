@@ -284,11 +284,17 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let caller_b = CallerPrincipal {
             uid: Some(1001),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let out_a = prepare_sensor_observation(sample_observation(), &caller_a);
         assert!(out_a.is_ok(), "{out_a:?}");
@@ -312,6 +318,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let mut bad_class = sample_observation();
         bad_class.action_class = WireActionClass::Unspecified as i32;

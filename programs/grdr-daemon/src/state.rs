@@ -334,6 +334,8 @@ impl DaemonState {
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
             endpoint_gaps: Vec::new(),
+            peer_reader: Arc::new(grdr_peer_os::OsPeerReader),
+            process_sessions: crate::session_lineage::ProcessSessionTracker::default(),
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants
@@ -691,6 +693,9 @@ mod tests {
                 uid: None,
                 windows_sid: None,
                 containment: crate::types::Containment::Standard,
+                process_key: None,
+                logon_session: None,
+                peer_hold: None,
             },
         );
         assert!(!mode_resp.ok);

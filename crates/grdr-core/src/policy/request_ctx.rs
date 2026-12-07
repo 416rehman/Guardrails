@@ -118,17 +118,17 @@ pub(crate) fn build_context(
         );
     let (mut session_labels, state_epoch) = match (agent_context, session_state) {
         (true, Some(state)) => {
-            let mut labels: BTreeSet<String> = state
-                .labels
+            let effective = state.effective_labels();
+            let mut labels: BTreeSet<String> = effective
                 .iter()
                 .map(|l| l.as_str().to_string())
                 .filter(|s| !s.starts_with("advisory.") && !s.starts_with("model."))
                 .collect();
-            if state.labels.contains(&SessionLabel::CredentialAccessed) {
+            if state.has_effective_label(SessionLabel::CredentialAccessed) {
                 labels.insert("sensitive".into());
                 labels.insert("secret-read".into());
             }
-            if state.labels.contains(&SessionLabel::UntrustedWebFetched) {
+            if state.has_effective_label(SessionLabel::UntrustedWebFetched) {
                 labels.insert("untrusted".into());
             }
             (labels, state.event_seq)

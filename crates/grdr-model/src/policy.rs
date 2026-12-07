@@ -84,6 +84,10 @@ pub struct DecisionReceipt {
     pub signature: Option<String>,
     #[serde(default)]
     pub signature_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

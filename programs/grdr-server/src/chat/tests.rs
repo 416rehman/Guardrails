@@ -458,6 +458,8 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     device_key.sign_receipt(&mut receipt).expect("sign receipt");
     let ingest_proof =

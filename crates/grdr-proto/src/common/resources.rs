@@ -346,6 +346,12 @@ pub struct DecisionReceipt {
     #[prost(string, tag = "21")]
     #[serde(alias = "decided_at")]
     pub decided_at: String,
+    #[prost(string, optional, tag = "22")]
+    #[serde(alias = "claimed_session_id", skip_serializing_if = "Option::is_none")]
+    pub claimed_session_id: Option<String>,
+    #[prost(string, optional, tag = "23")]
+    #[serde(alias = "root_session_id", skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

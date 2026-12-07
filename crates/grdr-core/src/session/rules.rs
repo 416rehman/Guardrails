@@ -23,6 +23,13 @@ const MAX_SESSION_RULE_THRESHOLD: u32 = 10_000;
 
 static DEFAULT_RULES_CACHE: OnceLock<Result<SessionRuleSet, DetectError>> = OnceLock::new();
 
+pub use super::inheritance::LabelScope;
+use super::inheritance::{
+    load_embedded_label_scopes, merge_label_scope_map, parse_action_class, parse_dynamic_label,
+    parse_escalation_verdict, parse_grade, parse_label_scope, parse_label_scopes_value,
+    record_rule_label_scope,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DynamicLabelKey {
     Core(SessionLabel),
@@ -34,6 +41,7 @@ pub enum DynamicLabelKey {
 pub struct SessionRuleSpec {
     pub id: String,
     pub when_label: DynamicLabelKey,
+    pub label_scope: Option<LabelScope>,
     pub action_classes: Vec<ActionClass>,
     pub min_risk_score: Option<u32>,
     pub count_threshold: Option<u32>,
@@ -57,16 +65,19 @@ pub struct DynamicSessionEscalation {
 pub struct SessionRuleSet {
     pub pack_id: String,
     pub rules: Vec<SessionRuleSpec>,
+    pub label_scopes: BTreeMap<String, LabelScope>,
 }
 
 impl SessionRuleSet {
-    /// Parses both embedded session packs with restrict-only channel non-shadowing and caches the result.
+    /// Parses embedded session packs and label scope declarations with restrict-only merging.
     pub fn try_load_default_dynamic() -> Result<Self, DetectError> {
         DEFAULT_RULES_CACHE
             .get_or_init(|| {
                 let ess = Self::from_yaml(EMBEDDED_ESSENTIALS_SESSION_YAML)?;
                 let ext = Self::from_yaml(EMBEDDED_EXTENDED_SESSION_YAML)?;
-                Self::merge_restrict_only(&ess, &ext)
+                let mut merged = Self::merge_restrict_only(&ess, &ext)?;
+                load_embedded_label_scopes(&mut merged.label_scopes)?;
+                Ok(merged)
             })
             .clone()
     }
@@ -93,9 +104,12 @@ impl SessionRuleSet {
             }
             combined.push(ext_rule.clone());
         }
+        let mut label_scopes = base.label_scopes.clone();
+        merge_label_scope_map(&mut label_scopes, &restricted_ext.label_scopes);
         Ok(Self {
             pack_id: format!("{}+{}", base.pack_id, restricted_ext.pack_id),
             rules: combined,
+            label_scopes,
         })
     }
 
@@ -107,6 +121,10 @@ impl SessionRuleSet {
             .and_then(YamlValue::as_str)
             .ok_or_else(|| DetectError::InvalidRule("session rules missing `pack_id`".into()))?
             .to_owned();
+        let mut label_scopes = match doc.get("label_scopes") {
+            Some(map) => parse_label_scopes_value(map)?,
+            None => BTreeMap::new(),
+        };
         let raw_rules = doc
             .get("rules")
             .and_then(YamlValue::as_seq)
@@ -121,9 +139,16 @@ impl SessionRuleSet {
             if !seen_ids.insert(rule.id.clone()) {
                 return Err(DetectError::DuplicateRule(rule.id));
             }
+            if let Some(scope) = rule.label_scope {
+                record_rule_label_scope(&mut label_scopes, &rule.when_label, scope);
+            }
             rules.push(rule);
         }
-        Ok(Self { pack_id, rules })
+        Ok(Self {
+            pack_id,
+            rules,
+            label_scopes,
+        })
     }
 
     #[must_use]
@@ -338,6 +363,16 @@ fn parse_single_rule(entry: &YamlValue) -> Result<SessionRuleSpec, DetectError> 
         }
     };
 
+    let label_scope = match entry.get("label_scope") {
+        None => None,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| DetectError::InvalidRule("`label_scope` must be a string".into()))?;
+            Some(parse_label_scope(raw)?)
+        }
+    };
+
     let reason = entry
         .get("reason")
         .and_then(YamlValue::as_str)
@@ -352,6 +387,7 @@ fn parse_single_rule(entry: &YamlValue) -> Result<SessionRuleSpec, DetectError> 
     Ok(SessionRuleSpec {
         id,
         when_label,
+        label_scope,
         action_classes,
         min_risk_score,
         count_threshold,
@@ -403,74 +439,13 @@ fn escalation_rank(esc: &DynamicSessionEscalation) -> (u8, u8) {
     (v_rank, g_rank)
 }
 
-fn parse_escalation_verdict(raw: &str) -> Result<Verdict, DetectError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "deny" | "block" => Ok(Verdict::Deny),
-        "step-up" | "step_up" => Ok(Verdict::StepUp),
-        "defer" => Ok(Verdict::Defer),
-        other => Err(DetectError::InvalidRule(format!(
-            "invalid session rule verdict `{other}`"
-        ))),
-    }
-}
-
-fn parse_grade(raw: &str) -> Result<ApprovalGrade, DetectError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "g0" => Ok(ApprovalGrade::G0),
-        "g1" => Ok(ApprovalGrade::G1),
-        "g2" => Ok(ApprovalGrade::G2),
-        "g3" => Ok(ApprovalGrade::G3),
-        other => Err(DetectError::InvalidRule(format!(
-            "invalid session rule min_grade `{other}`"
-        ))),
-    }
-}
-
-fn parse_dynamic_label(raw: &str) -> DynamicLabelKey {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "credential-accessed" | "credential_accessed" => {
-            DynamicLabelKey::Core(SessionLabel::CredentialAccessed)
-        }
-        "untrusted-web-fetched" | "untrusted_web_fetched" => {
-            DynamicLabelKey::Core(SessionLabel::UntrustedWebFetched)
-        }
-        "repeated-denials" | "repeated_denials" => {
-            DynamicLabelKey::Core(SessionLabel::RepeatedDenials)
-        }
-        "tainted-exfil-risk" | "tainted_exfil_risk" => {
-            DynamicLabelKey::Core(SessionLabel::TaintedExfilRisk)
-        }
-        other => DynamicLabelKey::Named(other.to_owned()),
-    }
-}
-
-fn parse_action_class(raw: &str) -> Option<ActionClass> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "exec" => Some(ActionClass::Exec),
-        "file.read" => Some(ActionClass::FileRead),
-        "file.write" => Some(ActionClass::FileWrite),
-        "file.delete" => Some(ActionClass::FileDelete),
-        "net.connect" => Some(ActionClass::NetConnect),
-        "net.request" => Some(ActionClass::NetRequest),
-        "llm.request" => Some(ActionClass::LlmRequest),
-        "mcp.connect" => Some(ActionClass::McpConnect),
-        "mcp.call" => Some(ActionClass::McpCall),
-        "cred.use" => Some(ActionClass::CredUse),
-        "agent.spawn" => Some(ActionClass::AgentSpawn),
-        "config.change" => Some(ActionClass::ConfigChange),
-        "elevate" => Some(ActionClass::Elevate),
-        "ui.act" => Some(ActionClass::UiAct),
-        "data.flow" => Some(ActionClass::DataFlow),
-        _ => None,
-    }
-}
-
 fn fail_closed_fallback_ruleset() -> SessionRuleSet {
     SessionRuleSet {
         pack_id: "grdr.fail-closed".into(),
         rules: vec![SessionRuleSpec {
             id: FALLBACK_FAIL_CLOSED_RULE_ID.into(),
             when_label: DynamicLabelKey::Always,
+            label_scope: None,
             action_classes: vec![
                 ActionClass::Exec,
                 ActionClass::FileWrite,
@@ -492,5 +467,6 @@ fn fail_closed_fallback_ruleset() -> SessionRuleSet {
             reason: "Session rules failed validation; failing closed on sensitive actions.".into(),
             next_step: "Inspect embedded session-rules pack integrity.".into(),
         }],
+        label_scopes: BTreeMap::new(),
     }
 }

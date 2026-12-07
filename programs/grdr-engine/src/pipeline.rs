@@ -34,6 +34,13 @@ mod evaluate;
 const MAX_SNAPSHOT_AUTHORED_BYTES: usize = 262_144;
 const MAX_CONSUMED_GRANT_TOMBSTONES: usize = 4_096;
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct EngineSessionScopeKey {
+    pub caller_principal: String,
+    pub os_logon_session_id: Option<u32>,
+    pub resolved_root_session: String,
+}
+
 pub(crate) struct StatelessEngine {
     default_device_id: String,
     hostname: String,
@@ -46,7 +53,7 @@ pub(crate) struct StatelessEngine {
     detector: DetectorBridge,
     trusted_keys: Vec<TrustedKeyInfo>,
     enforce_signatures: bool,
-    eval_counts: BTreeMap<String, u64>,
+    eval_counts: BTreeMap<EngineSessionScopeKey, u64>,
     consumed_grant_ids: BTreeSet<String>,
     pending_compiled_down: Option<CompiledDownPayload>,
     last_snapshot_seq: u64,

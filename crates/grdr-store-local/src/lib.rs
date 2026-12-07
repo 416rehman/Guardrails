@@ -524,6 +524,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
 
         use grdr_model::SigningKeypairExt as _;

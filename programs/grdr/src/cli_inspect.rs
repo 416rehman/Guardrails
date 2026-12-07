@@ -479,6 +479,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         let notice =
             build_agent_why_notice(&receipt, "essentials.cred-store.read", &receipt.reason);

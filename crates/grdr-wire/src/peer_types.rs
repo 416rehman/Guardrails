@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::messages::EndpointServiceKind;
+use crate::messages::{EndpointServiceKind, HelloFrame};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
@@ -75,6 +75,7 @@ pub struct VerifiedPeer {
     uid: Option<u32>,
     gid: Option<u32>,
     pid: Option<u32>,
+    started_at_ticks: Option<u64>,
     windows_sid: Option<String>,
     integrity_rid: Option<u32>,
     logon_session: Option<u32>,
@@ -143,6 +144,10 @@ pub enum Evidence {
         expected: EndpointServiceKind,
         found: i32,
     },
+    PidMismatch {
+        claimed_pid: u32,
+        observed_pid: u32,
+    },
     FrameError {
         detail: String,
     },
@@ -173,6 +178,7 @@ impl VerifiedPeer {
             uid: None,
             gid: None,
             pid: None,
+            started_at_ticks: None,
             windows_sid: None,
             integrity_rid: None,
             logon_session: None,
@@ -186,6 +192,7 @@ impl VerifiedPeer {
             uid: Some(unix.uid),
             gid: Some(unix.gid),
             pid: unix.pid,
+            started_at_ticks: unix.peer_started_at_ticks,
             windows_sid: None,
             integrity_rid: None,
             logon_session: unix.logon_session,
@@ -199,6 +206,7 @@ impl VerifiedPeer {
             uid: None,
             gid: None,
             pid: Some(win.pid),
+            started_at_ticks: win.peer_started_at_100ns,
             windows_sid: Some(win.peer_sid.clone()),
             integrity_rid: Some(win.integrity_rid),
             logon_session: win.logon_session,
@@ -223,6 +231,11 @@ impl VerifiedPeer {
     #[must_use]
     pub const fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    #[must_use]
+    pub const fn started_at_ticks(&self) -> Option<u64> {
+        self.started_at_ticks
     }
 
     #[must_use]
@@ -305,6 +318,7 @@ impl Refusal {
             Evidence::MissingPeerToken { .. } => "kernel peer token proof unavailable",
             Evidence::ProtocolVersionMismatch { .. } => "wire protocol version mismatch",
             Evidence::ChannelMismatch { .. } => "endpoint service mismatch",
+            Evidence::PidMismatch { .. } => "hello pid disagrees with kernel peer",
             Evidence::FrameError { .. } => "wire frame decode or framing failure",
             Evidence::ProfileRejected { .. } => "endpoint profile policy mismatch",
         }
@@ -339,6 +353,14 @@ impl Refusal {
                     found: requested_service,
                 })
             }
+            codes::CODE_WIRE_PEER_PROTOCOL_REJECTED
+                if message == "hello pid disagrees with kernel peer" =>
+            {
+                Self::ProtocolRejected(Evidence::PidMismatch {
+                    claimed_pid: 0,
+                    observed_pid: 0,
+                })
+            }
             codes::CODE_WIRE_PEER_PROFILE_MISMATCH => {
                 Self::PolicyProfileMismatch(Evidence::ProfileRejected {
                     profile,
@@ -369,3 +391,43 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+pub(crate) fn verify_hello_pid(hello: &HelloFrame, verified: &VerifiedPeer) -> Result<(), Refusal> {
+    if verified.profile() == Profile::Inherited {
+        return Ok(());
+    }
+    let Some(observed_pid) = verified.pid() else {
+        return Err(Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+            detail: "kernel peer pid unavailable".to_string(),
+        }));
+    };
+    if hello.pid != observed_pid {
+        return Err(Refusal::ProtocolRejected(Evidence::PidMismatch {
+            claimed_pid: hello.pid,
+            observed_pid,
+        }));
+    }
+    Ok(())
+}
+
+#[must_use]
+pub fn decision_target<'a>(
+    class: grdr_model::ActionClass,
+    target: &'a str,
+    command_line: &'a str,
+    summary: &'a str,
+) -> &'a str {
+    if matches!(
+        class,
+        grdr_model::ActionClass::Exec | grdr_model::ActionClass::Elevate
+    ) && !command_line.trim().is_empty()
+    {
+        command_line
+    } else if !target.trim().is_empty() {
+        target
+    } else if !command_line.trim().is_empty() {
+        command_line
+    } else {
+        summary
+    }
+}

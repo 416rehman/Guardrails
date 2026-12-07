@@ -15,6 +15,7 @@ use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
 pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
+pub use crate::peer_types::decision_target;
 pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
@@ -265,6 +266,10 @@ pub struct DecideVerdictFrame {
     pub required_grade: Option<String>,
     #[prost(string, optional, tag = "13")]
     pub binding_code: Option<String>,
+    #[prost(string, optional, tag = "14")]
+    pub claimed_session_id: Option<String>,
+    #[prost(string, optional, tag = "15")]
+    pub root_session_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -504,27 +509,5 @@ impl WireActionClass {
     #[must_use]
     pub fn from_wire_i32(raw: i32) -> Option<Self> {
         Self::try_from(raw).ok().filter(|v| *v != Self::Unspecified)
-    }
-}
-
-#[must_use]
-pub fn decision_target<'a>(
-    class: grdr_model::ActionClass,
-    target: &'a str,
-    command_line: &'a str,
-    summary: &'a str,
-) -> &'a str {
-    if matches!(
-        class,
-        grdr_model::ActionClass::Exec | grdr_model::ActionClass::Elevate
-    ) && !command_line.trim().is_empty()
-    {
-        command_line
-    } else if !target.trim().is_empty() {
-        target
-    } else if !command_line.trim().is_empty() {
-        command_line
-    } else {
-        summary
     }
 }

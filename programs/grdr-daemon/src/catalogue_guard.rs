@@ -77,42 +77,85 @@ pub(crate) fn is_script_interpreter(stem_lower: &str) -> bool {
         .any(|name| name.eq_ignore_ascii_case(candidate))
 }
 
-pub(crate) fn is_agent_exe_stem(stem_lower: &str) -> bool {
+pub(crate) fn match_agent_spec(
+    stem_lower: &str,
+    cmdline_lower: Option<&str>,
+) -> Option<&'static CatalogueAgentSpec> {
     let candidate = stem_lower.trim().to_ascii_lowercase();
-    if candidate.is_empty() {
-        return false;
+    if !candidate.is_empty() {
+        let with_exe = format!("{candidate}.exe");
+        if let Some(spec) = catalogue_specs().iter().find(|spec| {
+            spec.id.eq_ignore_ascii_case(&candidate)
+                || spec
+                    .aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&candidate))
+                || spec
+                    .binaries
+                    .iter()
+                    .chain(spec.wsl_harnesses.iter())
+                    .any(|b| b.eq_ignore_ascii_case(&candidate))
+                || spec.windows_exes.iter().any(|w| {
+                    w.eq_ignore_ascii_case(&candidate) || w.eq_ignore_ascii_case(&with_exe)
+                })
+        }) {
+            return Some(spec);
+        }
     }
-    let with_exe = format!("{candidate}.exe");
-    catalogue_specs().iter().any(|spec| {
-        spec.id.eq_ignore_ascii_case(&candidate)
-            || spec
-                .aliases
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(&candidate))
-            || spec
-                .binaries
-                .iter()
-                .chain(spec.wsl_harnesses.iter())
-                .any(|b| b.eq_ignore_ascii_case(&candidate))
-            || spec
-                .windows_exes
-                .iter()
-                .any(|w| w.eq_ignore_ascii_case(&candidate) || w.eq_ignore_ascii_case(&with_exe))
-    })
-}
-
-pub(crate) fn matches_agent_cmdline_lower(cmdline_lower: &str) -> bool {
-    if cmdline_lower.trim().is_empty() {
-        return false;
+    let cmd = cmdline_lower?.trim();
+    if cmd.is_empty() {
+        return None;
     }
-    catalogue_specs().iter().any(|spec| {
+    catalogue_specs().iter().find(|spec| {
         spec.cmdline_markers
             .iter()
             .chain(spec.npm.iter())
             .chain(spec.pypi.iter())
             .filter(|m| m.trim().len() >= 3)
-            .any(|marker| cmdline_lower.contains(&marker.trim().to_ascii_lowercase()))
+            .any(|marker| cmd.contains(&marker.trim().to_ascii_lowercase()))
     })
+}
+
+pub(crate) fn agent_claim_matches_observed(
+    claimed_agent: &str,
+    observed: &CatalogueAgentSpec,
+) -> bool {
+    let norm = claimed_agent
+        .trim()
+        .to_ascii_lowercase()
+        .strip_suffix(".exe")
+        .unwrap_or_else(|| claimed_agent.trim())
+        .to_ascii_lowercase();
+    if norm.is_empty() {
+        return true;
+    }
+    let compact = norm.replace(['-', '_', ' '], "");
+    observed.id.eq_ignore_ascii_case(&norm)
+        || observed
+            .id
+            .replace(['-', '_'], "")
+            .eq_ignore_ascii_case(&compact)
+        || observed.display_name.eq_ignore_ascii_case(&norm)
+        || observed
+            .display_name
+            .replace(['-', '_', ' '], "")
+            .eq_ignore_ascii_case(&compact)
+        || observed
+            .aliases
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&norm))
+        || observed
+            .binaries
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(&norm))
+}
+
+pub(crate) fn is_agent_exe_stem(stem_lower: &str) -> bool {
+    match_agent_spec(stem_lower, None).is_some()
+}
+
+pub(crate) fn matches_agent_cmdline_lower(cmdline_lower: &str) -> bool {
+    match_agent_spec("", Some(cmdline_lower)).is_some()
 }
 
 #[cfg(target_os = "linux")]
