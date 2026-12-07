@@ -8,9 +8,14 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use axum::http::Method;
+use grdr_proto::common::{AuditClass, MethodDescriptor, find_method};
 use grdr_schema::access::{Realm, catalogue};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
+use crate::connect_codec::percent_decode_segment;
+
+use super::endpoints_match::{segment_param, template_matches, templates_overlap};
 use super::rate_limit::TrafficClass;
 
 const ENDPOINTS_JSON: &str = include_str!("endpoints.json");
@@ -147,6 +152,8 @@ pub struct EndpointSpec {
     /// The catalogue permission a caller needs; every non-public operation names one.
     #[serde(default)]
     pub permission: Option<EndpointPermission>,
+    #[serde(default)]
+    pub rpc_method: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +237,23 @@ impl EndpointSpec {
                 rest.split_once('}').map(|(name, _)| name)
             })
             .collect()
+    }
+
+    pub fn method_descriptor(&self) -> Option<&'static MethodDescriptor> {
+        self.rpc_method.as_deref().and_then(find_method)
+    }
+
+    pub fn path_param_values(&self, request_path: &str) -> Map<String, Value> {
+        let stripped = request_path
+            .strip_prefix(API_PREFIX)
+            .unwrap_or(request_path);
+        let mut out = Map::new();
+        for (template, actual) in self.path.split('/').zip(stripped.split('/')) {
+            if let Some((name, raw)) = segment_param(template, actual) {
+                out.insert(name.to_owned(), Value::String(percent_decode_segment(raw)));
+            }
+        }
+        out
     }
 
     pub fn route_path(&self) -> &str {
@@ -319,6 +343,33 @@ impl EndpointSpec {
         )))
     }
 
+    fn validate_rpc_method(&self) -> Result<(), EndpointManifestError> {
+        let Some(rpc_path) = self.rpc_method.as_deref() else {
+            return Ok(());
+        };
+        let Some(desc) = find_method(rpc_path) else {
+            return Err(EndpointManifestError(format!(
+                "endpoint `{}` names unknown rpc_method `{rpc_path}`",
+                self.operation_id
+            )));
+        };
+        if desc.audit == AuditClass::SensitiveRead {
+            if self.idempotent {
+                return Err(EndpointManifestError(format!(
+                    "sensitive-read endpoint `{}` cannot enable idempotency replay",
+                    self.operation_id
+                )));
+            }
+            if self.has_plane(EndpointPlane::Public) {
+                return Err(EndpointManifestError(format!(
+                    "sensitive-read endpoint `{}` cannot be mounted on the public plane",
+                    self.operation_id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn literal_weight(&self) -> usize {
         self.path
             .split('/')
@@ -339,6 +390,7 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
     for endpoint in &manifest.endpoints {
         endpoint.validate_planes()?;
         endpoint.validate_permission()?;
+        endpoint.validate_rpc_method()?;
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
         }
@@ -412,12 +464,17 @@ fn best_match(
 }
 
 /// Every mutating request needs a key unless its endpoint is a pure evaluation (guard, check,
-/// simulate, replay, send-test) or ingest, which the manifest marks as not idempotent-keyed.
+/// simulate, replay, send-test), ingest, or sensitive read, which never replays cached data.
 pub fn requires_idempotency_key(method: &Method, request_path: &str) -> bool {
     *method != Method::GET
         && *method != Method::HEAD
         && *method != Method::OPTIONS
-        && find_endpoint(method, request_path).is_none_or(|endpoint| endpoint.idempotent)
+        && find_endpoint(method, request_path).is_none_or(|endpoint| {
+            endpoint.idempotent
+                && endpoint
+                    .method_descriptor()
+                    .is_none_or(|desc| desc.audit != AuditClass::SensitiveRead)
+        })
 }
 
 pub fn traffic_class(method: &Method, request_path: &str) -> TrafficClass {
@@ -428,45 +485,6 @@ pub fn traffic_class(method: &Method, request_path: &str) -> TrafficClass {
         } else {
             TrafficClass::Critical
         })
-}
-
-fn template_matches(template: &str, path: &str) -> bool {
-    let mut template_segments = template.split('/');
-    let mut path_segments = path.split('/');
-    loop {
-        match (template_segments.next(), path_segments.next()) {
-            (None, None) => return true,
-            (Some(t), Some(p)) if segment_matches(t, p) => {}
-            _ => return false,
-        }
-    }
-}
-
-/// Whether some path matches both templates. Two placeholders are taken to overlap.
-fn templates_overlap(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
-    a.len() == b.len()
-        && a.iter()
-            .zip(&b)
-            .all(|(x, y)| match (x.contains('{'), y.contains('{')) {
-                (false, false) => x == y,
-                (true, false) => segment_matches(x, y),
-                (false, true) => segment_matches(y, x),
-                (true, true) => true,
-            })
-}
-
-fn segment_matches(template: &str, segment: &str) -> bool {
-    let Some((prefix, rest)) = template.split_once('{') else {
-        return template == segment;
-    };
-    let Some((_, suffix)) = rest.split_once('}') else {
-        return false;
-    };
-    segment
-        .strip_prefix(prefix)
-        .and_then(|s| s.strip_suffix(suffix))
-        .is_some_and(|value| !value.is_empty())
 }
 
 #[cfg(test)]
@@ -696,5 +714,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rpc_method_validates_descriptor_links_and_extracts_path_params() {
+        let bad_rpc = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","permission":"audit.read","rpc_method":"/grdr.api.nope.v1alpha1.NoService/NoMethod"}]}"#;
+        assert!(parse_manifest(bad_rpc).is_err());
+
+        let replay_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"post","path":"/a","summary":"s","permission":"policy.draft.write","idempotent":true,"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;
+        assert!(parse_manifest(replay_sensitive).is_err());
+
+        let public_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","planes":["public"],"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;
+        assert!(parse_manifest(public_sensitive).is_err());
+
+        let session = find_endpoint(&Method::GET, "/v1/sessions/sess%2042").unwrap();
+        let params = session.path_param_values("/sessions/sess%2042");
+        assert_eq!(params.get("id").and_then(Value::as_str), Some("sess 42"));
     }
 }

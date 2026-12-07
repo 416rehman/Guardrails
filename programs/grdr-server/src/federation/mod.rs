@@ -8,6 +8,15 @@ mod enrol_validate;
 mod id_jag;
 mod instances;
 mod instances_ops;
+mod issuance;
+mod ledger;
+#[cfg(test)]
+mod ledger_ha_tests;
+#[cfg(test)]
+mod ledger_race_tests;
+mod ledger_revocation;
+#[cfg(test)]
+mod ledger_tests;
 mod mcp_access;
 mod oauth_token;
 mod oidc;
@@ -20,6 +29,7 @@ mod scim_resources;
 mod ssf;
 #[cfg(test)]
 mod tests;
+mod token_exchange;
 mod trust_anchors;
 mod types;
 mod workload_enrol;

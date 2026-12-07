@@ -56,7 +56,7 @@ fn mcp_security() -> ServerSecurityConfig {
 }
 
 const MCP_AUDIENCE: &str = "https://console.acme.example:8787/mcp";
-const TOKEN_TTL_SECS: i64 = 3600;
+const TOKEN_TTL_SECS: i64 = grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
 
 type Tokens = BTreeMap<String, String>;
 

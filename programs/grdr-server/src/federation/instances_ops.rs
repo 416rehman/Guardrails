@@ -17,11 +17,13 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
-    api_bad_request, auth_actor, console_caller, push_bounded_ssf_event, revoke_tenant_leases,
+    api_bad_request, auth_actor, console_caller, planned_lease_revocations, push_bounded_ssf_event,
+    revoke_tenant_leases, update_tenant_persisted,
 };
 use super::types::{
-    AdoptedCredentialMetadata, FedError, FederationState, OutwardReceiptRecord,
+    ActiveServerLease, AdoptedCredentialMetadata, FedError, FederationState, OutwardReceiptRecord,
     TenantFederationState,
 };
 
@@ -146,40 +148,44 @@ pub async fn revoke_lease(
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
-    let mut rt = st.runtime.write().await;
-    let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.federation.max_ssf_events;
-    let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
-    let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-    let rev_res =
-        revoke_tenant_leases(
-            &mut tenant,
-            &mut deny_list,
-            now.as_second(),
-            |lease| match req.scope {
-                ServerRevokeScope::Session => lease.session_id == req.target_id,
-                ServerRevokeScope::Instance => lease.instance_agi_id == req.target_id,
-                ServerRevokeScope::Device => lease.device_id == req.target_id,
-                ServerRevokeScope::Principal => lease.sponsor_id == req.target_id,
-            },
-        );
-    if let Ok(ref jtis) = rev_res
-        && !jtis.is_empty()
-    {
-        emit_revoke_ssf(
-            &mut tenant,
-            &issuer_url,
-            max_ssf_events,
-            &req.target_id,
-            now,
-        );
-    }
-    rt.jti_deny_list = deny_list;
-    rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-    let revoked_jtis = rev_res?;
-    let count = revoked_jtis.len();
-    st.persist_runtime(&rt)?;
-    drop(rt);
+    let now_sec = now.as_second();
+    let planned = {
+        let rt = st.runtime.read().await;
+        rt.tenant(&ctx.tenant_id)
+            .map(|tenant| {
+                planned_lease_revocations(tenant, now_sec, |lease| {
+                    lease_matches_scope(lease, req.scope, &req.target_id)
+                })
+            })
+            .unwrap_or_default()
+    };
+    // Write the ledger with no runtime lock held so a slow DB call does not stall this replica.
+    let target_kind = match req.scope {
+        ServerRevokeScope::Session => RevokedTargetKind::Session,
+        ServerRevokeScope::Instance => RevokedTargetKind::Instance,
+        ServerRevokeScope::Device => RevokedTargetKind::Device,
+        ServerRevokeScope::Principal => RevokedTargetKind::Sponsor,
+    };
+    let target = RevokedTarget::new(target_kind, &req.target_id);
+    st.ledger
+        .revoke(&ctx.tenant_id, &planned, &[target], now_sec)
+        .await?;
+    let revoked = {
+        let mut rt = st.runtime.write().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            let revoked = revoke_tenant_leases(tenant, now_sec, |lease| {
+                lease_matches_scope(lease, req.scope, &req.target_id)
+            })?;
+            if !revoked.is_empty() {
+                emit_revoke_ssf(tenant, &issuer_url, max_ssf_events, &req.target_id, now);
+            }
+            Ok(revoked)
+        })?
+    };
+    let count = revoked.len();
+    let revoked_jtis: Vec<String> = revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
         "identity.lease.revoked",
         auth_actor(auth.as_deref()),
@@ -255,6 +261,19 @@ pub async fn lookup_outward_receipts(
         })
         .unwrap_or_default();
     Ok(Json(matches))
+}
+
+fn lease_matches_scope(
+    lease: &ActiveServerLease,
+    scope: ServerRevokeScope,
+    target_id: &str,
+) -> bool {
+    match scope {
+        ServerRevokeScope::Session => lease.session_id == target_id,
+        ServerRevokeScope::Instance => lease.instance_agi_id == target_id,
+        ServerRevokeScope::Device => lease.device_id.as_deref() == Some(target_id),
+        ServerRevokeScope::Principal => lease.sponsor_id == target_id,
+    }
 }
 
 fn emit_revoke_ssf(

@@ -19,8 +19,10 @@ use url::{Host, Url};
 
 use crate::auth::AuthContext;
 
-use super::runtime::{api_bad_request, api_denied, api_not_found, console_caller};
-use super::types::{FedError, FederationRuntime, FederationState, TenantFederationState};
+use super::runtime::{
+    api_bad_request, api_denied, api_not_found, console_caller, update_tenant_persisted,
+};
+use super::types::{FedError, FederationState, TenantFederationState};
 
 const MAX_OIDC_DOCUMENT_BYTES: usize = 1_048_576;
 const MAX_KEYS_PER_ANCHOR: usize = 16;
@@ -312,7 +314,7 @@ pub async fn register_trust_anchor(
         };
         let mut rt = st.runtime.write().await;
         let max_workload_issuers = rt.limits.federation.max_workload_issuers;
-        change_tenant(&st, &mut rt, &ctx.tenant_id, |tenant| {
+        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
             ensure_map_capacity(
                 &tenant.workload_trust_anchors,
                 &issuer,
@@ -326,9 +328,12 @@ pub async fn register_trust_anchor(
         let mut rt = st.runtime.write().await;
         let max_workload_issuers = rt.limits.federation.max_workload_issuers;
         let server_issuer = rt.issuer_url.clone();
-        Some(change_tenant(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            register_ed25519_anchor(tenant, req, max_workload_issuers, &server_issuer)
-        })?)
+        Some(update_tenant_persisted(
+            &st,
+            &mut rt,
+            &ctx.tenant_id,
+            |tenant| register_ed25519_anchor(tenant, req, max_workload_issuers, &server_issuer),
+        )?)
     };
     Ok(Json(RegisterTrustAnchorResponse {
         kind,
@@ -444,7 +449,7 @@ pub async fn remove_trust_anchor(
         return Err(api_denied("cannot remove trust for another organisation"));
     }
     let mut rt = st.runtime.write().await;
-    change_tenant(&st, &mut rt, &ctx.tenant_id, |tenant| {
+    update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
         tenant
             .workload_trust_anchors
             .remove(&req.issuer_url)
@@ -452,28 +457,6 @@ pub async fn remove_trust_anchor(
         Ok(())
     })?;
     Ok(Json(()))
-}
-
-fn change_tenant<T>(
-    st: &FederationState,
-    rt: &mut FederationRuntime,
-    tenant_id: &str,
-    change: impl FnOnce(&mut TenantFederationState) -> Result<T, FedError>,
-) -> Result<T, FedError> {
-    let mut candidate = rt.tenant(tenant_id).cloned().unwrap_or_else(|| {
-        TenantFederationState::new(tenant_id, &rt.limits.federation.ssf_events_requested)
-    });
-    let result = change(&mut candidate)?;
-    let previous = rt.tenants.insert(tenant_id.to_owned(), candidate);
-    if let Err(err) = st.persist_runtime(rt) {
-        if let Some(previous) = previous {
-            rt.tenants.insert(tenant_id.to_owned(), previous);
-        } else {
-            rt.tenants.remove(tenant_id);
-        }
-        return Err(err);
-    }
-    Ok(result)
 }
 
 #[cfg(test)]

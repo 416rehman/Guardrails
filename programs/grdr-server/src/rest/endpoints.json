@@ -20,7 +20,8 @@
       "method": "get",
       "path": "/overview",
       "summary": "Control plane overview metrics",
-      "permission": "overview.read"
+      "permission": "overview.read",
+      "rpc_method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview"
     },
     {
       "operation_id": "issue_step_up_challenge",
@@ -56,6 +57,7 @@
       "permission": "inventory.read",
       "items_field": "devices",
       "paginated": true,
+      "rpc_method": "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
       "terraform": {
         "data_source": "grdr_devices"
       }
@@ -68,6 +70,7 @@
       "permission": "inventory.read",
       "items_field": "items",
       "paginated": true,
+      "rpc_method": "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
       "terraform": {
         "data_source": "grdr_agents"
       }
@@ -80,6 +83,7 @@
       "permission": "inventory.read",
       "items_field": "items",
       "paginated": true,
+      "rpc_method": "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
       "terraform": {
         "data_source": "grdr_mcp_servers"
       }
@@ -91,7 +95,8 @@
       "summary": "List discovered skills and plugin artifacts",
       "permission": "inventory.read",
       "items_field": "artifacts",
-      "paginated": true
+      "paginated": true,
+      "rpc_method": "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts"
     },
     {
       "operation_id": "list_sessions",
@@ -100,14 +105,16 @@
       "summary": "List sessions",
       "permission": "session.metadata.read",
       "items_field": "sessions",
-      "paginated": true
+      "paginated": true,
+      "rpc_method": "/grdr.api.activity.v1alpha1.SessionService/ListSessions"
     },
     {
       "operation_id": "get_session",
       "method": "get",
       "path": "/sessions/{id}",
       "summary": "Get single session timeline and receipts",
-      "permission": "session.metadata.read"
+      "permission": "session.metadata.read",
+      "rpc_method": "/grdr.api.activity.v1alpha1.SessionService/GetSession"
     },
     {
       "operation_id": "list_findings",
@@ -118,7 +125,8 @@
       "items_field": "findings",
       "paginated": true,
       "traffic_class": "bulk",
-      "etag": "findings"
+      "etag": "findings",
+      "rpc_method": "/grdr.api.response.v1alpha1.ResponseService/ListFindings"
     },
     {
       "operation_id": "update_finding",
@@ -136,7 +144,8 @@
       "summary": "List correlated incidents",
       "permission": "finding.read",
       "items_field": "incidents",
-      "paginated": true
+      "paginated": true,
+      "rpc_method": "/grdr.api.response.v1alpha1.ResponseService/ListIncidents"
     },
     {
       "operation_id": "list_approvals",
@@ -146,7 +155,8 @@
       "permission": "finding.read",
       "items_field": "approvals",
       "paginated": true,
-      "etag": "approvals"
+      "etag": "approvals",
+      "rpc_method": "/grdr.api.response.v1alpha1.ResponseService/ListApprovals"
     },
     {
       "operation_id": "decide_approval",
@@ -184,7 +194,8 @@
       "permission": "audit.read",
       "items_field": "entries",
       "paginated": true,
-      "traffic_class": "bulk"
+      "traffic_class": "bulk",
+      "rpc_method": "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents"
     },
     {
       "operation_id": "list_users",
@@ -193,7 +204,8 @@
       "summary": "List tenant users",
       "permission": "account.read",
       "items_field": "users",
-      "paginated": true
+      "paginated": true,
+      "rpc_method": "/grdr.api.tenancy.v1alpha1.UserService/ListUsers"
     },
     {
       "operation_id": "list_packs",
@@ -202,6 +214,7 @@
       "summary": "List policy packs",
       "permission": "policy.read",
       "items_field": "packs",
+      "rpc_method": "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
       "terraform": {
         "data_source": "grdr_policy_packs"
       }
@@ -212,7 +225,8 @@
       "path": "/browser-policies",
       "summary": "List Browser AI policies",
       "permission": "policy.read",
-      "etag": "browser_policies"
+      "etag": "browser_policies",
+      "rpc_method": "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies"
     },
     {
       "operation_id": "update_browser_policy",
@@ -547,7 +561,8 @@
       "path": "/integrations",
       "summary": "List integrations",
       "permission": "integration.read",
-      "items_field": "integrations"
+      "items_field": "integrations",
+      "rpc_method": "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations"
     },
     {
       "operation_id": "list_deployment_keys",

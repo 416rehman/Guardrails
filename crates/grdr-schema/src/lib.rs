@@ -15,6 +15,7 @@ mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;
 mod limits_egress;
+mod limits_federation;
 mod limits_hook;
 mod limits_ipc;
 mod limits_keys;

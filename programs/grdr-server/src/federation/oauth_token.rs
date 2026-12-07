@@ -5,18 +5,23 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
-use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
+use grdr_identity::spiffe::SpiffeId;
 use grdr_identity::standards_adapters::{ID_JAG_GRANT_TYPE, MAX_STATUS_LIST_BYTES};
-use grdr_identity::token_exchange::{DpopCnfClaim, GrdrAccessClaims, VerifiedDpop};
+use grdr_identity::token_exchange::{
+    DpopCnfClaim, GrdrAccessClaims, VerifiedDpop, verify_dpop_proof_stateless,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::id_jag::{handle_id_jag_grant, handle_token_exchange};
+use super::id_jag::handle_id_jag_grant;
+use super::issuance::{IssuanceCheck, ensure_still_issuable};
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{api_bad_request, api_denied, api_not_found, api_unauthorized};
+use super::token_exchange::handle_token_exchange;
 use super::types::{
-    ActiveServerLease, DeviceFlowStatus, FedError, FederationRuntime, FederationState,
-    TenantFederationState,
+    ActiveServerLease, DeviceCodeRecord, DeviceFlowStatus, FedError, FederationRuntime,
+    FederationState, TenantFederationState,
 };
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -86,54 +91,127 @@ async fn handle_device_code_token(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| api_bad_request("client_id is required for device_code grant"))?;
+    let device_id = normalize_optional_id(req.device_id.as_deref(), "device_id")?;
+    let session_id = normalize_optional_id(req.session_id.as_deref(), "session_id")?
+        .unwrap_or_else(|| format!("ses_{}", Uuid::now_v7().simple()));
+    let requested_agi = normalize_optional_id(req.instance_agi_id.as_deref(), "instance_agi_id")?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
-    let mut rt = st.runtime.write().await;
-    let verified_dpop = check_dpop_unrecorded(&rt, dpop_hdr, "POST", "/oauth2/token", None, now)?;
-    let rec = rt
-        .device_codes
-        .get(code)
-        .cloned()
-        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
-    if rec.client_id != client_id {
-        return Err(api_unauthorized("device_code client_id mismatch"));
-    }
-    if rec.expires_at <= now_sec {
-        return Err(api_denied("expired_token"));
-    }
-    if rec.status != DeviceFlowStatus::Authorized {
-        return Err(api_bad_request("authorization_pending"));
-    }
-    let tenant_id = rec
-        .tenant_id
-        .clone()
-        .ok_or_else(|| api_denied("device_code has not bound to an authorized tenant"))?;
-    let sub = rec
-        .pseudonym_sub
-        .clone()
-        .ok_or_else(|| api_bad_request("missing bound pseudonym"))?;
+    let (
+        verified_dpop,
+        tenant_id,
+        expected_issuer,
+        sub,
+        ttl,
+        rec_client_id,
+        rec_scope,
+        agi_id,
+        registered_sponsor,
+        spiffe_str,
+    ) = {
+        let rt = st.runtime.read().await;
+        let expected_issuer = rt.issuer_url.clone();
+        let verified_dpop = verify_optional_dpop_stateless(
+            &expected_issuer,
+            dpop_hdr,
+            "POST",
+            "/oauth2/token",
+            None,
+            now,
+        )?;
+        let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
+        let tenant_id = rec
+            .tenant_id
+            .clone()
+            .ok_or_else(|| api_denied("device_code has not bound to an authorized tenant"))?;
+        let sub = rec
+            .pseudonym_sub
+            .clone()
+            .ok_or_else(|| api_bad_request("missing bound pseudonym"))?;
+        let agi_id = requested_agi.unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
+        ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
+        let registered_sponsor = rt
+            .tenant(&tenant_id)
+            .and_then(|tenant| tenant.instances.get(&agi_id))
+            .and_then(|inst| inst.sponsor.as_ref())
+            .map(|sp| sp.sponsor_id.clone());
+        let org_seg = tenant_id.strip_prefix("org-").unwrap_or(&tenant_id);
+        let spiffe = SpiffeId::agent_instance(org_seg, &agi_id)
+            .map_err(|e| api_bad_request(&e.to_string()))?;
+        let ttl = req
+            .requested_ttl_secs
+            .unwrap_or(MAX_ACCESS_TOKEN_TTL_SECS)
+            .clamp(60, MAX_ACCESS_TOKEN_TTL_SECS);
+        (
+            verified_dpop,
+            tenant_id,
+            expected_issuer,
+            sub,
+            ttl,
+            rec.client_id.clone(),
+            rec.scope.clone(),
+            agi_id,
+            registered_sponsor,
+            spiffe.as_str().to_owned(),
+        )
+    };
 
-    let agi_id = req
-        .instance_agi_id
-        .clone()
-        .unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
-    if let Some(tenant) = rt.tenant(&tenant_id)
-        && let Some(inst) = tenant.instances.get(&agi_id)
-        && inst.lifecycle != AgentLifecycle::Active
-    {
-        return Err(api_denied("target agent instance is not active"));
+    if let Some((ref verified, dpop_iat)) = verified_dpop {
+        st.ledger
+            .consume_dpop(&tenant_id, &sub, verified, dpop_iat, now_sec)
+            .await?;
     }
-    let org_seg = tenant_id.strip_prefix("org-").unwrap_or(&tenant_id);
-    let spiffe =
-        SpiffeId::agent_instance(org_seg, &agi_id).map_err(|e| api_bad_request(&e.to_string()))?;
-    let ttl = req
-        .requested_ttl_secs
-        .unwrap_or(MAX_ACCESS_TOKEN_TTL_SECS)
-        .clamp(60, MAX_ACCESS_TOKEN_TTL_SECS);
+
+    let mut targets = vec![
+        RevokedTarget::new(RevokedTargetKind::Instance, &agi_id),
+        RevokedTarget::new(RevokedTargetKind::Session, &session_id),
+        RevokedTarget::new(RevokedTargetKind::Sponsor, &sub),
+    ];
+    if let Some(ref sp_id) = registered_sponsor {
+        targets.push(RevokedTarget::new(RevokedTargetKind::Sponsor, sp_id));
+    }
+    if let Some(ref dev_id) = device_id {
+        targets.push(RevokedTarget::new(RevokedTargetKind::Device, dev_id));
+    }
+    if st
+        .ledger
+        .is_targets_revoked(&tenant_id, &targets, now_sec)
+        .await?
+    {
+        return Err(api_denied(
+            "device_code target instance, session, sponsor, or device is revoked",
+        ));
+    }
+
+    let mut rt = st.runtime.write().await;
+    // The ledger wait released the lock: a denial, issuer change, or retirement may have landed.
+    if rt.issuer_url != expected_issuer {
+        return Err(api_denied("server issuer changed"));
+    }
+    let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
+    if rec.tenant_id.as_deref() != Some(tenant_id.as_str())
+        || rec.pseudonym_sub.as_deref() != Some(sub.as_str())
+    {
+        return Err(api_denied("device_code authorization changed"));
+    }
+    ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
+    let latest_registered_sponsor = rt
+        .tenant(&tenant_id)
+        .and_then(|tenant| tenant.instances.get(&agi_id))
+        .and_then(|inst| inst.sponsor.as_ref())
+        .map(|sp| sp.sponsor_id.as_str());
+    if latest_registered_sponsor != registered_sponsor.as_deref() {
+        return Err(api_denied("instance sponsor changed"));
+    }
+    if let Some(rec) = rt.device_codes.remove(code) {
+        rt.user_code_index.remove(&rec.user_code);
+    }
+
+    let lease_sponsor = registered_sponsor.unwrap_or_else(|| sub.clone());
     let jti = format!("jti_{}", Uuid::now_v7().simple());
     let exp = now_sec.saturating_add(ttl);
-    let dpop_jkt = verified_dpop.as_ref().map(|v| v.jkt.clone());
+    let dpop_jkt = verified_dpop.as_ref().map(|(v, _)| v.jkt.clone());
     let aud = rt.issuer_url.clone();
     let claims = GrdrAccessClaims {
         iss: rt.issuer_url.clone(),
@@ -142,37 +220,21 @@ async fn handle_device_code_token(
         iat: now_sec,
         exp,
         jti: jti.clone(),
-        client_id: rec.client_id.clone(),
-        scope: rec.scope.clone(),
+        client_id: rec_client_id,
+        scope: rec_scope.clone(),
         agi_id: agi_id.clone(),
-        spiffe_id: spiffe.as_str().to_owned(),
+        spiffe_id: spiffe_str,
+        session_id: session_id.clone(),
+        device_id: device_id.clone(),
+        sponsor_id: lease_sponsor.clone(),
         act: None,
         cnf: dpop_jkt.clone().map(|jkt| DpopCnfClaim { jkt }),
     };
-
-    if let Some(ref verified) = verified_dpop {
-        rt.dpop_verifier
-            .record_jti(verified, now)
-            .map_err(|e| api_unauthorized(&e.to_string()))?;
-    }
-    rt.device_codes.remove(code);
-    rt.user_code_index.remove(&rec.user_code);
 
     let jwt = rt
         .key_ring
         .sign_jwt("at+jwt", &claims)
         .map_err(|e| api_bad_request(&e.to_string()))?;
-    let device_id = req
-        .device_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("dev_local")
-        .to_owned();
-    let session_id = req
-        .session_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| format!("ses_{}", Uuid::now_v7().simple()), str::to_owned);
     let max_leases = rt.limits.federation.max_leases;
     let tenant = rt.tenant_mut(&tenant_id);
     record_tenant_lease(
@@ -181,8 +243,8 @@ async fn handle_device_code_token(
         &jti,
         &agi_id,
         &session_id,
-        &device_id,
-        &sub,
+        device_id.as_deref(),
+        &lease_sponsor,
         exp,
         now_sec,
     )?;
@@ -194,29 +256,90 @@ async fn handle_device_code_token(
         token_type: token_type_for_dpop(dpop_jkt.as_deref()),
         expires_in: ttl,
         jti,
-        scope: rec.scope,
+        scope: rec_scope,
         sub,
         cnf_jkt: dpop_jkt,
     }))
 }
 
-pub(crate) fn check_dpop_unrecorded(
+fn authorized_device_code<'a>(
+    rt: &'a FederationRuntime,
+    code: &str,
+    client_id: &str,
+    now_sec: i64,
+) -> Result<&'a DeviceCodeRecord, FedError> {
+    let rec = rt
+        .device_codes
+        .get(code)
+        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
+    if rec.client_id != client_id {
+        return Err(api_unauthorized("device_code client_id mismatch"));
+    }
+    if rec.expires_at <= now_sec {
+        return Err(api_denied("expired_token"));
+    }
+    if rec.status != DeviceFlowStatus::Authorized {
+        return Err(api_bad_request("authorization_pending"));
+    }
+    Ok(rec)
+}
+
+/// A device code may name an instance that is not registered yet; one that is must be issuable.
+fn ensure_registered_instance_issuable(
     rt: &FederationRuntime,
+    tenant_id: &str,
+    agi_id: &str,
+    now_sec: i64,
+) -> Result<(), FedError> {
+    let registered = rt
+        .tenant(tenant_id)
+        .is_some_and(|tenant| tenant.instances.contains_key(agi_id));
+    if !registered {
+        return Ok(());
+    }
+    ensure_still_issuable(
+        rt,
+        &IssuanceCheck {
+            tenant_id,
+            agi_id,
+            spiffe_id: None,
+            required_leases: &[],
+            unrevoked_jtis: &[],
+            now_sec,
+        },
+    )
+}
+
+pub(crate) fn verify_optional_dpop_stateless(
+    issuer_url: &str,
     dpop_hdr: Option<&str>,
     method: &str,
     path: &str,
     access_token: Option<&str>,
     now: Timestamp,
-) -> Result<Option<VerifiedDpop>, FedError> {
+) -> Result<Option<(VerifiedDpop, i64)>, FedError> {
     let Some(jwt) = dpop_hdr else {
         return Ok(None);
     };
-    let expected_url = format!("{}{path}", rt.issuer_url.trim_end_matches('/'));
-    let verified = rt
-        .dpop_verifier
-        .check_proof_unrecorded(jwt, method, &expected_url, access_token, now)
+    let expected_url = format!("{}{path}", issuer_url.trim_end_matches('/'));
+    let verified = verify_dpop_proof_stateless(jwt, method, &expected_url, access_token, now)
         .map_err(|e| api_unauthorized(&e.to_string()))?;
     Ok(Some(verified))
+}
+
+pub(crate) fn normalize_optional_id(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, FedError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_empty() || val.trim() != val || val.chars().any(char::is_control) {
+        return Err(api_bad_request(&format!(
+            "{field} must be non-empty, trimmed, and free of control characters"
+        )));
+    }
+    Ok(Some(val.to_owned()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -226,7 +349,7 @@ pub(crate) fn record_tenant_lease(
     jti: &str,
     agi_id: &str,
     session_id: &str,
-    device_id: &str,
+    device_id: Option<&str>,
     sponsor_id: &str,
     expires_at: i64,
     now_sec: i64,
@@ -279,7 +402,7 @@ pub(crate) fn record_tenant_lease(
         status_index: status_idx,
         session_id: session_id.to_owned(),
         instance_agi_id: agi_id.to_owned(),
-        device_id: device_id.to_owned(),
+        device_id: device_id.map(str::to_owned),
         sponsor_id: sponsor_id.to_owned(),
         expires_at,
         revoked: false,
@@ -302,8 +425,18 @@ mod tests {
     #[test]
     fn tenant_status_indices_recycle_only_after_expiry() {
         let mut tenant = TenantFederationState::new("org-test", &[]);
-        record_tenant_lease(&mut tenant, 2, "first", "agi", "ses", "dev", "acc", 3, 1)
-            .expect("first lease");
+        record_tenant_lease(
+            &mut tenant,
+            2,
+            "first",
+            "agi",
+            "ses",
+            Some("dev"),
+            "acc",
+            3,
+            1,
+        )
+        .expect("first lease");
         let lease = tenant.leases.first_mut().expect("recorded lease");
         lease.revoked = true;
         let first = lease.status_index;
@@ -311,13 +444,33 @@ mod tests {
             .status_list
             .set_revoked(first, true)
             .expect("record revocation");
-        record_tenant_lease(&mut tenant, 2, "second", "agi", "ses", "dev", "acc", 3, 2)
-            .expect("second lease");
+        record_tenant_lease(
+            &mut tenant,
+            2,
+            "second",
+            "agi",
+            "ses",
+            Some("dev"),
+            "acc",
+            3,
+            2,
+        )
+        .expect("second lease");
         assert_eq!(tenant.leases.len(), 2);
         assert!(tenant.status_list.is_revoked(first));
         assert!(
-            record_tenant_lease(&mut tenant, 2, "excess", "agi", "ses", "dev", "acc", 3, 2)
-                .is_err()
+            record_tenant_lease(
+                &mut tenant,
+                2,
+                "excess",
+                "agi",
+                "ses",
+                Some("dev"),
+                "acc",
+                3,
+                2,
+            )
+            .is_err()
         );
 
         for now in 3..i64::try_from(MAX_STATUS_LIST_BYTES.saturating_mul(8))
@@ -330,7 +483,7 @@ mod tests {
                 "later",
                 "agi",
                 "ses",
-                "dev",
+                Some("dev"),
                 "acc",
                 now.saturating_add(1),
                 now,
