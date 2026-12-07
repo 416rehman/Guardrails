@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
+import { capitalizeLabel, formatTimestamp, type OperatorRouteId } from "@grdr/i18n";
 import {
   Badge,
   Button,
@@ -14,7 +14,6 @@ import {
   Text,
   VStack,
 } from "@grdr/ui";
-import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import { formatCaptureLevel, formatReleaseChannel } from "./operatorFormat";
 import type { OperatorSnapshot } from "./queries";
 
@@ -23,7 +22,7 @@ interface ChecklistItem {
   label: string;
   done: boolean;
   actionLabel?: string;
-  route?: ExtendedOperatorRouteId;
+  route?: OperatorRouteId;
 }
 
 export function OperatorOverviewView({
@@ -31,7 +30,7 @@ export function OperatorOverviewView({
   onNavigate,
 }: {
   snapshot: OperatorSnapshot;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
 }) {
   const cfg = snapshot.operatorState.runtime_config;
   const checklist: ChecklistItem[] = [
@@ -40,21 +39,21 @@ export function OperatorOverviewView({
       label: "Deployment service reachable",
       done: snapshot.health.status === "ok" || snapshot.health.status === "healthy",
       actionLabel: "View health",
-      route: "op-health",
+      route: "op.health",
     },
     {
       id: "receipt-keys",
       label: "Ed25519 receipt signing keys registered",
       done: snapshot.keys.length > 0,
       actionLabel: "Trust keys",
-      route: "op-keys",
+      route: "op.keys",
     },
     {
       id: "backup-drill",
       label: "Backup or restore verification drill completed",
       done: snapshot.operatorState.drills.some((d) => d.status === "passed"),
       actionLabel: "Run drill",
-      route: "op-backups",
+      route: "op.backups",
     },
   ];
   const visibleChecklist = checklist.filter((item) => snapshot.signIn === "bearer" || item.id !== "backup-drill");
@@ -165,7 +164,7 @@ export function OperatorHealthView({
   onNavigate,
 }: {
   snapshot: OperatorSnapshot;
-  onNavigate?: (route: ExtendedOperatorRouteId) => void;
+  onNavigate?: (route: OperatorRouteId) => void;
 }) {
   return (
     <VStack gap={4}>
@@ -209,7 +208,7 @@ export function OperatorHealthView({
               variant="secondary"
               label="Open Backups & breakers"
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-backups")}
+              onClick={() => onNavigate("op.backups")}
             />
           )}
         </div>

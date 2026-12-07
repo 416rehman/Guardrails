@@ -1,0 +1,31 @@
+# expect: has 8 tabs, more than 7
+
+[[route]]
+id = "protect.rules.rule.extra0"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "extra-0"
+template = "object"
+order = 10
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"
+
+[[route]]
+id = "protect.rules.rule.extra1"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "extra-1"
+template = "object"
+order = 11
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"
+
+[[route]]
+id = "protect.rules.rule.extra2"
+parent = "protect.rules.rule"
+kind = "tab"
+segment = "extra-2"
+template = "object"
+order = 12
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"

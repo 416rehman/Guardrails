@@ -1,10 +1,6 @@
-import type {
-  ConsoleRouteId,
-  InventorySectionId,
-  ProtectSectionId,
-} from "@grdr/i18n";
-import type { SessionViewMode } from "./pages/SessionsPage";
-
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+// The shared search bag that WEB-83 replaces with per-route search fragments.
 export interface ConsoleSearchParams {
   q?: string;
   device?: string;
@@ -13,8 +9,7 @@ export interface ConsoleSearchParams {
   attemptId?: string;
   userId?: string;
   ruleId?: string;
-  view?: "hexmap" | "table";
-  editor?: "simple" | "advanced" | "code";
+  view?: string;
   os?: string;
   agent?: string;
   outliers?: boolean;
@@ -41,23 +36,6 @@ export interface ConsoleSearchParams {
   findingsPage?: number;
 }
 
-const INVENTORY_SECTIONS: ReadonlyArray<InventorySectionId> = [
-  "endpoints",
-  "agents",
-  "mcps",
-  "skills",
-  "connect",
-];
-
-const SESSION_VIEWS: ReadonlyArray<SessionViewMode> = [
-  "graph",
-  "trace",
-  "timeline",
-  "stream",
-];
-
-const PROTECT_SECTIONS: ReadonlyArray<ProtectSectionId> = ["rules", "browser"];
-
 function optStr(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
@@ -82,16 +60,6 @@ function optBool(raw: unknown): boolean | undefined {
 export function validateConsoleSearch(
   raw: Record<string, unknown>,
 ): ConsoleSearchParams {
-  const viewRaw = optStr(raw.view);
-  const view =
-    viewRaw === "hexmap" || viewRaw === "table" ? viewRaw : undefined;
-
-  const editorRaw = optStr(raw.editor);
-  const editor =
-    editorRaw === "simple" || editorRaw === "advanced" || editorRaw === "code"
-      ? editorRaw
-      : undefined;
-
   const pageSizeRaw = optInt(raw.pageSize);
   const pageSize =
     pageSizeRaw && pageSizeRaw > 0 ? pageSizeRaw : undefined;
@@ -110,8 +78,7 @@ export function validateConsoleSearch(
     attemptId: optStr(raw.attemptId),
     userId: optStr(raw.userId),
     ruleId: optStr(raw.ruleId),
-    view,
-    editor,
+    view: optStr(raw.view),
     os: optStr(raw.os),
     agent: optStr(raw.agent),
     outliers: optBool(raw.outliers),
@@ -137,155 +104,4 @@ export function validateConsoleSearch(
     findingsPageToken: optStr(raw.findingsPageToken),
     findingsPage: optInt(raw.findingsPage),
   };
-}
-
-export function normalizeInventorySection(raw?: string): InventorySectionId {
-  return INVENTORY_SECTIONS.find((s) => s === raw) ?? "endpoints";
-}
-
-export function normalizeSessionView(raw?: string): SessionViewMode {
-  return SESSION_VIEWS.find((v) => v === raw) ?? "graph";
-}
-
-export function normalizeProtectSection(raw?: string): ProtectSectionId {
-  return PROTECT_SECTIONS.find((s) => s === raw) ?? "rules";
-}
-
-export function deriveConsoleLocation(pathname: string): {
-  route: ConsoleRouteId;
-  inventorySection: InventorySectionId;
-  sessionsView: SessionViewMode;
-  protectSection: ProtectSectionId;
-} {
-  const parts = pathname.split("/").filter(Boolean);
-  const head = parts[0] ?? "home";
-  const sub = parts[1];
-
-  switch (head) {
-    case "users":
-      return {
-        route: "users",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "inventory":
-      return {
-        route: "inventory",
-        inventorySection: normalizeInventorySection(sub),
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "sessions":
-      return {
-        route: "sessions",
-        inventorySection: "endpoints",
-        sessionsView: normalizeSessionView(sub),
-        protectSection: "rules",
-      };
-    case "protect":
-      return {
-        route: "protect",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: normalizeProtectSection(sub),
-      };
-    case "respond":
-      return {
-        route: "respond",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "first-run":
-      return {
-        route: "first-run",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "review":
-      return {
-        route: "review",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "compliance":
-      return {
-        route: "compliance",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "settings":
-      return {
-        route: "settings",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "provider":
-      return {
-        route: "provider",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "coverage":
-      return {
-        route: "coverage",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    case "tester":
-      return {
-        route: "tester",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-    default:
-      return {
-        route: "home",
-        inventorySection: "endpoints",
-        sessionsView: "graph",
-        protectSection: "rules",
-      };
-  }
-}
-
-export function pathForConsoleRoute(
-  route: ConsoleRouteId,
-  childId?: string,
-): string {
-  switch (route) {
-    case "home":
-      return "/";
-    case "first-run":
-      return "/first-run";
-    case "users":
-      return "/users";
-    case "inventory":
-      return `/inventory/${normalizeInventorySection(childId)}`;
-    case "sessions":
-      return `/sessions/${normalizeSessionView(childId)}`;
-    case "protect":
-      return `/protect/${normalizeProtectSection(childId)}`;
-    case "review":
-      return "/review";
-    case "respond":
-      return "/respond";
-    case "compliance":
-      return "/compliance";
-    case "settings":
-      return "/settings";
-    case "provider":
-      return "/provider";
-    case "coverage":
-      return "/coverage";
-    case "tester":
-      return "/tester";
-  }
 }

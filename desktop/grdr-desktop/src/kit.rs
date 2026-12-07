@@ -471,7 +471,7 @@ pub fn mode_pill(mode: ModeLevel, t: &StudioTheme) -> El {
 #[must_use]
 pub fn agent_glyph(icon_key: &str) -> &'static rune::Icon {
     match icon_key {
-        "nav.tester" | "terminal" => &icons::TERMINAL,
+        "nav.test" | "terminal" => &icons::TERMINAL,
         "layers" => &icons::LAYERS,
         "globe" => &icons::GLOBE,
         "route" => &icons::ROUTE,

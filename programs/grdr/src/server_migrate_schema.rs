@@ -8,6 +8,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
     MigrationPhase, PendingMigration, ProfileKind, SchemaApply, SchemaReport, SchemaStatus,
 };
@@ -90,7 +91,7 @@ impl SchemaMode {
 pub fn run_cli_schema_command(cli: &SchemaCliOptions<'_>, json: bool) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let resolved = match resolve_cli_schema_inputs(cli, &env) {
-        Ok(inputs) => inputs,
+        Ok(resolved) => resolved,
         Err(err) => {
             eprintln!("{} (next: {})", err, err.next_step);
             return ExitCode::FAILURE;
@@ -198,13 +199,14 @@ pub fn migrate_schema(opts: &SchemaMigrateOptions<'_>) -> Result<SchemaMigrateRe
             PostgresRelationalStore::apply_schema_for_runtime_with_ca(
                 runtime,
                 migration,
+                BackendTransportPolicy::for_schema_migration()?,
                 opts.ca_pem,
                 apply,
             )?,
         ),
         (Some(dsn), None, None) => {
-            let cfg =
-                PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(opts.ca_pem);
+            let policy = BackendTransportPolicy::for_schema_migration()?;
+            let cfg = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
             let store = PostgresRelationalStore::connect(cfg)?;
             (SchemaTarget::Postgres, store.apply_schema(apply)?)
         }

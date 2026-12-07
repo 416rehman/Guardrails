@@ -1,0 +1,11 @@
+# expect: has no parent: set parent
+
+[[route]]
+id = "protect.orphan"
+kind = "page"
+segment = "orphan"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
