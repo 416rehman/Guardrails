@@ -10,6 +10,7 @@ pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_rpc::ServerRpcLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
     LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
@@ -237,6 +238,8 @@ pub struct EndpointEnrolmentLimits {
     pub credential_file_max_bytes: u64,
     pub audit_scan_max_bytes: u64,
     pub verify_timeout_ms: u64,
+    pub state_reset_request_ttl_s: u64,
+    pub state_reset_request_max_future_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -348,6 +351,7 @@ pub struct ServerLimits {
     pub operator: ServerOperatorLimits,
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
+    pub rpc: ServerRpcLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
 }
@@ -379,6 +383,8 @@ pub struct ServerRestLimits {
     pub shed_bulk_percent: u32,
     pub shed_standard_percent: u32,
     pub max_body_bytes: usize,
+    /// The smallest request-body limit `--max-body-bytes` may set.
+    pub min_body_bytes: usize,
     pub max_batch_events: usize,
     pub webhook_timeout_ms: u64,
     pub webhook_endpoints_per_tenant: usize,
@@ -405,7 +411,6 @@ pub struct ServerRestLimits {
     pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
     pub policy_changes_per_tenant: usize,
-    pub cancelled_operations_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
 }

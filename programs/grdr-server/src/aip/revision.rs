@@ -7,9 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use grdr_crypto::sha256_hex;
 use grdr_proto::common::{CollectionKind, RevisionMeta};
 
+const DIGEST_CHARS: usize = 16;
+
+/// The in-process change counters of each collection, which make a cached read stale
+/// (`If-None-Match`), and the etag format. An etag is `"<variant>-<scope>"`: `scope` names the
+/// organisation, the collection and its durable write revision, and is all `If-Match` compares
+/// (AIP-154); `variant` also covers this process's counter and the request's parameters, so a
+/// cached page is never served for a different request or after any change.
 #[derive(Debug)]
 pub struct RevisionTable {
     entries: BTreeMap<&'static str, AtomicU64>,
+    instance: String,
 }
 
 impl Default for RevisionTable {
@@ -47,7 +55,10 @@ impl RevisionTable {
         ] {
             entries.insert(key, AtomicU64::new(1));
         }
-        Self { entries }
+        Self {
+            entries,
+            instance: uuid::Uuid::new_v4().simple().to_string(),
+        }
     }
 
     pub fn current(&self, collection: CollectionKind) -> u64 {
@@ -73,20 +84,45 @@ impl RevisionTable {
         &self,
         collection: CollectionKind,
         tenant: &str,
+        write_revision: u64,
         params_digest_seed: &str,
     ) -> RevisionMeta {
         let hwm = self.current(collection);
-        let raw = format!(
-            "{tenant}:{}:{hwm}:{params_digest_seed}",
-            collection_key(collection)
-        );
-        let hash = sha256_hex(raw.as_bytes());
-        let short: String = hash.chars().take(16).collect();
+        let scope = scope_tag(collection, tenant, write_revision);
+        let variant = digest(&format!(
+            "{}:{scope}:{hwm}:{params_digest_seed}",
+            self.instance
+        ));
         RevisionMeta {
-            etag: format!("\"{short}-v{hwm}\""),
+            etag: format!("\"{variant}-{scope}\""),
             high_water_mark: hwm,
         }
     }
+}
+
+/// The part of an etag `If-Match` compares: the organisation, collection and write revision.
+pub fn scope_tag(collection: CollectionKind, tenant: &str, write_revision: u64) -> String {
+    digest(&format!(
+        "{tenant}:{}:{write_revision}",
+        collection_key(collection)
+    ))
+}
+
+/// The scope an etag names, or `None` for a string that is not one of ours.
+pub fn tag_scope(tag: &str) -> Option<&str> {
+    tag.trim()
+        .trim_start_matches("W/")
+        .trim_matches('"')
+        .rsplit_once('-')
+        .map(|(_, scope)| scope)
+        .filter(|scope| scope.len() == DIGEST_CHARS)
+}
+
+fn digest(raw: &str) -> String {
+    sha256_hex(raw.as_bytes())
+        .chars()
+        .take(DIGEST_CHARS)
+        .collect()
 }
 
 pub fn etag_matches(if_none_match: Option<&str>, current_etag: &str) -> bool {
@@ -104,7 +140,7 @@ pub fn etag_matches(if_none_match: Option<&str>, current_etag: &str) -> bool {
     })
 }
 
-fn collection_key(kind: CollectionKind) -> &'static str {
+pub(crate) fn collection_key(kind: CollectionKind) -> &'static str {
     match kind {
         CollectionKind::Overview => "overview",
         CollectionKind::Keys => "keys",
