@@ -84,6 +84,7 @@ fn pending_jobs_and_kind_prefix_match_the_shared_declaration() {
     use crate::store::StorageBackend;
 
     assert_eq!(OUTBOX_JOB_KIND, grdr_rel_postgres::OUTBOX_JOB_KIND);
+    assert_eq!(OUTBOX_JOB_KIND_PREFIX, grdr_ports::DELIVERY_JOB_KIND_PREFIX);
     assert_eq!(
         OUTBOX_JOB_KIND_PREFIX,
         format!("{}.", grdr_rel_postgres::OUTBOX_JOB_KIND)

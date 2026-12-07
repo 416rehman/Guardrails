@@ -15,8 +15,8 @@ use grdr_egress::OrgEgressSettings;
 use grdr_integrations::manifest::SecretRef;
 use grdr_model::CodedError;
 use grdr_ports::{
-    OUTBOX_EGRESS_TABLE, OrgId, OutboxConfigSnapshot, OutboxDestinationRow, OutboxImportPort,
-    OutboxRowCount, SingleCtx,
+    OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE, OrgId, OutboxConfigSnapshot,
+    OutboxDestinationRow, OutboxImportPort, OutboxRowCount, SingleCtx,
 };
 use grdr_server_config::outbox_keystore::{
     ENV_REF_STORE, KEYSTORE_REF_STORE, OPENBAO_KV_MOUNT_ENV, OPENBAO_REF_STORE, OPENBAO_TOKEN_ENV,
@@ -259,8 +259,12 @@ fn refuse_feed(
     let mut waiting = Vec::new();
     for (org, config) in configs {
         for row in &config.destinations {
-            let spec: Value = serde_json::from_str(&row.spec_json)
-                .map_err(|_| source_row("outbox_destination", &row.destination_id))?;
+            let spec: Value = serde_json::from_str(&row.spec_json).map_err(|_| {
+                source_row(
+                    OUTBOX_DESTINATION_TABLE,
+                    &format!("{org}/{}", row.destination_id),
+                )
+            })?;
             let has_streams = spec
                 .pointer(FEED_STREAMS_POINTER)
                 .and_then(Value::as_array)

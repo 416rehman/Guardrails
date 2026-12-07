@@ -291,8 +291,14 @@ fn write_targets(
         return Err(incomplete(CodedError::new(
             CODE_MIGRATE_PARITY,
             format!(
-                "`{}` did not verify: source {} items ({}), target {} items ({}).",
-                bad.item, bad.source_count, bad.source_digest, bad.target_count, bad.target_digest
+                "`{}` did not verify: source {} items ({} {}), target {} items ({} {}).",
+                bad.item,
+                bad.source_count,
+                bad.digest_algorithm.label(),
+                bad.source_digest,
+                bad.target_count,
+                bad.digest_algorithm.label(),
+                bad.target_digest
             ),
             "Inspect the target.",
         )));

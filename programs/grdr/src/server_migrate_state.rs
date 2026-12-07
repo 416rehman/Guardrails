@@ -22,15 +22,6 @@ pub enum DigestAlgorithm {
     PerRunHmacSha256,
 }
 
-impl DigestAlgorithm {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Sha256 => "sha256",
-            Self::PerRunHmacSha256 => "keyed per-run hmac-sha256",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParityRecord {
     pub item: String,
@@ -39,6 +30,15 @@ pub struct ParityRecord {
     pub target_count: u64,
     pub source_digest: String,
     pub target_digest: String,
+}
+
+impl DigestAlgorithm {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::PerRunHmacSha256 => "keyed per-run hmac-sha256",
+        }
+    }
 }
 
 impl ParityRecord {

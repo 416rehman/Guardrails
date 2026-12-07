@@ -52,20 +52,6 @@ pub struct InvalidOutboxRow {
     pub id: String,
 }
 
-impl InvalidOutboxRow {
-    #[must_use]
-    pub fn into_coded_error(&self) -> CodedError {
-        CodedError::new(
-            CODE_INVALID_INPUT,
-            format!(
-                "Outbox row `{}` in {} does not match its identifier or is not valid JSON.",
-                self.id, self.table
-            ),
-            "Repair the source outbox row, then retry.",
-        )
-    }
-}
-
 /// The key a server signs signed-webhook deliveries with, as an outbox import found or
 /// created it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +117,20 @@ pub trait OutboxImportPort: OutboxRowCount {
     /// [`OutboxDeliveryKey::SealedByAnotherKey`]; an error means the outbox could not be
     /// read or written.
     fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError>;
+}
+
+impl InvalidOutboxRow {
+    #[must_use]
+    pub fn into_coded_error(&self) -> CodedError {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!(
+                "Outbox row `{}` in {} does not match its identifier or is not valid JSON.",
+                self.id, self.table
+            ),
+            "Repair the source outbox row, then retry.",
+        )
+    }
 }
 
 impl OutboxConfigSnapshot {

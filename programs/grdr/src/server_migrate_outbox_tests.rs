@@ -578,6 +578,14 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
     seed_outbox(&fx.src, "openbao");
     let conn = outbox_file(&fx.src);
     conn.execute(
+        "INSERT INTO outbox_destination VALUES (?1, 'archive-s3', ?2)",
+        rusqlite::params![
+            ORG,
+            r#"{"destination_id":"archive-s3","endpoint_url":"https://s3.example/bucket","host_constraints":[],"paused":false,"sink_kind":{"kind":"object_storage","access_key_id":{"key":"s3_ak","store":"openbao"},"secret_access_key":{"key":"s3_sk","store":"env"},"region":"eu-west-1"}}"#
+        ],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO outbox_destination VALUES (?1, 'siem-env', ?2)",
         rusqlite::params![
             ORG,
@@ -591,10 +599,30 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
     let mut dry = fx.opts("ha");
     dry.outbox_key_file = Some(&key);
     dry.dry_run = true;
-    let report = execute(&plan(&dry).unwrap(), &dry, None).unwrap();
+    let planned = execute(&plan(&dry).unwrap(), &dry, None).unwrap();
 
     let org = ctx().organisation_id().clone();
     let expected = [
+        DestinationSecretReport {
+            organisation: ORG.to_owned(),
+            destination: "archive-s3".to_owned(),
+            store: "openbao".to_owned(),
+            key: "s3_ak".to_owned(),
+            secret_name: Some(keystore_key(&org, "s3_ak")),
+            env_vars: vec![
+                OPENBAO_URL_ENV.to_owned(),
+                OPENBAO_TOKEN_ENV.to_owned(),
+                OPENBAO_KV_MOUNT_ENV.to_owned(),
+            ],
+        },
+        DestinationSecretReport {
+            organisation: ORG.to_owned(),
+            destination: "archive-s3".to_owned(),
+            store: "env".to_owned(),
+            key: "s3_sk".to_owned(),
+            secret_name: None,
+            env_vars: vec![env_secret_name(&org, "s3_sk")],
+        },
         DestinationSecretReport {
             organisation: ORG.to_owned(),
             destination: "siem-env".to_owned(),
@@ -616,16 +644,25 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
             ],
         },
     ];
+    assert_eq!(planned.destination_secrets, expected);
+
+    let mut opts = fx.opts("ha");
+    opts.outbox_key_file = Some(&key);
+    let report = migrate_with_targets(&opts, &targets_with(Arc::default())).unwrap();
     assert_eq!(report.destination_secrets, expected);
     let human = format_human(&report);
+    assert!(human.contains(&env_secret_name(&org, "s3_sk")), "{human}");
     assert!(human.contains(&env_secret_name(&org, "siem")), "{human}");
+    assert!(human.contains(&keystore_key(&org, "s3_ak")), "{human}");
     assert!(human.contains(&keystore_key(&org, "hec")), "{human}");
     assert!(human.contains(OPENBAO_URL_ENV), "{human}");
     assert!(human.contains(OPENBAO_TOKEN_ENV), "{human}");
     assert!(human.contains(OPENBAO_KV_MOUNT_ENV), "{human}");
     let json = serde_json::to_string(&report).unwrap();
     assert!(json.contains("\"destination_secrets\""));
+    assert!(json.contains(&env_secret_name(&org, "s3_sk")));
     assert!(json.contains(&env_secret_name(&org, "siem")));
+    assert!(json.contains(&keystore_key(&org, "s3_ak")));
     assert!(json.contains(&keystore_key(&org, "hec")));
 }
 
