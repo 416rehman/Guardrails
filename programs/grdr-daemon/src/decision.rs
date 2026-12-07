@@ -10,12 +10,9 @@ use grdr_wire::messages::{
     WireControlPoint, WireVerdict,
 };
 
-use crate::decision_outcome::resolve_outcome;
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
-use crate::receipt_audit::{
-    kill_switch_block_reason, now_wall_checked, persist_snapshot, record_decision_audit_with_id,
-};
+use crate::receipt_audit::{now_wall_checked, persist_snapshot};
 use crate::state::{CallerPrincipal, ChildSlot, DaemonData, DaemonState, DecisionOrigin};
 
 pub(crate) enum DecisionFreeze {
@@ -85,13 +82,6 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
     ) -> Result<DecideVerdictFrame, String> {
-        if origin == DecisionOrigin::Interactive
-            && req.control_point == WireControlPoint::Sensor as i32
-        {
-            return Err(
-                "GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into(),
-            );
-        }
         let now = now_wall_checked()?;
         let attempt_id = if req.request_id.is_empty() {
             uuid::Uuid::now_v7().to_string()
@@ -99,30 +89,73 @@ impl DaemonState {
             req.request_id.clone()
         };
         let principal = caller.cloned().unwrap_or_else(default_principal);
-        let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids) = {
+        let (
+            epoch,
+            device_id,
+            resolved,
+            effective_req,
+            pre_kill_reason,
+            pre_frozen,
+            eligible_grant_ids,
+        ) = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             if origin == DecisionOrigin::Interactive {
+                crate::session_lineage::validate_decide_control_point(&guard, req, &principal)?;
+            }
+            let resolved = crate::session_lineage::resolve_caller_session(
+                &mut guard, req, &principal, origin, now,
+            );
+            let mut effective_req = req.clone();
+            effective_req.session_id = resolved.session_id.clone();
+            if origin == DecisionOrigin::Interactive {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
                 if let Some(caller) = caller {
-                    crate::session_owners::claim_session(&mut guard, &req.session_id, caller, now);
+                    crate::session_owners::claim_session(
+                        &mut guard,
+                        &resolved.session_id,
+                        caller,
+                        now,
+                    );
+                    if resolved.root_session_id != resolved.session_id {
+                        crate::session_owners::claim_session(
+                            &mut guard,
+                            &resolved.root_session_id,
+                            caller,
+                            now,
+                        );
+                    }
                 }
             }
-            let ks = kill_switch_block_reason(
+            let ks = crate::session_claims::kill_switch_block_reason(
                 &guard.kill_switch,
-                &req.session_id,
+                &resolved.session_id,
+                Some(&resolved.root_session_id),
+                resolved.parent_session_id.as_deref(),
                 &guard.device_id,
                 now,
             );
+            let frozen = origin == DecisionOrigin::Interactive
+                && (crate::approval_streaks::frozen(&guard, &principal, &resolved.session_id, now)
+                    || (resolved.root_session_id != resolved.session_id
+                        && crate::approval_streaks::frozen(
+                            &guard,
+                            &principal,
+                            &resolved.root_session_id,
+                            now,
+                        )));
+            let grants =
+                eligible_grant_ids(&guard, &effective_req, Some(&resolved), origin, caller, now);
             (
                 guard.epoch,
                 guard.device_id.clone(),
+                resolved,
+                effective_req,
                 ks,
-                origin == DecisionOrigin::Interactive
-                    && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now),
-                eligible_grant_ids(&guard, req, origin, caller, now),
+                frozen,
+                grants,
             )
         };
 
@@ -137,19 +170,28 @@ impl DaemonState {
             let fwd = EngineForwardFrame {
                 request_id: internal_req_id.clone(),
                 attempt_id: attempt_id.clone(),
-                agent: req.agent.clone(),
-                control_point: req.control_point,
-                action_class: req.action_class,
-                session_id: req.session_id.clone(),
-                target: req.target.clone(),
-                summary: req.summary.clone(),
-                command_line: req.command_line.clone(),
-                received_mono_ms: req.emitted_mono_ms,
+                agent: effective_req.agent.clone(),
+                control_point: effective_req.control_point,
+                action_class: effective_req.action_class,
+                session_id: effective_req.session_id.clone(),
+                target: effective_req.target.clone(),
+                summary: effective_req.summary.clone(),
+                command_line: effective_req.command_line.clone(),
+                received_mono_ms: effective_req.emitted_mono_ms,
                 epoch,
-                tool_name: req.tool_name.clone(),
+                tool_name: effective_req.tool_name.clone(),
                 device_id,
                 eligible_grant_ids,
                 attributes,
+                resolved_root_session: resolved.root_session_id.clone(),
+                claimed_session_id: resolved.claimed_session_id.clone().unwrap_or_default(),
+                parent_session_id: resolved.parent_session_id.clone().unwrap_or_default(),
+                caller_principal: resolved.caller_principal.clone(),
+                os_logon_session_id: principal.logon_session,
+                peer_pid: principal.process_key.map(|k| k.pid),
+                peer_started_at_ticks: principal.process_key.map(|k| k.started_at_ticks),
+                peer_boot_id: resolved.peer_boot_id.clone(),
+                session_claim_mismatch: resolved.claim_mismatch,
             };
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -160,9 +202,11 @@ impl DaemonState {
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             let now = now_wall_checked()?;
-            let live_ks = kill_switch_block_reason(
+            let live_ks = crate::session_claims::kill_switch_block_reason(
                 &guard.kill_switch,
-                &req.session_id,
+                &resolved.session_id,
+                Some(&resolved.root_session_id),
+                resolved.parent_session_id.as_deref(),
                 &guard.device_id,
                 now,
             )
@@ -191,10 +235,22 @@ impl DaemonState {
             }
             let frozen = pre_frozen
                 || (origin == DecisionOrigin::Interactive
-                    && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now));
-            let out = resolve_outcome(
+                    && (crate::approval_streaks::frozen(
+                        &guard,
+                        &principal,
+                        &resolved.session_id,
+                        now,
+                    ) || (resolved.root_session_id != resolved.session_id
+                        && crate::approval_streaks::frozen(
+                            &guard,
+                            &principal,
+                            &resolved.root_session_id,
+                            now,
+                        ))));
+            let out = crate::decision_outcome::resolve_outcome_with_lineage(
                 &mut guard,
-                req,
+                &effective_req,
+                Some(&resolved),
                 live_ks
                     .map(DecisionFreeze::KillSwitch)
                     .or_else(|| frozen.then_some(DecisionFreeze::ApprovalStreak)),
@@ -203,7 +259,16 @@ impl DaemonState {
                 origin,
                 caller,
             );
-            commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
+            commit_outcome_and_queue_with_lineage(
+                &mut guard,
+                &attempt_id,
+                &effective_req,
+                Some(&resolved),
+                out,
+                now,
+                principal,
+                origin,
+            )?
         };
         // The verdict, receipt and spend are committed; the engine is only offered spent grants
         // the daemon still holds, and supervision sends a missed bundle again.
@@ -214,10 +279,25 @@ impl DaemonState {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn commit_outcome_and_queue(
     guard: &mut DaemonData,
     attempt_id: &str,
     req: &DecideRequestFrame,
+    out: crate::decision_outcome::EngineOutcome,
+    now: jiff::Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+) -> Result<(DecideVerdictFrame, bool), String> {
+    commit_outcome_and_queue_with_lineage(guard, attempt_id, req, None, out, now, principal, origin)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_outcome_and_queue_with_lineage(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     mut out: crate::decision_outcome::EngineOutcome,
     now: jiff::Timestamp,
     principal: CallerPrincipal,
@@ -275,8 +355,8 @@ pub(crate) fn commit_outcome_and_queue(
             }
         }
     }
-    let mut frame = match record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal,
+    let mut frame = match crate::receipt_audit::record_decision_audit_with_lineage(
+        guard, attempt_id, receipt_id, req, resolved, out, now, principal,
     ) {
         Ok(frame) => frame,
         Err(err) => {
@@ -417,6 +497,9 @@ mod tests {
             uid: Some(501),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let req = DecideRequestFrame {

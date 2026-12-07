@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_model::eval::CacheScope;
+use grdr_model::eval::{CacheScope, add_seconds};
 use grdr_model::{ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict};
 use jiff::Timestamp;
 
@@ -24,6 +24,8 @@ use crate::session::SessionRuleState;
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
 pub(crate) const MAX_TRACKED_SESSIONS: usize = 4096;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
+const CACHE_TTL_SECONDS: i64 = 60;
+const MAX_CACHE_ENTRIES: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CachedVerdictEntry {
@@ -215,6 +217,10 @@ impl Engine {
             .map(|s| SessionSnapshotEntry {
                 session_id: s.session_id.clone(),
                 labels: s.labels.clone(),
+                inherited_labels: s.inherited_labels.clone(),
+                inherited_extra_labels: s.inherited_extra_labels.clone(),
+                parent_session_id: s.parent_session_id.clone(),
+                root_session_id: s.root_session_id.clone(),
                 denial_count: s.denial_count,
                 step_up_count: s.step_up_count,
                 event_seq: s.event_seq,
@@ -301,7 +307,11 @@ impl Engine {
                 entry.session_id.clone(),
                 SessionRuleState {
                     session_id: entry.session_id,
+                    parent_session_id: entry.parent_session_id,
+                    root_session_id: entry.root_session_id,
                     labels: entry.labels,
+                    inherited_labels: entry.inherited_labels,
+                    inherited_extra_labels: entry.inherited_extra_labels,
                     denial_count: entry.denial_count,
                     step_up_count: entry.step_up_count,
                     event_seq: entry.event_seq,
@@ -418,5 +428,44 @@ impl Engine {
             grant_id,
             session_state_seq: self.session_state_seq,
         })
+    }
+
+    pub(crate) fn insert_cache_entry(
+        &mut self,
+        cache_key: String,
+        receipt: &grdr_model::DecisionReceipt,
+        executed_verb: grdr_model::ExecutedVerb,
+        now: Timestamp,
+    ) {
+        if self.verdict_cache.len() >= MAX_CACHE_ENTRIES {
+            self.verdict_cache.retain(|_, v| v.expires_at > now);
+            if self.verdict_cache.len() >= MAX_CACHE_ENTRIES
+                && let Some(lru_key) = self
+                    .verdict_cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used_seq)
+                    .map(|(k, _)| k.clone())
+            {
+                self.verdict_cache.remove(&lru_key);
+            }
+        }
+        self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
+        let expires_at = add_seconds(now, CACHE_TTL_SECONDS);
+        self.verdict_cache.insert(
+            cache_key,
+            CachedVerdictEntry {
+                scope: CacheScope::Session,
+                expires_at,
+                last_used_seq: self.cache_lru_counter,
+                verdict: receipt.verdict,
+                would_be: receipt.would_be,
+                rule_id: receipt.rule_id.clone(),
+                pack_id: receipt.pack_id.clone(),
+                mode_applied: receipt.mode_applied,
+                reason: receipt.reason.clone(),
+                next_step: receipt.next_step.clone(),
+                executed_verb,
+            },
+        );
     }
 }

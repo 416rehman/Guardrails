@@ -840,6 +840,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -860,6 +862,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -878,6 +882,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
                         },
                     )?,
                     Mode::WrongAckId => {
@@ -1066,6 +1072,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -1086,6 +1094,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -1104,6 +1114,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
                         },
                     )?,
                     Mode::WrongAckId => {

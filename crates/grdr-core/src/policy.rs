@@ -11,6 +11,7 @@ mod compiler;
 mod engine;
 mod engine_bundle;
 mod engine_eval;
+mod engine_lineage;
 mod engine_snapshot;
 mod engine_types;
 mod entities;
@@ -492,6 +493,8 @@ fn build_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

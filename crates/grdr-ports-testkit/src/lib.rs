@@ -241,6 +241,8 @@ pub fn sample_receipt(id: &str, verdict: Verdict, target: &str) -> DecisionRecei
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

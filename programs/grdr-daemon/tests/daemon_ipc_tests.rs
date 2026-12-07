@@ -2049,8 +2049,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let first_rcp = receipts
             .first()
             .ok_or("ListReceipts returned no receipts")?;
+        let claimed_ok = first_rcp.claimed_session_id.as_deref() == Some("sess-e2e");
+        let root_ok = first_rcp.root_session_id.is_some();
         if receipts.len() != 1
-            || first_rcp.session_id != "sess-e2e"
+            || !claimed_ok
+            || !root_ok
             || !first_rcp.target.starts_with("sha256:")
         {
             return Err(format!("ListReceipts scoping/P8 check failed: {receipts:?}").into());

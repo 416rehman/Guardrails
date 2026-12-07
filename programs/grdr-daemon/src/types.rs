@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
@@ -65,6 +66,9 @@ pub struct CallerPrincipal {
     pub uid: Option<u32>,
     pub windows_sid: Option<String>,
     pub containment: Containment,
+    pub process_key: Option<grdr_peer_os::decision::ProcessKey>,
+    pub logon_session: Option<u32>,
+    pub peer_hold: Option<Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
 }
 
 /// Whether the caller runs contained (an AppContainer or Low integrity), which only a Protected
@@ -155,6 +159,8 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+    pub(crate) peer_reader: Arc<dyn grdr_peer_os::PeerReader>,
+    pub(crate) process_sessions: crate::session_lineage::ProcessSessionTracker,
 }
 
 impl DaemonLifecycle {
@@ -203,11 +209,34 @@ impl DaemonLifecycle {
 
 impl CallerPrincipal {
     #[must_use]
-    pub fn from_peer(peer: &VerifiedPeer) -> Self {
+    pub fn from_peer_with_hold(
+        peer: &VerifiedPeer,
+        peer_hold: Option<Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
+    ) -> Self {
+        let process_key = peer_hold.as_ref().map(|h| h.process_key()).or_else(|| {
+            peer.pid().map(|pid| grdr_peer_os::decision::ProcessKey {
+                pid,
+                started_at_ticks: peer.started_at_ticks().unwrap_or(0),
+            })
+        });
         Self {
             uid: peer.uid(),
             windows_sid: peer.windows_sid().map(ToOwned::to_owned),
             containment: Containment::from_integrity_rid(peer.integrity_rid()),
+            process_key,
+            logon_session: peer.logon_session(),
+            peer_hold,
+        }
+    }
+
+    /// Canonical non-PII key for scoping per-principal engine and daemon state.
+    #[must_use]
+    pub fn scope_key(&self) -> String {
+        match (self.uid, self.windows_sid.as_deref()) {
+            (Some(uid), Some(sid)) => format!("uid:{uid}|sid:{sid}"),
+            (Some(uid), None) => format!("uid:{uid}"),
+            (None, Some(sid)) => format!("sid:{sid}"),
+            (None, None) => "anon".to_owned(),
         }
     }
 
@@ -270,6 +299,9 @@ impl CallerPrincipal {
             uid: stored.uid,
             windows_sid: stored.windows_sid,
             containment: stored.containment.into(),
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 }

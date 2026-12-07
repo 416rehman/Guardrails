@@ -741,11 +741,17 @@ pub(crate) mod tests {
             uid: Some(42),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(43),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = Timestamp::now();
         let mut guard = state.inner.lock().expect("lock");
@@ -852,6 +858,7 @@ pub(crate) mod tests {
                 &guard,
                 &grant.grant_id,
                 &req,
+                None,
                 &grant.rule_id,
                 now,
                 crate::types::DecisionOrigin::Interactive,
@@ -864,6 +871,7 @@ pub(crate) mod tests {
                 &guard,
                 &grant.grant_id,
                 &req,
+                None,
                 &grant.rule_id,
                 now,
                 crate::types::DecisionOrigin::Interactive,
@@ -875,17 +883,18 @@ pub(crate) mod tests {
         changed_action.cwd = "/other-directory".to_owned();
         let origin = crate::types::DecisionOrigin::Interactive;
         assert_eq!(
-            crate::grant_ops::eligible_grant_ids(&guard, &req, origin, Some(&caller), now),
+            crate::grant_ops::eligible_grant_ids(&guard, &req, None, origin, Some(&caller), now),
             [grant.grant_id.clone()]
         );
         assert!(
-            crate::grant_ops::eligible_grant_ids(&guard, &req, origin, Some(&other), now)
+            crate::grant_ops::eligible_grant_ids(&guard, &req, None, origin, Some(&other), now)
                 .is_empty()
         );
         assert!(
             crate::grant_ops::eligible_grant_ids(
                 &guard,
                 &changed_action,
+                None,
                 origin,
                 Some(&caller),
                 now
@@ -897,6 +906,7 @@ pub(crate) mod tests {
                 &guard,
                 &grant.grant_id,
                 &changed_action,
+                None,
                 &grant.rule_id,
                 now,
                 crate::types::DecisionOrigin::Interactive,
@@ -910,6 +920,7 @@ pub(crate) mod tests {
             crate::grant_ops::eligible_grant_ids(
                 &guard,
                 &changed_action,
+                None,
                 origin,
                 Some(&caller),
                 now
@@ -1119,6 +1130,9 @@ pub(crate) mod tests {
             uid: Some(42),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let t0 = Timestamp::now();
         let limits = grdr_wire::limits::embedded_limits().expect("limits");

@@ -350,6 +350,8 @@ pub fn receipt_to_proto(r: &DecisionReceipt) -> pb::DecisionReceipt {
         signature: r.signature.clone(),
         signature_verified: r.signature_verified,
         decided_at: r.decided_at.to_string(),
+        claimed_session_id: r.claimed_session_id.clone(),
+        root_session_id: r.root_session_id.clone(),
     }
 }
 
@@ -376,6 +378,8 @@ pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, Strin
         signature: r.signature,
         signature_verified: r.signature_verified,
         decided_at: parse_ts(&r.decided_at)?,
+        claimed_session_id: r.claimed_session_id,
+        root_session_id: r.root_session_id,
     })
 }
 

@@ -54,6 +54,8 @@ mod sensor_health;
 mod sensor_ingest;
 mod sensor_loop;
 mod server_pins;
+mod session_claims;
+mod session_lineage;
 mod session_owners;
 mod snapshot_custody;
 mod state;

@@ -148,6 +148,14 @@ pub struct RequestBuildOptions {
     pub skill_meta: Option<SkillRequestMeta>,
     /// When set, the caller admits and consumes the grants after the final verdict.
     pub eligible_grant_ids: Option<BTreeSet<String>>,
+    /// Client-claimed session identifier recorded separately from the state key.
+    pub claimed_session_id: Option<String>,
+    /// Observed process-tree root session identifier recorded on the receipt.
+    pub root_session_id: Option<String>,
+    /// Immediate parent session identifier when observed inside a child process tree.
+    pub parent_session_id: Option<String>,
+    /// Optional principal/logon isolation prefix applied to engine session-state lookup keys.
+    pub state_scope_prefix: Option<String>,
 }
 
 #[derive(Debug)]
@@ -200,6 +208,22 @@ impl Default for RequestBuildOptions {
             extra_pending: BTreeSet::new(),
             skill_meta: None,
             eligible_grant_ids: None,
+            claimed_session_id: None,
+            root_session_id: None,
+            parent_session_id: None,
+            state_scope_prefix: None,
+        }
+    }
+}
+
+impl RequestBuildOptions {
+    #[must_use]
+    pub fn scoped_session_key<'a>(&self, session_id: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.state_scope_prefix.as_deref() {
+            Some(prefix) if !prefix.is_empty() => {
+                std::borrow::Cow::Owned(format!("scope:{prefix}:{session_id}"))
+            }
+            _ => std::borrow::Cow::Borrowed(session_id),
         }
     }
 }

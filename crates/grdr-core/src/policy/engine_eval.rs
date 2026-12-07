@@ -9,15 +9,12 @@ use jiff::Timestamp;
 use super::caps::{
     Entropy, Obligation, control_point_caps, control_point_caps_without_hold, control_point_hold,
 };
-use super::engine::{CachedVerdictEntry, Engine, MAX_SPENT_TOMBSTONES};
+use super::engine::{Engine, MAX_SPENT_TOMBSTONES};
 use super::engine_snapshot::{build_receipt, parse_note_epoch};
 use super::engine_types::{EngineOutput, verdict_cache_key};
 use super::matrix::{MAX_MODIFY_RETRIES, degrade_verdict};
 use super::request::{RequestBuildOptions, SessionFreezeState, build_cedar_request_with_options};
 use super::verdict::{VerdictEvalConfig, resolve_verdict};
-
-const CACHE_TTL_SECONDS: i64 = 60;
-const MAX_CACHE_ENTRIES: usize = 1024;
 
 impl Engine {
     pub(crate) fn step_evaluate(
@@ -41,21 +38,49 @@ impl Engine {
                 );
             }
         };
-        let session_frozen = self.frozen_sessions.contains(&attempt.session_id);
+        let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
+        let parent_state_key = options
+            .parent_session_id
+            .as_deref()
+            .map(|p| options.scoped_session_key(p).into_owned());
+        let root_state_key = options
+            .root_session_id
+            .as_deref()
+            .map(|r| options.scoped_session_key(r).into_owned());
+        self.sync_lineage_from_parent(
+            &state_key,
+            parent_state_key.as_deref(),
+            root_state_key.as_deref(),
+            now,
+        );
+        let session_frozen = self.frozen_sessions.contains(&attempt.session_id)
+            || self.frozen_sessions.contains(&state_key)
+            || options
+                .parent_session_id
+                .as_deref()
+                .is_some_and(|p| self.frozen_sessions.contains(p))
+            || parent_state_key
+                .as_deref()
+                .is_some_and(|p| self.frozen_sessions.contains(p))
+            || options
+                .root_session_id
+                .as_deref()
+                .is_some_and(|r| self.frozen_sessions.contains(r))
+            || root_state_key
+                .as_deref()
+                .is_some_and(|r| self.frozen_sessions.contains(r));
         if session_frozen {
             options.session_freeze = SessionFreezeState::Frozen;
         }
         let label_epoch = self
             .session_label_epochs
-            .get(&attempt.session_id)
+            .get(&state_key)
             .copied()
             .unwrap_or(0);
         options.label_epoch = label_epoch;
         // Include event_seq in cache keys only when a rule reads label_epoch dynamically.
         let session_event_seq = if self.compiled.reads_label_epoch {
-            self.sessions
-                .get(&attempt.session_id)
-                .map_or(0, |s| s.event_seq)
+            self.sessions.get(&state_key).map_or(0, |s| s.event_seq)
         } else {
             0
         };
@@ -68,7 +93,15 @@ impl Engine {
         );
         let ks_active =
             self.kill_switch
-                .is_active_for(&attempt.session_id, &attempt.device_id, now);
+                .is_active_for(&attempt.session_id, &attempt.device_id, now)
+                || options
+                    .parent_session_id
+                    .as_deref()
+                    .is_some_and(|p| self.kill_switch.is_active_for(p, &attempt.device_id, now))
+                || options
+                    .root_session_id
+                    .as_deref()
+                    .is_some_and(|r| self.kill_switch.is_active_for(r, &attempt.device_id, now));
         let has_local_grant = options
             .eligible_grant_ids
             .as_ref()
@@ -84,7 +117,7 @@ impl Engine {
             if let Some(entry) = self.verdict_cache.get_mut(&cache_key) {
                 entry.last_used_seq = self.cache_lru_counter;
             }
-            self.record_session_outcome(&attempt, cached.verdict, label_epoch, now);
+            self.record_session_outcome(&state_key, &attempt, cached.verdict, label_epoch, now);
             let receipt = build_receipt(
                 &attempt,
                 cached.verdict,
@@ -93,6 +126,8 @@ impl Engine {
                 cached.pack_id,
                 cached.mode_applied,
                 None,
+                options.claimed_session_id.clone(),
+                options.root_session_id.clone(),
                 cached.reason,
                 cached.next_step,
                 now,
@@ -145,7 +180,7 @@ impl Engine {
                 &self.effective_packs,
                 &bundle_ref.active_rules,
                 &active_grants,
-                self.sessions.get(&attempt.session_id),
+                self.sessions.get(&state_key),
                 &options,
                 now,
             ) {
@@ -274,7 +309,7 @@ impl Engine {
                 }
             }
         }
-        self.record_session_outcome(&attempt, resolved.verdict, label_epoch, now);
+        self.record_session_outcome(&state_key, &attempt, resolved.verdict, label_epoch, now);
 
         let modified_attempt = if resolved.verdict == Verdict::Modify {
             resolved.transform.take().map(|t| {
@@ -294,6 +329,8 @@ impl Engine {
             resolved.top_pack_id,
             resolved.mode_applied,
             resolved.grant_id,
+            options.claimed_session_id.clone(),
+            options.root_session_id.clone(),
             resolved.reason,
             resolved.next_step,
             now,
@@ -339,7 +376,7 @@ impl Engine {
             .eligible_grant_ids
             .as_ref()
             .is_some_and(|ids| !ids.is_empty()))
-        .then(|| self.local_approval_context(&attempt.session_id));
+        .then(|| self.local_approval_context(&options.scoped_session_key(&attempt.session_id)));
         self.grants
             .iter()
             .filter(|g| {
@@ -367,7 +404,10 @@ impl Engine {
                     .get(&g.grant_id)
                     .copied()
                     .unwrap_or(0);
-                let last_taint = self.session_last_taint_at.get(&attempt.session_id).copied();
+                let last_taint = self
+                    .session_last_taint_at
+                    .get(options.scoped_session_key(&attempt.session_id).as_ref())
+                    .copied();
                 let label_valid = if matches!(g.scope, GrantScope::Once | GrantScope::Session)
                     || g.session_id == attempt.session_id
                 {
@@ -387,45 +427,6 @@ impl Engine {
             .collect()
     }
 
-    fn insert_cache_entry(
-        &mut self,
-        cache_key: String,
-        receipt: &grdr_model::DecisionReceipt,
-        executed_verb: grdr_model::ExecutedVerb,
-        now: Timestamp,
-    ) {
-        if self.verdict_cache.len() >= MAX_CACHE_ENTRIES {
-            self.verdict_cache.retain(|_, v| v.expires_at > now);
-            if self.verdict_cache.len() >= MAX_CACHE_ENTRIES
-                && let Some(lru_key) = self
-                    .verdict_cache
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.last_used_seq)
-                    .map(|(k, _)| k.clone())
-            {
-                self.verdict_cache.remove(&lru_key);
-            }
-        }
-        self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
-        let expires_at = add_seconds(now, CACHE_TTL_SECONDS);
-        self.verdict_cache.insert(
-            cache_key,
-            CachedVerdictEntry {
-                scope: CacheScope::Session,
-                expires_at,
-                last_used_seq: self.cache_lru_counter,
-                verdict: receipt.verdict,
-                would_be: receipt.would_be,
-                rule_id: receipt.rule_id.clone(),
-                pack_id: receipt.pack_id.clone(),
-                mode_applied: receipt.mode_applied,
-                reason: receipt.reason.clone(),
-                next_step: receipt.next_step.clone(),
-                executed_verb,
-            },
-        );
-    }
-
     fn finish_fail_closed(
         &mut self,
         attempt: ActionAttempt,
@@ -440,7 +441,13 @@ impl Engine {
             .get(&attempt.session_id)
             .copied()
             .unwrap_or(0);
-        self.record_session_outcome(&attempt, Verdict::Deny, label_epoch, now);
+        self.record_session_outcome(
+            &attempt.session_id,
+            &attempt,
+            Verdict::Deny,
+            label_epoch,
+            now,
+        );
         let caps = control_point_caps_without_hold(attempt.control_point);
         let executed_verb =
             degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
@@ -451,6 +458,8 @@ impl Engine {
             Some(rule_id.into()),
             Some(pack_id.into()),
             Some(Mode::Block),
+            None,
+            None,
             None,
             reason.into(),
             next_step.into(),

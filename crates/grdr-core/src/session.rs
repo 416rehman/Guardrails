@@ -7,6 +7,7 @@ pub mod baseline;
 mod baseline_guard;
 pub mod graph;
 pub mod hops;
+mod inheritance;
 pub mod join;
 pub mod k_join;
 pub mod lifecycle;
@@ -74,8 +75,12 @@ const MAX_OVERWRITES_IN_WINDOW: usize = 2_000;
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct SessionRuleState {
     pub session_id: String,
+    pub parent_session_id: Option<String>,
+    pub root_session_id: Option<String>,
     pub labels: BTreeSet<SessionLabel>,
+    pub inherited_labels: BTreeSet<SessionLabel>,
     pub extra_labels: BTreeSet<String>,
+    pub inherited_extra_labels: BTreeSet<String>,
     pub taint: TwoAxisTaintState,
     pub action_history: BTreeMap<String, VecDeque<i64>>,
     pub bulk_mutations: VecDeque<(i64, String)>,
@@ -98,23 +103,6 @@ pub struct SessionEscalation {
     pub next_step: &'static str,
 }
 
-impl core::fmt::Debug for SessionRuleState {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SessionRuleState")
-            .field("session_id", &self.session_id)
-            .field("labels", &self.labels)
-            .field("extra_labels_count", &self.extra_labels.len())
-            .field("taint", &self.taint)
-            .field("bulk_mutations_count", &self.bulk_mutations.len())
-            .field("latest_ts_sec", &self.latest_ts_sec)
-            .field("breaker_state", &self.breaker_state)
-            .field("denial_count", &self.denial_count)
-            .field("step_up_count", &self.step_up_count)
-            .field("event_seq", &self.event_seq)
-            .finish()
-    }
-}
-
 impl SessionRuleState {
     pub fn new(session_id: impl Into<String>) -> Self {
         Self {
@@ -124,7 +112,7 @@ impl SessionRuleState {
     }
 
     pub fn labels_vec(&self) -> Vec<SessionLabel> {
-        self.labels.iter().copied().collect()
+        self.effective_labels().into_iter().collect()
     }
 
     pub fn bind_workspace_baseline(&mut self, tracker: WorkspaceBaselineTracker) {
@@ -142,9 +130,11 @@ impl SessionRuleState {
         attempt: &ActionAttempt,
         analysis: &TargetAnalysis,
     ) -> Option<DynamicSessionEscalation> {
+        let effective_labels = self.effective_labels();
+        let effective_extra = self.effective_extra_labels();
         rules.evaluate_with_history(
-            &self.labels,
-            &self.extra_labels,
+            &effective_labels,
+            &effective_extra,
             attempt,
             analysis,
             &self.action_history,
@@ -385,7 +375,7 @@ impl SessionRuleState {
         ) || analysis.risk_tags.iter().any(|t| t == "external-network");
 
         if is_outbound {
-            if self.labels.contains(&SessionLabel::CredentialAccessed)
+            if self.has_effective_label(SessionLabel::CredentialAccessed)
                 || !self.taint.confidentiality.is_empty()
             {
                 self.labels.insert(SessionLabel::TaintedExfilRisk);

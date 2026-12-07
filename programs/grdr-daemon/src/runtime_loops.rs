@@ -27,7 +27,9 @@ use crate::uplink_transport::UplinkSession;
 mod hook_spool_ingest;
 mod worker_discovery;
 
-pub(crate) use self::worker_discovery::{WorkerOverrides, resolve_worker_bins};
+pub(crate) use self::worker_discovery::{
+    WorkerOverrides, discover_trusted_sibling, resolve_worker_bins, resolve_worker_lookup_context,
+};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;

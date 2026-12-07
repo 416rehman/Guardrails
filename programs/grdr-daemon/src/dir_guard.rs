@@ -224,6 +224,9 @@ pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
         uid,
         windows_sid,
         containment: crate::types::Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     }
 }
 

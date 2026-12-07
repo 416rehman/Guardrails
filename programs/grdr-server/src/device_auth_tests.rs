@@ -733,6 +733,8 @@ fn receipt(device_id: &str, grant: Option<&str>) -> grdr_model::DecisionReceipt 
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

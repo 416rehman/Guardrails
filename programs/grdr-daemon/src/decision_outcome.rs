@@ -29,9 +29,33 @@ pub(crate) struct EngineOutcome {
     pub(crate) approval: Option<ApprovalRequirement>,
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_outcome(
     guard: &mut DaemonData,
     req: &DecideRequestFrame,
+    freeze: Option<DecisionFreeze>,
+    engine_outcome: Result<EngineResultFrame, String>,
+    now: Timestamp,
+    origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
+) -> EngineOutcome {
+    resolve_outcome_with_lineage(
+        guard,
+        req,
+        None,
+        freeze,
+        engine_outcome,
+        now,
+        origin,
+        caller,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_outcome_with_lineage(
+    guard: &mut DaemonData,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     freeze: Option<DecisionFreeze>,
     engine_outcome: Result<EngineResultFrame, String>,
     now: Timestamp,
@@ -89,7 +113,7 @@ pub(crate) fn resolve_outcome(
                             (index != 0 || rule == res.rule_id)
                                 && approved_rules.insert(rule)
                                 && verify_matching_active_grant(
-                                    guard, id, req, rule, now, origin, caller,
+                                    guard, id, req, resolved, rule, now, origin, caller,
                                 )
                                 .is_some()
                         }));

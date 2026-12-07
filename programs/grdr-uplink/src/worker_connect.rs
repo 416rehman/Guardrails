@@ -547,6 +547,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         })
         .expect("rcp json");
         let flush_1 = serde_json::to_vec(&serde_json::json!({

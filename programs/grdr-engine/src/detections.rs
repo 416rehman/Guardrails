@@ -29,8 +29,8 @@ use jiff::Timestamp;
 
 use crate::infer_client::run_advisory_infer_check;
 use crate::intel_match::{
-    evaluate_intel_observables, load_intel_index, load_intel_indexes, pick_stricter,
-    redact_target_for_finding,
+    derive_target_classes, evaluate_intel_observables, load_intel_index, load_intel_indexes,
+    pick_stricter, redact_target_for_finding,
 };
 use crate::types::{EngineError, IntelPackSource, IntelPacksSyncReport};
 
@@ -440,10 +440,15 @@ fn run_sigma_rules(
         ControlPoint::Gateway => "gateway",
         ControlPoint::Connector => "connector",
     };
+    let root_trimmed = fwd.resolved_root_session.trim();
     let ev = EventView {
         event_id: &attempt.id,
         session_id: &attempt.session_id,
-        root_session_id: &attempt.session_id,
+        root_session_id: if root_trimmed.is_empty() {
+            &attempt.session_id
+        } else {
+            root_trimmed
+        },
         organisation_id: &host.organisation_id,
         device_id: &attempt.device_id,
         device_name: &host.device_name,
@@ -485,22 +490,6 @@ fn run_sigma_rules(
             ));
         }
     }
-}
-
-fn derive_target_classes<'a>(attempt: &ActionAttempt, tags: &'a [String]) -> Vec<&'a str> {
-    let mut out: Vec<&'a str> = tags.iter().map(String::as_str).collect();
-    if matches!(
-        attempt.action_class,
-        ActionClass::FileRead | ActionClass::CredUse
-    ) {
-        let lower = attempt.target.to_ascii_lowercase();
-        if (lower.contains(".ssh") || lower.contains(".aws") || lower.contains("id_rsa"))
-            && !out.contains(&"credential-store")
-        {
-            out.push("credential-store");
-        }
-    }
-    out
 }
 
 fn load_sigma_engine(

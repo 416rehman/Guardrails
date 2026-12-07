@@ -108,6 +108,14 @@ pub enum EngineOutput {
 pub struct SessionSnapshotEntry {
     pub session_id: String,
     pub labels: BTreeSet<SessionLabel>,
+    #[serde(default)]
+    pub inherited_labels: BTreeSet<SessionLabel>,
+    #[serde(default)]
+    pub inherited_extra_labels: BTreeSet<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub root_session_id: Option<String>,
     pub denial_count: u32,
     pub step_up_count: u32,
     pub event_seq: u64,
@@ -361,4 +369,5 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
     for f in &o.extra_pending {
         buf.push_str(&format!("{f:?},"));
     }
+    push_len(buf, o.state_scope_prefix.as_deref().unwrap_or(""));
 }

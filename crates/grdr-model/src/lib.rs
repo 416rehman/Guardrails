@@ -19,6 +19,7 @@ pub mod policy;
 pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;
+pub mod session_join;
 pub mod signing;
 mod trace;
 

@@ -122,8 +122,10 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
     for s in &snap.sessions {
         push_len(&mut buf, &s.session_id);
         buf.push_str(&format!(
-            "{}:{}:{}:{}:{};",
+            "{}:{}:{}:{}:{}:{}:{};",
             s.labels.len(),
+            s.inherited_labels.len(),
+            s.inherited_extra_labels.len(),
             s.denial_count,
             s.step_up_count,
             s.event_seq,
@@ -132,6 +134,14 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
         for lbl in &s.labels {
             push_len(&mut buf, lbl.as_str());
         }
+        for lbl in &s.inherited_labels {
+            push_len(&mut buf, lbl.as_str());
+        }
+        for name in &s.inherited_extra_labels {
+            push_len(&mut buf, name);
+        }
+        push_len(&mut buf, s.parent_session_id.as_deref().unwrap_or(""));
+        push_len(&mut buf, s.root_session_id.as_deref().unwrap_or(""));
     }
     buf.into_bytes()
 }
@@ -148,6 +158,8 @@ pub(crate) fn build_receipt(
     pack_id: Option<String>,
     mode_applied: Option<Mode>,
     grant_id: Option<String>,
+    claimed_session_id: Option<String>,
+    root_session_id: Option<String>,
     reason: String,
     next_step: String,
     now: Timestamp,
@@ -185,6 +197,8 @@ pub(crate) fn build_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id,
+        root_session_id,
     }
 }
 
@@ -384,15 +398,14 @@ impl Engine {
 
     pub(crate) fn record_session_outcome(
         &mut self,
+        state_key: &str,
         attempt: &ActionAttempt,
         verdict: Verdict,
         label_epoch: u64,
         now: Timestamp,
     ) {
         let analysis = classify_target(attempt.action_class, &attempt.target);
-        if !self.sessions.contains_key(&attempt.session_id)
-            && self.sessions.len() >= MAX_TRACKED_SESSIONS
-        {
+        if !self.sessions.contains_key(state_key) && self.sessions.len() >= MAX_TRACKED_SESSIONS {
             let evict_id = self
                 .session_lru_seq
                 .iter()
@@ -426,18 +439,18 @@ impl Engine {
         }
         self.lru_counter = self.lru_counter.saturating_add(1);
         self.session_lru_seq
-            .insert(attempt.session_id.clone(), self.lru_counter);
+            .insert(state_key.to_owned(), self.lru_counter);
         let session_entry = self
             .sessions
-            .entry(attempt.session_id.clone())
-            .or_insert_with(|| SessionRuleState::new(attempt.session_id.clone()));
-        let labels_before = session_entry.labels.clone();
+            .entry(state_key.to_owned())
+            .or_insert_with(|| SessionRuleState::new(state_key.to_owned()));
+        let labels_before = session_entry.effective_labels();
         session_entry.record_outcome(attempt, &analysis, verdict);
-        if session_entry.labels != labels_before {
+        if session_entry.effective_labels() != labels_before {
             self.session_label_epochs
-                .insert(attempt.session_id.clone(), label_epoch.saturating_add(1));
+                .insert(state_key.to_owned(), label_epoch.saturating_add(1));
             self.session_last_taint_at
-                .entry(attempt.session_id.clone())
+                .entry(state_key.to_owned())
                 .and_modify(|prev| *prev = (*prev).max(now))
                 .or_insert(now);
         }

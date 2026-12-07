@@ -20,7 +20,6 @@ use prost::Message;
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
 };
-use crate::dir_guard::session_recorder_key;
 use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{
@@ -36,10 +35,11 @@ pub(crate) fn authorize_client<S: FrameStream>(
     service: EndpointServiceKind,
     expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
+    peer_hold: Option<std::sync::Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
 ) -> AuthenticatedClientInfo {
     let peer = chan.peer();
     AuthenticatedClientInfo {
-        principal: CallerPrincipal::from_peer(peer),
+        principal: CallerPrincipal::from_peer_with_hold(peer, peer_hold),
         local_access: if service == EndpointServiceKind::Local {
             crate::dir_guard::local_caller_access(
                 peer,
@@ -192,6 +192,9 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             floor_fallback: false,
             audit_fsynced: false,
             labels: Vec::new(),
+            claimed_session_id: (!req.session_id.trim().is_empty())
+                .then(|| req.session_id.trim().to_owned()),
+            root_session_id: None,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(
@@ -424,7 +427,11 @@ fn handle_list_receipts(
             let owner_ok = guard.receipt_owners.iter().any(|owner| {
                 owner.receipt_id == r.receipt_id && owner.principal.same_account(caller)
             });
-            owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
+            owner_ok
+                && (session_filter.is_empty()
+                    || r.session_id == session_filter
+                    || r.root_session_id.as_deref() == Some(session_filter)
+                    || r.claimed_session_id.as_deref() == Some(session_filter))
         })
         .take(limit)
         .cloned()
@@ -455,10 +462,13 @@ fn handle_query_history(req: &LocalRequestFrame, state: &DaemonState) -> LocalRe
         let Ok(guard) = state.inner.lock() else {
             return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
         };
-        let hashed_session = session_recorder_key(&guard.device_id, session_arg);
-        guard
-            .recorder
-            .query_events(from_s, now_s, Some(&hashed_session), limit)
+        crate::session_claims::query_history_entries_for_session(
+            &guard,
+            session_arg,
+            from_s,
+            now_s,
+            limit,
+        )
     };
     match query_res {
         Ok(entries) => match encode_history_entries_json(&entries) {
@@ -1209,6 +1219,7 @@ mod tests {
             EndpointServiceKind::SensorIngest,
             Some(10),
             Some(true),
+            None,
         );
         assert_eq!(client.local_access, LocalAccess::ReadOnly);
         let stop = AtomicBool::new(false);
@@ -1290,6 +1301,7 @@ mod tests {
                     target: "/home/user/.ssh/id_rsa".into(),
                     ..Default::default()
                 },
+                None,
                 "essentials.credential-stores",
                 now,
                 DecisionOrigin::ExternalSensor,
@@ -1351,7 +1363,13 @@ mod tests {
                 1_048_576,
             )
             .expect("handshake2");
-        let client2 = authorize_client(&chan2, EndpointServiceKind::SensorIngest, Some(10), None);
+        let client2 = authorize_client(
+            &chan2,
+            EndpointServiceKind::SensorIngest,
+            Some(10),
+            None,
+            None,
+        );
         handle_authenticated_client(
             chan2,
             EndpointServiceKind::SensorIngest,

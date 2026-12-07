@@ -53,6 +53,8 @@ fn sample_receipt_payload(receipt_id: &str, device_id: &str) -> Result<Vec<u8>, 
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     Ok(serde_json::to_vec(&r)?)
 }

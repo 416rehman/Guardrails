@@ -20,6 +20,9 @@ fn principal(uid: u32, containment: Containment) -> CallerPrincipal {
         uid: Some(uid),
         windows_sid: Some(format!("S-1-5-21-7-8-9-{uid}")),
         containment,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     }
 }
 
@@ -122,6 +125,9 @@ fn receipts_stay_with_their_owner_across_restart_and_unprivileged_callers_see_on
         uid: None,
         windows_sid: None,
         containment: Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     };
     assert!(list_receipts(&state, &anonymous).is_empty());
     drop(state);

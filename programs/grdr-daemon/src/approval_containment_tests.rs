@@ -68,6 +68,9 @@ impl Fixture {
             uid: Some(501),
             windows_sid: Some("S-1-5-21-7-8-9-501".to_owned()),
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let contained = CallerPrincipal {
             containment: Containment::Contained,
@@ -556,6 +559,9 @@ fn protected_mode_denies_step_up_and_prepare_approval_to_contained_callers() {
         uid: Some(501),
         windows_sid: Some("S-1-5-21-7-8-9-501".to_owned()),
         containment: Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     };
     let contained = CallerPrincipal {
         containment: Containment::Contained,

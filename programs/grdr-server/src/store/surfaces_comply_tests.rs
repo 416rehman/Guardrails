@@ -315,6 +315,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.approvals.push(ApprovalRequest {
             id: "apr-eva-1".into(),
