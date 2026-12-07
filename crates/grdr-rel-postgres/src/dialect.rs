@@ -242,7 +242,7 @@ impl PostgresSqlRegistry {
             PostgresStatementId::PutKvIfUnchanged => {
                 "UPDATE tenant_kv SET value_json = $4::jsonb, updated_at = NOW()
                  WHERE organisation_id = $1 AND namespace = $2 AND entry_key = $3
-                   AND value_json::text = $5
+                   AND value_json = $5::jsonb
                  RETURNING 1"
             }
             PostgresStatementId::GetKv => {
@@ -443,5 +443,12 @@ mod tests {
             PostgresSqlRegistry::sql_for(PostgresStatementId::DeleteOperatorKvIfUnchanged);
         assert!(del_sql.contains("AND value_json = $3::jsonb"));
         assert!(!del_sql.contains("value_json::text = $3"));
+    }
+
+    #[test]
+    fn tenant_kv_cas_sql_compares_canonical_jsonb() {
+        let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutKvIfUnchanged);
+        assert!(sql.contains("AND value_json = $5::jsonb"));
+        assert!(!sql.contains("value_json::text = $5"));
     }
 }

@@ -349,6 +349,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "surfaces")? {
             data.surfaces = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "detections")? {
+            data.detections = v;
+        }
         Ok(data)
     }
 
@@ -430,6 +433,12 @@ impl EmbeddedStorage {
             .collect();
         put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "detections",
+            &data.detections,
+        )?;
         Ok(())
     }
 
