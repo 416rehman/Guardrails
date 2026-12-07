@@ -88,10 +88,14 @@ test('checkPlansAndLifecycle detects dangling build-order dependency and support
     );
     fs.writeFileSync(path.join(dir, 'docs/plan/risks.toml'), '', 'utf8');
     fs.writeFileSync(path.join(dir, 'docs/plan/preconditions.toml'), '', 'utf8');
-    fs.writeFileSync(path.join(dir, 'lifecycle.toml'), 'support_contract = "contracts/support.toml"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'lifecycle.toml'),
+      'support_contract = "contracts/support.toml"\nmax_upgrade_minor_hop = 2\nrollback_window_minors = 1\n',
+      'utf8',
+    );
     fs.writeFileSync(
       path.join(dir, 'contracts/support.toml'),
-      'max_upgrade_minor_hop = 2\nrollback_window_minors = 1\n',
+      'lifecycle_contract = "lifecycle.toml"\n',
       'utf8',
     );
     fs.writeFileSync(
@@ -107,7 +111,7 @@ test('checkPlansAndLifecycle detects dangling build-order dependency and support
     const errs = checkPlansAndLifecycle(dir);
     assert.ok(errs.some((e) => e.includes('unknown slice')));
     assert.ok(errs.some((e) => e.includes('contracts/upgrade-path.json bounds diverge')));
-    assert.ok(errs.some((e) => e.includes('upgrade-path.json bounds diverge')));
+    assert.ok(errs.some((e) => e.includes('legacy root upgrade-path.json must not exist')));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
