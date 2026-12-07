@@ -15,9 +15,9 @@ use grdr_wire::hook_spool::{
 };
 
 use crate::PeerError;
-use crate::fs_open::{
-    check_no_ancestor_symlinks, is_reparse_or_symlink, open_nofollow_dir, sync_parent_dir,
-};
+#[cfg(not(unix))]
+use crate::fs_open::sync_parent_dir;
+use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink, open_nofollow_dir};
 
 /// Claims `hook-offline-spool.jsonl` (and optional `hook-offline-drops.count`) from `source_dir`
 /// into `state_dir` under the spool lock without following symlinks or reparse points.
@@ -106,13 +106,14 @@ fn claim_spool_pinned(
         )));
     }
 
+    let lock_mode: libc::c_uint = 0o600;
     // SAFETY: `src_fd` is an open directory fd and `lock_c` is NUL-terminated.
     let lock_fd = unsafe {
         libc::openat(
             src_fd,
             lock_c.as_ptr(),
             libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600,
+            lock_mode,
         )
     };
     if lock_fd < 0 {
@@ -173,9 +174,13 @@ fn claim_spool_pinned(
         }
     }
     if source_dir != state_dir {
-        sync_parent_dir(&source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE))?;
+        src_dir.sync_all().map_err(|e| {
+            PeerError::PathUnsafe(format!("fsync dir {} failed: {e}", source_dir.display()))
+        })?;
     }
-    sync_parent_dir(&state_dir.join(pending_spool_name))?;
+    dst_dir.sync_all().map_err(|e| {
+        PeerError::PathUnsafe(format!("fsync dir {} failed: {e}", state_dir.display()))
+    })?;
     Ok(true)
 }
 
@@ -243,8 +248,8 @@ fn claim_spool_pinned(
             .map_err(|e| PeerError::PathUnsafe(format!("claim offline hook drop count: {e}")))?;
     }
     if source_dir != state_dir {
-        sync_parent_dir(&source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE))?;
+        sync_parent_dir(source_dir)?;
     }
-    sync_parent_dir(&pending_spool)?;
+    sync_parent_dir(state_dir)?;
     Ok(true)
 }

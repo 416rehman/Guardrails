@@ -746,7 +746,7 @@ mod tests {
         let signing_key = grdr_crypto::SigningKeypair::generate().unwrap();
         let mut key_bytes = [0u8; 32];
         grdr_crypto::fill_random(&mut key_bytes).unwrap();
-        let _store = LocalStore::open_sealed(
+        let store = LocalStore::open_sealed(
             snap_dir,
             SnapshotSealConfig {
                 sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
@@ -756,6 +756,9 @@ mod tests {
             },
         )
         .unwrap();
+        store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-nested"))
+            .unwrap();
         let _recorder = crate::recorder::FlightRecorderDb::open(data_dir.join("recorder.db"))
             .expect("open recorder inside 0o711 data_dir");
         assert_eq!(

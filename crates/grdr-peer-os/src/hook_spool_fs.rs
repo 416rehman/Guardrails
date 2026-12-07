@@ -374,7 +374,10 @@ mod tests {
     use grdr_wire::hook_spool::HOOK_OFFLINE_DROPBOX_DIR;
 
     fn scratch_dir(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let base = std::env::temp_dir();
+        #[cfg(unix)]
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let dir = base.join(format!(
             "grdr-hook-spool-fs-{label}-{}-{}",
             std::process::id(),
             uuid::Uuid::now_v7()
@@ -415,7 +418,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_protected_claim_rejects_group_or_world_writable() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
         let root = scratch_dir("unix-perms");
         let dropbox = root.join(HOOK_OFFLINE_DROPBOX_DIR);

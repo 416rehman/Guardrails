@@ -363,7 +363,7 @@ fn protected_dropbox_claims_per_principal_and_direct_batches_into_spine() {
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::MetadataExt as _;
         let data_mode = std::fs::metadata(fx.base.join("data"))
             .expect("data meta")
             .mode()
@@ -575,7 +575,7 @@ fn protected_runtime_writers_preserve_nested_data_and_dropbox_permissions() {
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::MetadataExt as _;
 
         assert_eq!(
             std::fs::metadata(&data_dir).expect("data meta").mode() & 0o777,

@@ -693,7 +693,9 @@ mod tests {
     fn ensure_data_dir_for_state_and_existing_trusted_dir_preserve_traverse_and_shared_modes() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let root = std::env::temp_dir().join(format!(
+        let base = private_ephemeral_base_dir();
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let root = base.join(format!(
             "grdr-dir-guard-nested-{}-{}",
             std::process::id(),
             uuid::Uuid::now_v7()

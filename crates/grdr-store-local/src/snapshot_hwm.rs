@@ -10,8 +10,8 @@ use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
 use serde::{Deserialize, Serialize};
 
 use crate::fs_hardening::{
-    atomic_write_private, ensure_ancestors_safe, is_symlink_or_reparse, read_bounded_nofollow,
-    redact_path_label,
+    atomic_write_private_in_verified_dir, ensure_ancestors_safe, ensure_verified_parent_dir,
+    is_symlink_or_reparse, read_bounded_nofollow, redact_path_label,
 };
 use crate::snapshot_seal::SnapshotSealConfig;
 use crate::{SNAPSHOT_SCHEMA_VERSION, StoreError};
@@ -87,9 +87,19 @@ pub(crate) fn write_hwm(
     };
     let hwm_bytes =
         serde_json::to_vec_pretty(&hwm).map_err(|e| StoreError::Codec(e.to_string()))?;
-    atomic_write_private(&cfg.hwm_path, &hwm_bytes).map_err(|detail| StoreError::Io {
-        path: redact_path_label(&cfg.hwm_path),
-        detail,
+    if let Some(hwm_parent) = cfg.hwm_path.parent()
+        && !hwm_parent.as_os_str().is_empty()
+    {
+        ensure_verified_parent_dir(hwm_parent).map_err(|detail| StoreError::Io {
+            path: redact_path_label(hwm_parent),
+            detail,
+        })?;
+    }
+    atomic_write_private_in_verified_dir(&cfg.hwm_path, &hwm_bytes).map_err(|detail| {
+        StoreError::Io {
+            path: redact_path_label(&cfg.hwm_path),
+            detail,
+        }
     })
 }
 
