@@ -23,6 +23,7 @@ const ROOT_BINDING_DOMAIN: &[u8] = b"grdr.keys.kek.v1";
 pub enum KeyBackendKind {
     Local,
     OpenbaoTransit,
+    Pkcs11,
     AwsKms,
     GcpKms,
 }
@@ -115,6 +116,7 @@ impl KeyBackendKind {
         match self {
             Self::Local => "local",
             Self::OpenbaoTransit => "openbao_transit",
+            Self::Pkcs11 => "pkcs11",
             Self::AwsKms => "aws_kms",
             Self::GcpKms => "gcp_kms",
         }

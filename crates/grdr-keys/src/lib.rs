@@ -15,6 +15,7 @@ mod cipher;
 mod cloud;
 mod config;
 mod crc32c;
+mod envelope;
 mod gcp_fault;
 mod gcp_kms;
 mod gcp_rest;
@@ -25,6 +26,8 @@ mod local;
 mod maintain;
 mod openbao;
 mod openbao_http;
+mod pkcs11;
+pub mod pkcs11_wire;
 mod retry;
 mod runtime;
 mod slot;
@@ -33,6 +36,7 @@ pub use aws_kms::{AwsKeyInfo, AwsKms, AwsKmsApi};
 pub use aws_sdk::AwsSdkKms;
 pub use cloud::{CloudFault, PROBE_ORGANISATION, RotationWait, TransportFault};
 pub use config::{KeyBackendConfig, open_key_port};
+pub use envelope::{malformed_envelope_error, root_envelope, split_root_envelope};
 pub use gcp_kms::{GcpKeyInfo, GcpKms, GcpKmsApi};
 pub use gcp_rest::GcpRestKms;
 pub use kek::{KekVersionRecord, KekWrappedSecret, KeyMode, data_key_purpose};
@@ -41,11 +45,13 @@ pub use local::{LocalRootKeys, LocalRootSource};
 pub use maintain::{Maintenance, MaintenanceReport};
 pub use openbao::{OpenBaoTransit, TransitMethod, TransitReply, TransitTransport};
 pub use openbao_http::{HttpTransit, OpenBaoEndpoint};
+pub use pkcs11::{Pkcs11Endpoint, Pkcs11Helper};
 pub use slot::OrgKeyState;
 
 use grdr_ports::KeyError;
 
-pub(crate) fn foreign_key() -> KeyError {
+/// A wrapped key that names a root key other than the one configured.
+pub fn foreign_key_error() -> KeyError {
     KeyError::invalid(
         "Wrapped key was made by a different root key.",
         "Configure the Keys back end that wrapped this record.",
