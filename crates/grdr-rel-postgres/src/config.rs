@@ -9,6 +9,9 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
+
+use crate::transport_policy::PostgresCaSource;
 
 pub const CODE_PG_IO: &str = "GRDR-PG-0001";
 pub const CODE_PG_MIGRATION: &str = "GRDR-PG-0002";
@@ -51,12 +54,17 @@ pub struct PostgresConfig {
     pub connect_timeout_ms: u32,
     #[serde(default)]
     pub ca_cert_pem: Option<String>,
+    #[serde(default)]
+    pub ca_source: PostgresCaSource,
     #[serde(default = "default_pool_size")]
     pub max_pool_size: u16,
     /// Server-side `statement_timeout` for one-time token ledger transactions, which sit on
     /// the token and resource-access request path; `None` keeps the session default.
     #[serde(default)]
     pub token_use_statement_timeout_ms: Option<u32>,
+    /// Checked by `validate`, so every connection is held to it.
+    #[serde(default)]
+    pub transport_policy: BackendTransportPolicy,
 }
 
 impl fmt::Debug for PostgresTransport {
@@ -107,19 +115,6 @@ impl PostgresSslMode {
 }
 
 impl PostgresConfig {
-    /// Parses a DSN for a connection that verifies the database hostname and CA.
-    pub fn parse_verified_dsn(dsn: &str) -> Result<Self, CodedError> {
-        let config = Self::parse_dsn(dsn)?;
-        if config.ssl_mode != PostgresSslMode::VerifyFull {
-            return Err(CodedError::new(
-                CODE_PG_CONFIG,
-                "Guardrails requires sslmode=verify-full for PostgreSQL startup and migrations.",
-                "Use a PostgreSQL certificate valid for the DSN host and configure its CA.",
-            ));
-        }
-        Ok(config)
-    }
-
     pub fn offline() -> Self {
         Self {
             transport: PostgresTransport::OfflineEmbedded,
@@ -128,20 +123,26 @@ impl PostgresConfig {
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
             ca_cert_pem: None,
+            ca_source: PostgresCaSource::Platform,
             max_pool_size: DEFAULT_POOL_SIZE,
             token_use_statement_timeout_ms: None,
+            transport_policy: BackendTransportPolicy::default(),
         }
     }
 
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.ca_cert_pem = Some(pem.into());
+        self.ca_source = PostgresCaSource::SslRootCert;
         self
     }
 
     /// Applies deployment trust when the DSN does not specify its own roots.
     pub fn with_default_ca_cert_pem(mut self, pem: Option<&str>) -> Self {
-        if self.ca_cert_pem.is_none() {
-            self.ca_cert_pem = pem.map(str::to_owned);
+        if self.ca_cert_pem.is_none()
+            && let Some(pem) = pem
+        {
+            self.ca_cert_pem = Some(pem.to_owned());
+            self.ca_source = PostgresCaSource::Deployment;
         }
         self
     }
@@ -256,13 +257,16 @@ impl PostgresConfig {
             application_name: "grdr-server".into(),
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            ca_source: PostgresCaSource::of_dsn_roots(ca_cert_pem.as_deref()),
             ca_cert_pem,
             max_pool_size,
             token_use_statement_timeout_ms: None,
+            transport_policy: BackendTransportPolicy::default(),
         })
     }
 
     pub fn validate(&self) -> Result<(), CodedError> {
+        self.check_transport_policy()?;
         validate_dsn_token("application_name", &self.application_name, true)?;
         if self.max_pool_size == 0 || self.max_pool_size > 64 {
             return Err(CodedError::new(
@@ -299,18 +303,6 @@ impl PostgresConfig {
             }
         }
         Ok(())
-    }
-
-    /// Requires certificate and hostname verification for server storage.
-    pub fn validate_for_server(&self) -> Result<(), CodedError> {
-        if self.ssl_mode != PostgresSslMode::VerifyFull {
-            return Err(CodedError::new(
-                CODE_PG_CONFIG,
-                "PostgreSQL server storage requires sslmode=verify-full.",
-                "Set sslmode=verify-full in the PostgreSQL DSN and configure trusted roots.",
-            ));
-        }
-        self.validate()
     }
 }
 

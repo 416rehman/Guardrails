@@ -588,9 +588,10 @@ fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde
     })
 }
 
-fn hardware_enrol_body(ca: &SigningKeypair, nonce: &str, device_id: &str) -> serde_json::Value {
+fn hardware_enrol_body(ca: &SigningKeypair, device_id: &str) -> serde_json::Value {
     let now_sec = Timestamp::now().as_second();
     let device_key = SigningKeypair::generate().expect("device key");
+    let nonce = grdr_crypto::encode_lower_hex(&grdr_crypto::random_bytes_16().expect("nonce"));
     let payload = serde_json::json!({
         "device_id": device_id,
         "boot_id": "boot_hw",
@@ -835,7 +836,7 @@ async fn hardware_enrolment_refuses_a_ca_key_unpinned_after_its_nonce_is_consume
         path,
         CONSOLE,
         &[],
-        Some(hardware_enrol_body(&ca, "nonce-control", "dev_hw_control")),
+        Some(hardware_enrol_body(&ca, "dev_hw_control")),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "control enrolment: {body}");
@@ -847,7 +848,7 @@ async fn hardware_enrolment_refuses_a_ca_key_unpinned_after_its_nonce_is_consume
             path,
             CONSOLE,
             None,
-            hardware_enrol_body(&ca, "nonce-race", "dev_hw_race"),
+            hardware_enrol_body(&ca, "dev_hw_race"),
             || async {
                 h.fed
                     .runtime
@@ -1189,14 +1190,14 @@ async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_devic
     assert_eq!(reg_st, StatusCode::OK);
 
     let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
-    for (nonce, dev_id) in [("n-hw-1", "dev-rot-1"), ("n-hw-2", "dev-rot-2")] {
+    for dev_id in ["dev-rot-1", "dev-rot-2"] {
         let (st, body) = send_json(
             &app,
             "POST",
             path,
             CONSOLE,
             &[],
-            Some(hardware_enrol_body(&ca, nonce, dev_id)),
+            Some(hardware_enrol_body(&ca, dev_id)),
         )
         .await;
         assert_eq!(st, StatusCode::OK, "{body}");
@@ -1208,7 +1209,7 @@ async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_devic
         path,
         CONSOLE,
         &[],
-        Some(hardware_enrol_body(&ca, "n-hw-3", "dev-rot-3")),
+        Some(hardware_enrol_body(&ca, "dev-rot-3")),
     )
     .await;
     assert_eq!(limited_st, StatusCode::TOO_MANY_REQUESTS);
@@ -1220,7 +1221,7 @@ async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_devic
         path,
         Some("target-alice"),
         &[],
-        Some(hardware_enrol_body(&ca, "n-hw-4", "dev-rot-4")),
+        Some(hardware_enrol_body(&ca, "dev-rot-4")),
     )
     .await;
     assert_eq!(other_st, StatusCode::OK, "{other_body}");

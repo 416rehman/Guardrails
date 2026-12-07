@@ -31,7 +31,11 @@ fn migrated() -> Result<(), String> {
             let Ok(owner_dsn) = std::env::var(OWNER_DSN_VAR) else {
                 return Ok(());
             };
-            let config = PostgresConfig::parse_dsn(&owner_dsn).map_err(|e| e.to_string())?;
+            let config = PostgresConfig::parse_dsn(&owner_dsn)
+                .map_err(|e| e.to_string())?
+                .with_transport_policy(
+                    grdr_ports::transport::BackendTransportPolicy::AdapterDefault,
+                );
             PostgresRelationalStore::connect(config)
                 .and_then(|owner| owner.apply_schema(SchemaApply::Additive))
                 .map(|_| ())
@@ -43,7 +47,9 @@ fn migrated() -> Result<(), String> {
 fn replica() -> TestResult<PostgresRelationalStore> {
     migrated()?;
     let dsn = std::env::var(DSN_VAR)?;
-    let config = PostgresConfig::parse_dsn(&dsn)?.with_token_use_statement_timeout_ms(2_000);
+    let config = PostgresConfig::parse_dsn(&dsn)?
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+        .with_token_use_statement_timeout_ms(2_000);
     let store = PostgresRelationalStore::connect(config)?;
     store.check_runtime_schema()?;
     Ok(store)
