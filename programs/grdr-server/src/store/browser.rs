@@ -11,6 +11,7 @@ use grdr_model::{
 };
 
 use super::AppState;
+use super::policy_ops::PolicyWriter;
 
 impl AppState {
     pub async fn list_browser_policies(&self) -> Vec<BrowserAppPolicy> {
@@ -18,8 +19,9 @@ impl AppState {
         guard.browser_policies.clone()
     }
 
-    pub async fn update_browser_policy(
+    pub(crate) async fn update_browser_policy(
         &self,
+        writer: PolicyWriter<'_>,
         id: &str,
         input: UpdateBrowserAppPolicyInput,
     ) -> Result<BrowserAppPolicy, CodedError> {
@@ -59,9 +61,10 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 kind: "browser.policy.updated".into(),
-                actor: "console-operator".into(),
+                actor: writer.principal.to_owned(),
                 summary: format!(
                     "Updated browser policy `{}` to mode {:?}",
                     updated.name, updated.mode
