@@ -22,6 +22,7 @@ pub enum PostgresStatementId {
     ListFindings,
     UpsertPolicyPack,
     DeletePolicyPack,
+    DeletePolicyPackById,
     GetPolicyPack,
     ListPolicyPacks,
     UpsertUser,
@@ -71,6 +72,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
         PostgresStatementId::DeletePolicyPack,
+        PostgresStatementId::DeletePolicyPackById,
         PostgresStatementId::GetPolicyPack,
         PostgresStatementId::ListPolicyPacks,
         PostgresStatementId::UpsertUser,
@@ -181,6 +183,9 @@ impl PostgresSqlRegistry {
             }
             PostgresStatementId::ListFindings => {
                 "SELECT payload_json::text FROM finding WHERE organisation_id = ANY($1::text[]) ORDER BY detected_at DESC, finding_id ASC"
+            }
+            PostgresStatementId::DeletePolicyPackById => {
+                "DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2"
             }
             PostgresStatementId::UpsertPolicyPack => {
                 "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)

@@ -110,6 +110,7 @@ impl AppState {
             actor: actor.to_owned(),
             summary: summary.to_owned(),
             target: target.to_owned(),
+            policy_change: None,
         }];
         if let Some(storage) = &self.storage {
             let merged = storage.merge_audit(&entry)?;

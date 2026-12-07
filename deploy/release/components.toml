@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+schema = "grdr.release-components.v1alpha1"
+
+[brand]
+contract = "contracts/interface/brand/brand.toml"
+
+[fips]
+feature = "fips"
+asset_suffix = "-fips"
+extra_test_packages = ["grdr-crypto"]
+
+[drift_checks]
+wix_manifests = ["deploy/packaging/wix/Package.wxs"]
+nfpm_manifests = [
+  "deploy/packaging/deb/nfpm.yaml",
+  "deploy/packaging/deb/nfpm-server.yaml",
+  "deploy/packaging/rpm/nfpm.yaml",
+  "deploy/packaging/rpm/nfpm-server.yaml",
+]
+
+[targets.linux]
+exe_ext = ""
+shared_lib_prefix = "lib"
+shared_lib_ext = ".so"
+bin_mode = 0o755
+lib_mode = 0o755
+
+[targets.macos]
+exe_ext = ""
+shared_lib_prefix = "lib"
+shared_lib_ext = ".dylib"
+bin_mode = 0o755
+lib_mode = 0o755
+
+[targets.windows]
+exe_ext = ".exe"
+shared_lib_prefix = ""
+shared_lib_ext = ".dll"
+bin_mode = 0o755
+lib_mode = 0o755
+
+[archives.user]
+kind = "user-archive"
+suffix = "-user"
+layout = "archive"
+checksum_suffix = ".bins.sha256"
+sbom_suffix = ".cdx.json"
+
+[archives.user.formats]
+linux = "tar.zst"
+macos = "tar.zst"
+windows = "zip"
+
+[archives.server]
+kind = "server-binary"
+name_suffix = "-server"
+layout = "standalone"
+checksum_suffix = ".bins.sha256"
+sbom_suffix = ".cdx.json"
+
+[artefact_kinds]
+sbom = { suffixes = [".cdx.json"], kind = "sbom" }
+provenance = { suffixes = [".sigstore.json"], kind = "provenance" }
+helm_chart = { suffixes = [".tgz"], kind = "helm-chart" }
+kernel_object = { suffixes = [".o"], kind = "kernel-object" }
+kernel_object_manifest = { suffixes = [".o.manifest.json", ".o.manifest.sig"], kind = "kernel-object-manifest" }
+checksums = { suffixes = [".bins.sha256", ".o.sha256", ".sha256"], kind = "checksums" }
+
+[[components]]
+package = "grdr"
+manifest_path = "programs/grdr/Cargo.toml"
+workspace = true
+artifact_stem = "grdr"
+kind = "bin"
+fips_capable = true
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-daemon"
+manifest_path = "programs/grdr-daemon/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-daemon"
+kind = "bin"
+fips_capable = true
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-engine"
+manifest_path = "programs/grdr-engine/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-engine"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-uplink"
+manifest_path = "programs/grdr-uplink/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-uplink"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-hook"
+manifest_path = "programs/grdr-hook/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-hook"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-updater"
+manifest_path = "programs/grdr-updater/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-updater"
+kind = "bin"
+fips_capable = true
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-run"
+manifest_path = "programs/grdr-run/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-run"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-mcp"
+manifest_path = "programs/grdr-mcp/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-mcp"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-acp"
+manifest_path = "programs/grdr-acp/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-acp"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-approve"
+manifest_path = "programs/grdr-approve/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-approve"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-infer"
+manifest_path = "programs/grdr-infer/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-infer"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-proxy"
+manifest_path = "programs/grdr-proxy/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-proxy"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-tray"
+manifest_path = "programs/grdr-tray/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-tray"
+kind = "bin"
+fips_capable = false
+os = ["windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-desktop"
+manifest_path = "desktop/grdr-desktop/Cargo.toml"
+workspace = false
+artifact_stem = "grdr-desktop"
+kind = "bin"
+fips_capable = false
+os = ["linux", "macos", "windows"]
+archives = ["user"]
+
+[[components]]
+package = "grdr-wsl-plugin"
+manifest_path = "programs/grdr-wsl-plugin/Cargo.toml"
+workspace = true
+artifact_stem = "grdr_wsl"
+kind = "cdylib"
+fips_capable = false
+os = ["windows"]
+archives = ["user"]
+aliases = ["grdr-wsl.dll"]
+
+[[components]]
+package = "grdr-server"
+manifest_path = "programs/grdr-server/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-server"
+kind = "bin"
+fips_capable = true
+os = ["linux", "macos", "windows"]
+archives = ["server"]
