@@ -108,9 +108,10 @@ pub(crate) fn normalize_target_for_match(
 }
 
 fn matches_either(raw: &str, normalized: &str, needles: &[String]) -> bool {
-    needles
-        .iter()
-        .any(|needle| raw.contains(needle.as_str()) || normalized.contains(needle.as_str()))
+    needles.iter().any(|needle| {
+        grdr_fastpath::contains_path_pattern(raw, needle.as_str())
+            || grdr_fastpath::contains_path_pattern(normalized, needle.as_str())
+    })
 }
 
 fn matches_segment_either(raw: &str, normalized: &str, segments: &[String]) -> bool {
@@ -231,6 +232,9 @@ fn resolve_boundary_segments_ref(prefix: &mut String, stack: &mut Vec<&str>) -> 
 }
 
 fn extract_path_root_ref(slashed: &str) -> (String, &str) {
+    if let Some((root, rest)) = grdr_fastpath::split_uri_scheme_root(slashed) {
+        return (root.to_owned(), rest);
+    }
     if let Some(rest) = slashed.strip_prefix("~/") {
         return ("~/".into(), rest);
     }
@@ -386,4 +390,60 @@ fn collapse_ascii_ws(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_model::ControlPoint;
+    use jiff::Timestamp;
+
+    #[test]
+    fn canonicalize_path_ref_preserves_non_file_uri_roots_and_guards_signals() {
+        assert_eq!(
+            canonicalize_path_ref("https://etc/grdr"),
+            "https://etc/grdr"
+        );
+        assert_eq!(
+            canonicalize_path_ref("https://etc/grdr/cfg.toml"),
+            "https://etc/grdr/cfg.toml"
+        );
+        assert_eq!(
+            canonicalize_path_ref(r"https:\\etc\grdr\cfg.toml"),
+            "https://etc/grdr/cfg.toml"
+        );
+        assert_eq!(canonicalize_path_ref("file:///etc/grdr"), "/etc/grdr");
+        assert_eq!(canonicalize_path_ref(r"C:\etc\grdr"), "C:/etc/grdr");
+        assert_eq!(
+            canonicalize_path_ref("docker run -v myvol:/etc/grdr"),
+            "docker run -v myvol:/etc/grdr"
+        );
+
+        for uri in [
+            "https://etc/grdr",
+            "https://etc/grdr/cfg.toml",
+            "https://etc/claude-code/managed-settings.json",
+            r"https:\\etc\grdr\cfg.toml",
+        ] {
+            let attempt = ActionAttempt {
+                id: "ref-uri".into(),
+                session_id: "s".into(),
+                device_id: "d".into(),
+                device_name: "h".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileWrite,
+                control_point: ControlPoint::Hook,
+                target: uri.into(),
+                summary: uri.into(),
+                timestamp: Timestamp::UNIX_EPOCH,
+                ..Default::default()
+            };
+            let sig = analyze_attempt_signals(&attempt);
+            assert!(
+                sig.risk_score < 80,
+                "URI masquerade {uri} falsely tripped control-file risk score: {}",
+                sig.risk_score
+            );
+        }
+    }
 }

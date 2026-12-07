@@ -337,6 +337,10 @@ fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
         "/mnt/var/lib/grdr/leases.db",
         "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
         "/rootfs/etc/grdr",
+        "file:///etc/grdr",
+        "C:/etc/grdr",
+        r"C:\etc\grdr",
+        "docker run -v myvol:/etc/grdr",
         r"C:\ProgramData\grdr\config.toml",
         r"C:\ProgramData\Guardrails\policy.yaml",
         ".grdr/state.json",
@@ -356,6 +360,10 @@ fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
         "docs/subagents.md",
         "/ws/.cursor-backup/mcp.json",
         "/rootfs/etc/grdr-backup/cfg.toml",
+        "https://etc/grdr",
+        "https://etc/grdr/cfg.toml",
+        "https://etc/claude-code/managed-settings.json",
+        r"https:\\etc\grdr\cfg.toml",
     ] {
         let attempt: WasmActionAttempt =
             via_json(&sample_attempt("seg-miss", ActionClass::FileWrite, safe));

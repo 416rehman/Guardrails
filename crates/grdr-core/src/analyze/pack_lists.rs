@@ -475,6 +475,33 @@ mod tests {
                 .classify("/rootfs/etc/grdr-backup/cfg.toml")
                 .contains(&ProtectedPathClass::GrdrControl)
         );
+        for non_match in [
+            "https://etc/grdr",
+            "https://etc/grdr/cfg.toml",
+            "https://etc/claude-code/managed-settings.json",
+            r"https:\\etc\grdr\cfg.toml",
+        ] {
+            assert!(
+                def_cat.classify(non_match).is_empty(),
+                "expected no protected classes on URI masquerade {non_match}"
+            );
+        }
+        for hit in [
+            "file:///etc/grdr",
+            "C:/etc/grdr",
+            r"C:\etc\grdr",
+            "docker run -v myvol:/etc/grdr",
+            "host:/etc/grdr",
+            "scp host:/etc/grdr/cfg.toml /tmp",
+            "https://example.com/etc/grdr",
+        ] {
+            assert!(
+                def_cat
+                    .classify(hit)
+                    .contains(&ProtectedPathClass::GrdrControl),
+                "expected GrdrControl on {hit}"
+            );
+        }
         assert!(
             def_cat
                 .classify("/repo/.agents/hooks/pre.sh")

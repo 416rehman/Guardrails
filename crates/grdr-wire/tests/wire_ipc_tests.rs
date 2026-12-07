@@ -1163,6 +1163,14 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
             verdict: FastVerdict::Deny,
             match_kind: FloorMatchKind::Contains,
             rule_id: "essentials.agent-control-files".into(),
+            pattern: "/etc/grdr/".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
             pattern: "/var/lib/grdr/".into(),
             agents: Vec::new(),
         },
@@ -1183,12 +1191,30 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
         "/rootfs/etc/claude-code/managed-settings.json",
         "/mnt/var/lib/grdr/leases.db",
         "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+        "file:///etc/grdr",
+        "C:/etc/grdr",
+        r"C:\etc\grdr",
+        "docker run -v myvol:/etc/grdr",
     ] {
         if !seg_rules
             .iter()
             .any(|r| r.matches(FastActionClass::FileWrite, "claude-code", hit))
         {
             return Err(format!("wire floor missed segment/dir target {hit}").into());
+        }
+    }
+    for miss in [
+        "docs/subagents.md",
+        "https://etc/grdr",
+        "https://etc/grdr/cfg.toml",
+        "https://etc/claude-code/managed-settings.json",
+        r"https:\\etc\grdr\cfg.toml",
+    ] {
+        if seg_rules
+            .iter()
+            .any(|r| r.matches(FastActionClass::FileWrite, "claude-code", miss))
+        {
+            return Err(format!("wire floor false-matched {miss}").into());
         }
     }
     let subpath_rule = FloorRuleRecord {
@@ -1205,15 +1231,6 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
         "https://canary.discord.com/api/webhooks/123",
     ) {
         return Err("wire floor missed subpath target_contains".into());
-    }
-    if seg_rules.iter().any(|r| {
-        r.matches(
-            FastActionClass::FileWrite,
-            "claude-code",
-            "docs/subagents.md",
-        )
-    }) {
-        return Err("wire floor false-matched docs/subagents.md".into());
     }
     let alias_rule = FloorRuleRecord {
         action_class: FastActionClass::FileRead,

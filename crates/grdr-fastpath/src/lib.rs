@@ -202,12 +202,48 @@ pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
     if h.len() < n.len() {
         return false;
     }
-    h.windows(n.len()).any(|window| {
-        window
-            .iter()
-            .zip(n.iter())
-            .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
+    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
+    h.windows(n.len()).enumerate().any(|(idx, window)| {
+        (!leading_slash || idx == 0 || !is_uri_scheme_slash(h, idx))
+            && window
+                .iter()
+                .zip(n.iter())
+                .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
     })
+}
+
+pub fn contains_path_pattern(lower_path: &str, needle: &str) -> bool {
+    if needle.starts_with('/') || needle.starts_with('\\') {
+        lower_path
+            .match_indices(needle)
+            .any(|(idx, _)| !is_uri_scheme_slash(lower_path.as_bytes(), idx))
+    } else {
+        lower_path.contains(needle)
+    }
+}
+
+pub fn split_uri_scheme_root(slashed: &str) -> Option<(&str, &str)> {
+    let bytes = slashed.as_bytes();
+    let colon_idx = bytes.iter().position(|&b| b == b':')?;
+    if colon_idx <= 1 {
+        return None;
+    }
+    let scheme = bytes.get(..colon_idx)?;
+    let first = scheme.first()?;
+    if !first.is_ascii_alphabetic() || !scheme.iter().all(|&b| is_scheme_byte(b)) {
+        return None;
+    }
+    if scheme.eq_ignore_ascii_case(b"file") {
+        return None;
+    }
+    let root_end = colon_idx.checked_add(3)?;
+    let after_colon = bytes.get(colon_idx..root_end)?;
+    if after_colon != b"://" {
+        return None;
+    }
+    let root = slashed.get(..root_end)?;
+    let rest = slashed.get(root_end..)?;
+    Some((root, rest))
 }
 
 fn dir_stem_prefix(n: &[u8]) -> Option<&[u8]> {
@@ -249,8 +285,14 @@ fn is_scheme_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
 }
 
-fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
-    let Some(before_slash) = h.get(..idx).and_then(|head| head.strip_suffix(b":/")) else {
+pub fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
+    let Some(head) = h.get(..idx) else {
+        return false;
+    };
+    let Some(before_slash) = head
+        .strip_suffix(b":/")
+        .or_else(|| head.strip_suffix(b":\\"))
+    else {
         return false;
     };
     let scheme_len = before_slash
@@ -258,15 +300,24 @@ fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
         .rev()
         .take_while(|&&b| is_scheme_byte(b))
         .count();
-    let token_start_ok = match before_slash.len().checked_sub(scheme_len) {
-        Some(0) => true,
-        Some(pos) => pos
-            .checked_sub(1)
-            .and_then(|prev| before_slash.get(prev))
-            .is_some_and(|&b| is_command_boundary(b)),
-        None => false,
+    if scheme_len <= 1 {
+        return false;
+    }
+    let Some(scheme_start) = before_slash.len().checked_sub(scheme_len) else {
+        return false;
     };
-    scheme_len > 1 && token_start_ok
+    if !before_slash
+        .get(scheme_start)
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
+        return false;
+    }
+    match scheme_start.checked_sub(1) {
+        None => true,
+        Some(prev) => before_slash
+            .get(prev)
+            .is_some_and(|&b| is_command_boundary(b)),
+    }
 }
 
 fn is_segment_left_boundary(h: &[u8], idx: usize, leading_slash: bool) -> bool {
@@ -1039,6 +1090,26 @@ mod tests {
                 "file:///etc/claude-code/managed-settings.json",
                 br#"{"tool_name":"Write","tool_input":{"file_path":"file:///etc/claude-code/managed-settings.json"}}"#,
             ),
+            (
+                "file:///etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"file:///etc/grdr"}}"#,
+            ),
+            (
+                "C:/etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:/etc/grdr"}}"#,
+            ),
+            (
+                r"C:\etc\grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\etc\\grdr"}}"#,
+            ),
+            (
+                "docker run -v myvol:/etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"docker run -v myvol:/etc/grdr"}}"#,
+            ),
+            (
+                "scp host:/etc/grdr /tmp",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"scp host:/etc/grdr /tmp"}}"#,
+            ),
         ] {
             assert_eq!(
                 evaluate_failsafe(FastActionClass::FileWrite, target).map(|h| h.verdict),
@@ -1052,15 +1123,83 @@ mod tests {
             );
         }
 
-        for safe in [
-            "/rootfs/myetc/claude-code/managed-settings.json",
-            "/rootfs/etc/grdr-backup/cfg.toml",
-            "https://etc/grdr/cfg.toml",
+        for (safe, hook_json) in [
+            (
+                "/rootfs/myetc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/myetc/claude-code/managed-settings.json"}}"#.as_slice(),
+            ),
+            (
+                "/rootfs/etc/grdr-backup/cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/etc/grdr-backup/cfg.toml"}}"#,
+            ),
+            (
+                "https://etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https://etc/grdr"}}"#,
+            ),
+            (
+                "https://etc/grdr/cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https://etc/grdr/cfg.toml"}}"#,
+            ),
+            (
+                "https://etc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https://etc/claude-code/managed-settings.json"}}"#,
+            ),
+            (
+                r"https:\\etc\grdr\cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https:\\\\etc\\grdr\\cfg.toml"}}"#,
+            ),
         ] {
             assert!(
                 evaluate_failsafe(FastActionClass::FileWrite, safe).is_none(),
                 "failsafe false-matched {safe}"
             );
+            assert_eq!(
+                scan_hook_payload(hook_json, 4096).flags & FLAG_CONTROL_PATH,
+                0,
+                "scanner false-matched FLAG_CONTROL_PATH on {safe}"
+            );
         }
+
+        assert_eq!(
+            split_uri_scheme_root("https://etc/grdr/cfg.toml"),
+            Some(("https://", "etc/grdr/cfg.toml"))
+        );
+        assert_eq!(
+            split_uri_scheme_root("s3+http://bucket/etc/grdr"),
+            Some(("s3+http://", "bucket/etc/grdr"))
+        );
+        assert_eq!(split_uri_scheme_root("https://"), Some(("https://", "")));
+        assert_eq!(split_uri_scheme_root("file:///etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("FILE://localhost/etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("C:/etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("docker run -v myvol:/etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("123://etc/grdr"), None);
+
+        assert!(is_uri_scheme_slash(b"https://etc/grdr", 7));
+        assert!(is_uri_scheme_slash(br"https:\\etc\grdr\cfg.toml", 7));
+        assert!(is_uri_scheme_slash(b"curl https://etc/grdr", 12));
+        assert!(!is_uri_scheme_slash(b"C:/etc/grdr", 2));
+        assert!(!is_uri_scheme_slash(b"C://etc/grdr", 3));
+        assert!(!is_uri_scheme_slash(br"C:\etc\grdr", 2));
+        assert!(!is_uri_scheme_slash(br"C:\\etc\grdr", 3));
+        assert!(!is_uri_scheme_slash(b"file:///etc/grdr", 7));
+        assert!(!is_uri_scheme_slash(b"docker run -v myvol:/etc/grdr", 20));
+        assert!(!is_uri_scheme_slash(b"scp host:/etc/grdr /tmp", 9));
+        assert!(!is_uri_scheme_slash(b"123://etc/grdr", 5));
+        assert!(!is_uri_scheme_slash(b"foo_bar://etc/grdr", 9));
+
+        assert!(!contains_path_pattern(
+            "https://etc/grdr/cfg.toml",
+            "/etc/grdr/"
+        ));
+        assert!(contains_path_pattern(
+            "https://example.com/etc/grdr/cfg.toml",
+            "/etc/grdr/"
+        ));
+        assert!(contains_path_pattern(
+            "docker run -v myvol:/etc/grdr/cfg.toml",
+            "/etc/grdr/"
+        ));
+        assert!(!contains_norm_icase("https://etc/crontab", "/etc/cron"));
     }
 }

@@ -413,6 +413,22 @@ mod tests {
             ),
             (ActionClass::FileWrite, "/rootfs/etc/grdr", true),
             (ActionClass::FileWrite, "/rootfs/etc/grdr-backup/cfg", false),
+            (ActionClass::FileWrite, "https://etc/grdr", false),
+            (ActionClass::FileWrite, "https://etc/grdr/cfg.toml", false),
+            (
+                ActionClass::FileWrite,
+                "https://etc/claude-code/managed-settings.json",
+                false,
+            ),
+            (ActionClass::FileWrite, r"https:\\etc\grdr\cfg.toml", false),
+            (ActionClass::FileWrite, "file:///etc/grdr", true),
+            (ActionClass::FileWrite, "C:/etc/grdr", true),
+            (ActionClass::FileWrite, r"C:\etc\grdr", true),
+            (
+                ActionClass::FileWrite,
+                "docker run -v myvol:/etc/grdr",
+                true,
+            ),
             (ActionClass::FileWrite, r"C:\ProgramData\grdr", true),
             (ActionClass::FileWrite, "docs/subagents.md", false),
             (
@@ -423,11 +439,19 @@ mod tests {
             (ActionClass::Exec, "git status", false),
         ];
 
+        let bin = compile_binary_floor_table(&packs).unwrap();
         for (class, target, expect_deny) in cases {
             let floor_hit = evaluate_compiled_floor(&floor, class, "claude-code", target);
-            assert_eq!(floor_hit.is_some(), expect_deny);
+            assert_eq!(
+                floor_hit.is_some(),
+                expect_deny,
+                "compiled floor on {target}"
+            );
+            let bin_match =
+                evaluate_binary_floor(&bin, class, true, &[], "claude-code", target).unwrap();
+            assert_eq!(bin_match.is_some(), expect_deny, "binary floor on {target}");
 
-            if expect_deny && !target.contains("..") {
+            if !target.contains("..") {
                 let attempt = ActionAttempt {
                     id: "att".into(),
                     session_id: "s1".into(),
@@ -442,12 +466,15 @@ mod tests {
                     ..Default::default()
                 };
                 let full = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
-                assert_eq!(full.verdict, Verdict::Deny);
-                assert_eq!(floor_hit.unwrap().rule_id, full.rule_id.unwrap());
+                if expect_deny {
+                    assert_eq!(full.verdict, Verdict::Deny, "core deny on {target}");
+                    assert_eq!(floor_hit.unwrap().rule_id, full.rule_id.unwrap());
+                } else {
+                    assert_ne!(full.verdict, Verdict::Deny, "core false deny on {target}");
+                }
             }
         }
 
-        let bin = compile_binary_floor_table(&packs).unwrap();
         let bin_hit = evaluate_binary_floor(
             &bin,
             ActionClass::FileWrite,

@@ -484,7 +484,8 @@ fn is_destructive_git(lower_args: &[String]) -> bool {
 }
 
 fn matches_either(raw: &str, normalized: &str, needles: &[String]) -> bool {
-    needles
-        .iter()
-        .any(|needle| raw.contains(needle.as_str()) || normalized.contains(needle.as_str()))
+    needles.iter().any(|needle| {
+        grdr_fastpath::contains_path_pattern(raw, needle.as_str())
+            || grdr_fastpath::contains_path_pattern(normalized, needle.as_str())
+    })
 }
