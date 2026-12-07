@@ -434,7 +434,8 @@ pub fn build_operator_router_with_security(
 ) -> Router {
     security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
-    let op_state = (*state.operator_plane).clone();
+    let mut op_state = (*state.operator_plane).clone();
+    op_state.limits = state.limits.clone();
     let op_auth_state = AuthLayerState::for_operator(security.clone(), op_state.clone());
 
     let organisation_routes = Router::new()
