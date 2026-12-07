@@ -49,6 +49,8 @@ pub struct StoreData {
     pub surfaces: surfaces_types::SurfacesGovernanceState,
     #[serde(default)]
     pub respond: surfaces_respond::RespondOperationsState,
+    #[serde(default)]
+    pub detections: super::detection_packs::DetectionPacksState,
     /// The operator plane's applied ceiling, read from the operator realm and never persisted
     /// with tenant state.
     #[serde(skip)]
@@ -111,6 +113,7 @@ impl Default for StoreData {
             audit: Vec::new(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
             respond: surfaces_respond::RespondOperationsState::default(),
+            detections: super::detection_packs::DetectionPacksState::default(),
             operator_ceiling: OperatorCeiling::default(),
         }
     }
