@@ -550,6 +550,29 @@ message AuditEntry {
   string summary = 5 [(data_class) = DATA_CLASS_DERIVED];
   // Affected target resource identifier.
   string target = 6 [(data_class) = DATA_CLASS_IDENTIFIER, (filterable) = true, (sealable) = true];
+  // Policy revision and rule snapshots, when the entry records a policy change.
+  PolicyAuditChange policy_change = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The rule and pack revision associated with a policy change.
+message PolicyAuditChange {
+  // Identifier shared by all entries for the change.
+  string change_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Server-recorded surface or policy source.
+  string source = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Source reference, such as a Git commit.
+  optional string source_ref = 3 [(data_class) = DATA_CLASS_IDENTIFIER, (sealable) = true];
+  // Principal who approved the change, if approval was required.
+  optional string approver = 4 [(data_class) = DATA_CLASS_IDENTIFIER, (sealable) = true];
+  // Identifier of the affected policy pack.
+  string pack_id = 5 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Digest of the signed pack content after the change.
+  optional string revision_digest = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Rule content before the change, absent for a new rule.
+  PolicyRule before = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Rule content after the change, absent for a deleted rule.
+  PolicyRule after = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
