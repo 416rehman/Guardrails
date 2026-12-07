@@ -34,92 +34,6 @@ pub struct LocalActivitySource<'a> {
     limits: &'static ActivityLimits,
 }
 
-fn activity_limits() -> Result<&'static ActivityLimits, ActivityError> {
-    LIMITS
-        .get_or_init(|| {
-            load_embedded_limits()
-                .map(|c| c.activity)
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))
-}
-
-/// Runs one `ActivityService` read (`method` is its short name, `request` the encoded request)
-/// over the receipts the local account `owner` owns, and returns the encoded response. The
-/// person reads their own activity, so nothing is suppressed and their name is not hidden.
-pub fn read_for_account(
-    db: &FlightRecorderDb,
-    owner: &str,
-    method: &str,
-    request: &[u8],
-    now_ms: i64,
-) -> Result<Vec<u8>, ActivityError> {
-    let limits = activity_limits()?;
-    let source = LocalActivitySource::for_account(db, owner)?;
-    let filter_limits = load_embedded_limits()
-        .map(|c| c.filter)
-        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))?;
-    let ctx = ActivityContext {
-        source: &source,
-        limits,
-        filter_limits: &filter_limits,
-        privacy: ReadPrivacy {
-            identity_mode: IdentityMode::Named,
-            audience: ReadAudience::Owner,
-        },
-        now_ms,
-    };
-    read_encoded(&ctx, method, request)
-}
-
-/// Records a signed receipt (`payload` is its encoding) for the local account `account`,
-/// keyed by its Activity event id so `GetEvent` finds it without a scan.
-pub fn record_receipt(
-    db: &mut FlightRecorderDb,
-    session_key: &str,
-    account: &str,
-    receipt: &DecisionReceipt,
-    payload: &[u8],
-) -> Result<i64, RecorderError> {
-    db.append_owned_event(
-        receipt.decided_at.as_second(),
-        "decision",
-        RECEIPT_KIND,
-        session_key,
-        RecordOwner {
-            account,
-            key: receipt_event_id(receipt),
-        },
-        payload,
-    )
-}
-
-fn recorder_error(err: RecorderError) -> ActivityError {
-    ActivityError::source(format!("The local event store could not be read: {err}"))
-}
-
-/// Indexed seconds covering a millisecond window, widened by the write skew.
-fn seconds(window: &TimeWindow, skew_secs: i64) -> (i64, i64) {
-    let since = window
-        .start_ms
-        .div_euclid(MS_PER_SEC)
-        .saturating_sub(skew_secs);
-    let until = window
-        .end_ms
-        .saturating_sub(1)
-        .div_euclid(MS_PER_SEC)
-        .saturating_add(skew_secs)
-        .max(since);
-    (since, until)
-}
-
-fn time(unix_s: i64) -> String {
-    Timestamp::from_second(unix_s)
-        .map(|t| t.to_string())
-        .unwrap_or_default()
-}
-
 impl<'a> LocalActivitySource<'a> {
     /// The receipts `owner` (an account key the daemon derives from the caller's OS identity)
     /// owns; an empty key owns nothing, so it is refused.
@@ -166,16 +80,6 @@ impl<'a> LocalActivitySource<'a> {
             }
         }
     }
-}
-
-fn decode_receipt(entry: &RecordedEntry) -> Option<DecisionReceipt> {
-    serde_json::from_slice(&entry.payload).ok()
-}
-
-/// The recorder holds signed receipts only, so a local row carries no turn, person or Finding
-/// link, and its template comes from the receipt's target (see the parity test).
-fn row(receipt: &DecisionReceipt) -> ActivityRow {
-    row_from_receipt(receipt, None, false)
 }
 
 impl ActivitySource for LocalActivitySource<'_> {
@@ -273,4 +177,100 @@ impl ActivitySource for LocalActivitySource<'_> {
     fn supports(&self, _: Capability) -> bool {
         false
     }
+}
+
+fn activity_limits() -> Result<&'static ActivityLimits, ActivityError> {
+    LIMITS
+        .get_or_init(|| {
+            load_embedded_limits()
+                .map(|c| c.activity)
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))
+}
+
+/// Runs one `ActivityService` read (`method` is its short name, `request` the encoded request)
+/// over the receipts the local account `owner` owns, and returns the encoded response. The
+/// person reads their own activity, so nothing is suppressed and their name is not hidden.
+pub fn read_for_account(
+    db: &FlightRecorderDb,
+    owner: &str,
+    method: &str,
+    request: &[u8],
+    now_ms: i64,
+) -> Result<Vec<u8>, ActivityError> {
+    let limits = activity_limits()?;
+    let source = LocalActivitySource::for_account(db, owner)?;
+    let filter_limits = load_embedded_limits()
+        .map(|c| c.filter)
+        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))?;
+    let ctx = ActivityContext {
+        source: &source,
+        limits,
+        filter_limits: &filter_limits,
+        privacy: ReadPrivacy {
+            identity_mode: IdentityMode::Named,
+            audience: ReadAudience::Owner,
+        },
+        now_ms,
+    };
+    read_encoded(&ctx, method, request)
+}
+
+/// Records a signed receipt (`payload` is its encoding) for the local account `account`,
+/// keyed by its Activity event id so `GetEvent` finds it without a scan.
+pub fn record_receipt(
+    db: &mut FlightRecorderDb,
+    session_key: &str,
+    account: &str,
+    receipt: &DecisionReceipt,
+    payload: &[u8],
+) -> Result<i64, RecorderError> {
+    db.append_owned_event(
+        receipt.decided_at.as_second(),
+        "decision",
+        RECEIPT_KIND,
+        session_key,
+        RecordOwner {
+            account,
+            key: receipt_event_id(receipt),
+        },
+        payload,
+    )
+}
+
+fn recorder_error(err: RecorderError) -> ActivityError {
+    ActivityError::source(format!("The local event store could not be read: {err}"))
+}
+
+/// Indexed seconds covering a millisecond window, widened by the write skew.
+fn seconds(window: &TimeWindow, skew_secs: i64) -> (i64, i64) {
+    let since = window
+        .start_ms
+        .div_euclid(MS_PER_SEC)
+        .saturating_sub(skew_secs);
+    let until = window
+        .end_ms
+        .saturating_sub(1)
+        .div_euclid(MS_PER_SEC)
+        .saturating_add(skew_secs)
+        .max(since);
+    (since, until)
+}
+
+fn time(unix_s: i64) -> String {
+    Timestamp::from_second(unix_s)
+        .map(|t| t.to_string())
+        .unwrap_or_default()
+}
+
+fn decode_receipt(entry: &RecordedEntry) -> Option<DecisionReceipt> {
+    serde_json::from_slice(&entry.payload).ok()
+}
+
+/// The recorder holds signed receipts only, so a local row carries no turn, person or Finding
+/// link, and its template comes from the receipt's target (see the parity test).
+fn row(receipt: &DecisionReceipt) -> ActivityRow {
+    row_from_receipt(receipt, None, false)
 }

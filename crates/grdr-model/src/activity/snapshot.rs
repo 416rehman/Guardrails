@@ -37,27 +37,6 @@ pub struct SnapshotSource {
     dropped_through_ms: Option<i64>,
 }
 
-fn rfc3339(ms: i64) -> String {
-    Timestamp::from_millisecond(ms)
-        .map(|t| t.to_string())
-        .unwrap_or_default()
-}
-
-/// A Finding links an event of its session when it names the event's rule, or, with no
-/// rule, the event's raw target.
-fn finding_keys(findings: &[Finding]) -> BTreeSet<(String, String)> {
-    findings
-        .iter()
-        .map(|f| {
-            let key = f
-                .rule_id
-                .clone()
-                .map_or_else(|| format!("target:{}", f.target), |r| format!("rule:{r}"));
-            (f.session_id.clone(), key)
-        })
-        .collect()
-}
-
 impl SnapshotSource {
     pub fn new(records: &SnapshotRecords<'_>) -> Self {
         let attempts: BTreeMap<&str, &ActionAttempt> = records
@@ -189,4 +168,25 @@ impl ActivitySource for SnapshotSource {
     fn supports(&self, _: Capability) -> bool {
         true
     }
+}
+
+fn rfc3339(ms: i64) -> String {
+    Timestamp::from_millisecond(ms)
+        .map(|t| t.to_string())
+        .unwrap_or_default()
+}
+
+/// A Finding links an event of its session when it names the event's rule, or, with no
+/// rule, the event's raw target.
+fn finding_keys(findings: &[Finding]) -> BTreeSet<(String, String)> {
+    findings
+        .iter()
+        .map(|f| {
+            let key = f
+                .rule_id
+                .clone()
+                .map_or_else(|| format!("target:{}", f.target), |r| format!("rule:{r}"));
+            (f.session_id.clone(), key)
+        })
+        .collect()
 }

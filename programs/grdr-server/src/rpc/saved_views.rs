@@ -196,6 +196,7 @@ pub async fn list_saved_views(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: ListSavedViewsRequest| async move {
+            let _tenant = super::activity_reads::tenant_ctx(&auth)?;
             let pseudonymous = state.inner.read().await.effective_privacy().identity_mode
                 == IdentityMode::Pseudonymous;
             let views: Vec<SavedView> = tenant_views(&state, &auth.tenant_id)?
@@ -257,6 +258,7 @@ pub async fn create_saved_view(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: CreateSavedViewRequest| async move {
+            let _tenant = super::activity_reads::tenant_ctx(&auth)?;
             let view = checked(&state, req.view)?;
             let _gate = state.kv.lock().await;
             let mine = tenant_views(&state, &auth.tenant_id)?
@@ -296,6 +298,7 @@ pub async fn update_saved_view(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: UpdateSavedViewRequest| async move {
+            let _tenant = super::activity_reads::tenant_ctx(&auth)?;
             let view = checked(&state, req.view)?;
             let _gate = state.kv.lock().await;
             let current = owned(&state, &auth, &view.id)?;
@@ -335,6 +338,7 @@ pub async fn delete_saved_view(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: DeleteSavedViewRequest| async move {
+            let _tenant = super::activity_reads::tenant_ctx(&auth)?;
             if req.id.is_empty() {
                 return Err(invalid(
                     CODE_ACTIVITY_INVALID_FIELD,

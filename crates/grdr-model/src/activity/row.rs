@@ -72,16 +72,6 @@ impl ActivityRow {
     }
 }
 
-/// Wire name of a row value: enum values by their `wire_name`, booleans as `true`/`false`.
-pub(super) fn wire_value(field: &super::RegistryField, value: &RowValue<'_>) -> String {
-    match value {
-        RowValue::Text(s) => (*s).to_owned(),
-        RowValue::Enum(n) => field.enum_values.get(n).cloned().unwrap_or_default(),
-        RowValue::Bool(b) => b.to_string(),
-        RowValue::Number(n) => n.to_string(),
-    }
-}
-
 impl FilterRecord for ActivityRow {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
         let reg = super::registry().ok()?;
@@ -92,6 +82,16 @@ impl FilterRecord for ActivityRow {
             RowValue::Number(n) => FilterValue::U64(n),
             other => FilterValue::Text(wire_value(spec, &other)),
         })
+    }
+}
+
+/// Wire name of a row value: enum values by their `wire_name`, booleans as `true`/`false`.
+pub(super) fn wire_value(field: &super::RegistryField, value: &RowValue<'_>) -> String {
+    match value {
+        RowValue::Text(s) => (*s).to_owned(),
+        RowValue::Enum(n) => field.enum_values.get(n).cloned().unwrap_or_default(),
+        RowValue::Bool(b) => b.to_string(),
+        RowValue::Number(n) => n.to_string(),
     }
 }
 

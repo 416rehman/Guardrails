@@ -18,63 +18,14 @@ use crate::recorder::{
 use crate::recorder_retention::ensure_sqlite_family_not_symlink;
 use crate::zstd_frame::decompress_zstd_frame;
 
+static ACTIVITY_LIMITS: OnceLock<Result<ActivityLimits, String>> = OnceLock::new();
+
 /// The local account a record belongs to (an account key such as `uid=1000;sid=`) and the key
 /// one record is found by within that account's records of its kind.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RecordOwner<'a> {
     pub account: &'a str,
     pub key: &'a str,
-}
-
-static ACTIVITY_LIMITS: OnceLock<Result<ActivityLimits, String>> = OnceLock::new();
-
-fn activity_limits() -> Result<&'static ActivityLimits, RecorderError> {
-    ACTIVITY_LIMITS
-        .get_or_init(|| {
-            load_embedded_limits()
-                .map(|c| c.activity)
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|detail| RecorderError::InvalidArgument {
-            detail: format!("embedded activity limits unavailable: {detail}"),
-        })
-}
-
-fn sqlite(err: rusqlite::Error) -> RecorderError {
-    RecorderError::Sqlite {
-        detail: err.to_string(),
-    }
-}
-
-/// Adds the `owner` and `record_key` columns to a recorder created before records carried
-/// them, and the indexes owned reads use.
-pub(crate) fn ensure_owner_columns(conn: &Connection) -> Result<(), RecorderError> {
-    for (column, ddl) in [
-        (
-            "owner",
-            "ALTER TABLE recorder_events ADD COLUMN owner TEXT NOT NULL DEFAULT ''",
-        ),
-        (
-            "record_key",
-            "ALTER TABLE recorder_events ADD COLUMN record_key TEXT NOT NULL DEFAULT ''",
-        ),
-    ] {
-        let present = conn
-            .prepare("SELECT 1 FROM pragma_table_info('recorder_events') WHERE name = ?1")
-            .and_then(|mut stmt| stmt.exists([column]))
-            .map_err(sqlite)?;
-        if !present {
-            conn.execute_batch(ddl).map_err(sqlite)?;
-        }
-    }
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_recorder_kind_owner_ts \
-         ON recorder_events (kind, owner, ts_unix_s, id); \
-         CREATE INDEX IF NOT EXISTS idx_recorder_kind_owner_key \
-         ON recorder_events (kind, owner, record_key)",
-    )
-    .map_err(sqlite)
 }
 
 impl FlightRecorderDb {
@@ -242,6 +193,55 @@ impl FlightRecorderDb {
             .map_err(sqlite)?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
+}
+
+fn activity_limits() -> Result<&'static ActivityLimits, RecorderError> {
+    ACTIVITY_LIMITS
+        .get_or_init(|| {
+            load_embedded_limits()
+                .map(|c| c.activity)
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|detail| RecorderError::InvalidArgument {
+            detail: format!("embedded activity limits unavailable: {detail}"),
+        })
+}
+
+fn sqlite(err: rusqlite::Error) -> RecorderError {
+    RecorderError::Sqlite {
+        detail: err.to_string(),
+    }
+}
+
+/// Adds the `owner` and `record_key` columns to a recorder created before records carried
+/// them, and the indexes owned reads use.
+pub(crate) fn ensure_owner_columns(conn: &Connection) -> Result<(), RecorderError> {
+    for (column, ddl) in [
+        (
+            "owner",
+            "ALTER TABLE recorder_events ADD COLUMN owner TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "record_key",
+            "ALTER TABLE recorder_events ADD COLUMN record_key TEXT NOT NULL DEFAULT ''",
+        ),
+    ] {
+        let present = conn
+            .prepare("SELECT 1 FROM pragma_table_info('recorder_events') WHERE name = ?1")
+            .and_then(|mut stmt| stmt.exists([column]))
+            .map_err(sqlite)?;
+        if !present {
+            conn.execute_batch(ddl).map_err(sqlite)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_recorder_kind_owner_ts \
+         ON recorder_events (kind, owner, ts_unix_s, id); \
+         CREATE INDEX IF NOT EXISTS idx_recorder_kind_owner_key \
+         ON recorder_events (kind, owner, record_key)",
+    )
+    .map_err(sqlite)
 }
 
 #[cfg(test)]

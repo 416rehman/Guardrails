@@ -1310,6 +1310,16 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions/ses_other_only").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    {
+        let data = state.inner.read().await;
+        let other_before = state.audit_snapshot_for(&data, "org_other").unwrap();
+        assert!(
+            !other_before
+                .iter()
+                .any(|e| e.kind == crate::store::AUDIT_ACCESS),
+            "refused cross-org REST sessions must not log audit.access: {other_before:?}"
+        );
+    }
 
     let (status, rest_list) = get_as(&app, ALICE, "/v1/sessions").await;
     assert_eq!(status, StatusCode::OK, "{rest_list}");
@@ -1318,8 +1328,30 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             && !rest_list.to_string().contains("dev_other"),
         "{rest_list}"
     );
+    let get_access_before = {
+        let data = state.inner.read().await;
+        state
+            .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == crate::store::AUDIT_ACCESS && e.target == "GetSession")
+            .count()
+    };
     let (status, _) = get_as(&app, ALICE, "/v1/sessions/ses_other_only").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    {
+        let data = state.inner.read().await;
+        let get_access_after = state
+            .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == crate::store::AUDIT_ACCESS && e.target == "GetSession")
+            .count();
+        assert_eq!(
+            get_access_after, get_access_before,
+            "missing/non-owned REST session must not log GetSession audit.access"
+        );
+    }
     let (status, rest_detail) = get_as(&app, ALICE, "/v1/sessions/ses_0").await;
     assert_eq!(status, StatusCode::OK, "{rest_detail}");
 
@@ -1434,6 +1466,21 @@ async fn pseudonymous_mode_omits_user_ids_and_rejects_user_id_filters_on_session
         rest_det.get("user").is_none_or(Value::is_null),
         "{rest_det}"
     );
+
+    for entity in ["sessions", "users"] {
+        let (status, sample_resp) = post_as(
+            &app,
+            ALICE,
+            &format!("{SESSIONS}SampleQuery"),
+            &json!({ "entity": entity, "limit": 20 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{entity}: {sample_resp}");
+        assert!(
+            !sample_resp.to_string().contains("usr_"),
+            "{entity} leaked usr_ in Pseudonymous mode: {sample_resp}"
+        );
+    }
 
     for filter in [
         "user_id = usr_alice_pseudo",
@@ -1555,5 +1602,15 @@ async fn schema_and_query_metadata_validate_caller_organisation() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {err}");
         let (status, ok_body) = post_as(&app, ALICE, &path, &body).await;
         assert_eq!(status, StatusCode::OK, "{path}: {ok_body}");
+    }
+    for path in [
+        format!("{VIEWS}ListSavedViews"),
+        format!("{VIEWS}CreateSavedView"),
+        format!("{VIEWS}UpdateSavedView"),
+        format!("{VIEWS}DeleteSavedView"),
+    ] {
+        let (status, err) = post_as(&app, BAD_ORG, &path, &json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {err}");
+        assert_eq!(grdr_code(&err), "GRDR-ACTIVITY-0001", "{err}");
     }
 }

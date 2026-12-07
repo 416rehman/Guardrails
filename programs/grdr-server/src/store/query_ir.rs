@@ -192,7 +192,12 @@ impl AppState {
                 .into_iter()
                 .map(|u| {
                     let mut m = BTreeMap::new();
-                    m.insert("id".into(), QueryCellValue::Text(u.id));
+                    let row_id = if is_pseudo {
+                        u.pseudonym_id.clone()
+                    } else {
+                        u.id
+                    };
+                    m.insert("id".into(), QueryCellValue::Text(row_id));
                     m.insert("pseudonym_id".into(), QueryCellValue::Text(u.pseudonym_id));
                     m.insert("display_name".into(), QueryCellValue::Text(u.display_name));
                     m.insert("user_email".into(), QueryCellValue::Text(u.email));

@@ -41,6 +41,6 @@ pub use source::{
 pub use template::target_template;
 
 #[cfg(test)]
-mod tests;
+mod privacy_tests;
 #[cfg(test)]
-mod tests_privacy;
+mod tests;
