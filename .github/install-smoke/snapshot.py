@@ -577,6 +577,8 @@ def _walk_registry_key(
                     name, value, vtype = winreg.EnumValue(handle, idx)
                     payload = json.dumps({"type": vtype, "value": repr(value)}, sort_keys=True).encode("utf-8")
                     val_uri = f"{key_uri}::{name or '(Default)'}"
+                    if ignored and _is_ignored(normalize_for_match(val_uri, OsName.WINDOWS), ignored, OsName.WINDOWS):
+                        continue
                     records[val_uri] = SnapshotEntry(val_uri, EntryKind.REG_VALUE, str(vtype), "", sha256_bytes(payload))
                 for idx in range(nkeys):
                     child = winreg.EnumKey(handle, idx)

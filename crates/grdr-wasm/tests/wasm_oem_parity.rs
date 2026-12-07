@@ -506,3 +506,67 @@ fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
         );
     }
 }
+
+#[test]
+fn wasm_parity_rejects_lookalikes_and_uri_authorities_like_core() {
+    let ess = essentials_pack();
+    let wasm_ess: WasmPolicyPack = via_json(&ess);
+    let mut wasm_engine = WasmEngine::new(32);
+    wasm_engine
+        .load(
+            vec![wasm_ess],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            "ess-parity".into(),
+        )
+        .unwrap();
+
+    for (class, target, expect_deny) in [
+        (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", false),
+        (ActionClass::FileWrite, "/ws/my.claude/settings.json", false),
+        (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", false),
+        (ActionClass::FileWrite, "/repo/fake.git/config", false),
+        (ActionClass::FileWrite, "https://agents.md", false),
+        (ActionClass::FileWrite, "https://Windsurf/hooks.json", false),
+        (
+            ActionClass::FileWrite,
+            "https://ClaudeCode/managed-settings.json",
+            false,
+        ),
+        (ActionClass::FileWrite, "https://security/foo", false),
+        (ActionClass::NetRequest, "https://agents.md/docs", false),
+        (
+            ActionClass::NetRequest,
+            "https://security/advisories",
+            false,
+        ),
+        (ActionClass::FileWrite, "/ws/.cursor/mcp.json", true),
+        (ActionClass::FileWrite, "/ws/.claude/settings.json", true),
+        (
+            ActionClass::FileWrite,
+            r"C:\Users\dev\Windsurf\hooks.json",
+            true,
+        ),
+    ] {
+        let att = sample_attempt("wasm-l1", class, target);
+        let core_r = grdr_core::policy::evaluate(
+            &att,
+            std::slice::from_ref(&ess),
+            &[],
+            &KillSwitchState::Inactive,
+            att.timestamp,
+        );
+        let wasm_out = wasm_engine.step(&via_json(&att)).unwrap();
+        let wasm_verdict: Verdict = via_json(&wasm_out.receipt.verdict);
+        assert_eq!(
+            wasm_verdict, core_r.verdict,
+            "wasm/core mismatch on {class:?} {target}"
+        );
+        if expect_deny {
+            assert_eq!(wasm_verdict, Verdict::Deny, "expected Deny on {target}");
+        } else {
+            assert_ne!(wasm_verdict, Verdict::Deny, "unexpected Deny on {target}");
+        }
+    }
+}

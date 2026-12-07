@@ -1306,6 +1306,29 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
         reg.infer("BeforeTool", "", "").map(|d| d.id),
         Some("gemini-cli")
     );
+    assert_eq!(
+        reg.infer("TaskStart", "", "").map(|d| d.id),
+        Some("cline"),
+        "unique all_events fallback should attribute TaskStart without session key"
+    );
+    assert_eq!(
+        reg.infer("afterShellExecution", "", "").map(|d| d.id),
+        Some("cursor"),
+        "unique all_events fallback should attribute afterShellExecution without session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "").is_none(),
+        "shared PreToolUse must stay unattributed without dialect session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "sessionId").is_none(),
+        "generic sessionId must not break tie on shared PreToolUse"
+    );
+    assert!(
+        reg.unformatted_supported_events.contains(&"PreToolUse")
+            && reg.unformatted_supported_events.contains(&"PostToolUse"),
+        "unformatted hook-supported agents should contribute supported events"
+    );
 
     let dialect_retry_token = format!("rty_{:032x}", 5u128);
     for alias in [

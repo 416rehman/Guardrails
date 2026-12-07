@@ -556,3 +556,142 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
     };
     assert_eq!(r_sp.verdict, Verdict::Deny);
 }
+
+#[test]
+fn cross_engine_layer1_boundary_and_uri_authority_parity() {
+    use grdr_core::compile::{compile_binary_floor_table, evaluate_binary_floor};
+    use grdr_fastpath::{FastActionClass, evaluate_failsafe};
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH);
+    let packs = vec![essentials_pack()];
+    let binary_floor = compile_binary_floor_table(&packs).unwrap();
+
+    for (class, fast_class, target, expect_deny) in [
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/my.cursor/mcp.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/my.claude/settings.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/repo/nonsecurity/cfg.yaml",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/repo/fake.git/config",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/.cursor-backup/mcp.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://agents.md",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://Windsurf/hooks.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://ClaudeCode/managed-settings.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://security/foo",
+            false,
+        ),
+        (
+            ActionClass::NetRequest,
+            FastActionClass::NetRequest,
+            "https://agents.md/docs",
+            false,
+        ),
+        (
+            ActionClass::NetRequest,
+            FastActionClass::NetRequest,
+            "https://security/advisories",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/.cursor/mcp.json",
+            true,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/.claude/settings.json",
+            true,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            r"C:\Users\dev\Windsurf\hooks.json",
+            true,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+            true,
+        ),
+    ] {
+        let att = sample_attempt("l1-parity", class, target);
+        let core_r = evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        let ref_r = evaluate_ref(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        assert_eq!(
+            core_r.verdict, ref_r.verdict,
+            "core/ref verdict mismatch on {class:?} {target}"
+        );
+        assert_eq!(
+            core_r.rule_id, ref_r.rule_id,
+            "core/ref rule mismatch on {class:?} {target}"
+        );
+
+        let floor_hit =
+            evaluate_binary_floor(&binary_floor, class, true, &[], "claude-code", target).unwrap();
+        let failsafe_hit = evaluate_failsafe(fast_class, target);
+        if expect_deny {
+            assert_eq!(core_r.verdict, Verdict::Deny, "expected Deny on {target}");
+            assert!(floor_hit.is_some(), "expected binary floor hit on {target}");
+            assert!(failsafe_hit.is_some(), "expected failsafe hit on {target}");
+        } else {
+            assert_ne!(
+                core_r.verdict,
+                Verdict::Deny,
+                "unexpected Deny on {target}: {:?}",
+                core_r.rule_id
+            );
+            assert!(
+                floor_hit.is_none(),
+                "unexpected binary floor hit on {target}: {floor_hit:?}"
+            );
+            assert!(
+                failsafe_hit.is_none(),
+                "unexpected failsafe hit on {target}: {failsafe_hit:?}"
+            );
+        }
+    }
+}

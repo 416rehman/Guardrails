@@ -75,6 +75,7 @@ pub struct DialectRegistry {
     pub classification: &'static ActionClassificationSpec,
     pub fields: &'static [FieldKeysSpec],
     pub dialects: &'static [DialectSpec],
+    pub unformatted_supported_events: &'static [&'static str],
 }
 
 include!(concat!(env!("OUT_DIR"), "/hook_dialects.rs"));
@@ -83,6 +84,7 @@ static EMBEDDED_REGISTRY: DialectRegistry = DialectRegistry {
     classification: &CLASSIFICATION,
     fields: FIELD_KEYS,
     dialects: DIALECTS,
+    unformatted_supported_events: UNFORMATTED_SUPPORTED_EVENTS,
 };
 
 impl DialectSpec {
@@ -136,9 +138,10 @@ impl DialectRegistry {
     }
 
     /// The format a payload sent without `--agent` is in: the most specific hint only one format
-    /// declares decides (tool name, then event name, then a session key only some agents use).
-    /// A payload several formats could claim gets none, so it is refused rather than answered in
-    /// another agent's format.
+    /// declares decides (tool hint, uncontested event hint, event with dialect session key, unique
+    /// declared event among all hook-supported agents, or dialect session key when no event is
+    /// present). A payload several supported agents could claim gets none, so it is refused rather
+    /// than answered in another agent's format.
     #[must_use]
     pub fn infer(
         &self,
@@ -146,26 +149,91 @@ impl DialectRegistry {
         tool_name: &str,
         session_key_hint: &str,
     ) -> Option<&'static DialectSpec> {
-        let sole = |hint: &str, pick: fn(&DialectSpec) -> &'static [&'static str]| {
-            if hint.is_empty() {
-                return None;
-            }
-            let mut found = self.dialects.iter().filter(|d| pick(d).contains(&hint));
+        let sole = |pick: &dyn Fn(&DialectSpec) -> bool| {
+            let mut found = self.dialects.iter().filter(|d| pick(d));
             let first = found.next()?;
             found.next().is_none().then_some(first)
         };
-        sole(tool_name, |d| d.tool_hints)
-            .or_else(|| sole(event_name, |d| d.event_hints))
-            .or_else(|| {
-                if session_key_hint.is_empty() {
-                    return None;
-                }
-                let mut found = self.dialects.iter().filter(|d| {
-                    d.session_keys.contains(&session_key_hint)
-                        && (event_name.is_empty() || d.events.contains(&event_name))
-                });
-                let first = found.next()?;
-                found.next().is_none().then_some(first)
-            })
+        let no_other_supported = |matched: &DialectSpec, ev: &str| {
+            !self.unformatted_supported_events.contains(&ev)
+                && !self
+                    .dialects
+                    .iter()
+                    .any(|other| other.id != matched.id && other.events.contains(&ev))
+        };
+        if !tool_name.is_empty()
+            && let Some(matched) = sole(&|d| d.tool_hints.contains(&tool_name))
+        {
+            return Some(matched);
+        }
+        let dialect_session_key = (!session_key_hint.is_empty()
+            && self.is_dialect_session_key(session_key_hint))
+        .then_some(session_key_hint);
+        if !event_name.is_empty() {
+            if let Some(matched) = sole(&|d| d.event_hints.contains(&event_name))
+                .filter(|matched| no_other_supported(matched, event_name))
+            {
+                return Some(matched);
+            }
+            if let Some(key) = dialect_session_key
+                && let Some(matched) =
+                    sole(&|d| d.events.contains(&event_name) && d.session_keys.contains(&key))
+            {
+                return Some(matched);
+            }
+            return sole(&|d| d.events.contains(&event_name))
+                .filter(|matched| no_other_supported(matched, event_name));
+        }
+        if let Some(key) = dialect_session_key {
+            return sole(&|d| d.session_keys.contains(&key));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infer_respects_unique_events_and_unformatted_supported_agents() {
+        static EMPTY_LIST: &[&str] = &[];
+        static CLINE_EVENTS: &[&str] = &["PreToolUse", "TaskStart"];
+        static SHARED_HINT: &[&str] = &["UniqueHint"];
+        static UNFORMATTED_EVENTS: &[&str] = &["UniqueHint", "UnformattedSharedEvent"];
+        static TEST_DIALECTS: &[DialectSpec] = &[
+            DialectSpec {
+                id: "cline",
+                aliases: EMPTY_LIST,
+                session_keys: EMPTY_LIST,
+                events: CLINE_EVENTS,
+                event_hints: EMPTY_LIST,
+                tool_hints: EMPTY_LIST,
+                response_format: ResponseEnvelope::DecisionReason,
+                modify_field: "",
+                default_event: "PreToolUse",
+            },
+            DialectSpec {
+                id: "acme",
+                aliases: EMPTY_LIST,
+                session_keys: EMPTY_LIST,
+                events: &["PreToolUse", "UnformattedSharedEvent"],
+                event_hints: SHARED_HINT,
+                tool_hints: EMPTY_LIST,
+                response_format: ResponseEnvelope::DecisionReason,
+                modify_field: "",
+                default_event: "PreToolUse",
+            },
+        ];
+        let reg = DialectRegistry {
+            classification: &CLASSIFICATION,
+            fields: FIELD_KEYS,
+            dialects: TEST_DIALECTS,
+            unformatted_supported_events: UNFORMATTED_EVENTS,
+        };
+        assert_eq!(reg.infer("TaskStart", "", "").map(|d| d.id), Some("cline"));
+        assert!(reg.infer("UniqueHint", "", "").is_none());
+        assert!(reg.infer("UnformattedSharedEvent", "", "").is_none());
+        assert!(reg.infer("PreToolUse", "", "").is_none());
     }
 }

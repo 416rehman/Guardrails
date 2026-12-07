@@ -195,16 +195,15 @@ pub fn contains_norm_icase(haystack: &str, needle: &str) -> bool {
     contains_norm_icase_bytes(haystack.as_bytes(), needle.as_bytes())
 }
 
-pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
+fn contains_norm_match(h: &[u8], n: &[u8], boundary: impl Fn(&[u8], usize) -> bool) -> bool {
     if n.is_empty() {
         return true;
     }
     if h.len() < n.len() {
         return false;
     }
-    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
     h.windows(n.len()).enumerate().any(|(idx, window)| {
-        (!leading_slash || idx == 0 || !is_uri_scheme_slash(h, idx))
+        boundary(h, idx)
             && window
                 .iter()
                 .zip(n.iter())
@@ -212,28 +211,54 @@ pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
     })
 }
 
+fn is_after_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
+    idx.checked_sub(1)
+        .is_some_and(|prev_idx| is_uri_scheme_slash(h, prev_idx))
+}
+
+pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
+    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
+    contains_norm_match(h, n, |bytes, idx| {
+        !leading_slash || idx == 0 || !is_uri_scheme_slash(bytes, idx)
+    })
+}
+
 pub fn contains_path_pattern(lower_path: &str, needle: &str) -> bool {
-    if needle.starts_with('/') || needle.starts_with('\\') {
-        lower_path
-            .match_indices(needle)
-            .any(|(idx, _)| !is_uri_scheme_slash(lower_path.as_bytes(), idx))
-    } else {
-        lower_path.contains(needle)
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
     }
+    if is_dir_stem_needle_bytes(n) {
+        return contains_segment_icase(lower_path, needle);
+    }
+    if n.first().is_some_and(|&b| b == b'/' || b == b'\\') {
+        return contains_norm_icase(lower_path, needle);
+    }
+    if n.iter().any(|&b| b == b'/' || b == b'\\') {
+        if n.last() == Some(&b'_') {
+            return contains_norm_match(lower_path.as_bytes(), n, |bytes, idx| {
+                is_segment_left_boundary(bytes, idx, false)
+            });
+        }
+        return contains_segment_icase(lower_path, needle);
+    }
+    contains_norm_match(lower_path.as_bytes(), n, |bytes, idx| {
+        !is_after_uri_scheme_slash(bytes, idx)
+    })
+}
+
+fn is_non_file_scheme(scheme: &[u8]) -> bool {
+    scheme.len() > 1
+        && scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme.iter().all(|&b| is_scheme_byte(b))
+        && !scheme.eq_ignore_ascii_case(b"file")
 }
 
 pub fn split_uri_scheme_root(slashed: &str) -> Option<(&str, &str)> {
     let bytes = slashed.as_bytes();
     let colon_idx = bytes.iter().position(|&b| b == b':')?;
-    if colon_idx <= 1 {
-        return None;
-    }
     let scheme = bytes.get(..colon_idx)?;
-    let first = scheme.first()?;
-    if !first.is_ascii_alphabetic() || !scheme.iter().all(|&b| is_scheme_byte(b)) {
-        return None;
-    }
-    if scheme.eq_ignore_ascii_case(b"file") {
+    if !is_non_file_scheme(scheme) {
         return None;
     }
     let root_end = colon_idx.checked_add(3)?;
@@ -306,10 +331,10 @@ pub fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
     let Some(scheme_start) = before_slash.len().checked_sub(scheme_len) else {
         return false;
     };
-    if !before_slash
-        .get(scheme_start)
-        .is_some_and(u8::is_ascii_alphabetic)
-    {
+    let Some(scheme) = before_slash.get(scheme_start..) else {
+        return false;
+    };
+    if !is_non_file_scheme(scheme) {
         return false;
     }
     match scheme_start.checked_sub(1) {
@@ -324,10 +349,16 @@ fn is_segment_left_boundary(h: &[u8], idx: usize, leading_slash: bool) -> bool {
     if leading_slash {
         return idx == 0 || !is_uri_scheme_slash(h, idx);
     }
-    let Some(&prev) = idx.checked_sub(1).and_then(|pos| h.get(pos)) else {
+    let Some(prev_idx) = idx.checked_sub(1) else {
         return true;
     };
-    prev == b'/' || prev == b'\\' || is_command_boundary(prev)
+    let Some(&prev) = h.get(prev_idx) else {
+        return true;
+    };
+    if prev == b'/' || prev == b'\\' {
+        return !is_uri_scheme_slash(h, prev_idx);
+    }
+    is_command_boundary(prev)
 }
 
 fn is_segment_right_boundary(h: &[u8], end: usize) -> bool {
@@ -361,23 +392,12 @@ pub fn contains_segment_icase(haystack: &str, needle: &str) -> bool {
 
 pub fn contains_segment_icase_bytes(h: &[u8], raw_n: &[u8]) -> bool {
     let n = strip_dir_trailing_slash(raw_n);
-    if n.is_empty() {
-        return true;
-    }
-    if h.len() < n.len() {
-        return false;
-    }
     let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
-    h.windows(n.len()).enumerate().any(|(idx, window)| {
-        let Some(end) = idx.checked_add(n.len()) else {
-            return false;
-        };
-        is_segment_left_boundary(h, idx, leading_slash)
-            && is_segment_right_boundary(h, end)
-            && window
-                .iter()
-                .zip(n.iter())
-                .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
+    contains_norm_match(h, n, |bytes, idx| {
+        idx.checked_add(n.len()).is_some_and(|end| {
+            is_segment_left_boundary(bytes, idx, leading_slash)
+                && is_segment_right_boundary(bytes, end)
+        })
     })
 }
 
@@ -1201,5 +1221,66 @@ mod tests {
             "/etc/grdr/"
         ));
         assert!(!contains_norm_icase("https://etc/crontab", "/etc/cron"));
+
+        for (haystack, needle) in [
+            ("/ws/my.cursor/mcp.json", ".cursor/"),
+            ("/ws/my.claude/settings.json", ".claude/settings.json"),
+            ("/repo/nonsecurity/cfg.yaml", "security/"),
+            ("/repo/fake.git/config", ".git/config"),
+            ("https://Windsurf/hooks.json", "windsurf/hooks.json"),
+            (
+                "https://ClaudeCode/managed-settings.json",
+                "claudecode/managed-settings.json",
+            ),
+            ("https://security/foo", "security/"),
+            ("https://.env", ".env"),
+            ("https://.ssh/id_rsa", ".ssh/id_"),
+            ("/home/dev/my.ssh/id_rsa", ".ssh/id_"),
+        ] {
+            assert!(
+                !contains_path_pattern(&haystack.replace('\\', "/").to_ascii_lowercase(), needle),
+                "contains_path_pattern false-matched {needle} on {haystack}"
+            );
+        }
+        for (haystack, needle) in [
+            ("/ws/.cursor/mcp.json", ".cursor/"),
+            ("/ws/.claude/settings.json", ".claude/settings.json"),
+            ("/repo/security/cfg.yaml", "security/"),
+            ("/repo/.git/config", ".git/config"),
+            ("c:/users/dev/windsurf/hooks.json", "windsurf/hooks.json"),
+            (
+                "c:/programdata/claudecode/managed-settings.json",
+                "claudecode/managed-settings.json",
+            ),
+            ("/home/dev/.ssh/id_rsa", ".ssh/id_"),
+            ("/home/dev/cert.pem", ".pem"),
+        ] {
+            assert!(
+                contains_path_pattern(haystack, needle),
+                "contains_path_pattern missed {needle} on {haystack}"
+            );
+        }
+
+        for authority_uri in [
+            "https://agents.md",
+            "https://Windsurf/hooks.json",
+            "https://ClaudeCode/managed-settings.json",
+            "https://security/foo",
+            "https://agents.md/docs",
+            "https://security/advisories",
+        ] {
+            assert!(
+                !contains_segment_icase(authority_uri, "AGENTS.md"),
+                "authority-positioned URI matched AGENTS.md: {authority_uri}"
+            );
+            assert!(
+                evaluate_failsafe(FastActionClass::FileWrite, authority_uri).is_none(),
+                "failsafe denied authority-positioned URI {authority_uri}"
+            );
+            assert!(
+                evaluate_failsafe(FastActionClass::NetRequest, authority_uri).is_none(),
+                "failsafe denied NetRequest URI {authority_uri}"
+            );
+        }
     }
 }

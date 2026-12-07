@@ -48,6 +48,11 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
         writeln!(code, "    }},")?;
     }
     writeln!(code, "];")?;
+    writeln!(
+        code,
+        "pub(crate) static UNFORMATTED_SUPPORTED_EVENTS: &[&str] = {};",
+        str_slice(&table.unformatted_supported_events)
+    )?;
     writeln!(code, "pub(crate) static DIALECTS: &[DialectSpec] = &[")?;
     for d in &table.dialects {
         writeln!(code, "    DialectSpec {{")?;

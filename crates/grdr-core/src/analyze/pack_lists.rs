@@ -480,12 +480,43 @@ mod tests {
             "https://etc/grdr/cfg.toml",
             "https://etc/claude-code/managed-settings.json",
             r"https:\\etc\grdr\cfg.toml",
+            "/ws/my.cursor/mcp.json",
+            "/ws/my.claude/settings.json",
+            "/repo/nonsecurity/cfg.yaml",
+            "/repo/fake.git/config",
+            "/ws/.cursor-backup/mcp.json",
+            "https://agents.md",
+            "https://Windsurf/hooks.json",
+            "https://ClaudeCode/managed-settings.json",
+            "https://security/foo",
+            "https://.claude/settings.json",
         ] {
             assert!(
                 def_cat.classify(non_match).is_empty(),
-                "expected no protected classes on URI masquerade {non_match}"
+                "expected no protected classes on lookalike/URI {non_match}, got {:?}",
+                def_cat.classify(non_match)
             );
         }
+        for control_hit in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            assert!(
+                def_cat
+                    .classify(control_hit)
+                    .contains(&ProtectedPathClass::AgentControl),
+                "expected AgentControl on {control_hit}"
+            );
+        }
+        assert!(
+            def_cat
+                .classify("/repo/security/policy.yaml")
+                .contains(&ProtectedPathClass::GrdrControl),
+            "expected GrdrControl on /repo/security/policy.yaml"
+        );
         for hit in [
             "file:///etc/grdr",
             "C:/etc/grdr",

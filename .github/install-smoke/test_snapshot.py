@@ -181,21 +181,82 @@ class RootsConfigTest(unittest.TestCase):
         ]
         churn = [
             "C:\\Program Files\\WindowsApps\\Microsoft.WindowsFeedbackHub_1.2407.12002.0_x64__8wekyb3d8bbwe",
+            "C:\\ProgramData\\Packages\\MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe",
+            "C:\\ProgramData\\Packages\\MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe\\S-1-5-21-1-500\\SystemAppData",
+            "C:\\ProgramData\\regid.1991-06.com.microsoft\\regid.1991-06.com.microsoft_Windows-Server-2025-Datacenter.swidtag",
             "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\Microsoft.NET.Native.Framework.2.2_8wekyb3d8bbwe",
             "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\TempState\\StartUnifiedTileModelCache.dat",
             "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe",
             "C:\\Users\\runneradmin\\AppData\\Local\\Packages\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\TempState\\SearchUnifiedTileModelCache.dat",
+            "reg://HKCU/Software/Classes/.fh",
+            "reg://HKCU/Software/Classes/.fh/OpenWithProgids::AppXtmyvd154r75whynphdjyax5d711yvn0s",
+            "reg://HKCU/Software/Classes/AppXtmyvd154r75whynphdjyax5d711yvn0s/Shell/open/command",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch/PackageId/Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe/ActivatableClassId",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.BackgroundTasks/PackageId/MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe",
+            "reg://HKCU/Software/Classes/Local Settings/Software/Microsoft/Windows/CurrentVersion/AppModel/SystemAppData/Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe",
+            "reg://HKCU/Software/Classes/Local Settings/Software/Microsoft/Windows/CurrentVersion/AppContainer/Mappings/S-1-15-2-1",
+            "reg://HKCU/Software/Classes/Local Settings/Software/Microsoft/Windows/Shell/MuiCache",
+            "reg://HKCU/Software/Classes/feedback-hub::URL Protocol",
+            "reg://HKCU/Software/Classes/insiderhub",
+            "reg://HKCU/Software/Classes/windows-feedback",
+            "reg://HKCU/Software/RegisteredApplications/PackagedApps::Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe!App",
+            "reg://HKCU/Software/RegisteredApplications::AppXnpgr0w8q9xvftgah753zn15wv86fdg08",
         ]
         for path in churn:
             norm = snapshot.normalize_for_match(path, snapshot.OsName.WINDOWS)
             self.assertTrue(snapshot._is_ignored(norm, ignored, snapshot.OsName.WINDOWS), f"expected ignored: {path}")
-        non_ignored = "C:\\Program Files\\Guardrails\\grdr.exe"
-        self.assertFalse(
-            snapshot._is_ignored(
-                snapshot.normalize_for_match(non_ignored, snapshot.OsName.WINDOWS),
-                ignored,
-                snapshot.OsName.WINDOWS,
+        for non_ignored in (
+            "C:\\Program Files\\Guardrails\\grdr.exe",
+            "C:\\ProgramData\\Packages\\ThirdParty.App_1234",
+            "C:\\ProgramData\\Guardrails\\config.toml",
+            "reg://HKCU/Software/Classes/.grdr",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch/PackageId/ThirdParty.App_1.0",
+            "reg://HKCU/Software/RegisteredApplications::Guardrails",
+        ):
+            self.assertFalse(
+                snapshot._is_ignored(
+                    snapshot.normalize_for_match(non_ignored, snapshot.OsName.WINDOWS),
+                    ignored,
+                    snapshot.OsName.WINDOWS,
+                ),
+                f"expected kept: {non_ignored}",
             )
+
+    def test_walk_registry_key_filters_ignored_values_only(self) -> None:
+        class FakeHandle:
+            def __enter__(self) -> "FakeHandle":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        values = [
+            ("AppXnpgr0w8q9xvftgah753zn15wv86fdg08", "prog", 1),
+            ("Guardrails", "Software\\Guardrails\\Capabilities", 1),
+        ]
+        fake_winreg = unittest.mock.Mock()
+        fake_winreg.KEY_READ = 1
+        fake_winreg.OpenKey.return_value = FakeHandle()
+        fake_winreg.QueryInfoKey.return_value = (0, len(values), 0)
+        fake_winreg.EnumValue.side_effect = lambda _h, idx: values[idx]
+        ignored = [
+            snapshot.normalize_for_match(p, snapshot.OsName.WINDOWS)
+            for p in self.cfg["os"]["windows"]["ignore_paths"]
+        ]
+        records: dict[str, snapshot.SnapshotEntry] = {}
+        with unittest.mock.patch.object(snapshot, "winreg", fake_winreg):
+            snapshot._walk_registry_key(
+                1,
+                "HKCU",
+                "Software\\RegisteredApplications",
+                records,
+                ignored=ignored,
+            )
+        self.assertIn("reg://HKCU/Software/RegisteredApplications", records)
+        self.assertIn("reg://HKCU/Software/RegisteredApplications::Guardrails", records)
+        self.assertNotIn(
+            "reg://HKCU/Software/RegisteredApplications::AppXnpgr0w8q9xvftgah753zn15wv86fdg08",
+            records,
         )
 
     def test_windows_non_symlink_reparse_point_records_unreadable(self) -> None:

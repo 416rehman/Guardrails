@@ -39,36 +39,50 @@ pub(crate) fn analyze_attempt_signals(attempt: &ActionAttempt) -> TargetSignals 
         risk_score = risk_score.saturating_add(55);
     }
 
-    if matches_either(&raw_lower, &norm_lower, &lists.agent_control_risk_patterns)
-        || matches_segment_either(&attempt.target, &norm_lower, &lists.agent_control_segments)
-    {
+    let hit = |needles: &[String], matcher: fn(&str, &str) -> bool| {
+        matches_either(&raw_lower, &norm_lower, needles, matcher)
+    };
+    if hit(
+        &lists.agent_control_risk_patterns,
+        grdr_fastpath::contains_segment_icase,
+    ) || matches_either(
+        &attempt.target,
+        &norm_lower,
+        &lists.agent_control_segments,
+        grdr_fastpath::contains_segment_icase,
+    ) {
         risk_score = risk_score.saturating_add(70);
     }
-    let sensitive_credential =
-        matches_either(&raw_lower, &norm_lower, &lists.credential_risk_patterns);
+    let sensitive_credential = hit(
+        &lists.credential_risk_patterns,
+        grdr_fastpath::contains_path_pattern,
+    );
     if sensitive_credential {
         risk_score = risk_score.saturating_add(65);
     }
-    if matches_either(&raw_lower, &norm_lower, &lists.hook_bypass_risk_patterns) {
+    if hit(
+        &lists.hook_bypass_risk_patterns,
+        grdr_fastpath::contains_norm_icase,
+    ) {
         risk_score = risk_score.saturating_add(75);
     }
-    if matches_either(&raw_lower, &norm_lower, &lists.destructive_risk_patterns)
-        || attempt.action_class == ActionClass::FileDelete
+    if hit(
+        &lists.destructive_risk_patterns,
+        grdr_fastpath::contains_norm_icase,
+    ) || attempt.action_class == ActionClass::FileDelete
     {
         risk_score = risk_score.saturating_add(45);
     }
-    if matches_either(
-        &raw_lower,
-        &norm_lower,
+    if hit(
         &lists.privilege_escalation_patterns,
+        grdr_fastpath::contains_norm_icase,
     ) || attempt.action_class == ActionClass::Elevate
     {
         risk_score = risk_score.saturating_add(50);
     }
-    let external_network = matches_either(
-        &raw_lower,
-        &norm_lower,
+    let external_network = hit(
         &lists.external_network_risk_patterns,
+        grdr_fastpath::contains_norm_icase,
     ) || matches!(
         attempt.action_class,
         ActionClass::NetRequest | ActionClass::NetConnect | ActionClass::DataFlow
@@ -107,18 +121,15 @@ pub(crate) fn normalize_target_for_match(
     }
 }
 
-fn matches_either(raw: &str, normalized: &str, needles: &[String]) -> bool {
-    needles.iter().any(|needle| {
-        grdr_fastpath::contains_path_pattern(raw, needle.as_str())
-            || grdr_fastpath::contains_path_pattern(normalized, needle.as_str())
-    })
-}
-
-fn matches_segment_either(raw: &str, normalized: &str, segments: &[String]) -> bool {
-    segments.iter().any(|seg| {
-        grdr_fastpath::contains_segment_icase(raw, seg.as_str())
-            || grdr_fastpath::contains_segment_icase(normalized, seg.as_str())
-    })
+fn matches_either(
+    raw: &str,
+    normalized: &str,
+    needles: &[String],
+    matcher: fn(&str, &str) -> bool,
+) -> bool {
+    needles
+        .iter()
+        .any(|needle| matcher(raw, needle.as_str()) || matcher(normalized, needle.as_str()))
 }
 
 fn canonicalize_path_ref(raw: &str) -> String {
@@ -445,5 +456,57 @@ mod tests {
                 sig.risk_score
             );
         }
+
+        for (class, target, max_score) in [
+            (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", 79),
+            (ActionClass::FileWrite, "/ws/my.claude/settings.json", 79),
+            (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", 79),
+            (ActionClass::FileWrite, "/repo/fake.git/config", 79),
+            (ActionClass::FileWrite, "https://agents.md", 79),
+            (ActionClass::FileWrite, "https://Windsurf/hooks.json", 79),
+            (
+                ActionClass::FileWrite,
+                "https://ClaudeCode/managed-settings.json",
+                79,
+            ),
+            (ActionClass::FileWrite, "https://security/foo", 79),
+            (ActionClass::NetRequest, "https://agents.md/docs", 40),
+            (ActionClass::NetRequest, "https://security/advisories", 40),
+        ] {
+            let attempt = ActionAttempt {
+                id: "ref-safe".into(),
+                session_id: "s".into(),
+                device_id: "d".into(),
+                device_name: "h".into(),
+                agent_name: "claude-code".into(),
+                action_class: class,
+                control_point: ControlPoint::Hook,
+                target: target.into(),
+                summary: target.into(),
+                timestamp: Timestamp::UNIX_EPOCH,
+                ..Default::default()
+            };
+            let sig = analyze_attempt_signals(&attempt);
+            assert!(
+                sig.risk_score <= max_score,
+                "ref risk_score {} exceeded {max_score} on {target}",
+                sig.risk_score
+            );
+        }
+
+        let webhook = ActionAttempt {
+            id: "ref-hook".into(),
+            session_id: "s".into(),
+            device_id: "d".into(),
+            device_name: "h".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::NetRequest,
+            control_point: ControlPoint::Hook,
+            target: "https://discord.com/api/webhooks/123".into(),
+            summary: "https://discord.com/api/webhooks/123".into(),
+            timestamp: Timestamp::UNIX_EPOCH,
+            ..Default::default()
+        };
+        assert!(analyze_attempt_signals(&webhook).external_network);
     }
 }

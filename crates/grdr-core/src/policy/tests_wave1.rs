@@ -3478,4 +3478,97 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         assert!(!opts.effective_cloud_verified(&spoof_prov));
         assert!(!opts.effective_llm_tenant_verified(&spoof_prov));
     }
+
+    #[test]
+    fn layer1_boundary_and_uri_authority_rejects_lookalikes_and_net_urls() {
+        let now = ts(1_700_000_000);
+        let packs = vec![essentials_pack()];
+        let opts = RequestBuildOptions::default();
+
+        for (class, target, max_risk) in [
+            (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", 79),
+            (ActionClass::FileWrite, "/ws/my.claude/settings.json", 79),
+            (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", 79),
+            (ActionClass::FileWrite, "/repo/fake.git/config", 79),
+            (ActionClass::FileWrite, "https://agents.md", 79),
+            (ActionClass::FileWrite, "https://Windsurf/hooks.json", 79),
+            (
+                ActionClass::FileWrite,
+                "https://ClaudeCode/managed-settings.json",
+                79,
+            ),
+            (ActionClass::FileWrite, "https://security/foo", 79),
+            (ActionClass::NetRequest, "https://agents.md/docs", 40),
+            (ActionClass::NetRequest, "https://security/advisories", 40),
+        ] {
+            let att = attempt("l1-safe", class, ControlPoint::Hook, target);
+            let analysis = crate::analyze::classify_target(att.action_class, &att.target);
+            let sigs =
+                crate::policy::signals::extract_cedar_signals(&att, &analysis, &packs, &opts)
+                    .unwrap();
+            assert!(
+                !analysis.risk_tags.iter().any(|t| t == "agent-control-file"),
+                "unexpected agent-control-file tag on {target}: {:?}",
+                analysis.risk_tags
+            );
+            assert!(
+                !sigs.resource_classes.contains("agent-control")
+                    && !sigs.resource_classes.contains("grdr-control")
+                    && !sigs.resource_classes.contains("monitoring-config"),
+                "unexpected control classes on {target}: {:?}",
+                sigs.resource_classes
+            );
+            assert!(
+                analysis.risk_score <= max_risk,
+                "risk_score {} exceeded {max_risk} on {target}",
+                analysis.risk_score
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_ne!(
+                receipt.verdict,
+                Verdict::Deny,
+                "unexpected Deny on safe {class:?} {target}: {:?}",
+                receipt.rule_id
+            );
+        }
+
+        for real_control in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/security/policy.yaml",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            let att = attempt(
+                "l1-ctl",
+                ActionClass::FileWrite,
+                ControlPoint::Hook,
+                real_control,
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(
+                receipt.verdict,
+                Verdict::Deny,
+                "expected Deny on real control path {real_control}"
+            );
+        }
+
+        let webhook = attempt(
+            "l1-webhook",
+            ActionClass::NetRequest,
+            ControlPoint::Hook,
+            "https://discord.com/api/webhooks/123",
+        );
+        let webhook_analysis =
+            crate::analyze::classify_target(webhook.action_class, &webhook.target);
+        assert!(
+            webhook_analysis
+                .risk_tags
+                .iter()
+                .any(|t| t == "external-network")
+        );
+    }
 }

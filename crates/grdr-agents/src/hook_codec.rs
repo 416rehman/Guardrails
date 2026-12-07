@@ -655,5 +655,21 @@ mod tests {
         .unwrap();
         assert_eq!(eventless_codex.agent_name, "codex");
         assert_eq!(eventless_codex.session_id, "th-9");
+
+        let unique_all_event_cline = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"sessionId":"g-1","hookEventName":"TaskStart"}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(unique_all_event_cline.agent_name, "cline");
+
+        let unique_all_event_cursor_no_session = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"hookEventName":"afterShellExecution","command":"echo ok"}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(unique_all_event_cursor_no_session.agent_name, "cursor");
     }
 }

@@ -112,13 +112,17 @@ pub struct SignalPatternCatalog {
 }
 
 impl PathRulePatterns {
-    pub(crate) fn matches(&self, lower_path: &str) -> bool {
+    fn matches(&self, lower_path: &str, segment_contains: bool) -> bool {
+        let contains_hit = self.contains.iter().any(|n| {
+            if segment_contains {
+                grdr_fastpath::contains_segment_icase(lower_path, n)
+            } else {
+                grdr_fastpath::contains_path_pattern(lower_path, n)
+            }
+        });
         if self.exact.iter().any(|p| lower_path == p)
             || self.prefixes.iter().any(|p| lower_path.starts_with(p))
-            || self
-                .contains
-                .iter()
-                .any(|n| grdr_fastpath::contains_path_pattern(lower_path, n))
+            || contains_hit
             || ends_with_any_segment(lower_path, &self.segments)
         {
             return true;
@@ -283,21 +287,22 @@ impl ProtectedPathCatalog {
         let lower = path.replace('\\', "/").to_ascii_lowercase();
         let mut classes = Vec::new();
         let checks = [
-            (ProtectedPathClass::AgentControl, &self.agent_control),
-            (ProtectedPathClass::GrdrControl, &self.grdr_control),
+            (ProtectedPathClass::AgentControl, &self.agent_control, true),
+            (ProtectedPathClass::GrdrControl, &self.grdr_control, true),
             (
                 ProtectedPathClass::MonitoringConfig,
                 &self.monitoring_config,
+                false,
             ),
-            (ProtectedPathClass::CredStore, &self.cred_store),
-            (ProtectedPathClass::PrivateKey, &self.private_key),
-            (ProtectedPathClass::AgentStore, &self.agent_store),
-            (ProtectedPathClass::BrowserStore, &self.browser_store),
-            (ProtectedPathClass::Autorun, &self.autorun),
-            (ProtectedPathClass::SessionTmp, &self.session_tmp),
+            (ProtectedPathClass::CredStore, &self.cred_store, false),
+            (ProtectedPathClass::PrivateKey, &self.private_key, false),
+            (ProtectedPathClass::AgentStore, &self.agent_store, true),
+            (ProtectedPathClass::BrowserStore, &self.browser_store, false),
+            (ProtectedPathClass::Autorun, &self.autorun, false),
+            (ProtectedPathClass::SessionTmp, &self.session_tmp, false),
         ];
-        for (class, rules) in checks {
-            if rules.matches(&lower) {
+        for (class, rules, segment_contains) in checks {
+            if rules.matches(&lower, segment_contains) {
                 classes.push(class);
             }
         }
@@ -439,11 +444,15 @@ fn ends_with_any_segment(path: &str, segs: &[String]) -> bool {
     segs.iter().any(|seg| {
         path == seg
             || path.strip_suffix(seg.as_str()).is_some_and(|prefix| {
-                if seg.starts_with('/') {
-                    !grdr_fastpath::is_uri_scheme_slash(path.as_bytes(), prefix.len())
+                let slash_idx = if seg.starts_with('/') {
+                    Some(prefix.len())
+                } else if prefix.ends_with('/') {
+                    prefix.len().checked_sub(1)
                 } else {
-                    prefix.ends_with('/')
-                }
+                    None
+                };
+                slash_idx
+                    .is_some_and(|idx| !grdr_fastpath::is_uri_scheme_slash(path.as_bytes(), idx))
             })
     })
 }

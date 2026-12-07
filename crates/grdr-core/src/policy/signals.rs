@@ -92,9 +92,8 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         || signals.extra_control_segments.iter().any(|seg| {
             contains_path_segment(&raw_lower, seg) || contains_path_segment(&norm_lower, seg)
         })
-        || (contains_any(&raw_lower, &norm_lower, &["security/"])
-            || raw_lower.trim() == "security"
-            || norm_lower.trim() == "security")
+        || contains_path_segment(&raw_lower, "security")
+        || contains_path_segment(&norm_lower, "security")
     {
         resource_classes.insert("agent-control".into());
         resource_classes.insert("grdr-control".into());

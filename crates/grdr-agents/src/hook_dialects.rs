@@ -9,7 +9,7 @@
 //! table through this module, so an agent is answered only in the format its catalogue entry
 //! declares.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use grdr_core::detect::yaml::{YamlValue, parse_yaml};
@@ -100,6 +100,7 @@ pub struct HookDialectTable {
     pub classification: BTreeMap<&'static str, Vec<String>>,
     pub fields: BTreeMap<&'static str, HookFieldKeys>,
     pub dialects: Vec<HookDialectSpec>,
+    pub unformatted_supported_events: Vec<String>,
 }
 
 /// Whether a catalogued agent can be answered by the hook shim.
@@ -158,6 +159,7 @@ impl HookDialectTable {
             fields,
         } = parse_classification_doc(classification_yaml)?;
         let mut dialects = Vec::new();
+        let mut unformatted_events = BTreeSet::new();
         for agent in catalogue.agents() {
             let reserved = std::iter::once(&agent.id)
                 .chain(&agent.aliases)
@@ -169,6 +171,16 @@ impl HookDialectTable {
                 )));
             }
             let Some(format) = agent.hook.format.as_ref() else {
+                if agent.hook.supported {
+                    unformatted_events.extend(
+                        agent
+                            .hook
+                            .events
+                            .iter()
+                            .chain(&agent.hook.all_events)
+                            .cloned(),
+                    );
+                }
                 continue;
             };
             let mut events = agent.hook.events.clone();
@@ -195,6 +207,7 @@ impl HookDialectTable {
             classification,
             fields,
             dialects,
+            unformatted_supported_events: unformatted_events.into_iter().collect(),
         })
     }
 
