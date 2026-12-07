@@ -4,6 +4,7 @@
 //! Server store operations for installed detection packs, organisation layer modes,
 //! 7-day simulated counts, and approver-gated rule promotions (`docs/design/12`, `docs/design/13`, `D-44`, `D-53`, `D-55`).
 
+mod mode_transitions;
 pub mod types;
 
 #[cfg(test)]
@@ -15,31 +16,26 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::detect::engine::SigmaDetectionEngine;
-use grdr_core::detect::modes::{
-    DetectionLayerSetting, FindingNotificationTier, ResolvedDetectionPackModes,
-};
+use grdr_core::detect::modes::{DetectionLayerSetting, FindingNotificationTier};
 use grdr_core::detect::sigma::parse_sigma_rule_for_pack;
 use grdr_core::detect::types::{
     DetectOutput, DetectionEngine as _, EventView, HostProfile, LoadReport, SigmaStatus,
     SkippedRule, VerifiedDetectionContent,
 };
-use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_UNAUTHORIZED};
 use grdr_model::{AuditEntry, CodedError, LayerKind, LayerLock, LayerModeSetting, Mode};
 
-pub use self::types::{
-    DetectionPacksState, DetectionRuleModeChange, DetectionRuleOverview,
-    InstalledDetectionPackSummary,
-};
+pub use self::types::{DetectionPacksState, DetectionRuleOverview, InstalledDetectionPackSummary};
 use self::types::{
     ScopedDetectionLayer, SimulatedDetectionRecord, StoredDetectionPack, StoredDetectionRule,
-    build_detection_rule_overviews, count_rule_hits_7d, effective_stored_rule_mode,
-    get_stored_pack, get_stored_rule, pack_storage_key, resolve_from_scoped, resolve_pack_modes,
-    trim_simulated_hits, upsert_layer_pack_mode, upsert_layer_rule_mode,
+    build_detection_rule_overviews, get_stored_pack, pack_storage_key, resolve_pack_modes,
+    trim_simulated_hits,
 };
-use super::AppState;
+use super::{AppState, StoreData};
 use crate::auth::{AuthContext, AuthPlane};
 
 const APPROVER_SCOPE: &str = "policy:approve";
+const READER_SCOPE: &str = "policy:read";
 const WRITER_SCOPE: &str = "policy:write";
 
 #[cfg_attr(
@@ -60,7 +56,7 @@ impl AppState {
         now: Timestamp,
     ) -> Result<InstalledDetectionPackSummary, CodedError> {
         require_console_tenant(auth, org_id)?;
-        require_policy_write(auth, "Installing a detection pack")?;
+        require_scope(auth, WRITER_SCOPE, "Installing a detection pack")?;
         if content.pack_id.trim().is_empty() || content.raw_rules_yaml.is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -129,12 +125,9 @@ impl AppState {
         };
 
         let mut guard = self.inner.write().await;
-        guard.detections.packs.insert(pack_key, stored_pack);
-        let org_layers = guard
-            .detections
-            .org_layers
-            .entry(org_id.to_owned())
-            .or_default();
+        let mut candidate = guard.detections.clone();
+        candidate.packs.insert(pack_key, stored_pack);
+        let org_layers = candidate.org_layers.entry(org_id.to_owned()).or_default();
         if let Some(org_entry) = org_layers
             .iter_mut()
             .find(|l| l.pack_id == content.pack_id && l.setting.layer == LayerKind::Org)
@@ -158,24 +151,21 @@ impl AppState {
                 },
             });
         }
-        let resolved = resolve_pack_modes(&guard.detections, org_id, &content.pack_id)?;
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "detect.pack.installed".into(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
-                    "Installed detection pack `{}` v{} in {} mode",
-                    content.pack_id,
-                    content.version,
-                    resolved.pack_mode.label()
-                ),
-                target: content.pack_id.clone(),
-            },
-        );
-        self.persist_store(&guard)?;
+        let resolved = resolve_pack_modes(&candidate, org_id, &content.pack_id)?;
+        let audit = AuditEntry {
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: now,
+            kind: "detect.pack.installed".into(),
+            actor: auth.principal_id.clone(),
+            summary: format!(
+                "Installed detection pack `{}` v{} in {} mode",
+                content.pack_id,
+                content.version,
+                resolved.pack_mode.label()
+            ),
+            target: content.pack_id.clone(),
+        };
+        self.commit_detection_change(&mut guard, candidate, audit)?;
 
         Ok(InstalledDetectionPackSummary {
             pack_id: content.pack_id.clone(),
@@ -193,6 +183,20 @@ impl AppState {
         host: &HostProfile,
         ev: &EventView<'_>,
     ) -> Result<DetectOutput, CodedError> {
+        if org_id.trim().is_empty() {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Detection pack evaluation requires non-empty org_id.",
+                "Specify the owning tenant organisation id.",
+            ));
+        }
+        if host.organisation_id != org_id || ev.organisation_id != org_id {
+            return Err(CodedError::new(
+                CODE_UNAUTHORIZED,
+                "Detection pack evaluation host and event must match the target organisation.",
+                "Evaluate events strictly within their owning tenant organisation.",
+            ));
+        }
         let (content, resolved) = {
             let guard = self.inner.read().await;
             let pack = get_stored_pack(&guard.detections, org_id, pack_id)?;
@@ -215,17 +219,8 @@ impl AppState {
         engine.on_event(ev, &mut out);
 
         let mut guard = self.inner.write().await;
-        for finding in &out.findings {
-            if !guard
-                .findings
-                .iter()
-                .any(|existing| existing.id == finding.id)
-            {
-                guard.findings.insert(0, finding.clone());
-            }
-        }
-        let exp_map = guard
-            .detections
+        let mut candidate_detections = guard.detections.clone();
+        let exp_map = candidate_detections
             .experimental_hits
             .entry(org_id.to_owned())
             .or_default();
@@ -248,8 +243,7 @@ impl AppState {
                     .get(disp.rule_id.as_str())
                     .cloned()
                     .unwrap_or_default();
-                guard
-                    .detections
+                candidate_detections
                     .simulated_hits
                     .push(SimulatedDetectionRecord {
                         org_id: org_id.to_owned(),
@@ -262,13 +256,44 @@ impl AppState {
                     });
             }
         }
-        trim_simulated_hits(&mut guard.detections.simulated_hits);
-        self.persist_store(&guard)?;
+        trim_simulated_hits(&mut candidate_detections.simulated_hits);
+
+        let mut inserted_findings: usize = 0;
+        for finding in &out.findings {
+            if !guard
+                .findings
+                .iter()
+                .any(|existing| existing.id == finding.id)
+            {
+                guard.findings.insert(0, finding.clone());
+                inserted_findings = inserted_findings.saturating_add(1);
+            }
+        }
+        let previous_detections = std::mem::replace(&mut guard.detections, candidate_detections);
+        if let Err(err) = self.persist_store(&guard) {
+            guard.detections = previous_detections;
+            guard.findings.drain(..inserted_findings);
+            return Err(err);
+        }
         Ok(out)
     }
 
-    /// Lists rules in an installed detection pack with effective Modes and 7-day simulated counts.
+    /// Lists rules in an installed detection pack for an authorized Console reader.
     pub async fn list_detection_rules(
+        &self,
+        auth: &AuthContext,
+        org_id: &str,
+        pack_id: &str,
+        now: Timestamp,
+    ) -> Result<Vec<DetectionRuleOverview>, CodedError> {
+        require_console_tenant(auth, org_id)?;
+        require_scope(auth, READER_SCOPE, "Listing detection pack rules")?;
+        self.list_detection_rules_internal(org_id, pack_id, now)
+            .await
+    }
+
+    /// Internal unauthenticated helper for server-side callers listing pack rule overviews.
+    pub(crate) async fn list_detection_rules_internal(
         &self,
         org_id: &str,
         pack_id: &str,
@@ -278,159 +303,24 @@ impl AppState {
         build_detection_rule_overviews(&guard.detections, org_id, pack_id, now)
     }
 
-    /// Sets the mode for an entire detection pack within an organisation's layer hierarchy.
-    pub async fn set_detection_pack_mode(
+    pub(super) fn commit_detection_change(
         &self,
-        auth: &AuthContext,
-        org_id: &str,
-        pack_id: &str,
-        layer: LayerKind,
-        setting: LayerModeSetting,
-        now: Timestamp,
-    ) -> Result<ResolvedDetectionPackModes, CodedError> {
-        require_console_tenant(auth, org_id)?;
-        require_policy_write(auth, "Updating detection pack mode")?;
-        let mut guard = self.inner.write().await;
-        let _ = get_stored_pack(&guard.detections, org_id, pack_id)?;
-        let prev = resolve_pack_modes(&guard.detections, org_id, pack_id)?;
-        enforce_approver_for_transition(auth, prev.pack_mode, setting.mode)?;
-
-        let mut candidate = guard
-            .detections
-            .org_layers
-            .get(org_id)
-            .cloned()
-            .unwrap_or_default();
-        upsert_layer_pack_mode(&mut candidate, pack_id, layer, setting);
-        let merged = resolve_from_scoped(pack_id, &candidate)?;
-        guard
-            .detections
-            .org_layers
-            .insert(org_id.to_owned(), candidate);
-
-        let kind = if prev.pack_mode == Mode::Watch && merged.pack_mode != Mode::Watch {
-            "detect.pack.promoted"
-        } else {
-            "detect.pack.mode_updated"
-        };
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: kind.into(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
-                    "Detection pack `{pack_id}` mode changed from {} to {} at {:?} layer",
-                    prev.pack_mode.label(),
-                    merged.pack_mode.label(),
-                    layer
-                ),
-                target: pack_id.to_owned(),
-            },
-        );
-        self.persist_store(&guard)?;
-        Ok(merged)
-    }
-
-    /// Sets a per-rule mode override within an organisation's layer hierarchy with approver enforcement and audit trail.
-    pub async fn set_detection_rule_mode(
-        &self,
-        auth: &AuthContext,
-        change: DetectionRuleModeChange<'_>,
-        now: Timestamp,
-    ) -> Result<DetectionRuleOverview, CodedError> {
-        let DetectionRuleModeChange {
-            org_id,
-            pack_id,
-            rule_id,
-            layer,
-            setting,
-        } = change;
-        require_console_tenant(auth, org_id)?;
-        require_policy_write(auth, "Updating detection rule mode")?;
-        let mut guard = self.inner.write().await;
-        let rule = get_stored_rule(&guard.detections, org_id, pack_id, rule_id)?.clone();
-        if rule.status == SigmaStatus::Deprecated {
-            return Err(CodedError::new(
-                CODE_CONFLICT,
-                format!("Deprecated detection rule `{rule_id}` is replay-only."),
-                "Keep deprecated rules out of live enforcement.",
-            ));
+        guard: &mut StoreData,
+        candidate_detections: DetectionPacksState,
+        audit: AuditEntry,
+    ) -> Result<(), CodedError> {
+        let previous = std::mem::replace(&mut guard.detections, candidate_detections);
+        guard.audit.insert(0, audit);
+        if let Err(err) = self.persist_store(guard) {
+            guard.detections = previous;
+            guard.audit.remove(0);
+            return Err(err);
         }
-        if rule.status == SigmaStatus::Experimental
-            && matches!(setting.mode, Mode::Ask | Mode::Block)
-        {
-            return Err(CodedError::new(
-                CODE_CONFLICT,
-                format!(
-                    "Experimental detection rule `{rule_id}` is counted-only and cannot enter Ask or Block."
-                ),
-                "Graduate the rule to test or stable before promoting.",
-            ));
-        }
-
-        let prev = resolve_pack_modes(&guard.detections, org_id, pack_id)?;
-        let prev_effective = effective_stored_rule_mode(&rule, &prev);
-        enforce_approver_for_transition(auth, prev_effective, setting.mode)?;
-
-        let mut candidate = guard
-            .detections
-            .org_layers
-            .get(org_id)
-            .cloned()
-            .unwrap_or_default();
-        upsert_layer_rule_mode(&mut candidate, pack_id, rule_id, layer, setting);
-        let merged = resolve_from_scoped(pack_id, &candidate)?;
-        let next_effective = effective_stored_rule_mode(&rule, &merged);
-        let hits_7d = count_rule_hits_7d(
-            &guard.detections.simulated_hits,
-            org_id,
-            pack_id,
-            rule_id,
-            now,
-        );
-        guard
-            .detections
-            .org_layers
-            .insert(org_id.to_owned(), candidate);
-
-        let kind = if prev_effective == Mode::Watch && next_effective != Mode::Watch {
-            "detect.rule.promoted"
-        } else {
-            "detect.rule.mode_updated"
-        };
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: kind.into(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
-                    "Detection rule `{rule_id}` mode changed from {} to {} (7d simulated matches: {hits_7d})",
-                    prev_effective.label(),
-                    next_effective.label()
-                ),
-                target: rule_id.to_owned(),
-            },
-        );
-        self.persist_store(&guard)?;
-
-        let list = build_detection_rule_overviews(&guard.detections, org_id, pack_id, now)?;
-        list.into_iter()
-            .find(|r| r.rule_id == rule_id)
-            .ok_or_else(|| {
-                CodedError::new(
-                    CODE_NOT_FOUND,
-                    format!("Detection rule `{rule_id}` not found after update."),
-                    "Refresh detection pack rules.",
-                )
-            })
+        Ok(())
     }
 }
 
-fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedError> {
+pub(super) fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedError> {
     if auth.plane != AuthPlane::Console {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
@@ -448,47 +338,16 @@ fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedE
     Ok(())
 }
 
-fn require_policy_write(auth: &AuthContext, action: &str) -> Result<(), CodedError> {
-    if !auth.allows_scope(WRITER_SCOPE) {
-        return Err(CodedError::new(
-            CODE_UNAUTHORIZED,
-            format!("{action} requires `{WRITER_SCOPE}`."),
-            "Authenticate with a principal authorized to modify detection pack policy.",
-        ));
-    }
-    Ok(())
-}
-
-fn enforce_approver_for_transition(
+pub(super) fn require_scope(
     auth: &AuthContext,
-    previous: Mode,
-    next: Mode,
+    scope: &str,
+    action: &str,
 ) -> Result<(), CodedError> {
-    let is_weakening = next < previous;
-    let needs_approver = matches!(next, Mode::Ask | Mode::Block)
-        || (previous == Mode::Watch && next != Mode::Watch)
-        || next > previous
-        || is_weakening;
-    if needs_approver && !auth.allows_scope(APPROVER_SCOPE) {
+    if !auth.allows_scope(scope) {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
-            format!(
-                "Transitioning detection mode from {} to {} requires the approver role (`{APPROVER_SCOPE}`).",
-                previous.label(),
-                next.label()
-            ),
-            "Authenticate with a principal carrying `policy:approve` before promoting out of Watch or weakening enforcement.",
-        ));
-    }
-    if is_weakening && !auth.confirmation.is_step_up() {
-        return Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!(
-                "Weakening detection mode from {} to {} requires step-up verification.",
-                previous.label(),
-                next.label()
-            ),
-            "Send a step-up proof signed with your registered approval key before weakening.",
+            format!("{action} requires `{scope}`."),
+            "Authenticate with a principal authorized for this detection pack action.",
         ));
     }
     Ok(())
