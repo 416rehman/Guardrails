@@ -534,6 +534,7 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
         session_owners: Vec::new(),
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
+        last_state_reset_id: None,
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(root, pid);
     let stderr_log = root.join("daemon.stderr");
