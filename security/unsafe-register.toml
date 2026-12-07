@@ -4808,3 +4808,12 @@ lines = "59-82"
 invariant = "OpenThread with THREAD_SUSPEND_RESUME is checked for null and owned by OwnedHandle before ResumeThread; a u32::MAX return is reported as an error."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-cabi-testkit"
+file = "crates/grdr-cabi-testkit/src/macros.rs"
+symbol = "<top-level>"
+lines = "6-16"
+invariant = "Compile-time extern C function-pointer type check inside macro_rules! abi_fn so both safe and unsafe ABI exports typecheck; expands no unsafe operations and crate enforces forbid(unsafe_code)."
+owner = "core"
+verification = ["cargo test -p grdr-cabi-testkit --locked"]
