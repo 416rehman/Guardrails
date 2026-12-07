@@ -25,5 +25,10 @@
     "typescript": "^7.0.2",
     "vite": "^6.3.0",
     "vitest": "^5.1.1"
+  },
+  "pnpm": {
+    "overrides": {
+      "minimatch@^10.0.0": "^11.0.11"
+    }
   }
 }
