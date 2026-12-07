@@ -160,6 +160,7 @@ pub(crate) fn build_attempt(
         summary,
         timestamp: now,
         provenance: ProvenanceSource::from_verified_source(control_point),
+        attributes: fwd.attributes.clone(),
         ..ActionAttempt::default()
     })
 }
