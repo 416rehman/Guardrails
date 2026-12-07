@@ -1266,7 +1266,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:5c30279dfb6df54bd9a8910f84ea5e0dc2aa0c8f4483491b1ea30be2e0a69bda -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:7aeb20939738117c990c5da23e07cf6728c903f4ba37c4e02df6d1a501bf0f35 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1288,7 +1288,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (662 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (665 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1569,6 +1569,9 @@ Generated automatically from `contracts/codes/registry.toml` (662 registered cod
 | `GRDR-EXT-0909` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
 | `GRDR-EXT-0910` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
 | `GRDR-EXT-0911` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0912` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0913` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0914` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
