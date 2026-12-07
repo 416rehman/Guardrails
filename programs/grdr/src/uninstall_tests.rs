@@ -323,3 +323,250 @@ fn removal_never_names_a_root_or_a_parent_of_the_home() {
     assert!(!is_removable(Path::new("relative/dir"), Some(&home)));
     assert!(is_removable(&home.join(".local").join("grdr"), Some(&home)));
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_hand_back_to_owner_refuses_symlinked_home_intermediate_and_leaf() {
+    use std::os::unix::fs::symlink;
+
+    use crate::uninstall_restore::hand_back_to_owner;
+
+    let m = machine(false);
+    let outside = m.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_file = outside.join("victim.json");
+    std::fs::write(&outside_file, b"outside-content").unwrap();
+
+    let sym_home = m.root.join("sym-home");
+    symlink(&m.home, &sym_home).unwrap();
+    let real_settings = m.home.join(".claude").join("settings.json");
+    std::fs::write(&real_settings, b"{\"ok\":true}").unwrap();
+    assert!(hand_back_to_owner(&sym_home, &real_settings).is_err());
+
+    let sym_intermediate = m.home.join("sym-dir");
+    symlink(&outside, &sym_intermediate).unwrap();
+    assert!(hand_back_to_owner(&m.home, &sym_intermediate.join("victim.json")).is_err());
+
+    let sym_leaf = m.home.join(".claude").join("sym-settings.json");
+    symlink(&outside_file, &sym_leaf).unwrap();
+    assert!(hand_back_to_owner(&m.home, &sym_leaf).is_err());
+
+    hand_back_to_owner(&m.home, &real_settings).expect("real pinned file succeeds");
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside-content");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_restore_and_removal_refuse_symlinks_without_modifying_external_targets() {
+    use std::os::unix::fs::symlink;
+
+    let m = machine(false);
+    let outside = m.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_file = outside.join("settings.json");
+    std::fs::write(&outside_file, b"{\"external\":true}").unwrap();
+
+    let (settings, _) = install_claude_hook(&m);
+    std::fs::remove_file(&settings).unwrap();
+    symlink(&outside_file, &settings).unwrap();
+
+    let err = execute(&args(false, None), &m.env, &FakeHost::new()).unwrap_err();
+    assert!(matches!(err, UninstallError::Restore(_)));
+    assert_eq!(
+        std::fs::read(&outside_file).unwrap(),
+        b"{\"external\":true}"
+    );
+
+    let host = FakeHost::new();
+    let mut report = UninstallReport::default();
+
+    let sym_dir = m.root.join("sym-remove-dir");
+    symlink(&outside, &sym_dir).unwrap();
+    assert!(run_step(&Step::RemoveTree(sym_dir), &host, &mut report).is_err());
+
+    let tree_sym_child = m.root.join("tree-with-sym-child");
+    std::fs::create_dir_all(&tree_sym_child).unwrap();
+    symlink(&outside, tree_sym_child.join("nested")).unwrap();
+    assert!(run_step(&Step::RemoveTree(tree_sym_child), &host, &mut report).is_err());
+
+    let sym_file = m.root.join("sym-remove-file");
+    symlink(&outside_file, &sym_file).unwrap();
+    assert!(run_step(&Step::RemoveFile(sym_file), &host, &mut report).is_err());
+    assert!(
+        run_step(
+            &Step::RemoveFile(sym_dir_join_outside(&outside_file, &m.root)),
+            &host,
+            &mut report
+        )
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read(&outside_file).unwrap(),
+        b"{\"external\":true}"
+    );
+}
+
+#[cfg(unix)]
+fn sym_dir_join_outside(outside_file: &Path, root: &Path) -> PathBuf {
+    let link = root.join("sym-remove-parent");
+    let _ = std::os::unix::fs::symlink(outside_file.parent().unwrap(), &link);
+    link.join(outside_file.file_name().unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_execute_fails_closed_on_symlinked_protected_dir_enrolment_and_auth() {
+    use std::os::unix::fs::symlink;
+
+    let mut m = machine(false);
+    let outside = m.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let protected_data = m.root.join("protected-link");
+    symlink(&outside, &protected_data).unwrap();
+    m.env.protected = Some(DataDirs::under(protected_data));
+    let err = execute(&args(false, None), &m.env, &FakeHost::new()).unwrap_err();
+    assert!(matches!(
+        err,
+        UninstallError::Authorisation(AuthorisationError::RecordUnreadable(_))
+    ));
+
+    let m2 = machine(true);
+    let key = SigningKeypair::generate().unwrap();
+    write_enrolment(&m2, &key, InstallProfile::Protected);
+    let outside2 = m2.root.join("outside2");
+    std::fs::create_dir_all(&outside2).unwrap();
+    let outside_enrol = outside2.join("enrol.json");
+    std::fs::copy(
+        m2.env
+            .protected
+            .as_ref()
+            .unwrap()
+            .state_dir
+            .join(ENROLMENT_RECORD_FILE),
+        &outside_enrol,
+    )
+    .unwrap();
+    let enrol_path = m2
+        .env
+        .protected
+        .as_ref()
+        .unwrap()
+        .state_dir
+        .join(ENROLMENT_RECORD_FILE);
+    std::fs::remove_file(&enrol_path).unwrap();
+    symlink(&outside_enrol, &enrol_path).unwrap();
+    let err_enrol = execute(&args(false, None), &m2.env, &FakeHost::new()).unwrap_err();
+    assert!(matches!(err_enrol, UninstallError::Authorisation(_)));
+
+    let m3 = machine(true);
+    write_enrolment(&m3, &key, InstallProfile::Protected);
+    let outside_auth = m3.root.join("outside-auth.json");
+    std::fs::write(&outside_auth, valid_document(&key)).unwrap();
+    let sym_auth = m3.root.join("sym-auth.json");
+    symlink(&outside_auth, &sym_auth).unwrap();
+    let err_auth = execute(&args(false, Some(sym_auth)), &m3.env, &FakeHost::new()).unwrap_err();
+    assert!(matches!(
+        err_auth,
+        UninstallError::Authorisation(AuthorisationError::Invalid("the file cannot be read"))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_restore_and_removal_cover_home_roots_journal_and_nested_tree() {
+    use grdr_agents::state_dir_for_home;
+    use std::os::unix::fs::symlink;
+
+    let m_journal = machine(false);
+    let outside = m_journal.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_journal = outside.join("victim.journal");
+    std::fs::write(&outside_journal, b"{\"agent\":\"claude-code\"}").unwrap();
+    let (_, state) = m_journal.env.current.clone().unwrap();
+    let journal = HookTargetKind::ClaudeCode.journal_path(&state);
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    symlink(&outside_journal, &journal).unwrap();
+    let err_journal = execute(&args(false, None), &m_journal.env, &FakeHost::new()).unwrap_err();
+    assert!(matches!(err_journal, UninstallError::Restore(_)));
+    assert_eq!(
+        std::fs::read(&outside_journal).unwrap(),
+        b"{\"agent\":\"claude-code\"}"
+    );
+
+    let m_deep = machine(false);
+    let deep_tree = m_deep.root.join("deep-tree");
+    std::fs::create_dir_all(deep_tree.join("lvl1").join("lvl2")).unwrap();
+    let outside_keep = m_deep.root.join("outside-keep.txt");
+    std::fs::write(&outside_keep, b"untouched").unwrap();
+    symlink(
+        &outside_keep,
+        deep_tree.join("lvl1").join("lvl2").join("sym"),
+    )
+    .unwrap();
+    let mut report = UninstallReport::default();
+    assert!(run_step(&Step::RemoveTree(deep_tree), &FakeHost::new(), &mut report).is_err());
+    assert_eq!(std::fs::read(&outside_keep).unwrap(), b"untouched");
+
+    let mut m_pkg = machine(false);
+    let homes_root = m_pkg.root.join("users");
+    let alice = homes_root.join("alice");
+    std::fs::create_dir_all(alice.join(".claude")).unwrap();
+    let alice_settings = alice.join(".claude").join("settings.json");
+    std::fs::write(&alice_settings, "{\n  \"user\": \"alice\"\n}\n").unwrap();
+    let alice_before = std::fs::read(&alice_settings).unwrap();
+    let alice_state = state_dir_for_home(&alice);
+    std::fs::create_dir_all(&alice_state).unwrap();
+    install_hook_in_state_dir(
+        HookTargetKind::ClaudeCode,
+        &alice,
+        &alice_state,
+        "/usr/bin/grdr-hook",
+        false,
+        &OsLocalFs,
+    )
+    .unwrap();
+
+    let sym_home_target = m_pkg.root.join("external-home");
+    std::fs::create_dir_all(sym_home_target.join(".claude")).unwrap();
+    std::fs::write(sym_home_target.join(".claude").join("keep"), b"keep").unwrap();
+    symlink(&sym_home_target, homes_root.join("sym-user")).unwrap();
+
+    m_pkg.env.manifest = parse_manifest(&format!(
+        r#"
+schema = "grdr.uninstall.v1alpha1"
+[linux]
+units = []
+state_dirs = []
+users = []
+groups = []
+home_roots = [{hr:?}]
+[[linux.package]]
+query = ["dpkg", "-s", "grdr"]
+remove = ["apt-get", "remove", "-y", "grdr"]
+[macos]
+launch_daemons = []
+plists = []
+binary_dirs = []
+state_dirs = []
+users = []
+groups = []
+home_roots = []
+package_ids = []
+[windows]
+services = []
+home_roots = []
+product_code_key = "HKLM\\X"
+product_code_value = "ProductCode"
+"#,
+        hr = homes_root
+    ))
+    .unwrap();
+    let mut pkg_args = args(false, None);
+    pkg_args.package_removal = true;
+    execute(&pkg_args, &m_pkg.env, &FakeHost::new()).unwrap();
+    assert_eq!(std::fs::read(&alice_settings).unwrap(), alice_before);
+    assert_eq!(
+        std::fs::read(sym_home_target.join(".claude").join("keep")).unwrap(),
+        b"keep"
+    );
+}

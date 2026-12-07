@@ -141,7 +141,10 @@ impl DaemonState {
             tracing::error!("daemon state lock poisoned; sensor coverage not published");
             return;
         };
-        let mut reports = reports;
+        let mut reports: Vec<_> = reports
+            .into_iter()
+            .map(crate::sensor_health::scrub_report)
+            .collect();
         reports.extend(guard.endpoint_gaps.iter().cloned());
         let now = now_wall();
         let pending: Vec<_> =
@@ -150,15 +153,19 @@ impl DaemonState {
                 .cloned()
                 .collect();
         for gap in pending {
-            let written = gap
-                .coverage_finding(&guard.device_id, &guard.hostname, now)
-                .map(|finding| {
-                    crate::engine_snapshot::append_daemon_finding(
-                        &guard.state_dir,
-                        guard.dir_trust,
-                        &finding,
-                    )
-                });
+            let written = crate::sensor_health::coverage_finding(
+                &gap,
+                &guard.device_id,
+                &guard.hostname,
+                now,
+            )
+            .map(|finding| {
+                crate::engine_snapshot::append_daemon_finding(
+                    &guard.state_dir,
+                    guard.dir_trust,
+                    &finding,
+                )
+            });
             match written {
                 Some(Ok(())) => {
                     guard
@@ -203,7 +210,6 @@ impl DaemonState {
         self.publish_sensor_reports(sensors);
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn record_sensor_findings(&self, findings: &[grdr_model::Finding]) {
         if findings.is_empty() {
             return;
