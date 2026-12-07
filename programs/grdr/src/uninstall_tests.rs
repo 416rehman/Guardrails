@@ -804,6 +804,36 @@ product_code_value = "ProductCode"
             .iter()
             .any(|e| e == "delete-device-key")
     );
+
+    let mut m_other = machine(true);
+    m_other.env.platform = PlatformKind::Windows;
+    m_other.env.manifest = m_timeout.env.manifest.clone();
+    let mut host_other = FakeHost::new();
+    host_other.registry_product_code = Some("{7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101}".to_owned());
+    host_other.push_service_states("grdr-daemon", [Ok(WindowsServiceState::Other(2))]);
+
+    let other_err = execute(&args(false, None), &m_other.env, &host_other).unwrap_err();
+    assert!(matches!(other_err, UninstallError::Step(_)));
+    assert!(other_err.to_string().contains("GRDR-UNINSTALL-0004"));
+    assert!(other_err.to_string().contains("did not reach STOPPED"));
+    assert!(other_err.to_string().contains("last state: other"));
+    assert!(m_other.env.protected.as_ref().unwrap().data_dir.exists());
+    assert!(
+        !host_other
+            .log
+            .borrow()
+            .iter()
+            .any(|e| e == "delete-device-key" || e.starts_with("msiexec.exe"))
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn non_windows_os_host_refuses_windows_scm_query() {
+    let err = OsHost::new(None)
+        .windows_service_state("grdr-daemon")
+        .unwrap_err();
+    assert!(err.contains("only supported on Windows"));
 }
 
 #[test]

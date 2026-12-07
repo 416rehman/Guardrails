@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(any(windows, test))]
 use std::time::Duration;
 
 use clap::Args;
@@ -24,7 +25,9 @@ use crate::fs_safe::{
     remove_regular_file_nofollow_status,
 };
 use crate::uninstall_auth::{AuthorisationError, verify_authorisation};
-use crate::uninstall_host::{Host, OsHost, WindowsServiceState};
+#[cfg(any(windows, test))]
+use crate::uninstall_host::WindowsServiceState;
+use crate::uninstall_host::{Host, OsHost};
 use crate::uninstall_plan::{Manifest, PlanOptions, Step, manifest};
 use crate::uninstall_restore::{RestoredFile, restore_all};
 
@@ -285,7 +288,17 @@ fn run_step(
             service,
             timeout_ms,
             poll_ms,
-        } => wait_for_service_stopped(service, *timeout_ms, *poll_ms, host)?,
+        } => {
+            #[cfg(any(windows, test))]
+            wait_for_service_stopped(service, *timeout_ms, *poll_ms, host)?;
+            #[cfg(not(any(windows, test)))]
+            return Err(step_failed(
+                service,
+                &format!(
+                    "Windows SCM service stop wait (timeout {timeout_ms} ms, poll {poll_ms} ms) is only supported on Windows"
+                ),
+            ));
+        }
         Step::RemoveTree(dir) => {
             if remove_dir_tree_nofollow_status(dir)
                 .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?
@@ -343,6 +356,7 @@ fn run_step(
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn wait_for_service_stopped(
     service: &str,
     timeout_ms: u64,

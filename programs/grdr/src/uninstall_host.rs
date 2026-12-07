@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(any(windows, test))]
 use std::time::{Duration, Instant};
 
 use grdr_crypto::KeyFileScope;
@@ -24,6 +25,7 @@ const WIN32_SERVICE_RUNNING: u32 = 4;
 #[cfg(windows)]
 const WIN32_ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowsServiceState {
     NotInstalled,
@@ -45,12 +47,15 @@ pub(crate) trait Host {
     }
 
     /// Queries the current Windows SCM state of `service`, if present.
+    #[cfg(any(windows, test))]
     fn windows_service_state(&self, service: &str) -> Result<WindowsServiceState, String>;
 
     /// Reads an arbitrary monotonic duration for bounded polling.
+    #[cfg(any(windows, test))]
     fn monotonic_time(&self) -> Duration;
 
     /// Sleeps between service-stop status polls.
+    #[cfg(any(windows, test))]
     fn sleep(&self, duration: Duration);
 
     /// The installer's product code recorded under a registry value, when there is one.
@@ -63,9 +68,11 @@ pub(crate) trait Host {
 
 pub(crate) struct OsHost {
     authorisation: Option<PathBuf>,
+    #[cfg(any(windows, test))]
     started_at: Instant,
 }
 
+#[cfg(any(windows, test))]
 impl WindowsServiceState {
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -84,6 +91,7 @@ impl OsHost {
     pub(crate) fn new(authorisation: Option<&Path>) -> Self {
         Self {
             authorisation: authorisation.and_then(|file| std::path::absolute(file).ok()),
+            #[cfg(any(windows, test))]
             started_at: Instant::now(),
         }
     }
@@ -107,6 +115,7 @@ impl Host for OsHost {
         Ok(status.code().unwrap_or(-1))
     }
 
+    #[cfg(any(windows, test))]
     fn windows_service_state(&self, service: &str) -> Result<WindowsServiceState, String> {
         #[cfg(windows)]
         {
@@ -148,15 +157,18 @@ impl Host for OsHost {
         }
         #[cfg(not(windows))]
         {
-            let _ = service;
-            Err("Windows SCM queries are only supported on Windows".to_owned())
+            Err(format!(
+                "Windows SCM query for `{service}` is only supported on Windows"
+            ))
         }
     }
 
+    #[cfg(any(windows, test))]
     fn monotonic_time(&self) -> Duration {
         self.started_at.elapsed()
     }
 
+    #[cfg(any(windows, test))]
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
