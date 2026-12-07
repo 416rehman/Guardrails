@@ -497,6 +497,7 @@ impl AppState {
             summary: format!("{verb} endpoint {device_id}"),
             target: device_id.to_owned(),
             timestamp: Timestamp::now(),
+            policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             return Err(match self.restore_admission(device_id, previous) {

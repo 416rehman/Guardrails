@@ -197,6 +197,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} left the organisation", device.id),
                     target: device.id.clone(),
+                    policy_change: None,
                 });
             }
             if let Err(err) = self.append_endpoint_audit(&mut guard, &audit) {
