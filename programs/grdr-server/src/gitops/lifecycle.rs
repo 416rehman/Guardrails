@@ -106,6 +106,16 @@ fn authorize_change_decision(
     )
 }
 
+/// Prefer a Cedar base-policy forbid reason (such as self-approval or separation of duties) over
+/// a plain missing-permission denial when combining fallback checks.
+fn prefer_cedar_forbid(primary: ApiError, decision: ApiError) -> ApiError {
+    if primary.reason() == "PERMISSION_DENIED" && decision.reason() != "PERMISSION_DENIED" {
+        decision
+    } else {
+        primary
+    }
+}
+
 /// Cedar decides the approval on the change itself, so the base policy that forbids an author
 /// approving their own change applies.
 fn authorize_approval(
@@ -206,17 +216,21 @@ impl GitopsStore {
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
         let mut slot = loaded.value;
-        if slot.state == PolicyChangeState::RollingOut {
-            if let Err(err) =
+        if matches!(
+            slot.state,
+            PolicyChangeState::RollingOut | PolicyChangeState::Halted
+        ) {
+            if let Err(rollout_err) =
                 crate::access::require(&self.kv, auth, super::store::ROLLOUT_PERMISSION)
-                && authorize_change_decision(&self.kv, &slot, auth).is_err()
+                && let Err(approve_err) = authorize_change_decision(&self.kv, &slot, auth)
             {
-                return Err(err);
+                return Err(prefer_cedar_forbid(rollout_err, approve_err));
             }
-        } else if let Err(err) = super::store::authorize_change_proposer(&self.kv, &slot, auth)
-            && authorize_change_decision(&self.kv, &slot, auth).is_err()
+        } else if let Err(propose_err) =
+            super::store::authorize_change_proposer(&self.kv, &slot, auth)
+            && let Err(approve_err) = authorize_change_decision(&self.kv, &slot, auth)
         {
-            return Err(err);
+            return Err(prefer_cedar_forbid(propose_err, approve_err));
         }
         if matches!(
             slot.state,

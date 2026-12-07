@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod inventory;
+pub mod operations;
 pub mod operator;
 pub mod overview;
 pub mod policy;

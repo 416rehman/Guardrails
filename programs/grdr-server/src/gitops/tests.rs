@@ -93,6 +93,72 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
+    tokens.insert(
+        "approver-tok".into(),
+        PrincipalIdentity {
+            principal_id: "grace".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-approver".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    tokens.insert(
+        "erin-contrib".into(),
+        PrincipalIdentity {
+            principal_id: "erin".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-contributor".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    tokens.insert(
+        "erin-approver".into(),
+        PrincipalIdentity {
+            principal_id: "erin".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-approver".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    tokens.insert(
+        "local-console-tok".into(),
+        PrincipalIdentity {
+            principal_id: "acc_local_console".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["auditor".into(), "policy-contributor".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    tokens.insert(
+        "default-admin".into(),
+        PrincipalIdentity {
+            principal_id: "alice-default".into(),
+            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: crate::access::builtin_roles_without_response(),
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    tokens.insert(
+        "draft-writer-tok".into(),
+        PrincipalIdentity {
+            principal_id: "frank".into(),
+            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["custom-draft-writer".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     for (token, principal, assurance) in [
         ("op-alice", "op-alice", ConfirmAssertion::StepUpVerified),
         ("op-bob", "op-bob", ConfirmAssertion::StepUpVerified),
@@ -1052,6 +1118,29 @@ async fn rest_gitops_conformance_vectors_hold_end_to_end() {
 #[tokio::test]
 async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let draft_role_admin = crate::auth::AuthContext {
+        principal_id: "alice-default".into(),
+        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        plane: AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    crate::access::custom_roles::create(
+        &state,
+        &draft_role_admin,
+        state.limits.server.tenancy.custom_roles_max,
+        crate::access::custom_roles::RoleDraft {
+            id: "custom-draft-writer".into(),
+            name: "Draft Writer".into(),
+            summary: "Writes and halts policy drafts".into(),
+            permissions: vec!["policy.read".into(), "policy.draft.write".into()],
+        },
+    )
+    .await
+    .unwrap();
     let app = routes::build_console_router_with_security(state, None, test_security());
 
     let (st_create, alice_created) = send_req(
@@ -1084,7 +1173,7 @@ async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts
     let alice_id = alice_created["change"]["id"].as_str().unwrap().to_owned();
 
     for suffix in ["check", "simulate", "apply", "cancel"] {
-        let (st, _) = send_req(
+        let (st, err) = send_req(
             &app,
             "POST",
             &format!("/v1/policy-changes/{alice_id}:{suffix}"),
@@ -1098,7 +1187,28 @@ async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts
             StatusCode::FORBIDDEN,
             "contributor must be refused :{suffix} on someone else's change"
         );
+        if suffix == "cancel" {
+            assert_eq!(
+                err["details"][0]["debug"]["reason"],
+                "POLICY_CHANGE_NOT_OWNED"
+            );
+        }
     }
+
+    let (st_local_cancel, local_err) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{alice_id}:cancel"),
+        "local-console-tok",
+        Some("idem-pc-local-deny-cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_local_cancel, StatusCode::FORBIDDEN);
+    assert_eq!(
+        local_err["details"][0]["debug"]["reason"],
+        "POLICY_CHANGE_NOT_OWNED"
+    );
 
     let (st_chk, _) = send_req(
         &app,
@@ -1285,4 +1395,178 @@ async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts
         mixed_err["details"][0]["debug"]["reason"],
         "SEPARATION_OF_DUTIES"
     );
+
+    // Bob cannot withdraw or supersede his own rollout once it is Halted either.
+    let (st_bob_halted_cancel, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:cancel"),
+        "contributor-tok",
+        Some("idem-pc-bob-cancel-halted"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_bob_halted_cancel, StatusCode::FORBIDDEN);
+
+    // An approver can halt someone else's RollingOut change and cancel someone else's pending
+    // change, while still being blocked by self-approval forbids on their own change.
+    let (_, erin_pending) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "erin-contrib",
+        Some("idem-pc-erin-pending"),
+        Some(json!({
+            "title": "Erin pending proposal",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "off"
+            }]
+        })),
+    )
+    .await;
+    let erin_pending_id = erin_pending["change"]["id"].as_str().unwrap().to_owned();
+    let (st_erin_self, erin_self_err) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_pending_id}:cancel"),
+        "erin-approver",
+        Some("idem-pc-erin-self-cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_erin_self, StatusCode::FORBIDDEN);
+    assert_eq!(
+        erin_self_err["details"][0]["debug"]["reason"],
+        "PROPOSER_SELF_APPROVAL_FORBIDDEN"
+    );
+    let (st_grace_cancel, grace_cancelled) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_pending_id}:cancel"),
+        "approver-tok",
+        Some("idem-pc-grace-cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_grace_cancel, StatusCode::OK);
+    assert_eq!(grace_cancelled["change"]["state"], "SUPERSEDED");
+
+    // A caller with only policy.draft.write (no policy.change.propose) can halt rollouts and
+    // cancel pending changes, while an approver can halt others' rollouts but not their own.
+    let (_, erin_live) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "erin-contrib",
+        Some("idem-pc-erin-live"),
+        Some(json!({
+            "title": "Erin narrowing rollout",
+            "operations": [{
+                "kind": "upsert_rule",
+                "pack_id": "pack-essentials-slice0",
+                "id": "custom.erin_live",
+                "title": "Watch erin",
+                "description": "Observe erin env",
+                "mode": "watch",
+                "matcher": {
+                    "action_classes": ["file.read"],
+                    "target_prefixes": [],
+                    "target_contains": [".erin.env"],
+                    "agents": []
+                },
+                "reason_template": "observed"
+            }]
+        })),
+    )
+    .await;
+    let erin_live_id = erin_live["change"]["id"].as_str().unwrap().to_owned();
+    let _ = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_live_id}:check"),
+        "human-admin",
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let (st_erin_roll, rolled_erin) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_live_id}:apply"),
+        "human-admin",
+        Some("idem-pc-erin-roll"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_erin_roll, StatusCode::OK);
+    assert_eq!(rolled_erin["change"]["state"], "ROLLING_OUT");
+
+    let (st_erin_self_halt, erin_self_halt_err) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_live_id}:cancel"),
+        "erin-approver",
+        Some("idem-pc-erin-self-halt"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_erin_self_halt, StatusCode::FORBIDDEN);
+    assert_eq!(
+        erin_self_halt_err["details"][0]["debug"]["reason"],
+        "PROPOSER_SELF_APPROVAL_FORBIDDEN"
+    );
+
+    let (st_local_halt, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_live_id}:cancel"),
+        "local-console-tok",
+        Some("idem-pc-local-halt"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_local_halt, StatusCode::FORBIDDEN);
+
+    let (st_grace_halt, grace_halted) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{erin_live_id}:cancel"),
+        "approver-tok",
+        Some("idem-pc-grace-halt"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_grace_halt, StatusCode::OK);
+    assert_eq!(grace_halted["change"]["state"], "HALTED");
+
+    let (_, default_pending) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "default-admin",
+        Some("idem-pc-default-pending-cancel"),
+        Some(json!({
+            "title": "Default tenant pending for draft writer",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "off"
+            }]
+        })),
+    )
+    .await;
+    let default_pending_id = default_pending["change"]["id"].as_str().unwrap().to_owned();
+    let (st_writer_cancel, writer_cancelled) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{default_pending_id}:cancel"),
+        "draft-writer-tok",
+        Some("idem-pc-writer-cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_writer_cancel, StatusCode::OK);
+    assert_eq!(writer_cancelled["change"]["state"], "SUPERSEDED");
 }

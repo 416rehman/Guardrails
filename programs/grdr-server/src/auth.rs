@@ -30,7 +30,6 @@ use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
 };
 
-pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
 pub const DEVICE_ENROLLER_ID: &str = "device-enroller";
@@ -166,6 +165,7 @@ impl ConfirmAssertion {
     }
 }
 
+#[cfg(test)]
 impl Default for ServerSecurityConfig {
     fn default() -> Self {
         Self {
@@ -177,7 +177,11 @@ impl Default for ServerSecurityConfig {
             cors_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
             trusted_proxies: Vec::new(),
-            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            max_body_bytes: grdr_schema::limits::load_embedded_limits()
+                .expect("embedded limits")
+                .server
+                .rest
+                .max_body_bytes,
             principal_tokens: BTreeMap::new(),
             principal_token_hashes: BTreeMap::new(),
             step_up_public_keys: BTreeMap::new(),

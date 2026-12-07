@@ -81,20 +81,22 @@ pub enum EndpointPlane {
     Operator,
 }
 
-/// The catalogue permission an operation needs: one id, or one per plane for an operation served
-/// on several planes, since each permission belongs to one realm.
+/// The catalogue permission an operation needs: one id, any of several ids (when object state or
+/// ownership picks which rule decides), or one per plane for an operation served on several planes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EndpointPermission {
     One(String),
+    Any(Vec<String>),
     PerPlane(BTreeMap<EndpointPlane, String>),
 }
 
 impl EndpointPermission {
-    pub fn for_plane(&self, plane: EndpointPlane) -> Option<&str> {
+    pub fn all_for_plane(&self, plane: EndpointPlane) -> Vec<&str> {
         match self {
-            Self::One(id) => Some(id),
-            Self::PerPlane(ids) => ids.get(&plane).map(String::as_str),
+            Self::One(id) => vec![id.as_str()],
+            Self::Any(ids) => ids.iter().map(String::as_str).collect(),
+            Self::PerPlane(ids) => ids.get(&plane).map(String::as_str).into_iter().collect(),
         }
     }
 }
@@ -282,22 +284,30 @@ impl EndpointSpec {
         Ok(())
     }
 
-    /// The permission a caller on `plane` needs, if the operation names one for it.
-    pub fn permission_for(&self, plane: EndpointPlane) -> Option<&str> {
-        self.permission.as_ref()?.for_plane(plane)
+    /// Every permission accepted on `plane` before object-level handler rules decide.
+    pub fn permissions_for(&self, plane: EndpointPlane) -> Vec<&str> {
+        self.permission
+            .as_ref()
+            .map(|p| p.all_for_plane(plane))
+            .unwrap_or_default()
     }
 
     fn validate_permission(&self) -> Result<(), EndpointManifestError> {
-        let realm_of = |id: &str| Some(catalogue().ok()?.permission(id)?.realm);
-        let fits = self
-            .planes
-            .iter()
-            .all(|plane| self.permission_for(*plane).and_then(realm_of) == plane.realm());
+        let realm_of = |id: &str| catalogue().ok()?.permission(id).map(|p| p.realm);
+        let fits = self.planes.iter().all(|plane| {
+            let perms = self.permissions_for(*plane);
+            match plane.realm() {
+                None => perms.is_empty(),
+                Some(realm) => {
+                    !perms.is_empty() && perms.iter().all(|id| realm_of(id) == Some(realm))
+                }
+            }
+        });
         let extra = match &self.permission {
             Some(EndpointPermission::PerPlane(ids)) => {
                 self.planes.len() < 2 || ids.keys().any(|plane| !self.has_plane(*plane))
             }
-            Some(EndpointPermission::One(_)) => self.planes.len() > 1,
+            Some(EndpointPermission::One(_) | EndpointPermission::Any(_)) => self.planes.len() > 1,
             None => false,
         };
         if fits && !extra {
@@ -500,9 +510,18 @@ mod tests {
             )
         };
         assert!(parse_manifest(&entry("console", r#","permission":"audit.read""#)).is_ok());
+        assert!(
+            parse_manifest(&entry(
+                "console",
+                r#","permission":["policy.change.propose","policy.draft.write"]"#
+            ))
+            .is_ok()
+        );
         assert!(parse_manifest(&entry("public", "")).is_ok());
         for bad in [
             entry("console", ""),
+            entry("console", r#","permission":[]"#),
+            entry("console", r#","permission":["audit.read","setting.write"]"#),
             entry("console", r#","permission":"audit.everything""#),
             entry("console", r#","permission":"setting.write""#),
             entry("operator", r#","permission":"audit.read""#),
@@ -623,12 +642,12 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            parsed[0].permission_for(EndpointPlane::Operator),
-            Some("operator_step_up.request")
+            parsed[0].permissions_for(EndpointPlane::Operator),
+            vec!["operator_step_up.request"]
         );
         assert_eq!(
-            parsed[0].permission_for(EndpointPlane::Console),
-            Some("step_up.request")
+            parsed[0].permissions_for(EndpointPlane::Console),
+            vec!["step_up.request"]
         );
         for bad in [
             r#""step_up.request""#,

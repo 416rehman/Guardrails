@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    CliCommandSpec, CliEffect, CliExitCodeSpec, CliSpec, GenError, NotificationSpec, RouteSpec,
-    ShortcutSpec, TranslationCatalog,
+    CliCommandSpec, CliEffect, CliExitCodeSpec, CliSpec, GenError, NotificationSpec, ShortcutSpec,
+    TranslationCatalog,
 };
 use crate::toml_doc::{TomlValue, parse_toml_table};
 
@@ -102,35 +102,6 @@ pub fn sorted_mf2_files(dir: &Path) -> Result<Vec<PathBuf>, GenError> {
     }
     paths.sort();
     Ok(paths)
-}
-
-pub fn load_routes(path: &Path) -> Result<Vec<RouteSpec>, GenError> {
-    let doc = parse_toml_file(path)?;
-    let file = "contracts/interface/routes.toml".to_owned();
-    let rows = req_table_array(&doc, "route", &file)?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id = req_str(row, "id", &file)?;
-        let default_path = if id == "home" {
-            "/".to_owned()
-        } else {
-            format!("/{}", id.strip_prefix("op-").unwrap_or(&id))
-        };
-        out.push(RouteSpec {
-            id,
-            title: req_str(row, "title", &file)?,
-            icon: req_str(row, "icon", &file)?,
-            area: req_str(row, "area", &file)?,
-            scopes: opt_str_array(row, "scopes"),
-            requires: req_str(row, "requires", &file)?,
-            path: opt_str(row, "path").unwrap_or(default_path),
-            shell_nav: row
-                .get("shell_nav")
-                .and_then(TomlValue::as_bool)
-                .unwrap_or(true),
-        });
-    }
-    Ok(out)
 }
 
 pub fn load_optional_cli(path: &Path) -> Result<Option<CliSpec>, GenError> {

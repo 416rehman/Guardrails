@@ -354,7 +354,11 @@
       "method": "post",
       "path": "/policy-changes/{id}:cancel",
       "summary": "Cancel or halt a PolicyChange",
-      "permission": "policy.change.propose",
+      "permission": [
+        "policy.change.propose",
+        "policy.draft.write",
+        "policy.change.approve"
+      ],
       "idempotent": true,
       "route": "/policy-changes/{id}",
       "handler": "policy_change_action"

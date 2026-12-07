@@ -175,70 +175,6 @@ html[data-theme="dark"] .grdr-brand-img {
   min-width: 0;
 }
 
-.nav-chevron-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 30px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-muted);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color var(--motion-quick) ease, color var(--motion-quick) ease;
-}
-
-.nav-chevron-btn:hover {
-  background-color: var(--bg-hover);
-  color: var(--ink-primary);
-}
-
-.nav-sublist {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-inline-start: 16px;
-  padding-inline-start: 10px;
-  border-inline-start: 1px solid var(--border-subtle);
-}
-
-.nav-subitem {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding-inline: 10px;
-  padding-block: 4px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--ink-secondary);
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: start;
-  transition: background-color var(--motion-quick) ease, color var(--motion-quick) ease;
-}
-
-.nav-subitem:hover {
-  background-color: var(--bg-hover);
-  color: var(--ink-primary);
-}
-
-.nav-subitem.active {
-  background-color: var(--accent-soft);
-  color: var(--accent-primary);
-  font-weight: 600;
-}
-
-.mobile-subnav {
-  display: none;
-}
-
 .nav-item {
   display: flex;
   align-items: center;
@@ -1269,40 +1205,8 @@ tr.selected td {
   .nav-parent-row {
     display: contents;
   }
-  .rail-group-label,
-  .nav-chevron-btn,
-  .nav-sublist,
-  .inventory-section-tabs {
+  .rail-group-label {
     display: none;
-  }
-  .mobile-subnav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-block-start: 6px;
-    border-block-start: 1px solid var(--border-subtle);
-  }
-  .mobile-subnav-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-height: 28px;
-    padding: 4px 10px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-subtle);
-    background-color: var(--bg-canvas);
-    color: var(--ink-secondary);
-    font-family: var(--font-sans);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .mobile-subnav-item.active {
-    border-color: var(--accent-primary);
-    background-color: var(--accent-soft);
-    color: var(--accent-primary);
-    font-weight: 600;
   }
   .breadcrumbs {
     margin-block-end: -6px;
@@ -1700,5 +1604,94 @@ tr.selected td {
 @media (max-width: 760px) {
   .roles-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Area sub-navigation (design/27 section 3.2): a row of page links under the area header. */
+.area-subnav {
+  display: flex;
+  gap: var(--space-1);
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.area-subnav-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding-inline: var(--space-3);
+  border: none;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--motion-quick) ease, border-color var(--motion-quick) ease;
+}
+
+.area-subnav-link:hover {
+  color: var(--ink-primary);
+}
+
+.area-subnav-link[aria-current="page"] {
+  border-block-end-color: var(--accent-primary);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+/* Settings-type areas: a grouped vertical sub-navigation beside one panel. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.settings-subnav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-subnav-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.settings-subnav-label {
+  padding-inline: var(--space-3);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.settings-subnav .area-subnav-link {
+  justify-content: flex-start;
+  min-height: 32px;
+  border-block-end: none;
+  border-inline-start: 2px solid transparent;
+  text-align: start;
+}
+
+.settings-subnav .area-subnav-link[aria-current="page"] {
+  border-inline-start-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+}
+
+@media (max-width: 820px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .area-subnav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
   }
 }

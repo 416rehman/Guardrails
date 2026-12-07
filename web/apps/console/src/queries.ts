@@ -17,6 +17,7 @@ import {
   type SessionSummary,
   type UserProfile,
 } from "@grdr/api";
+import { TOPIC_QUERY_KEYS, type LiveTopic } from "@grdr/i18n";
 import {
   computeWeeklyDecisionVelocity,
   EMPTY_CONSOLE_SNAPSHOT,
@@ -70,16 +71,6 @@ export const consoleQueryKeys = {
     [CONSOLE_SCOPE, "whyExplanation", { reference }] as const,
 };
 
-export type ConsoleStreamEventName =
-  | "session.verdict"
-  | "approval.decided"
-  | "policy.changed"
-  | "inventory.device"
-  | "uplink.batch"
-  | "finding.updated"
-  | "kill_switch.updated"
-  | "privacy.updated";
-
 export interface ConsoleSnapshotResult {
   snapshot: ConsoleSnapshot;
   isLoading: boolean;
@@ -99,70 +90,18 @@ export function createConsoleQueryClient(): QueryClient {
   });
 }
 
-export function invalidateConsoleStreamEvent(
+/** Refreshes the queries a live topic names in the route registry. */
+export function invalidateLiveTopic(
   queryClient: QueryClient,
-  eventName: ConsoleStreamEventName,
-  sessionId?: string,
+  topic: LiveTopic,
 ): Promise<void[]> {
-  switch (eventName) {
-    case "session.verdict":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "sessions"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "sessionsPage"] }),
-        queryClient.invalidateQueries({
-          queryKey: sessionId
-            ? consoleQueryKeys.sessionDetail(sessionId)
-            : [CONSOLE_SCOPE, "sessionDetail"],
-          refetchType: "active",
-        }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
-      ]);
-    case "approval.decided":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "approvals"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "approvalsPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
-      ]);
-    case "policy.changed":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "packs"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "browserPolicies"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
-      ]);
-    case "inventory.device":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "devices"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "devicesPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "agentsPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "mcpServersPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "artifactsPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
-      ]);
-    case "finding.updated":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "findings"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "findingsPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "incidents"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "incidentsPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
-      ]);
-    case "kill_switch.updated":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "killSwitch"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
-      ]);
-    case "privacy.updated":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "privacyConfig"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "users"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "usersPage"] }),
-        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "userDetail"] }),
-      ]);
-    case "uplink.batch":
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: consoleQueryKeys.all }),
-      ]);
+  const keys = TOPIC_QUERY_KEYS[topic];
+  if (keys === "all") {
+    return Promise.all([queryClient.invalidateQueries({ queryKey: consoleQueryKeys.all })]);
   }
+  return Promise.all(
+    keys.map((key) => queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, key] })),
+  );
 }
 
 export function useConsoleSnapshotQueries(streamVersion: number): ConsoleSnapshotResult {

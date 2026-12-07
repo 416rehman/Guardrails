@@ -287,7 +287,7 @@ pub async fn get_operation(
 }
 
 pub async fn operation_action(
-    Extension(gitops): Extension<GitopsStore>,
+    State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(action_path): Path<String>,
 ) -> Response {
@@ -300,7 +300,7 @@ pub async fn operation_action(
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
-    match gitops.cancel_operation(&auth, id).await {
+    match state.cancel_operation(&auth, id).await {
         Ok(op) => Json(json!({ "operation": op })).into_response(),
         Err(err) => api_error_json_response(&err),
     }

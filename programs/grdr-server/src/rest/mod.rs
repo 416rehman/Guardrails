@@ -29,6 +29,7 @@ mod endpoint_parity_tests;
 #[cfg(test)]
 mod tests;
 
+use axum::RequestExt as _;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Request, State};
@@ -45,7 +46,7 @@ use endpoints::{
     EndpointPlane, find_endpoint, find_endpoint_on, path_served_on, requires_idempotency_key,
     traffic_class,
 };
-use etag::{check_if_match_tag, source_etag};
+use etag::source_collection;
 use idempotency::{
     IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
 };
@@ -149,38 +150,85 @@ async fn permission_middleware(
             "No operation is declared for this method and path.",
         );
     };
-    let Some(permission) = endpoint.permission_for(own_plane) else {
+    let permissions = endpoint.permissions_for(own_plane);
+    if permissions.is_empty() {
         return idempotency_error_response(
             "PERMISSION_UNDECLARED",
             StatusCode::FORBIDDEN,
             "This operation names no permission, so it is refused.",
         );
-    };
-    if let Err(err) = crate::access::require_route_capability(&app, auth, permission) {
+    }
+    if let Err(err) = require_any_endpoint_capability(&app, auth, &permissions) {
         return crate::routes::gitops::api_error_json_response(&err);
     }
     next.run(request).await
 }
 
-/// AIP-154: a mutation naming `If-Match` is refused when the resource's etag has moved on.
+fn require_any_endpoint_capability(
+    app: &AppState,
+    auth: &AuthContext,
+    permissions: &[&str],
+) -> Result<(), crate::connect_error::ApiError> {
+    let mut best_err: Option<crate::connect_error::ApiError> = None;
+    for permission in permissions {
+        match crate::access::require_route_capability(app, auth, permission) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let replace = match &best_err {
+                    None => true,
+                    Some(prev) => {
+                        prev.reason() == "PERMISSION_DENIED" && err.reason() != "PERMISSION_DENIED"
+                    }
+                };
+                if replace {
+                    best_err = Some(err);
+                }
+            }
+        }
+    }
+    Err(best_err.unwrap_or_else(|| {
+        crate::connect_error::ApiError::new(crate::connect_error::ApiErrorInner {
+            code: crate::connect_error::ConnectCode::PermissionDenied,
+            grdr_code: grdr_model::error::CODE_POLICY_DENIED.into(),
+            reason: "PERMISSION_DENIED".into(),
+            class: grdr_proto::common::ErrorClass::Permission,
+            message: "This operation requires a declared catalogue permission.".into(),
+            fix: "Assign a role that grants one of the operation's permissions.".into(),
+            metadata: std::collections::BTreeMap::new(),
+        })
+    }))
+}
+
+/// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its
+/// collection's write lock, is refused when its `If-Match` names an older write revision, and
+/// moves the write revision on when it succeeds.
 async fn if_match_middleware(
     State(app): State<AppState>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.method() == axum::http::Method::GET
-        || !request.headers().contains_key(header::IF_MATCH)
-    {
+    if request.method() == axum::http::Method::GET {
         return next.run(request).await;
     }
     let source = find_endpoint(request.method(), request.uri().path()).and_then(|e| e.etag);
     let auth = request.extensions().get::<AuthContext>().cloned();
-    if let (Some(source), Some(auth)) = (source, auth)
-        && let Err(err) = check_if_match_tag(request.headers(), &source_etag(&app, &auth, source))
+    let (Some(source), Some(auth)) = (source, auth) else {
+        return next.run(request).await;
+    };
+    let (collection, _) = source_collection(source);
+    let _write_lock = app.write_gate.lock(&auth.tenant_id, collection).await;
+    if let Err(err) =
+        crate::rpc::contract::if_match_holds(&app, &auth.tenant_id, collection, request.headers())
     {
         return crate::routes::gitops::api_error_json_response(&err);
     }
-    next.run(request).await
+    let response = next.run(request).await;
+    if response.status().is_success()
+        && let Err(err) = app.advance_write_revision(&auth.tenant_id, collection)
+    {
+        tracing::error!(code = %err.code, "write revision not advanced");
+    }
+    response
 }
 
 async fn rate_limit_middleware(
@@ -261,9 +309,8 @@ async fn idempotency_middleware(
         &idem_key,
     );
 
-    let max_body = app.limits.server.rest.max_body_bytes;
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, max_body).await else {
+    let (parts, body) = request.with_limited_body().into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
         return idempotency_error_response(
             "BODY_TOO_LARGE",
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -313,14 +360,20 @@ async fn idempotency_middleware(
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
     let (resp_parts, resp_body) = response.into_parts();
-    let Ok(resp_bytes) = axum::body::to_bytes(resp_body, max_body).await else {
+    let Ok(resp_bytes) = axum::body::to_bytes(resp_body, usize::MAX).await else {
         if cache.abort(&auth.tenant_id, &composite).await.is_err() {
             return storage_unavailable();
         }
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let recorded = if status.is_server_error() {
-        cache.abort(&auth.tenant_id, &composite).await
+    let too_large = resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
+    let recorded = if status.is_server_error() || too_large {
+        let freed = cache.abort(&auth.tenant_id, &composite).await;
+        if too_large {
+            Err(())
+        } else {
+            freed.map_err(|_| ())
+        }
     } else {
         cache
             .finish(
@@ -332,6 +385,7 @@ async fn idempotency_middleware(
                 &resp_bytes,
             )
             .await
+            .map_err(|_| ())
     };
     let mut response = Response::from_parts(resp_parts, Body::from(resp_bytes));
     if recorded.is_err() {

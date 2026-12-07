@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -23,6 +24,7 @@ mod integrity_tests;
 pub(crate) mod kv;
 #[cfg(test)]
 mod lake_test_api;
+pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
 mod overview;
@@ -116,7 +118,10 @@ mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
+#[cfg(test)]
+mod transport_parity_tests;
 pub(crate) mod users;
+mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
@@ -146,12 +151,12 @@ use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
 pub(crate) use operator_realm::OperatorAuditRecord;
+pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
-pub use profile::{StorageBackend, validate_backend_endpoints};
 pub use state_types::DeviceOwner;
 pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
@@ -203,6 +208,8 @@ pub struct AppState {
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
 
 impl AppState {
@@ -222,17 +229,17 @@ impl AppState {
         } else {
             SeedMode::Empty
         };
-        Self::init_with_boot_trust(profile, backend, seed, None, None)
+        Self::init_with_boot_trust(profile, backend, seed, BackendTrust::default())
     }
 
     pub fn init_with_boot_trust(
         profile: ProfileKind,
         backend: StorageBackend,
         seed: SeedMode,
-        ca_pem: Option<&str>,
-        bus_credentials: Option<&str>,
+        trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
-        validate_backend_endpoints(profile, &backend)?;
+        validate_backend_endpoints(profile, &backend, trust)?;
+        let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
         let signing_key = match &backend {
@@ -277,7 +284,8 @@ impl AppState {
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
-                ca_pem,
+                policy,
+                trust,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
@@ -289,8 +297,8 @@ impl AppState {
                 object_store_dir,
                 postgres_dsn,
                 nats_url,
-                ca_pem,
-                bus_credentials,
+                policy,
+                trust,
             )?)),
         };
 
@@ -353,6 +361,9 @@ impl AppState {
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
@@ -362,6 +373,8 @@ impl AppState {
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

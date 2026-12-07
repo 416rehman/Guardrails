@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Long-running server work as AIP-151 operations, read from the organisation's job journal.
+syntax = "proto3";
+
+package grdr.api.operations.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/types.proto";
+
+// Where an operation is in its lifecycle.
+enum OperationState {
+  // Not set.
+  OPERATION_STATE_UNSPECIFIED = 0;
+  // Waiting for a worker.
+  OPERATION_STATE_QUEUED = 1 [(grdr.common.v1alpha1.wire_name) = "queued"];
+  // A worker holds it.
+  OPERATION_STATE_RUNNING = 2 [(grdr.common.v1alpha1.wire_name) = "running"];
+  // Finished successfully.
+  OPERATION_STATE_SUCCEEDED = 3 [(grdr.common.v1alpha1.wire_name) = "succeeded"];
+  // Finished with an error.
+  OPERATION_STATE_FAILED = 4 [(grdr.common.v1alpha1.wire_name) = "failed"];
+  // Stopped by a person before it finished.
+  OPERATION_STATE_CANCELLED = 5 [(grdr.common.v1alpha1.wire_name) = "cancelled"];
+}
+
+// Why an operation failed.
+message OperationError {
+  // Registry error code, for example `GRDR-JOBS-0004`.
+  string code = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Description of the failure as the job recorded it, with control characters removed.
+  string message = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// One piece of long-running server work.
+message Operation {
+  // Resource name, `operations/{id}`.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // What the work does, for example `policy_change.simulate`.
+  string kind = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Lifecycle state.
+  OperationState state = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True once the state is succeeded, failed or cancelled.
+  bool done = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Set when the state is failed.
+  OperationError error = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Unix milliseconds before which no worker starts it.
+  int64 not_before_ms = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Unix milliseconds it finished at; 0 until it is done.
+  int64 finished_at_ms = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // How many times a worker has picked it up.
+  uint32 attempts = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request for GetOperation.
+message GetOperationRequest {
+  // Resource name, `operations/{id}`, or the bare id.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Response for GetOperation.
+message GetOperationResponse {
+  // The operation.
+  Operation operation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ListOperations, newest first.
+message ListOperationsRequest {
+  // Requested page size (default and maximum from limits).
+  uint32 page_size = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // AEAD-sealed opaque page cursor token.
+  string page_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ListOperations.
+message ListOperationsResponse {
+  // Current page of operations, newest first.
+  repeated Operation operations = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // AIP-158 cursor pagination metadata.
+  grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for CancelOperation.
+message CancelOperationRequest {
+  // Resource name, `operations/{id}`, or the bare id.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Response for CancelOperation.
+message CancelOperationResponse {
+  // The operation as it stands after the cancellation.
+  Operation operation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for WaitOperation.
+message WaitOperationRequest {
+  // Resource name, `operations/{id}`, or the bare id.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Longest wait in milliseconds; 0 or more than the server maximum waits the server maximum.
+  uint32 timeout_ms = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for WaitOperation.
+message WaitOperationResponse {
+  // The operation, done or still running when the timeout passed.
+  Operation operation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Inspects, waits on and cancels long-running server work (AIP-151).
+service OperationsService {
+  // Returns one operation.
+  rpc GetOperation(GetOperationRequest) returns (GetOperationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "policy.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Lists the organisation's operations, newest first.
+  rpc ListOperations(ListOperationsRequest) returns (ListOperationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "policy.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Stops an operation that has not finished.
+  rpc CancelOperation(CancelOperationRequest) returns (CancelOperationResponse) {
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+
+  // Returns the operation once it is done or the timeout passes, whichever comes first.
+  rpc WaitOperation(WaitOperationRequest) returns (WaitOperationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "policy.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+}

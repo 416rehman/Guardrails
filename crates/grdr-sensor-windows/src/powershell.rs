@@ -258,9 +258,13 @@ fn strip_quoted_literals(input: &str) -> String {
         if let Some(q) = quote {
             if escaped {
                 escaped = false;
-            } else if ch == '\\' || (q == '\'' && ch == '\'') || ch == '`' {
+            } else if q == '"' && ch == '`' {
                 escaped = true;
             } else if ch == q {
+                if chars.get(i.saturating_add(1)) == Some(&q) {
+                    i = i.saturating_add(2);
+                    continue;
+                }
                 quote = None;
                 out.push_str("\"[REDACTED]\"");
             }
@@ -371,6 +375,24 @@ mod tests {
             normalize_script_block_4104(&bad, CaptureLevel::FullScript, "d1", "h1"),
             ScriptBlockNormalization::RejectedTamper { .. }
         ));
+    }
+
+    #[test]
+    fn single_quoted_literals_end_at_the_closing_quote_and_keep_doubled_quotes_inside() {
+        let redacted = redact_script_arguments("'secret' Write-Host ok");
+        assert_eq!(redacted, "\"[REDACTED]\" Write-Host ok");
+
+        let doubled = redact_script_arguments("Write-Host 'it''s hidden' -NoNewline");
+        assert_eq!(doubled, "Write-Host \"[REDACTED]\" -NoNewline");
+
+        let backslash = redact_script_arguments(r"Get-Item 'C:\path\' Out-Null");
+        assert_eq!(backslash, "Get-Item \"[REDACTED]\" Out-Null");
+
+        let backtick = redact_script_arguments("Write-Host \"a`\"b\" done");
+        assert_eq!(backtick, "Write-Host \"[REDACTED]\" done");
+
+        let doubled_double = redact_script_arguments("Write-Host \"say \"\"hi\"\"\" done");
+        assert_eq!(doubled_double, "Write-Host \"[REDACTED]\" done");
     }
 
     #[test]

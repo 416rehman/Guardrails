@@ -185,6 +185,7 @@ export function RoleEditor({
           isDisabled={
             busy ||
             !id ||
+            draft.name.trim() === "" ||
             draft.permissions.length === 0 ||
             (bearerNeedsToken && draft.stepUpToken.trim() === "")
           }

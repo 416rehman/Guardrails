@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_rel_postgres::{
     CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport,
     inspect_postgres_runtime_schema, tls_server_end_point_binding,
@@ -20,6 +21,28 @@ use crate::server_preflight::probe_types::{
 use crate::server_preflight::schema_probes::schema_check;
 
 const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F];
+
+/// Database time with the host clock read just before the query and just after
+/// the reply. The database time is correct when it falls inside that window, so
+/// a slow round trip is never reported as clock skew.
+#[derive(Clone, Copy)]
+struct PgClockSample {
+    db_time: i64,
+    host_before: i64,
+    host_after: i64,
+}
+
+impl PgClockSample {
+    fn skew_s(self) -> u64 {
+        if self.db_time < self.host_before {
+            self.host_before.saturating_sub(self.db_time).unsigned_abs()
+        } else if self.db_time > self.host_after {
+            self.db_time.saturating_sub(self.host_after).unsigned_abs()
+        } else {
+            0
+        }
+    }
+}
 
 pub(super) fn probe_postgres(
     cfg: &PostgresConfig,
@@ -37,16 +60,20 @@ pub(super) fn probe_postgres(
         return;
     };
 
-    if cfg.ssl_mode != PostgresSslMode::VerifyFull {
+    if cfg.ssl_mode == PostgresSslMode::Disable {
+        let (outcome, code) = match cfg.transport_policy {
+            BackendTransportPolicy::RequireVerifiedTls => {
+                (ProbeOutcomeKind::Fail, ErrCodeSlot::PgConfig)
+            }
+            BackendTransportPolicy::AdapterDefault => (ProbeOutcomeKind::Warn, ErrCodeSlot::None),
+        };
         checks.push(raw_to_check(pg_res(
             "PF-07",
             "postgres_tls_negotiation",
-            ProbeOutcomeKind::Fail,
-            ErrCodeSlot::PgConfig,
-            format!(
-                "PostgreSQL sslmode={} rejected; docs/design/24 section 6 requires verify-full TLS.",
-                cfg.ssl_mode.as_str()
-            ),
+            outcome,
+            code,
+            "PostgreSQL sslmode=disable: TLS negotiation and authentication were not probed."
+                .into(),
             Some("Set sslmode=verify-full on GRDR_POSTGRES_DSN."),
         )));
         return;
@@ -187,28 +214,6 @@ fn pg_res(
     }
 }
 
-/// Database time with the host clock read just before the query and just after
-/// the reply. The database time is correct when it falls inside that window, so
-/// a slow round trip is never reported as clock skew.
-#[derive(Clone, Copy)]
-struct PgClockSample {
-    db_time: i64,
-    host_before: i64,
-    host_after: i64,
-}
-
-impl PgClockSample {
-    fn skew_s(self) -> u64 {
-        if self.db_time < self.host_before {
-            self.host_before.saturating_sub(self.db_time).unsigned_abs()
-        } else if self.db_time > self.host_after {
-            self.db_time.saturating_sub(self.host_after).unsigned_abs()
-        } else {
-            0
-        }
-    }
-}
-
 fn evaluate_pg_epoch_result(
     res: Result<PgClockSample, String>,
     thresholds: &PreflightThresholds,
@@ -287,7 +292,7 @@ fn upgrade_pg_ssl_and_tls(
             continue;
         }
         match byte {
-            [b'S'] => return config.connect_verified_tls(tcp).map_err(|err| err.message),
+            [b'S'] => return config.connect_tls(tcp).map_err(|err| err.message),
             [b'N'] => {
                 return Err(format!(
                     "PostgreSQL `{endpoint}` refused TLS SSLRequest ('N') while sslmode requires TLS."

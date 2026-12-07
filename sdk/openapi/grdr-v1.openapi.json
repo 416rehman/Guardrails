@@ -1955,7 +1955,11 @@
             }
           }
         ],
-        "x-grdr-permission": "policy.change.propose",
+        "x-grdr-permission": [
+          "policy.change.propose",
+          "policy.draft.write",
+          "policy.change.approve"
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -3731,9 +3735,41 @@
       "permission": "role.assign",
       "idempotency": "Unknown",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "GetOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "ListOperations",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/ListOperations",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "CancelOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/CancelOperation",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "WaitOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/WaitOperation",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 40,
+  "x-grdr-descriptor-files": 41,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

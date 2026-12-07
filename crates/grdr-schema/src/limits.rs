@@ -97,6 +97,12 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
             audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
             verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
+            state_reset_request_ttl_s: req_u64(sections, en, "state_reset_request_ttl_s")?,
+            state_reset_request_max_future_s: req_u64(
+                sections,
+                en,
+                "state_reset_request_max_future_s",
+            )?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
@@ -210,6 +216,9 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             amsi_server_max_clients: req_u32(sections, ws, "amsi_server_max_clients")?,
             amsi_fault_trip_count: req_u32(sections, ws, "amsi_fault_trip_count")?,
             amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
+            amsi_max_stream_bytes: req_usize(sections, ws, "amsi_max_stream_bytes")?,
+            amsi_stream_overlap_bytes: req_usize(sections, ws, "amsi_stream_overlap_bytes")?,
+            amsi_lineage_max_processes: req_usize(sections, ws, "amsi_lineage_max_processes")?,
             driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
             driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
             driver_clean_uptime_reset_s: req_u64(sections, ws, "driver_clean_uptime_reset_s")?,
@@ -471,6 +480,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
+        rpc: crate::limits_rpc::parse_rpc(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,

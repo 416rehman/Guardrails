@@ -45,19 +45,24 @@ struct RestEndpoint {
     permission: Option<RestPermission>,
 }
 
-/// One permission id, or one per plane for an operation served on several planes.
+/// One permission id, any of several ids, or one per plane for an operation served on several planes.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RestPermission {
     One(String),
+    Any(Vec<String>),
     PerPlane(BTreeMap<String, String>),
 }
 
 impl RestEndpoint {
-    fn permission_for(&self, plane: &str) -> Option<&str> {
-        match self.permission.as_ref()? {
-            RestPermission::One(id) => Some(id),
-            RestPermission::PerPlane(ids) => ids.get(plane).map(String::as_str),
+    fn permissions_for(&self, plane: &str) -> Vec<&str> {
+        match self.permission.as_ref() {
+            Some(RestPermission::One(id)) => vec![id.as_str()],
+            Some(RestPermission::Any(ids)) => ids.iter().map(String::as_str).collect(),
+            Some(RestPermission::PerPlane(ids)) => {
+                ids.get(plane).map(String::as_str).into_iter().collect()
+            }
+            None => Vec::new(),
         }
     }
 }
@@ -254,7 +259,7 @@ fn federation_refusal(catalogue: &Catalogue, route: &FederationRoute) -> Option<
 
 /// Why `endpoint` cannot be served on `plane` with the permission it names for it, if it cannot.
 fn rest_refusal(catalogue: &Catalogue, endpoint: &RestEndpoint, plane: &str) -> Option<String> {
-    let permission = endpoint.permission_for(plane);
+    let permissions = endpoint.permissions_for(plane);
     let realm = match plane {
         "public" => {
             return endpoint
@@ -267,14 +272,19 @@ fn rest_refusal(catalogue: &Catalogue, endpoint: &RestEndpoint, plane: &str) -> 
         "device" => Realm::Device,
         other => return Some(format!("unknown plane `{other}`")),
     };
+    if permissions.is_empty() {
+        return Some("names no permission".into());
+    }
     let read_only = matches!(
         endpoint.method.to_ascii_lowercase().as_str(),
         "get" | "head"
     );
-    refusal(catalogue, permission, &[realm]).or_else(|| {
-        (!read_only)
-            .then(|| side_effect_refusal(catalogue, &endpoint.operation_id, permission))
-            .flatten()
+    permissions.into_iter().find_map(|id| {
+        refusal(catalogue, Some(id), &[realm]).or_else(|| {
+            (!read_only)
+                .then(|| side_effect_refusal(catalogue, &endpoint.operation_id, Some(id)))
+                .flatten()
+        })
     })
 }
 
@@ -310,6 +320,16 @@ mod tests {
         let one = endpoint(r#""step_up.request""#);
         assert!(rest_refusal(catalogue, &one, "console").is_none());
         assert!(rest_refusal(catalogue, &one, "operator").is_some());
+        let any: RestEndpoint = serde_json::from_str(
+            r#"{"operation_id":"cancel_policy_change","method":"post","planes":["console"],"permission":["policy.change.propose","policy.draft.write","policy.change.approve"]}"#,
+        )
+        .unwrap();
+        assert!(rest_refusal(catalogue, &any, "console").is_none());
+        let bad_any: RestEndpoint = serde_json::from_str(
+            r#"{"operation_id":"cancel_policy_change","method":"post","planes":["console"],"permission":["policy.change.propose","audit.read"]}"#,
+        )
+        .unwrap();
+        assert!(rest_refusal(catalogue, &bad_any, "console").is_some());
     }
 
     #[test]

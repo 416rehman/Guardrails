@@ -630,7 +630,10 @@ fn route_capability_precheck_is_confined_to_edge_middleware() {
     let mut callers = Vec::new();
     collect_symbol_callers(&src, "require_route_capability", &mut callers);
     callers.sort();
-    assert_eq!(callers, vec!["access/mod.rs", "rest/mod.rs", "rpc/mod.rs",]);
+    assert_eq!(
+        callers,
+        vec!["access/mod.rs", "rest/mod.rs", "rpc/authorize.rs"]
+    );
 }
 
 fn collect_symbol_callers(dir: &std::path::Path, symbol: &str, out: &mut Vec<String>) {
