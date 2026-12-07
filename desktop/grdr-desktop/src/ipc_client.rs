@@ -13,7 +13,8 @@ use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
     AgentScanState, AgentStatusVm, ControlMode, InstallProfile, LiveAgentInput, LiveSyncInput,
-    detect_locale, failure_text, kill_switch_approval_args, resolve_agent_icon_key, say, with_code,
+    RouteId, detect_locale, failure_text, kill_switch_approval_args, resolve_agent_icon_key, say,
+    with_code,
 };
 use grdr_wire::messages::LocalCommandKind;
 use grdr_wire::peer_auth::Profile;
@@ -335,11 +336,11 @@ pub fn apply_rule_mode_remote(
     ))
 }
 
-pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String, EffectFailure> {
-    let safe_route = match route {
-        "home" | "first-run" | "activity" | "rules" | "privacy" | "settings" | "sessions" => route,
-        _ => return Err(format!("Refused unrecognized console route `{route}`").into()),
-    };
+pub fn launch_web_console(
+    profile: InstallProfile,
+    route: RouteId,
+) -> Result<String, EffectFailure> {
+    let safe_route = route.as_id();
     let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
     let mut child = Command::new(bin)
         .args(["console", "open", "--route", safe_route])

@@ -206,3 +206,38 @@ fn extract_host(hostport: &str) -> Result<&str, CodedError> {
     }
     Ok(trimmed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pem_of(der: &[u8]) -> String {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        format!(
+            "-----BEGIN CERTIFICATE-----
+{b64}
+-----END CERTIFICATE-----
+"
+        )
+    }
+
+    #[test]
+    fn pinned_ca_replaces_platform_roots() {
+        let mut platform = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+        let (Some(pinned_ca), Some(other_public_ca)) = (platform.next(), platform.next()) else {
+            panic!("bundled WebPKI roots are empty");
+        };
+        let pinned = load_root_store(Some(&pem_of(pinned_ca))).unwrap();
+        assert_eq!(pinned.len(), 1);
+        let other = load_root_store(Some(&pem_of(other_public_ca))).unwrap();
+        let other_subject = &other.roots.first().unwrap().subject;
+        assert!(
+            !pinned
+                .roots
+                .iter()
+                .any(|anchor| &anchor.subject == other_subject)
+        );
+        assert!(load_root_store(None).unwrap().len() > 1);
+    }
+}

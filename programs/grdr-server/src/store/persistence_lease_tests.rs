@@ -224,7 +224,11 @@ fn postgres_replicas_share_one_writer_and_fail_over_with_a_higher_fence() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let pg = Arc::new(
         grdr_rel_postgres::PostgresRelationalStore::connect(
-            grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn).unwrap(),
+            grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
+                .unwrap()
+                .with_transport_policy(
+                    grdr_ports::transport::BackendTransportPolicy::AdapterDefault,
+                ),
         )
         .unwrap(),
     );

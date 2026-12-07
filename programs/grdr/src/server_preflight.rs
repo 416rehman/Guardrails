@@ -39,13 +39,63 @@ mod ssl_env;
 mod storage_probes;
 #[path = "server_preflight_tls.rs"]
 mod tls_probes;
+#[cfg(test)]
+#[path = "server_preflight_transport_tests.rs"]
+mod transport_tests;
 
 use std::process::ExitCode;
 
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
+use grdr_ports::transport::BackendTransportPolicy;
 
 pub(crate) use ssl_env::env_ssl_cert_file;
+
+pub(crate) fn probe_https_endpoint_tls(
+    host: &str,
+    port: u16,
+    cert_files: &[std::path::PathBuf],
+    ssl_cert_file: Option<&std::path::Path>,
+) -> Result<(), String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let thresholds = load_preflight_thresholds()?;
+    let dial_target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let addrs: Vec<_> = dial_target
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for `{dial_target}`: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("No addresses resolved for `{dial_target}`."));
+    }
+    let timeout = Duration::from_millis(thresholds.tcp_probe_timeout_ms);
+    let trust = probe_types::TlsTrust {
+        cert_files,
+        ssl_cert_file,
+    };
+    let mut last_err = String::from("no reachable non-forbidden address");
+    for addr in addrs {
+        if crate::enrol_tls::is_forbidden_origin_ip(addr.ip()) {
+            return Err(format!(
+                "Resolved address `{}` for `{host}` is a forbidden loopback, link-local, or metadata IP.",
+                addr.ip()
+            ));
+        }
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(tcp) => match tls_probes::connect_tls_on_tcp(host, tcp, trust, &thresholds) {
+                Ok(()) => return Ok(()),
+                Err(err) => last_err = err,
+            },
+            Err(err) => last_err = format!("TCP connect failed: {err}"),
+        }
+    }
+    Err(last_err)
+}
 
 use probe_types::{
     CODE_STORAGE, current_unix_s, load_preflight_thresholds, mk_check, normalize_path_for_overlap,
@@ -186,17 +236,41 @@ pub fn build_preflight_report_with_probes(
         }
     };
 
-    if let Some(profile) = parsed_profile {
+    let profile_and_policy =
+        parsed_profile.and_then(
+            |profile| match BackendTransportPolicy::for_profile(profile) {
+                Ok(policy) => Some((profile, policy)),
+                Err(err) => {
+                    checks.push(mk_check(
+                        "PF-01",
+                        "backend_transport_policy",
+                        CheckOutcome::Fail,
+                        err.message,
+                        Some(err.code),
+                        Some(err.next_step.as_str()),
+                    ));
+                    None
+                }
+            },
+        );
+
+    if let Some((profile, policy)) = profile_and_policy {
+        let probe = ha_probes::BackendProbe {
+            opts,
+            policy,
+            probe_network,
+            thresholds: &thresholds,
+        };
         match profile {
             ProfileKind::Embedded => ha_probes::check_embedded(opts, &mut checks),
             ProfileKind::Ha => {
-                ha_probes::check_postgres(opts, probe_network, &thresholds, &mut checks);
-                ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
+                probe.check_postgres(&mut checks);
+                probe.check_object_store(now_s, &mut checks);
             }
             ProfileKind::Distributed => {
-                ha_probes::check_postgres(opts, probe_network, &thresholds, &mut checks);
-                ha_probes::check_nats(opts, probe_network, &thresholds, &mut checks);
-                ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
+                probe.check_postgres(&mut checks);
+                probe.check_nats(&mut checks);
+                probe.check_object_store(now_s, &mut checks);
             }
         }
         if opts.backup_dir.is_some() || opts.restore_drill_marker.is_some() {
