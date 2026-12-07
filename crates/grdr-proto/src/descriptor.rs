@@ -132,6 +132,12 @@ pub struct ResolvedOptionsExtension {
     pub field_content_kind_tag: i32,
     pub field_policy_readable_tag: i32,
     pub field_sealable_tag: i32,
+    pub field_filterable_tag: i32,
+    pub field_sortable_tag: i32,
+    pub field_groupable_tag: i32,
+    pub field_facet_tag: i32,
+    pub field_bubbleup_tag: i32,
+    pub field_rollup_tag: i32,
     pub enum_wire_name_tag: i32,
 }
 
@@ -274,6 +280,12 @@ pub fn resolve_options_extensions(
         field_content_kind_tag: get_field("content_kind")?,
         field_policy_readable_tag: get_field("policy_readable")?,
         field_sealable_tag: get_field("sealable")?,
+        field_filterable_tag: get_field("filterable")?,
+        field_sortable_tag: get_field("sortable")?,
+        field_groupable_tag: get_field("groupable")?,
+        field_facet_tag: get_field("facet")?,
+        field_bubbleup_tag: get_field("bubbleup")?,
+        field_rollup_tag: get_field("rollup")?,
         enum_wire_name_tag: get_enum("wire_name")?,
     })
 }
@@ -284,13 +296,19 @@ fn validate_canonical_option_ext(pkg: &str, ext: &FieldDescriptor) -> Result<(),
     let audit_ty = format!(".{pkg}.AuditClass");
     let rate_ty = format!(".{pkg}.RateClass");
     let confirm_ty = format!(".{pkg}.ConfirmClass");
+    let grouping_ty = format!(".{pkg}.Grouping");
+    let facet_ty = format!(".{pkg}.FacetVisibility");
+    let rollup_ty = format!(".{pkg}.RollupGrain");
     let (exp_kind, exp_ty): (FieldType, &str) = match (ext.extendee.as_str(), ext.name.as_str()) {
         (".google.protobuf.FieldOptions", "data_class") => (FieldType::Enum, dc_ty.as_str()),
         (".google.protobuf.FieldOptions", "content_kind") => (FieldType::Enum, ck_ty.as_str()),
         (
             ".google.protobuf.FieldOptions",
-            "policy_readable" | "sealable" | "filterable" | "sortable",
+            "policy_readable" | "sealable" | "filterable" | "sortable" | "bubbleup",
         ) => (FieldType::Bool, ""),
+        (".google.protobuf.FieldOptions", "groupable") => (FieldType::Enum, grouping_ty.as_str()),
+        (".google.protobuf.FieldOptions", "facet") => (FieldType::Enum, facet_ty.as_str()),
+        (".google.protobuf.FieldOptions", "rollup") => (FieldType::Enum, rollup_ty.as_str()),
         (".google.protobuf.EnumValueOptions", "wire_name") => (FieldType::String, ""),
         (".google.protobuf.MethodOptions", "scope") => (FieldType::String, ""),
         (".google.protobuf.MethodOptions", "audit") => (FieldType::Enum, audit_ty.as_str()),

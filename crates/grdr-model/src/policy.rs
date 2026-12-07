@@ -213,6 +213,9 @@ pub struct AuditEntry {
     pub actor: String,
     pub summary: String,
     pub target: String,
+    /// The organisation the entry belongs to; `None` for server-wide entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,6 +7,46 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use grdr_crypto::sha256_hex;
 use grdr_proto::common::{CollectionKind, RevisionMeta};
 
+// One list makes both the table's keys and the key lookup; the match is exhaustive, so a new
+// collection kind does not compile until it is listed here.
+macro_rules! collections {
+    ($($kind:ident => $key:literal,)*) => {
+        const ALL_COLLECTIONS: &[CollectionKind] = &[$(CollectionKind::$kind),*];
+
+        pub(crate) fn collection_key(kind: CollectionKind) -> &'static str {
+            match kind {
+                $(CollectionKind::$kind => $key,)*
+            }
+        }
+    };
+}
+
+collections! {
+    Overview => "overview",
+    Keys => "keys",
+    Packs => "packs",
+    BrowserPolicies => "browser_policies",
+    Devices => "devices",
+    Agents => "agents",
+    McpServers => "mcp_servers",
+    Artifacts => "artifacts",
+    ConnectConfig => "connect_config",
+    Integrations => "integrations",
+    Sessions => "sessions",
+    Users => "users",
+    PrivacyConfig => "privacy_config",
+    Approvals => "approvals",
+    Findings => "findings",
+    Incidents => "incidents",
+    KillSwitch => "kill_switch",
+    AuditEvents => "audit_events",
+    ReviewQueue => "review_queue",
+    ComplianceWorkspace => "compliance_workspace",
+    ProviderWorkspace => "provider_workspace",
+    OperatorState => "operator_state",
+    SavedViews => "saved_views",
+}
+
 const DIGEST_CHARS: usize = 16;
 
 /// The in-process change counters of each collection, which make a cached read stale
@@ -29,31 +69,8 @@ impl Default for RevisionTable {
 impl RevisionTable {
     pub fn new() -> Self {
         let mut entries = BTreeMap::new();
-        for key in [
-            "overview",
-            "keys",
-            "packs",
-            "browser_policies",
-            "devices",
-            "agents",
-            "mcp_servers",
-            "artifacts",
-            "connect_config",
-            "integrations",
-            "sessions",
-            "users",
-            "privacy_config",
-            "approvals",
-            "findings",
-            "incidents",
-            "kill_switch",
-            "audit_events",
-            "review_queue",
-            "compliance_workspace",
-            "provider_workspace",
-            "operator_state",
-        ] {
-            entries.insert(key, AtomicU64::new(1));
+        for &kind in ALL_COLLECTIONS {
+            entries.insert(collection_key(kind), AtomicU64::new(1));
         }
         Self {
             entries,
@@ -140,29 +157,21 @@ pub fn etag_matches(if_none_match: Option<&str>, current_etag: &str) -> bool {
     })
 }
 
-pub(crate) fn collection_key(kind: CollectionKind) -> &'static str {
-    match kind {
-        CollectionKind::Overview => "overview",
-        CollectionKind::Keys => "keys",
-        CollectionKind::Packs => "packs",
-        CollectionKind::BrowserPolicies => "browser_policies",
-        CollectionKind::Devices => "devices",
-        CollectionKind::Agents => "agents",
-        CollectionKind::McpServers => "mcp_servers",
-        CollectionKind::Artifacts => "artifacts",
-        CollectionKind::ConnectConfig => "connect_config",
-        CollectionKind::Integrations => "integrations",
-        CollectionKind::Sessions => "sessions",
-        CollectionKind::Users => "users",
-        CollectionKind::PrivacyConfig => "privacy_config",
-        CollectionKind::Approvals => "approvals",
-        CollectionKind::Findings => "findings",
-        CollectionKind::Incidents => "incidents",
-        CollectionKind::KillSwitch => "kill_switch",
-        CollectionKind::AuditEvents => "audit_events",
-        CollectionKind::ReviewQueue => "review_queue",
-        CollectionKind::ComplianceWorkspace => "compliance_workspace",
-        CollectionKind::ProviderWorkspace => "provider_workspace",
-        CollectionKind::OperatorState => "operator_state",
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_collection_keeps_its_own_revision() {
+        let table = RevisionTable::new();
+        for &kind in ALL_COLLECTIONS {
+            let before = table.meta_for(kind, "org_a", 0, "");
+            table.bump(kind);
+            let after = table.meta_for(kind, "org_a", 0, "");
+            assert!(
+                after.high_water_mark > before.high_water_mark && after.etag != before.etag,
+                "{kind:?} did not move"
+            );
+        }
     }
 }

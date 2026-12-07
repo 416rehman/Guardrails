@@ -7,15 +7,16 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::{detect, policy, session};
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, BatchEventsInput, BatchEventsResponse,
-    CodedError, DecideInput, DecisionReceipt, Grant, GrantScope, Incident, SessionDetailResponse,
-    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict,
-    receipt_target_fingerprint, summarize_session_turns, summarize_sessions, verify_grant,
+    CodedError, DecideInput, DecisionReceipt, Grant, GrantScope, Incident, SignatureStatus,
+    SigningKeypairExt as _, TrustedKeyInfo, Verdict, receipt_target_fingerprint, verify_grant,
     verify_receipt,
 };
+#[cfg(test)]
+use grdr_model::{SessionDetailResponse, SessionSummary};
 
 use super::AppState;
 use super::decision_state::{
@@ -25,7 +26,6 @@ use super::decision_state::{
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
 use super::integrity::server_keys;
-use super::users;
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
@@ -330,13 +330,10 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
     pub async fn sessions(&self) -> Vec<SessionSummary> {
         let guard = self.inner.read().await;
-        let states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        let mut summaries = summarize_sessions(&guard.attempts, &guard.receipts);
-        session::attach_session_labels(&mut summaries, &states);
-        users::mask_sessions(&mut summaries, &guard);
-        summaries
+        super::activity_reads::summarize_sessions_for(&guard, &guard)
     }
 
     pub async fn incidents(&self) -> Vec<Incident> {
@@ -354,74 +351,13 @@ impl AppState {
         guard.approvals.clone()
     }
 
+    #[cfg(test)]
     pub async fn session_detail(
         &self,
         session_id: &str,
     ) -> Result<SessionDetailResponse, CodedError> {
         let guard = self.inner.read().await;
-        let states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        let mut summaries = summarize_sessions(&guard.attempts, &guard.receipts);
-        session::attach_session_labels(&mut summaries, &states);
-        let summary = summaries
-            .into_iter()
-            .find(|s| s.id == session_id)
-            .ok_or_else(|| {
-                CodedError::new(
-                    CODE_NOT_FOUND,
-                    format!("Session `{session_id}` was not found."),
-                    "Return to Sessions to pick an active session.",
-                )
-            })?;
-
-        let mut summary_vec = [summary];
-        users::mask_sessions(&mut summary_vec, &guard);
-        let [summary] = summary_vec;
-
-        let mut attempts: Vec<ActionAttempt> = guard
-            .attempts
-            .iter()
-            .filter(|a| a.session_id == session_id)
-            .cloned()
-            .collect();
-        users::mask_attempts(&mut attempts, &guard);
-
-        let enrolled_keys = self.receipt_device_keys()?;
-        let fleet_keys = self.trusted_keys();
-        let receipts: Vec<DecisionReceipt> = guard
-            .receipts
-            .iter()
-            .filter(|r| r.session_id == session_id)
-            .cloned()
-            .map(|mut r| {
-                let status = match enrolled_keys.get(&r.device_id) {
-                    Some(keys) if verify_receipt(&r, keys) == SignatureStatus::Verified => {
-                        SignatureStatus::Verified
-                    }
-                    _ => verify_receipt(&r, &fleet_keys),
-                };
-                r.signature_verified = match status {
-                    SignatureStatus::Verified => Some(true),
-                    SignatureStatus::Invalid => Some(false),
-                    SignatureStatus::Unsigned => None,
-                };
-                r
-            })
-            .collect();
-
-        let turns = summarize_session_turns(&attempts, &receipts);
-        let user = summary.user_id.as_deref().and_then(|uid| {
-            users::build_user_profiles(&guard)
-                .into_iter()
-                .find(|u| u.id == uid)
-        });
-
-        Ok(SessionDetailResponse {
-            session: summary,
-            attempts,
-            receipts,
-            turns,
-            user,
-        })
+        super::activity_reads::build_session_detail(self, &guard, session_id)
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {

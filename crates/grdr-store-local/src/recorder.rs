@@ -13,6 +13,7 @@ use rusqlite::{Connection, params};
 use thiserror::Error;
 
 use crate::fs_hardening::{ensure_private_dir_all, redact_path_label, set_private_file_perms};
+pub use crate::recorder_activity::RecordOwner;
 use crate::recorder_retention::{
     enforce_cache_cap_rows, enforce_sqlite_sidecars_private, ensure_sqlite_family_not_symlink,
     purge_expired_rows,
@@ -67,10 +68,10 @@ pub struct RecorderGapEntry {
 
 #[derive(Debug)]
 pub struct FlightRecorderDb {
-    conn: Connection,
-    db_path: PathBuf,
-    cache_cap_bytes: u64,
-    approx_bytes: u64,
+    pub(crate) conn: Connection,
+    pub(crate) db_path: PathBuf,
+    pub(crate) cache_cap_bytes: u64,
+    pub(crate) approx_bytes: u64,
 }
 
 impl FlightRecorderDb {
@@ -133,7 +134,9 @@ impl FlightRecorderDb {
                  lane TEXT NOT NULL,\
                  kind TEXT NOT NULL,\
                  session_id TEXT NOT NULL,\
-                 payload_zstd BLOB NOT NULL\
+                 payload_zstd BLOB NOT NULL,\
+                 owner TEXT NOT NULL DEFAULT '',\
+                 record_key TEXT NOT NULL DEFAULT ''\
              );\
              CREATE INDEX IF NOT EXISTS idx_recorder_ts_id ON recorder_events (ts_unix_s, id);\
              CREATE TABLE IF NOT EXISTS recorder_gaps (\
@@ -148,6 +151,7 @@ impl FlightRecorderDb {
         .map_err(|err| RecorderError::Sqlite {
             detail: err.to_string(),
         })?;
+        crate::recorder_activity::ensure_owner_columns(&conn)?;
         enforce_sqlite_sidecars_private(target)?;
         let approx_raw: i64 = conn
             .query_row(
@@ -167,6 +171,7 @@ impl FlightRecorderDb {
         })
     }
 
+    /// Appends a record no local account owns; owned reads never return it.
     pub fn append_event(
         &mut self,
         ts_unix_s: i64,
@@ -175,14 +180,37 @@ impl FlightRecorderDb {
         session_id: &str,
         payload: &[u8],
     ) -> Result<i64, RecorderError> {
+        self.append_owned_event(
+            ts_unix_s,
+            lane,
+            kind,
+            session_id,
+            RecordOwner::default(),
+            payload,
+        )
+    }
+
+    /// Appends a record owned by a local account, which only reads for that account return.
+    pub fn append_owned_event(
+        &mut self,
+        ts_unix_s: i64,
+        lane: &str,
+        kind: &str,
+        session_id: &str,
+        owner: RecordOwner<'_>,
+        payload: &[u8],
+    ) -> Result<i64, RecorderError> {
         if lane.trim().is_empty() || kind.trim().is_empty() {
             return Err(RecorderError::InvalidArgument {
                 detail: "lane and kind cannot be empty".to_string(),
             });
         }
-        if session_id.len() > MAX_SESSION_ID_BYTES {
+        if [session_id, owner.account, owner.key]
+            .iter()
+            .any(|v| v.len() > MAX_SESSION_ID_BYTES)
+        {
             return Err(RecorderError::InvalidArgument {
-                detail: "session_id exceeds maximum byte length".to_string(),
+                detail: "session_id, owner or key exceeds maximum byte length".to_string(),
             });
         }
         if payload.len() > MAX_DECOMPRESSED_RECORD_BYTES {
@@ -204,9 +232,18 @@ impl FlightRecorderDb {
                 detail: err.to_string(),
             })?;
         tx.execute(
-            "INSERT INTO recorder_events (ts_unix_s, lane, kind, session_id, payload_zstd) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![ts_unix_s, lane, kind, session_id, compressed],
+            "INSERT INTO recorder_events \
+             (ts_unix_s, lane, kind, session_id, payload_zstd, owner, record_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                ts_unix_s,
+                lane,
+                kind,
+                session_id,
+                compressed,
+                owner.account,
+                owner.key
+            ],
         )
         .map_err(|err| RecorderError::Sqlite {
             detail: err.to_string(),

@@ -150,6 +150,7 @@ impl AppState {
                         rule.mode.label()
                     ),
                     target: rule.id.clone(),
+                    org_id: None,
                 },
             )?;
         }
@@ -221,6 +222,7 @@ impl AppState {
                         }
                     ),
                     target: rule.id.clone(),
+                    org_id: None,
                 },
             )?;
             rule
@@ -327,6 +329,7 @@ impl AppState {
                     actor: input.actor.unwrap_or_else(|| "console-operator".into()),
                     summary: format!("Updated rule `{}`", rule.title),
                     target: rule.id.clone(),
+                    org_id: None,
                 },
             )?;
             rule
@@ -381,6 +384,7 @@ impl AppState {
                     actor: "console-operator".into(),
                     summary: format!("Deleted rule `{}`", rule.title),
                     target: rule.id.clone(),
+                    org_id: None,
                 },
             )?;
             rule

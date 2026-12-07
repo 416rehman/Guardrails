@@ -889,3 +889,255 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
     let issuer = fed.issuer_url().await;
     assert_eq!(meta_json["authorization_servers"], json!([issuer]));
 }
+
+#[tokio::test]
+async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_access() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let now = Timestamp::now();
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-org1".into(), "org-1".into());
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-org2".into(), "org-2".into());
+        guard.user_directory.push(
+            serde_json::from_value(json!({
+                "id": "usr_org1",
+                "display_name": "Org1 User",
+                "email": "u1@org1.example",
+                "department": "Eng",
+                "idp_source": "okta",
+                "pseudonym_id": "prn_org1"
+            }))
+            .unwrap(),
+        );
+        guard.user_directory.push(
+            serde_json::from_value(json!({
+                "id": "usr_org2",
+                "display_name": "Org2 User",
+                "email": "u2@org2.example",
+                "department": "Sec",
+                "idp_source": "okta",
+                "pseudonym_id": "prn_org2"
+            }))
+            .unwrap(),
+        );
+        for (idx, org_dev, org_ses, org_usr) in [
+            (1, "dev-org1", "ses-org1-only", "usr_org1"),
+            (2, "dev-org2", "ses-org2-only", "usr_org2"),
+        ] {
+            let attempt = grdr_model::ActionAttempt {
+                id: format!("att-org{idx}"),
+                session_id: org_ses.into(),
+                device_id: org_dev.into(),
+                device_name: format!("ws-{org_dev}"),
+                agent_name: "cursor".into(),
+                action_class: grdr_model::ActionClass::FileRead,
+                control_point: grdr_model::ControlPoint::Hook,
+                target: format!("/tmp/org{idx}"),
+                summary: format!("org{idx} work"),
+                timestamp: now,
+                user_id: Some(org_usr.into()),
+                ..Default::default()
+            };
+            let receipt = grdr_model::DecisionReceipt {
+                receipt_id: format!("rcp-org{idx}"),
+                attempt_id: format!("att-org{idx}"),
+                session_id: org_ses.into(),
+                device_id: org_dev.into(),
+                agent_name: "cursor".into(),
+                action_class: grdr_model::ActionClass::FileRead,
+                control_point: grdr_model::ControlPoint::Hook,
+                target: format!("/tmp/org{idx}"),
+                verdict: grdr_model::Verdict::Allow,
+                would_be: None,
+                rule_id: None,
+                pack_id: None,
+                mode_applied: None,
+                grant_id: None,
+                reason: String::new(),
+                next_step: String::new(),
+                receipt_digest: String::new(),
+                decided_at: now,
+                key_id: None,
+                signature: None,
+                signature_verified: None,
+            };
+            crate::store::record_attempt_and_receipt(&mut guard, attempt, receipt, now);
+        }
+    }
+
+    let (app, tokens, fed) = mcp_app(state.clone()).await;
+    let org1_api = fed
+        .mint_test_token(
+            "org-1",
+            "analyst1",
+            "mcp:read mcp:api-read activity:read",
+            MCP_AUDIENCE,
+            TOKEN_TTL_SECS,
+        )
+        .await;
+    let org2_api = fed
+        .mint_test_token(
+            "org-2",
+            "analyst2",
+            "mcp:read mcp:api-read activity:read",
+            MCP_AUDIENCE,
+            TOKEN_TTL_SECS,
+        )
+        .await;
+
+    let (_, _, list1) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-read"],
+        "tools/call",
+        json!({ "name": "list_sessions", "arguments": {} }),
+    )
+    .await;
+    let list1_txt = list1.to_string();
+    assert!(list1_txt.contains("ses-org1-only"), "{list1}");
+    assert!(!list1_txt.contains("ses-org2-only"), "{list1}");
+
+    let (_, _, cross_tool) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-read"],
+        "tools/call",
+        json!({ "name": "get_session_timeline", "arguments": { "session_id": "ses-org2-only" } }),
+    )
+    .await;
+    assert!(cross_tool.get("error").is_some(), "{cross_tool}");
+
+    let (_, _, sample1) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-read"],
+        "tools/call",
+        json!({ "name": "sample", "arguments": { "entity": "sessions", "limit": 20 } }),
+    )
+    .await;
+    assert!(sample1.to_string().contains("ses-org1-only"), "{sample1}");
+    assert!(!sample1.to_string().contains("ses-org2-only"), "{sample1}");
+
+    let (_, _, dispatch_list2) = mcp_rpc(
+        &app,
+        &org2_api,
+        "tools/call",
+        json!({
+            "name": "call_read_method",
+            "arguments": { "method": "/grdr.api.activity.v1alpha1.SessionService/ListSessions" }
+        }),
+    )
+    .await;
+    assert!(
+        dispatch_list2.to_string().contains("ses-org2-only"),
+        "{dispatch_list2}"
+    );
+    assert!(
+        !dispatch_list2.to_string().contains("ses-org1-only"),
+        "{dispatch_list2}"
+    );
+
+    let (_, _, cross_dispatch) = mcp_rpc(
+        &app,
+        &org1_api,
+        "tools/call",
+        json!({
+            "name": "call_read_method",
+            "arguments": {
+                "method": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+                "session_id": "ses-org2-only"
+            }
+        }),
+    )
+    .await;
+    assert!(cross_dispatch.get("error").is_some(), "{cross_dispatch}");
+
+    {
+        let data = state.inner.read().await;
+        let org1_audit = state.audit_snapshot_for(&data, "org-1").unwrap();
+        assert!(
+            !org1_audit
+                .iter()
+                .any(|e| e.kind == crate::store::AUDIT_ACCESS && e.target == "GetSession"),
+            "refused cross-org GetSession must not log audit.access: {org1_audit:?}"
+        );
+    }
+
+    let (_, _, tool_get1) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-read"],
+        "tools/call",
+        json!({
+            "name": "get_session_timeline",
+            "arguments": { "session_id": "ses-org1-only" }
+        }),
+    )
+    .await;
+    assert!(
+        tool_get1.get("error").is_none() && tool_get1.to_string().contains("ses-org1-only"),
+        "{tool_get1}"
+    );
+
+    let (_, _, dispatch_get2) = mcp_rpc(
+        &app,
+        &org2_api,
+        "tools/call",
+        json!({
+            "name": "call_read_method",
+            "arguments": {
+                "method": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+                "session_id": "ses-org2-only"
+            }
+        }),
+    )
+    .await;
+    assert!(
+        dispatch_get2.get("error").is_none() && dispatch_get2.to_string().contains("ses-org2-only"),
+        "{dispatch_get2}"
+    );
+
+    {
+        let data = state.inner.read().await;
+        let org1_audit = state.audit_snapshot_for(&data, "org-1").unwrap();
+        let org2_audit = state.audit_snapshot_for(&data, "org-2").unwrap();
+        assert!(org1_audit.iter().any(|e| e.target == "ListSessions"));
+        assert!(org1_audit.iter().any(|e| e.target == "GetSession"));
+        assert!(org1_audit.iter().any(|e| e.target == "SampleQuery"));
+        assert!(org2_audit.iter().any(|e| e.target == "ListSessions"));
+        assert!(org2_audit.iter().any(|e| e.target == "GetSession"));
+    }
+
+    state.inner.write().await.privacy.identity_mode = grdr_model::IdentityMode::Pseudonymous;
+    for (tool_name, arguments) in [
+        ("list_sessions", json!({})),
+        (
+            "get_session_timeline",
+            json!({ "session_id": "ses-org1-only" }),
+        ),
+        ("sample", json!({ "entity": "sessions", "limit": 20 })),
+        ("sample", json!({ "entity": "users", "limit": 20 })),
+        (
+            "call_read_method",
+            json!({
+                "method": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+                "session_id": "ses-org1-only"
+            }),
+        ),
+    ] {
+        let (_, _, resp) = mcp_rpc(
+            &app,
+            &org1_api,
+            "tools/call",
+            json!({ "name": tool_name, "arguments": arguments }),
+        )
+        .await;
+        assert!(resp.get("error").is_none(), "{tool_name}: {resp}");
+        assert!(
+            !resp.to_string().contains("usr_"),
+            "MCP {tool_name} leaked usr_ in Pseudonymous mode: {resp}"
+        );
+    }
+}

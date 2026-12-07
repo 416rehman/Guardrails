@@ -285,7 +285,7 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
             require_tenant_console(&auth)?;
             let entries = {
                 let data = state.inner.read().await;
-                state.audit_snapshot(&data)?
+                state.audit_snapshot_for(&data, &auth.tenant_id)?
             };
             let (paged, rev) = page_collection_ctx(
                 &state,

@@ -361,6 +361,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::activity_reads::routes())
         .merge(rpc::operations::routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),

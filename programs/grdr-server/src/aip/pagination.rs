@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_crypto::{AeadKey, open_token, seal_token};
 use grdr_proto::common::PageInfo;
-use grdr_schema::limits::ServerRestLimits;
+use grdr_schema::limits::{FilterLimits, ServerRestLimits};
 
 use super::filter::{FilterError, FilterFieldSpec, FilterRecord, eval_filter, parse_filter};
 
@@ -21,25 +21,6 @@ const CURSOR_DOMAIN: &str = "cursor-domain";
 pub struct PageBounds {
     pub default: u32,
     pub max: u32,
-}
-
-impl PageBounds {
-    pub fn from_limits(rest: &ServerRestLimits) -> Self {
-        Self {
-            default: rest.page_size_default,
-            max: rest.page_size_max,
-        }
-    }
-
-    /// The page size to use: `requested`, capped at the maximum; 0 asks for the default.
-    pub fn effective(self, requested: u32) -> usize {
-        let bounded = if requested == 0 {
-            self.default
-        } else {
-            requested.min(self.max)
-        };
-        usize::try_from(bounded).unwrap_or(usize::MAX)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +61,10 @@ pub struct PageContext<'a> {
     pub page_bounds: PageBounds,
     pub page_token: &'a str,
     pub filter: &'a str,
+    pub filter_limits: &'a FilterLimits,
     pub order_by: &'a str,
+    /// Request state beyond the filter and order a page token is valid for, such as a Lens.
+    pub binding: &'a str,
     pub hwm: u64,
     pub now: Timestamp,
 }
@@ -101,6 +85,25 @@ pub enum PaginationError {
 pub trait KeysetItem: FilterRecord {
     fn item_id(&self) -> &str;
     fn sort_key(&self, field: &str) -> SortKeyValue;
+}
+
+impl PageBounds {
+    pub fn from_limits(rest: &ServerRestLimits) -> Self {
+        Self {
+            default: rest.page_size_default,
+            max: rest.page_size_max,
+        }
+    }
+
+    /// The page size to use: `requested`, capped at the maximum; 0 asks for the default.
+    pub fn effective(self, requested: u32) -> usize {
+        let bounded = if requested == 0 {
+            self.default
+        } else {
+            requested.min(self.max)
+        };
+        usize::try_from(bounded).unwrap_or(usize::MAX)
+    }
 }
 
 impl Ord for SortKeyValue {
@@ -186,7 +189,7 @@ pub fn paginate_keyset<T: KeysetItem + Clone>(
     allowed_sort: &[&'static str],
     default_order: OrderSpec,
 ) -> Result<PagedSlice<T>, PaginationError> {
-    let filter_expr = parse_filter(ctx.filter, allowed_filters)?;
+    let filter_expr = parse_filter(ctx.filter, allowed_filters, ctx.filter_limits)?;
     let order = parse_order_by(ctx.order_by, allowed_sort, default_order)?;
     let page_size = ctx.page_bounds.effective(ctx.page_size);
 
@@ -293,13 +296,14 @@ fn compare_against_cursor<T: KeysetItem>(
 fn build_aad(ctx: &PageContext<'_>, order: OrderSpec) -> Vec<u8> {
     let dir = if order.desc { "desc" } else { "asc" };
     format!(
-        "tenant={}|principal={}|method={}|filter={}|order={}:{}",
+        "tenant={}|principal={}|method={}|filter={}|order={}:{}|binding={}",
         ctx.tenant,
         ctx.principal,
         ctx.method,
         ctx.filter.trim(),
         order.field,
-        dir
+        dir,
+        ctx.binding
     )
     .into_bytes()
 }
@@ -343,6 +347,12 @@ fn decode_cursor(
 mod tests {
     use super::*;
     use crate::aip::filter::{FilterFieldType, FilterValue};
+
+    const FILTER_LIMITS: FilterLimits = FilterLimits {
+        max_chars: 2_048,
+        max_depth: 16,
+        max_terms: 16,
+    };
 
     #[derive(Clone)]
     struct Row {
@@ -414,7 +424,9 @@ mod tests {
                 },
                 page_token: "",
                 filter: "",
+                filter_limits: &FILTER_LIMITS,
                 order_by: "",
+                binding: "",
                 hwm: 7,
                 now,
             },
@@ -445,7 +457,9 @@ mod tests {
                 },
                 page_token: &p1.page_info.next_page_token,
                 filter: "",
+                filter_limits: &FILTER_LIMITS,
                 order_by: "",
+                binding: "",
                 hwm: 7,
                 now,
             },
@@ -475,7 +489,9 @@ mod tests {
                 },
                 page_token: &p2.page_info.prev_page_token,
                 filter: "",
+                filter_limits: &FILTER_LIMITS,
                 order_by: "",
+                binding: "",
                 hwm: 7,
                 now,
             },
@@ -505,7 +521,9 @@ mod tests {
                     },
                     page_token: &p1.page_info.next_page_token,
                     filter: "score > 10",
+                    filter_limits: &FILTER_LIMITS,
                     order_by: "",
+                    binding: "",
                     hwm: 7,
                     now,
                 },
@@ -534,7 +552,9 @@ mod tests {
                     },
                     page_token: &p1.page_info.next_page_token,
                     filter: "",
+                    filter_limits: &FILTER_LIMITS,
                     order_by: "",
+                    binding: "",
                     hwm: 7,
                     now: expired_now,
                 },

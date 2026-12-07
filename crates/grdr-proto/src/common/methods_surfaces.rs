@@ -7,8 +7,6 @@ use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 const USER_SVC: &str = "grdr.api.tenancy.v1alpha1.UserService";
 const RESPONSE_SVC: &str = "grdr.api.response.v1alpha1.ResponseService";
 const SURFACES_SVC: &str = "grdr.api.surfaces.v1alpha1.SurfaceService";
-const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
-const OPERATOR_PLANE_SVC: &str = "grdr.operator.v1alpha1.OperatorPlaneService";
 
 macro_rules! ext_rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $scope:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
@@ -26,8 +24,9 @@ macro_rules! ext_rpc {
         }
     };
 }
+pub(super) use ext_rpc;
 
-pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
+pub const SURFACES_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         USER_SVC,
         "ListUsers",
@@ -351,149 +350,5 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         ConfirmClass::Propose,
         false,
         Some(CollectionKind::ProviderWorkspace)
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "GetDeploymentHealth",
-        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
-        IdempotencyLevel::NoSideEffects,
-        "operator:read",
-        AuditClass::Read,
-        RateClass::Health,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "ListDeploymentKeys",
-        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
-        IdempotencyLevel::NoSideEffects,
-        "operator:read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        Some(CollectionKind::Keys)
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "GetOperatorState",
-        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
-        IdempotencyLevel::NoSideEffects,
-        "operator:read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        Some(CollectionKind::OperatorState)
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "StageConfigRevision",
-        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
-        IdempotencyLevel::Unknown,
-        "operator:write",
-        AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::Propose,
-        false,
-        Some(CollectionKind::OperatorState)
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "ApplyConfigRevision",
-        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
-        IdempotencyLevel::Unknown,
-        "operator:write",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-        false,
-        Some(CollectionKind::OperatorState)
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "RollbackConfigRevision",
-        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
-        IdempotencyLevel::Unknown,
-        "operator:write",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-        false,
-        Some(CollectionKind::OperatorState)
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "RunUpgradePreflight",
-        "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
-        IdempotencyLevel::Unknown,
-        "operator:write",
-        AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::Consequence,
-        false,
-        None
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "ResetTargetBreaker",
-        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
-        IdempotencyLevel::Unknown,
-        "operator:write",
-        AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::Consequence,
-        false,
-        None
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "RunBackupDrill",
-        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
-        IdempotencyLevel::Unknown,
-        "operator:backup",
-        AuditClass::Mutation,
-        RateClass::Bulk,
-        ConfirmClass::Consequence,
-        false,
-        None
-    ),
-    ext_rpc!(
-        OPERATOR_PLANE_SVC,
-        "ListOperatorAudit",
-        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
-        IdempotencyLevel::NoSideEffects,
-        "operator:audit:read",
-        AuditClass::SensitiveRead,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "GetServerCertificateRotation",
-        "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
-        IdempotencyLevel::NoSideEffects,
-        "operator:read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    ext_rpc!(
-        OPERATOR_SVC,
-        "ApproveServerCertificateSwitch",
-        "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
-        IdempotencyLevel::Unknown,
-        "operator:write",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-        false,
-        None
     ),
 ];

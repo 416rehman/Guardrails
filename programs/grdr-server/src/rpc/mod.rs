@@ -3,6 +3,7 @@
 
 pub(crate) mod access;
 pub mod activity;
+pub mod activity_reads;
 mod authorize;
 pub(crate) mod contract;
 pub mod device_keys;
@@ -15,6 +16,7 @@ pub mod overview;
 pub mod policy;
 pub(crate) mod quota;
 pub mod response;
+pub mod saved_views;
 pub mod surfaces;
 pub mod tenancy;
 pub mod verdict;
@@ -52,6 +54,7 @@ use crate::store::AppState;
 use crate::store::access_audit::AccessChannel;
 
 use authorize::authorize_descriptor;
+pub(crate) use authorize::permission_denied_err;
 use contract::Replay;
 pub use contract::RpcContract;
 
@@ -74,6 +77,16 @@ pub struct CollectionPageSpec {
     pub allowed_filters: &'static [FilterFieldSpec],
     pub allowed_sort: &'static [&'static str],
     pub default_order: OrderSpec,
+}
+
+/// Request state beyond the filter and order that a page depends on, such as a Lens.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageBinding<'a> {
+    /// Sealed into every page token, so a token minted under one request state is refused
+    /// under another.
+    pub token: &'a str,
+    /// Folded into the ETag, so a cached page is never revalidated once the answer changes.
+    pub etag: &'a str,
 }
 
 pub async fn run_rpc<Req, Resp, F, Fut>(
@@ -395,13 +408,30 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
     params: PageParams<'_>,
     spec: CollectionPageSpec,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
+    page_collection_bound(state, auth, items, params, spec, PageBinding::default())
+}
+
+/// Pages a collection whose items also depend on `binding`.
+pub fn page_collection_bound<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+    binding: PageBinding<'_>,
+) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     let hwm = state.revisions.current(spec.collection);
     let digest_seed = format!(
-        "ps={}&pt={}&f={}&o={}",
-        params.page_size, params.page_token, params.filter, params.order_by
+        "ps={}&pt={}&f={}&o={}&bt={}&be={}",
+        params.page_size,
+        params.page_token,
+        params.filter,
+        params.order_by,
+        binding.token,
+        binding.etag
     );
     let collection = spec.collection;
-    let paged = page_collection_at(state, auth, hwm, items, params, spec)?;
+    let paged = page_at(state, auth, hwm, items, params, spec, binding.token)?;
     let rev = revision_for_ctx(state, auth, collection, &digest_seed);
     Ok((paged, rev))
 }
@@ -415,6 +445,18 @@ pub fn page_collection_at<T: KeysetItem + Clone>(
     params: PageParams<'_>,
     spec: CollectionPageSpec,
 ) -> Result<PagedSlice<T>, ApiError> {
+    page_at(state, auth, hwm, items, params, spec, "")
+}
+
+fn page_at<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    hwm: u64,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+    binding: &str,
+) -> Result<PagedSlice<T>, ApiError> {
     let ctx = PageContext {
         tenant: auth.tenant_id.as_str(),
         principal: auth.principal_id.as_str(),
@@ -423,7 +465,9 @@ pub fn page_collection_at<T: KeysetItem + Clone>(
         page_bounds: PageBounds::from_limits(&state.limits.server.rest),
         page_token: params.page_token,
         filter: params.filter,
+        filter_limits: &state.limits.filter,
         order_by: params.order_by,
+        binding,
         hwm,
         now: Timestamp::now(),
     };

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::QueryRequest;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::proto_conv::user_to_proto;
 use grdr_proto::common::ErrorClass;
@@ -9,18 +8,20 @@ use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::rpc::activity_reads::tenant_ctx;
 use crate::store::AppState;
 
 use super::super::gitops::GitopsStore;
 use super::policy_parse::{ProposalBounds, parse_policy_change_request};
 use super::proposals::McpProposalStore;
 use super::read_dispatch::{
-    coverage_filtered, execute_allowlisted_read_method, search_inventory_filtered,
+    coverage_filtered, dispatch_get_session, dispatch_list_sessions, dispatch_sample_query,
+    execute_allowlisted_read_method, search_inventory_filtered,
 };
 use super::secrecy::{
     ensure_mcp_caller_allowed, is_self_lineage, redact_policy_secrets, sanitize_finding_for_mcp,
-    sanitize_incident_for_mcp, sanitize_json_tree_untrusted, sanitize_session_detail_for_mcp,
-    sanitize_session_summary_for_mcp, self_lineage_err, validate_mcp_read_method,
+    sanitize_incident_for_mcp, sanitize_json_tree_untrusted, self_lineage_err,
+    validate_mcp_read_method,
 };
 
 pub const SCOPE_MCP_READ: &str = "mcp:read";
@@ -218,47 +219,19 @@ pub async fn execute_tool(
     }
 
     let mut out = match tool_name {
-        "describe_schema" => json!({ "entities": state.query_schema(false).await }),
-        "describe_entities" => json!({ "entities": state.query_entities(false).await }),
-        "user_intent" => json!({ "descriptor": state.query_user_intent(false).await }),
-        "sample" => {
-            let entity = str_arg(&args, "entity")?;
-            let columns = args
-                .get("columns")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok());
-            let filter_text = args
-                .get("filter_text")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let mut res = state
-                .query_sample(
-                    QueryRequest {
-                        entity,
-                        columns,
-                        limit,
-                        filter_text,
-                    },
-                    false,
-                )
-                .await?;
-            res.rows
-                .retain(|row| !sample_row_is_self_lineage(auth, row));
-            sanitize_json_tree_untrusted(
-                serde_json::to_value(res).unwrap_or_default(),
-                "query.sample",
-            )
+        "describe_schema" => {
+            let _tenant = tenant_ctx(auth)?;
+            json!({ "entities": state.query_schema(false).await })
         }
+        "describe_entities" => {
+            let _tenant = tenant_ctx(auth)?;
+            json!({ "entities": state.query_entities(false).await })
+        }
+        "user_intent" => {
+            let _tenant = tenant_ctx(auth)?;
+            json!({ "descriptor": state.query_user_intent(false).await })
+        }
+        "sample" => dispatch_sample_query(state, auth, &args).await?,
         "search_findings" => {
             let q = args
                 .get("query")
@@ -348,28 +321,9 @@ pub async fn execute_tool(
                 "directory.user",
             )
         }
-        "list_sessions" => {
-            let sessions: Vec<Value> = state
-                .sessions()
-                .await
-                .into_iter()
-                .filter(|s| !is_self_lineage(auth, Some(&s.id), Some(&s.agent_name)))
-                .take(state.limits.server.rest.mcp_read_page_max)
-                .map(|s| sanitize_session_summary_for_mcp(&s))
-                .collect();
-            json!({ "sessions": sessions })
-        }
+        "list_sessions" => dispatch_list_sessions(state, auth).await?,
         "get_session_timeline" | "get_session_trace" | "get_session_tree" => {
-            let id = str_arg(&args, "session_id").or_else(|_| str_arg(&args, "id"))?;
-            let detail = state.session_detail(&id).await?;
-            if is_self_lineage(
-                auth,
-                Some(&detail.session.id),
-                Some(&detail.session.agent_name),
-            ) {
-                return Err(self_lineage_err());
-            }
-            sanitize_session_detail_for_mcp(&detail, auth)
+            dispatch_get_session(state, auth, &args).await?
         }
         "search_inventory" => search_inventory_filtered(state, auth).await,
         "get_coverage" => coverage_filtered(state, auth).await,
@@ -433,19 +387,6 @@ pub async fn execute_tool(
 
     redact_policy_secrets(&mut out);
     Ok(out)
-}
-
-fn sample_row_is_self_lineage(
-    auth: &AuthContext,
-    row: &std::collections::BTreeMap<String, grdr_model::QueryCellValue>,
-) -> bool {
-    let text_cell = |key: &str| match row.get(key) {
-        Some(grdr_model::QueryCellValue::Text(s)) => Some(s.as_str()),
-        _ => None,
-    };
-    let sess = text_cell("session_id").or_else(|| text_cell("sessionId"));
-    let agent = text_cell("agent_name").or_else(|| text_cell("agentName"));
-    is_self_lineage(auth, sess, agent)
 }
 
 pub fn has_scope(auth: &AuthContext, required: &str) -> bool {

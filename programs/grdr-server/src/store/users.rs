@@ -230,12 +230,14 @@ pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData) {
         .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
         .collect();
     for s in sessions {
-        if let Some(uid) = &s.user_id {
+        if let Some(uid) = s.user_id.take() {
             let masked = pseudo_by_id
                 .get(uid.as_str())
                 .copied()
                 .unwrap_or("prn_masked");
             s.user_display = Some(masked.to_string());
+        } else if s.user_display.is_some() {
+            s.user_display = Some("prn_masked".to_string());
         }
     }
 }
@@ -250,12 +252,14 @@ pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData) {
         .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
         .collect();
     for a in attempts {
-        if let Some(uid) = &a.user_id {
+        if let Some(uid) = a.user_id.take() {
             let masked = pseudo_by_id
                 .get(uid.as_str())
                 .copied()
                 .unwrap_or("prn_masked");
             a.user_display = Some(masked.to_string());
+        } else if a.user_display.is_some() {
+            a.user_display = Some("prn_masked".to_string());
         }
     }
 }
@@ -410,6 +414,7 @@ impl AppState {
                     updated.identity_mode, updated.user_risk_scoring
                 ),
                 target: "org-privacy".into(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;

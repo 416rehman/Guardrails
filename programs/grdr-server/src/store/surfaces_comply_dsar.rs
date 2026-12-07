@@ -151,6 +151,7 @@ impl AppState {
                         exec.exclusion_added.len()
                     ),
                     target: exec.record.id.clone(),
+                    org_id: None,
                 },
             );
         }
@@ -177,6 +178,7 @@ impl AppState {
                         cascade.destroyed_session_content_keys.len()
                     ),
                     target: exec.record.id.clone(),
+                    org_id: None,
                 },
             );
         }
@@ -292,6 +294,7 @@ impl AppState {
                         cascade.destroyed_session_content_keys.len()
                     ),
                     target: item.exec.record.id,
+                    org_id: None,
                 },
             );
             self.persist_store(guard)?;

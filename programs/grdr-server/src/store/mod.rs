@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub(crate) mod access_audit;
+pub(crate) mod activity_reads;
 mod adapters;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -12,9 +13,12 @@ pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+#[cfg(test)]
+pub(crate) use decision_state::record_attempt_and_receipt;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
 mod device_audit;
+pub(crate) use device_audit::AUDIT_ACCESS;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
@@ -206,6 +210,8 @@ pub struct AppState {
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
+    pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
     pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
@@ -366,6 +372,8 @@ impl AppState {
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            activity_reads: Arc::default(),
+            tail_polls: Arc::default(),
             operation_waits: Arc::default(),
             write_gate,
             inner: Arc::new(RwLock::new(data)),

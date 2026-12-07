@@ -170,6 +170,7 @@ The cross-organisation drift matrix (organisations by settings, filtered by orga
 | Permission group | Ow | Au | Ap | Re | In | CR | Ad | PO | TP | TR | PR | Op |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Inventory, session metadata, findings read | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | S |
+| Own saved Activity views (`activity:write`) | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | - |
 | Session and evidence content | - | - | - | - | G | G | - | - | - | G | - | - |
 | Finding update, suppression | - | - | - | Y | Y | - | - | - | - | Y | - | - |
 | Policy draft, detection write | - | Y | - | - | - | - | - | - | Y | - | - | - |

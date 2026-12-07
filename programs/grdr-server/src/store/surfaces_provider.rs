@@ -158,6 +158,7 @@ impl AppState {
                     actor: actor_label,
                     summary: format!("Entered delegated acting-as scope for {org_name}"),
                     target: target_id.to_owned(),
+                    org_id: None,
                 },
             );
             self.persist_store(&guard)?;
@@ -178,6 +179,7 @@ impl AppState {
                 actor: actor_label,
                 summary: "Cleared acting-as delegation scope".to_owned(),
                 target: "provider-workbench".to_owned(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;
@@ -300,6 +302,7 @@ impl AppState {
                 actor: auth.principal_id.clone(),
                 summary: format!("Promoted {ring_norm} rollout ring to floor v{ver_clean}"),
                 target: ring_norm.clone(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;

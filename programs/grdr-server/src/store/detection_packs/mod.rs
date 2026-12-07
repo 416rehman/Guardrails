@@ -178,6 +178,7 @@ impl AppState {
                     resolved.pack_mode.label()
                 ),
                 target: content.pack_id.clone(),
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.persist_store(&guard)?;
@@ -331,6 +332,7 @@ impl AppState {
                     layer
                 ),
                 target: pack_id.to_owned(),
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.persist_store(&guard)?;
@@ -416,6 +418,7 @@ impl AppState {
                     next_effective.label()
                 ),
                 target: rule_id.to_owned(),
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.persist_store(&guard)?;

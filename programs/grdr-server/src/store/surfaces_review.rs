@@ -235,6 +235,7 @@ impl AppState {
                     existing.rule_title, existing.observable_digest, decision_norm
                 ),
                 target: existing.rule_id.clone(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;

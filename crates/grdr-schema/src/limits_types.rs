@@ -3,9 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
+pub use crate::limits_filter::FilterLimits;
 pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
@@ -34,6 +36,8 @@ pub struct LimitsConfig {
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
+    pub activity: ActivityLimits,
+    pub filter: FilterLimits,
     pub model: ModelLimits,
 }
 
@@ -399,6 +403,7 @@ pub struct ServerRestLimits {
     pub policy_changes_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
+    pub audit_ring_total_entries: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

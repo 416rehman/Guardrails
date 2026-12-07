@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (665 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (676 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -29,6 +29,17 @@ Generated automatically from `contracts/codes/registry.toml` (665 registered cod
 | `GRDR-ACP-0004` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0005` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0006` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
+| `GRDR-ACTIVITY-0001` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0002` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0003` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0004` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0005` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0006` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0007` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0008` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0009` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0010` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0011` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
 | `GRDR-AGENTS-0001` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0002` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0003` | `grdr-agents` | `crates/grdr-agents/src/json_edit.rs` |

@@ -91,6 +91,7 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 ## What it does
 
 - Serves the typed API that the Console calls (overview, inventory, verdicts, policy, sessions, response, tenancy and surfaces) and a separate Operator API on its own port.
+- Serves Activity reads (`ActivityService`: search, histograms, facets, comparisons, patterns, session summaries, tail) with Coverage on every answer, and saved views (`SavedViewService`). Reads per organisation are bounded by `[activity] concurrent_reads_per_org` and tail polls per person by `tail_min_interval_ms`; captured content (`target`, `reason`) is never returned without a content grant. Reads of events and sessions are audited as `audit.access`. Coverage reports the stretch the in-process store no longer holds as a retention gap. Saved views need `activity:write`.
 - Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../docs/product/operate/server-profiles.md).
 - On Embedded servers, sends subscribed Findings, Ask escalations, decisions, and audit records through the local outbox. See [Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
 - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.

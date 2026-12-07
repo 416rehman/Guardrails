@@ -10,6 +10,7 @@ use grdr_model::{
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use super::device_audit::keep_within_budgets;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
 pub(crate) fn record_attempt_and_receipt(
@@ -65,11 +66,19 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
     }
     if guard.receipts.len() > MAX_RETAINED_EVENTS {
         let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        guard.receipts.drain(..drop_count);
+        let now = Timestamp::now();
+        let orgs = &guard.respond;
+        for dropped in guard.receipts.drain(..drop_count) {
+            let owner = orgs
+                .device_orgs
+                .get(&dropped.device_id)
+                .or_else(|| orgs.session_orgs.get(&dropped.session_id));
+            guard
+                .retained
+                .record(owner.map(String::as_str), dropped.decided_at, now);
+        }
     }
-    if guard.audit.len() > MAX_RETAINED_EVENTS {
-        guard.audit.truncate(MAX_RETAINED_EVENTS);
-    }
+    keep_within_budgets(&mut guard.audit);
 }
 
 pub(crate) fn bump_rule_counters(packs: &mut [PolicyPack], receipt: &DecisionReceipt) {

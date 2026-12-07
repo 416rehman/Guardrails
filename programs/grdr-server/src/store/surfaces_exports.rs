@@ -53,9 +53,14 @@ impl OutboxMode {
     }
 }
 
+/// Only the default organisation of a server with a local outbox owns unassigned records.
+pub(super) fn owns_unassigned(org: &str, local: bool) -> bool {
+    local && org == DEFAULT_TENANT
+}
+
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
-    let owns_unassigned = local && org == DEFAULT_TENANT;
+    let owns_unassigned = owns_unassigned(org, local);
     let owns = |session: &str, device: &str| {
         if data
             .respond
@@ -118,6 +123,39 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
         data.findings
             .iter()
             .filter(|r| owns(&r.session_id, &r.device_id))
+            .cloned(),
+    );
+    let owned_users: std::collections::BTreeSet<&str> = scoped
+        .devices
+        .iter()
+        .filter_map(|d| d.user_id.as_deref())
+        .chain(scoped.attempts.iter().filter_map(|a| a.user_id.as_deref()))
+        .collect();
+    let foreign_users: std::collections::BTreeSet<&str> = data
+        .devices
+        .iter()
+        .filter(|d| {
+            !data
+                .respond
+                .device_orgs
+                .get(&d.id)
+                .map_or(owns_unassigned, |owner| owner == org)
+        })
+        .filter_map(|d| d.user_id.as_deref())
+        .chain(
+            data.attempts
+                .iter()
+                .filter(|r| !owns(&r.session_id, &r.device_id))
+                .filter_map(|a| a.user_id.as_deref()),
+        )
+        .collect();
+    scoped.user_directory.extend(
+        data.user_directory
+            .iter()
+            .filter(|u| {
+                let id = u.id.as_str();
+                owned_users.contains(id) || (owns_unassigned && !foreign_users.contains(id))
+            })
             .cloned(),
     );
     scoped

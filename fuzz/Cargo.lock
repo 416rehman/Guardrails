@@ -1211,6 +1211,7 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
+ "prost",
  "serde",
  "serde_json",
  "thiserror",

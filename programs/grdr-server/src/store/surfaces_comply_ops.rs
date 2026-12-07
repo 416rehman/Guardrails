@@ -383,6 +383,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
                 pending.target_capture_level
             ),
             target: "compliance-capture".to_owned(),
+            org_id: None,
         },
     );
     true

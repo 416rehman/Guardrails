@@ -215,6 +215,7 @@ impl AppState {
                         pending.target_capture_level
                     ),
                     target: "compliance-capture".to_owned(),
+                    org_id: None,
                 },
             );
         }
@@ -320,6 +321,7 @@ impl AppState {
                     summary.privacy_profile, summary.activity_days
                 ),
                 target: "compliance-retention".to_owned(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;
@@ -375,6 +377,7 @@ impl AppState {
                     req.confirm_protection, req.step_up_enabled
                 ),
                 target: "first-run".to_owned(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;
@@ -448,7 +451,7 @@ impl AppState {
     ) -> Result<OversightQualityReport, CodedError> {
         let now = Timestamp::now();
         let guard = self.inner.read().await;
-        let audit = self.audit_snapshot(&guard)?;
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
         ops::build_server_oversight_doc(&guard, &audit, tenant_id, now)
     }
 
@@ -493,6 +496,7 @@ impl AppState {
                     sanitize_inert_text(&rec.purpose)
                 ),
                 target: sanitize_inert_text(&rec.target_ref),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ActionClass, ControlPoint};
 
+const TARGET_FINGERPRINT_PREFIX: &str = "sha256:";
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
@@ -147,7 +149,15 @@ impl Default for ActionAttempt {
 #[must_use]
 pub fn receipt_target_fingerprint(target: &str) -> String {
     let hex = sha256_hex(format!("grdr.target.v1\0{target}").as_bytes());
-    format!("sha256:{hex}")
+    format!("{TARGET_FINGERPRINT_PREFIX}{hex}")
+}
+
+/// True when a receipt carries the fingerprint of its target rather than the target.
+#[must_use]
+pub fn is_target_fingerprint(target: &str) -> bool {
+    target
+        .strip_prefix(TARGET_FINGERPRINT_PREFIX)
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn default_turn_index() -> u32 {

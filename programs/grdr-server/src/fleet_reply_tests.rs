@@ -737,6 +737,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
             actor: "test".to_owned(),
             summary: "filler".to_owned(),
             target: "none".to_owned(),
+            org_id: None,
         });
         guard.audit = vec![filler; 700];
         guard.audit.len()
