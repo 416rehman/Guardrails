@@ -167,6 +167,7 @@ impl UplinkLauncher {
                         try_reconcile_trusted_keys_queued(state, None, &[]),
                         Ok(TrustReconcileOutcome::Deferred)
                     ) {
+                        retire_if_leaving_or_settled(state, self.applied.as_ref(), &link);
                         return;
                     }
                 }
@@ -201,7 +202,10 @@ impl UplinkLauncher {
             },
             TrustSyncMode::QueueAsync => {
                 match try_reconcile_trusted_keys_queued(state, fleet, cli_pins) {
-                    Ok(TrustReconcileOutcome::Deferred) => return,
+                    Ok(TrustReconcileOutcome::Deferred) => {
+                        retire_if_leaving_or_settled(state, self.applied.as_ref(), &link);
+                        return;
+                    }
                     Ok(outcome) => outcome,
                     Err(err) => {
                         retire_uplink(state);
@@ -396,6 +400,17 @@ fn record_server_pins(state: &DaemonState, pins: ServerPinState) {
     if let Ok(mut guard) = state.inner.lock() {
         let published = guard.server_pins.published.take();
         guard.server_pins = ServerPinState { published, ..pins };
+    }
+}
+
+fn retire_if_leaving_or_settled(state: &DaemonState, prev: Option<&FleetLink>, next: &FleetLink) {
+    let was_joining = matches!(prev, Some(FleetLink::Enrolled(link)) if link.joined_at.is_none());
+    let should_retire = match next {
+        FleetLink::NotEnrolled | FleetLink::Refused(_) => true,
+        FleetLink::Enrolled(link) => was_joining && link.joined_at.is_some(),
+    };
+    if should_retire {
+        retire_uplink(state);
     }
 }
 

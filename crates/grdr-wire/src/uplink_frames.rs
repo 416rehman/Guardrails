@@ -49,3 +49,22 @@ pub struct UplinkEventFrame {
     #[prost(bool, tag = "11")]
     pub refusal_final: bool,
 }
+
+/// Why a `check_in` command is sent, so non-join routine check-ins never re-present enrolment
+/// credentials.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckinIntent {
+    Join,
+    #[default]
+    Routine,
+    Leave,
+}
+
+/// Typed `check_in` command payload carrying both the intent and the device check-in request.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UplinkCheckinCommand {
+    pub intent: CheckinIntent,
+    pub request: grdr_model::DeviceCheckinRequest,
+}

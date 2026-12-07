@@ -162,6 +162,8 @@ pub struct DaemonData {
     pub(crate) verified_record: crate::enrol_files::VerifiedRecord,
     /// Why the record on disk was last refused while the service kept `verified_record`.
     pub(crate) record_refusal: Option<String>,
+    /// Incremented whenever enrolment auth changes on disk so cached uplink leases re-sync.
+    pub(crate) enrolment_auth_epoch: u64,
 }
 
 /// The enrolment terms the server signed in its latest verified reply, and whether the enrolment

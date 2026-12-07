@@ -320,6 +320,16 @@ fn refresh_state_discovery(state: &DaemonState) {
 }
 
 fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
+    if state.inner.lock().is_ok_and(|guard| {
+        guard.join.as_ref().is_some_and(|attempt| {
+            matches!(
+                attempt.progress,
+                grdr_model::enrolment_join::JoinProgress::Joining { .. }
+            )
+        })
+    }) {
+        return;
+    }
     if let Err(err) = check_in_now(
         format!("sched-checkin-{seq}"),
         state,

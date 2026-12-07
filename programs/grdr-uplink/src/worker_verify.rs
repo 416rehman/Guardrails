@@ -72,6 +72,8 @@ pub(crate) struct CheckInDirective {
     pub(crate) checkin_signature_b64: String,
     #[serde(default)]
     pub(crate) spki_pins: Vec<String>,
+    #[serde(default)]
+    pub(crate) allow_enrol: bool,
 }
 
 #[derive(Debug, Deserialize)]

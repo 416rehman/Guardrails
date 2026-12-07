@@ -26,6 +26,7 @@ use super::runtime::{
 };
 use super::types::{
     EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
+    TenantFederationState,
 };
 
 const MAX_HARDWARE_FIELD_BYTES: usize = 256;
@@ -267,11 +268,10 @@ pub async fn enrol_attested_hardware(
     }
     let now = Timestamp::now();
     let now_sec = now.as_second();
-    let mut rt = st.runtime.write().await;
-    let max_skew = rt.limits.max_skew_secs;
-    let max_devices = rt.limits.max_devices;
-
     let payload: HardwareAttestationPayload = {
+        let mut rt = st.runtime.write().await;
+        let max_skew = rt.limits.max_skew_secs;
+        let max_devices = rt.limits.max_devices;
         let tenant = rt.tenant_mut(&ctx.tenant_id);
         if tenant.enrolled_devices.contains_key(&req.device_id) {
             return Err(api_conflict(&format!(
@@ -282,29 +282,12 @@ pub async fn enrol_attested_hardware(
         if tenant.enrolled_devices.len() >= max_devices {
             return Err(api_denied("tenant enrolled device cap reached"));
         }
-        let ca_keys = tenant
-            .trusted_hardware_ca_keys
-            .get(&req.hardware_vendor)
-            .filter(|keys| !keys.is_empty())
-            .ok_or_else(|| {
-                api_denied("no pinned hardware CA keys configured for requested vendor")
-            })?;
-        let sig_ok = ca_keys.iter().any(|jwk| {
-            jwk.public_key_bytes().is_ok_and(|pk| {
-                grdr_crypto::verify_bytes(
-                    &B64.encode(pk),
-                    "grdr.enrol.hardware.v1",
-                    req.attestation_payload.as_bytes(),
-                    &req.attestation_signature_b64,
-                )
-                .is_ok()
-            })
-        });
-        if !sig_ok {
-            return Err(api_denied(
-                "hardware attestation signature did not match any pinned CA key",
-            ));
-        }
+        verify_pinned_hardware_signature(
+            tenant,
+            &req.hardware_vendor,
+            &req.attestation_payload,
+            &req.attestation_signature_b64,
+        )?;
         let raw_attestation = req.attestation_payload.as_str();
         if raw_attestation.len() > MAX_HARDWARE_ATTESTATION_BYTES {
             return Err(api_bad_request(
@@ -332,16 +315,18 @@ pub async fn enrol_attested_hardware(
         parsed
     };
 
-    let hw_replay_key = format!(
-        "{}:{}:{}",
-        ctx.tenant_id, req.hardware_vendor, payload.nonce
-    );
-    if rt.hw_nonce_replay.is_revoked(&hw_replay_key) {
-        return Err(api_denied("hardware attestation nonce replay rejected"));
-    }
-    rt.hw_nonce_replay
-        .revoke(hw_replay_key, payload.exp, now_sec)
-        .map_err(|e| api_denied(&e.to_string()))?;
+    // Key the per-client rate bucket on the authenticated console principal rather than the
+    // caller-chosen device_id so rotating device_id cannot bypass the principal bound.
+    st.ledger
+        .consume_hardware_nonce(
+            &ctx.tenant_id,
+            &ctx.principal_id,
+            &req.hardware_vendor,
+            &payload.nonce,
+            payload.exp,
+            now_sec,
+        )
+        .await?;
 
     let cert = BootKeyCertificate {
         device_id: req.device_id.clone(),
@@ -361,10 +346,36 @@ pub async fn enrol_attested_hardware(
         deployment_key_id: None,
         enrolled_at: now,
     };
-    rt.tenant_mut(&ctx.tenant_id)
-        .enrolled_devices
-        .insert(dev.device_id.clone(), dev.clone());
-    st.persist_runtime(&rt)?;
+    let mut rt = st.runtime.write().await;
+    let max_devices = rt.limits.max_devices;
+    {
+        let tenant = rt.tenant_mut(&ctx.tenant_id);
+        // The ledger wait released the lock: the signing CA key may have been unpinned since.
+        verify_pinned_hardware_signature(
+            tenant,
+            &req.hardware_vendor,
+            &req.attestation_payload,
+            &req.attestation_signature_b64,
+        )?;
+        if tenant.enrolled_devices.contains_key(&dev.device_id) {
+            return Err(api_conflict(&format!(
+                "device_id `{}` is already enrolled",
+                dev.device_id
+            )));
+        }
+        if tenant.enrolled_devices.len() >= max_devices {
+            return Err(api_denied("tenant enrolled device cap reached"));
+        }
+        tenant
+            .enrolled_devices
+            .insert(dev.device_id.clone(), dev.clone());
+    }
+    if let Err(err) = st.persist_runtime(&rt) {
+        rt.tenant_mut(&ctx.tenant_id)
+            .enrolled_devices
+            .remove(&dev.device_id);
+        return Err(err);
+    }
     Ok(Json(EnrolmentDecisionResponse {
         device: dev,
         cert: Some(cert),
@@ -380,6 +391,36 @@ pub(super) fn boot_key_admission(key: &DeploymentKey) -> Result<DeviceAdmission,
         InstallProfile::Protected => initial_admission(key),
         InstallProfile::User => DeviceAdmission::Pending,
     })
+}
+
+fn verify_pinned_hardware_signature(
+    tenant: &TenantFederationState,
+    vendor: &str,
+    payload: &str,
+    signature_b64: &str,
+) -> Result<(), FedError> {
+    let ca_keys = tenant
+        .trusted_hardware_ca_keys
+        .get(vendor)
+        .filter(|keys| !keys.is_empty())
+        .ok_or_else(|| api_denied("no pinned hardware CA keys configured for requested vendor"))?;
+    let signed_by_pinned_key = ca_keys.iter().any(|jwk| {
+        jwk.public_key_bytes().is_ok_and(|pk| {
+            grdr_crypto::verify_bytes(
+                &B64.encode(pk),
+                "grdr.enrol.hardware.v1",
+                payload.as_bytes(),
+                signature_b64,
+            )
+            .is_ok()
+        })
+    });
+    if !signed_by_pinned_key {
+        return Err(api_denied(
+            "hardware attestation signature did not match any pinned CA key",
+        ));
+    }
+    Ok(())
 }
 
 fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {

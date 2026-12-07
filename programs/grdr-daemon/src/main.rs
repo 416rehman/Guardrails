@@ -353,8 +353,12 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                 tracing::warn!(error = %err, "systemd READY notify failed");
             }
         }
+        let auth_epoch_before = state.enrolment_auth_epoch();
         uplink.follow_record(&state);
         enrol_settle::drive(&state);
+        if state.enrolment_auth_epoch() != auth_epoch_before {
+            uplink.follow_record(&state);
+        }
         match uplink.effective_deployment_id() {
             Ok(dep_id) => {
                 reconcile_updater_child(

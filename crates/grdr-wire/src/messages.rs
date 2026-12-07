@@ -15,7 +15,9 @@ use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
 pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
-pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
+pub use crate::uplink_frames::{
+    CheckinIntent, UplinkCheckinCommand, UplinkCommandFrame, UplinkEventFrame,
+};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
     UpdaterCommandFrame, UpdaterEventFrame,

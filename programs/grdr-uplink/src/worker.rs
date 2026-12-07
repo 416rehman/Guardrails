@@ -508,14 +508,18 @@ impl UplinkWorkerState {
             }
         };
 
-        let outcome = match process_checkin_command(
+        let step = process_checkin_command(
             &mut self.http_pool,
             cmd,
             self.server_url.as_deref(),
             self.policy.live_env(now_wall_s, now_mono),
             self.verifier.as_mut(),
             &mut self.seen_request_digests,
-        ) {
+        );
+        if step.clear_enroll_token {
+            self.policy.outbound_auth.clear_enroll_token();
+        }
+        let outcome = match step.result {
             Ok(out) => out,
             Err(err) => {
                 return degraded_event(

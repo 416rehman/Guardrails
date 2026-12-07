@@ -140,10 +140,12 @@ pub(crate) fn post_checkin(
         &request,
         &OutboundAuth::default(),
     )?;
+    let may_enrol = directive.allow_enrol
+        && !request_is_leaving(&directive.request_json)
+        && enrolment_destination_matches(default_server_url, &target);
     if status.is_success() {
-        if !request_is_leaving(&directive.request_json)
+        if may_enrol
             && let (Some(signer), Some(token)) = (env.signer, &env.outbound_auth.enroll_token)
-            && enrolment_destination_matches(default_server_url, &target)
         {
             verify_intermediate_reply(
                 verifier,
@@ -159,8 +161,8 @@ pub(crate) fn post_checkin(
         return Ok((headers, body, request));
     }
     if status == reqwest::StatusCode::NOT_FOUND
+        && may_enrol
         && let (Some(signer), Some(token)) = (env.signer, &env.outbound_auth.enroll_token)
-        && enrolment_destination_matches(default_server_url, &target)
     {
         verify_intermediate_reply(
             verifier,
@@ -233,7 +235,7 @@ fn send_enrolment_request(
     Ok((headers, body, request))
 }
 
-fn request_is_leaving(body: &[u8]) -> bool {
+pub(crate) fn request_is_leaving(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v.get("leaving").and_then(Value::as_bool))
@@ -962,16 +964,18 @@ mod tests {
         };
 
         let make_reply_box = make_reply.clone();
-        // 5 HTTP exchanges:
-        // 1+2: released CHECKIN (200 Released) -> ENROL_DEVICE (200 Admitted)
-        // 3+4: force-left CHECKIN (200 Admitted) -> ENROL_DEVICE (403 Refused)
-        // 5: leaving CHECKIN (200 Released) -> does NOT call ENROL_DEVICE
+        // 9 HTTP exchanges:
+        // 0+1: released CHECKIN (200 Released) -> ENROL_DEVICE (200 Admitted)
+        // 2+3+4: two routine CHECKINs + an un-authed Join CHECKIN -> CHECKIN only (no ENROL_DEVICE)
+        // 5+6: per-join configure_auth on force-left machine CHECKIN (200 Admitted) -> ENROL_DEVICE (403 Refused)
+        // 7: routine CHECKIN after 403 refusal -> CHECKIN only (no ENROL_DEVICE)
+        // 8: leaving CHECKIN with configure_auth set -> CHECKIN only (no ENROL_DEVICE)
         let (port, pin, recorded, srv) =
-            spawn_connect_tls_test_server(5, move |idx, req| match idx {
+            spawn_connect_tls_test_server(9, move |idx, req| match idx {
                 0 => make_reply_box(DeviceAdmission::Released, req),
-                1 => make_reply_box(DeviceAdmission::Admitted, req),
-                2 => make_reply_box(DeviceAdmission::Admitted, req),
-                3 => ("403 Forbidden", Vec::new(), b"{}".to_vec()),
+                1..=5 => make_reply_box(DeviceAdmission::Admitted, req),
+                6 => ("403 Forbidden", Vec::new(), b"{}".to_vec()),
+                7 => make_reply_box(DeviceAdmission::Admitted, req),
                 _ => make_reply_box(DeviceAdmission::Released, req),
             });
 
@@ -998,75 +1002,121 @@ mod tests {
         )
         .expect("init worker");
 
-        let auth_ev = st.handle_command(
-            &UplinkCommandFrame {
-                command_id: "auth-reenrol".to_owned(),
-                action: "configure_auth".to_owned(),
-                lane: "decision".to_owned(),
-                seq_hint: 0,
-                payload: br#"{"enroll_token":"enroll-fresh-key"}"#.to_vec(),
-            },
-            &clock,
-        );
-        assert!(auth_ev.degraded_reason.is_empty(), "{auth_ev:?}");
+        let configure_join_auth = |st: &mut UplinkWorkerState, id: &str| {
+            let auth_ev = st.handle_command(
+                &UplinkCommandFrame {
+                    command_id: id.to_owned(),
+                    action: "configure_auth".to_owned(),
+                    lane: "decision".to_owned(),
+                    seq_hint: 0,
+                    payload: br#"{"enroll_token":"enroll-fresh-key"}"#.to_vec(),
+                },
+                &clock,
+            );
+            assert!(auth_ev.degraded_reason.is_empty(), "{auth_ev:?}");
+        };
+        configure_join_auth(&mut st, "auth-reenrol");
 
-        let make_req = |leaving: bool| {
-            serde_json::to_vec(&DeviceCheckinRequest {
-                device_id: Some("dev-reenrol-1".to_owned()),
-                hostname: "ws-reenrol".to_owned(),
-                os: "linux".to_owned(),
-                arch: "x86_64".to_owned(),
-                install_profile: InstallProfile::User,
-                daemon_version: "0.1.0".to_owned(),
-                hook_effective: true,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                user_id: None,
-                user_display: None,
-                device_public_key: None,
-                last_refusal: None,
-                server_tls: None,
-                leaving,
+        let make_cmd = |intent: grdr_wire::messages::CheckinIntent, leaving: bool| {
+            serde_json::to_vec(&grdr_wire::messages::UplinkCheckinCommand {
+                intent,
+                request: DeviceCheckinRequest {
+                    device_id: Some("dev-reenrol-1".to_owned()),
+                    hostname: "ws-reenrol".to_owned(),
+                    os: "linux".to_owned(),
+                    arch: "x86_64".to_owned(),
+                    install_profile: InstallProfile::User,
+                    daemon_version: "0.1.0".to_owned(),
+                    hook_effective: true,
+                    agents: Vec::new(),
+                    mcp_servers: Vec::new(),
+                    artifacts: Vec::new(),
+                    user_id: None,
+                    user_display: None,
+                    device_public_key: None,
+                    last_refusal: None,
+                    server_tls: None,
+                    leaving,
+                },
             })
-            .expect("req json")
+            .expect("cmd json")
         };
 
-        // 1) Released machine re-joining proceeds from 200 CHECKIN -> ENROL_DEVICE with enroll_token.
+        // Released machine re-joining proceeds from 200 CHECKIN -> ENROL_DEVICE with enroll_token.
         let reenrol_ev = st.handle_command(
             &UplinkCommandFrame {
                 command_id: "ci-reenrol".to_owned(),
                 action: "check_in".to_owned(),
                 lane: "decision".to_owned(),
                 seq_hint: 0,
-                payload: make_req(false),
+                payload: make_cmd(grdr_wire::messages::CheckinIntent::Join, false),
             },
             &clock,
         );
         assert!(reenrol_ev.degraded_reason.is_empty(), "{reenrol_ev:?}");
 
-        // 2) Force-left (still-Admitted) machine also goes to ENROL_DEVICE and refuses final 403.
+        // Consecutive routine check-ins (and an unconfigured join check-in) never re-hit ENROL_DEVICE.
+        for (cid, intent) in [
+            ("ci-routine-1", grdr_wire::messages::CheckinIntent::Routine),
+            ("ci-routine-2", grdr_wire::messages::CheckinIntent::Routine),
+            (
+                "ci-unconfigured-join",
+                grdr_wire::messages::CheckinIntent::Join,
+            ),
+        ] {
+            let ev = st.handle_command(
+                &UplinkCommandFrame {
+                    command_id: cid.to_owned(),
+                    action: "check_in".to_owned(),
+                    lane: "decision".to_owned(),
+                    seq_hint: 0,
+                    payload: make_cmd(intent, false),
+                },
+                &clock,
+            );
+            assert!(ev.degraded_reason.is_empty(), "{cid}: {ev:?}");
+            assert!(!ev.checkin_blob.is_empty(), "{cid}");
+        }
+
+        // Per-join configure_auth on force-left (still-Admitted) machine goes to ENROL_DEVICE and refuses final 403.
+        configure_join_auth(&mut st, "auth-force-left");
         let refused_ev = st.handle_command(
             &UplinkCommandFrame {
                 command_id: "ci-force-left".to_owned(),
                 action: "check_in".to_owned(),
                 lane: "decision".to_owned(),
                 seq_hint: 0,
-                payload: make_req(false),
+                payload: make_cmd(grdr_wire::messages::CheckinIntent::Join, false),
             },
             &clock,
         );
         assert!(refused_ev.refusal_final, "{refused_ev:?}");
         assert_eq!(refused_ev.error_code, "GRDR-UPLINK-0016");
 
-        // 3) Leaving request does not proceed to ENROL_DEVICE even if enroll_token is set.
+        let post_refusal_ev = st.handle_command(
+            &UplinkCommandFrame {
+                command_id: "ci-after-refusal".to_owned(),
+                action: "check_in".to_owned(),
+                lane: "decision".to_owned(),
+                seq_hint: 0,
+                payload: make_cmd(grdr_wire::messages::CheckinIntent::Routine, false),
+            },
+            &clock,
+        );
+        assert!(
+            post_refusal_ev.degraded_reason.is_empty(),
+            "{post_refusal_ev:?}"
+        );
+
+        // Leaving request does not proceed to ENROL_DEVICE even if enroll_token is set.
+        configure_join_auth(&mut st, "auth-leave");
         let leave_ev = st.handle_command(
             &UplinkCommandFrame {
                 command_id: "ci-leave".to_owned(),
                 action: "check_in".to_owned(),
                 lane: "decision".to_owned(),
                 seq_hint: 0,
-                payload: make_req(true),
+                payload: make_cmd(grdr_wire::messages::CheckinIntent::Leave, true),
             },
             &clock,
         );
@@ -1074,7 +1124,7 @@ mod tests {
 
         let _ = srv.join();
         let seen = recorded.lock().expect("lock recorded");
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen.len(), 9);
         assert_eq!(seen[0].path, CHECKIN_PATH);
         assert_eq!(
             seen[0].headers.get("x-guardrails-enroll-token"),
@@ -1090,15 +1140,278 @@ mod tests {
             Some("enroll-fresh-key")
         );
         assert_eq!(seen[2].path, CHECKIN_PATH);
-        assert_eq!(seen[3].path, ENROL_DEVICE_PATH);
+        assert_eq!(seen[3].path, CHECKIN_PATH);
+        assert_eq!(seen[4].path, CHECKIN_PATH);
+        assert_eq!(seen[5].path, CHECKIN_PATH);
+        assert_eq!(seen[6].path, ENROL_DEVICE_PATH);
         assert_eq!(
-            seen[3]
+            seen[6]
                 .headers
                 .get("x-guardrails-enroll-token")
                 .map(String::as_str),
             Some("enroll-fresh-key")
         );
+        assert_eq!(seen[7].path, CHECKIN_PATH);
+        assert_eq!(seen[8].path, CHECKIN_PATH);
+        let _ = std::fs::remove_dir_all(&stage_dir);
+    }
+
+    #[test]
+    fn routine_checkin_never_redirects_to_enrol_while_token_is_in_memory() {
+        use grdr_model::DeviceEnrolment;
+        use grdr_model::enrolment::DeviceAdmission;
+
+        let clock = SystemClock::new();
+        let now_ts = grdr_os_clock::Clock::now_wall(&clock).expect("now");
+        let now_s = now_ts.as_second();
+        let stage_base = {
+            #[cfg(windows)]
+            {
+                ["LOCALAPPDATA", "USERPROFILE"]
+                    .into_iter()
+                    .find_map(|key| std::env::var_os(key).map(std::path::PathBuf::from))
+                    .unwrap_or_else(std::env::temp_dir)
+            }
+            #[cfg(not(windows))]
+            {
+                std::env::temp_dir()
+            }
+        };
+        let stage_dir = stage_base.join(format!(
+            "grdr-connect-routine-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&stage_dir);
+
+        let fleet_kp = SigningKeypair::generate().expect("fleet kp");
+        let resp_kp = SigningKeypair::generate().expect("resp kp");
+        let r_cert = ResponseKeyCertificate::issue(
+            &fleet_kp,
+            "dep-routine",
+            "cell-0",
+            &resp_kp,
+            now_s.saturating_sub(60),
+            now_s.saturating_add(3600),
+        )
+        .expect("rcert");
+        let rcert_b64 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            serde_json::to_vec(&r_cert).expect("cert json"),
+        );
+        let dev_kp = SigningKeypair::generate().expect("dev kp");
+        let tr_kp = SigningKeypair::generate().expect("tr kp");
+        let t_cert = TransportKeyCertificate::issue(
+            &dev_kp,
+            "dev-routine-1",
+            "dep-routine",
+            &tr_kp,
+            now_s,
+            3600,
+        )
+        .expect("tcert");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            tr_kp,
+            t_cert,
+            &dev_kp.public_key_b64(),
+            now_s,
+        )
+        .expect("signer");
+
+        let sign_reply =
+            move |status: &'static str, bytes: Vec<u8>, req: &RecordedReq| -> MockHttpResponse {
+                let req_binding = req
+                    .headers
+                    .get(&grdr_wire::fleet_response::HEADER_REQUEST_BINDING.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let (cd, sin, sig) =
+                    sign_fleet_response(&resp_kp, Some(&r_cert), req_binding, &bytes, now_s)
+                        .expect("sign resp");
+                let body_sig = sign_checkin_reply(&resp_kp, &bytes);
+                (
+                    status,
+                    vec![
+                        ("content-digest", cd),
+                        ("signature-input", sin),
+                        ("signature", sig),
+                        ("grdr-response-cert", rcert_b64.clone()),
+                        ("x-grdr-server-time", now_s.to_string()),
+                        ("x-grdr-checkin-signature", body_sig),
+                    ],
+                    bytes,
+                )
+            };
+        let make_ok = {
+            let sign_reply = sign_reply.clone();
+            move |req: &RecordedReq| {
+                let resp = DeviceCheckinResponse {
+                    device: Device {
+                        id: "dev-routine-1".to_owned(),
+                        hostname: "ws-routine".to_owned(),
+                        os: "linux".to_owned(),
+                        arch: "x86_64".to_owned(),
+                        install_profile: InstallProfile::User,
+                        daemon_version: "0.1.0".to_owned(),
+                        online: true,
+                        hook_effective: true,
+                        agents: Vec::new(),
+                        mcp_servers: Vec::new(),
+                        artifacts: Vec::new(),
+                        user_id: None,
+                        user_display: None,
+                        last_seen: now_ts,
+                        public_key: None,
+                        last_refusal: None,
+                    },
+                    packs: Vec::new(),
+                    grants: Vec::new(),
+                    kill_switch: KillSwitchState::Inactive,
+                    server_time: now_ts,
+                    trusted_keys: Vec::new(),
+                    tls_pins: Vec::new(),
+                    enrolment: Some(DeviceEnrolment {
+                        org_id: "org-alpha".to_owned(),
+                        admission: DeviceAdmission::Admitted,
+                        readers: Vec::new(),
+                        locked_rules: Vec::new(),
+                    }),
+                };
+                let bytes =
+                    serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("checkin json");
+                sign_reply("200 OK", bytes, req)
+            }
+        };
+        let make_404 = move |req: &RecordedReq| {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "code": "not_found",
+                "details": [{
+                    "type": "grdr.common.v1alpha1.ErrorDetail",
+                    "debug": {"code": DEVICE_NOT_ENROLLED}
+                }]
+            }))
+            .expect("404 json");
+            sign_reply("404 Not Found", body, req)
+        };
+
+        let (port, pin, recorded, srv) =
+            spawn_connect_tls_test_server(6, move |idx, req| match idx {
+                0 | 1 | 3..=5 => make_ok(req),
+                2 => make_404(req),
+                _ => make_ok(req),
+            });
+
+        let mut keys = BTreeMap::new();
+        keys.insert(fleet_kp.key_id().to_owned(), fleet_kp.public_key_b64());
+        let live_url = format!("https://127.0.0.1:{port}");
+        let mut st = UplinkWorkerState::with_config(
+            stage_dir.clone(),
+            UplinkWorkerConfig {
+                device_id: "dev-routine-1".to_owned(),
+                server_url: Some(live_url),
+                pinned_anchor: Some(FleetTrustAnchor {
+                    deployment_id: "dep-routine".to_owned(),
+                    fleet_public_keys: keys,
+                }),
+                transport_signer: Some(signer),
+                tls_pins: crate::tls_pin::TlsPinPolicy {
+                    pinned_spki_sha256: vec![pin],
+                    pinned_certs_der: Vec::new(),
+                },
+                ..UplinkWorkerConfig::default()
+            },
+            &clock,
+        )
+        .expect("init worker");
+
+        let auth_ev = st.handle_command(
+            &UplinkCommandFrame {
+                command_id: "auth-routine".to_owned(),
+                action: "configure_auth".to_owned(),
+                lane: "decision".to_owned(),
+                seq_hint: 0,
+                payload: br#"{"enroll_token":"enroll-active-key"}"#.to_vec(),
+            },
+            &clock,
+        );
+        assert!(auth_ev.degraded_reason.is_empty(), "{auth_ev:?}");
+
+        let make_cmd = |intent: grdr_wire::messages::CheckinIntent| {
+            serde_json::to_vec(&grdr_wire::messages::UplinkCheckinCommand {
+                intent,
+                request: DeviceCheckinRequest {
+                    device_id: Some("dev-routine-1".to_owned()),
+                    hostname: "ws-routine".to_owned(),
+                    os: "linux".to_owned(),
+                    arch: "x86_64".to_owned(),
+                    install_profile: InstallProfile::User,
+                    daemon_version: "0.1.0".to_owned(),
+                    hook_effective: true,
+                    agents: Vec::new(),
+                    mcp_servers: Vec::new(),
+                    artifacts: Vec::new(),
+                    user_id: None,
+                    user_display: None,
+                    device_public_key: None,
+                    last_refusal: None,
+                    server_tls: None,
+                    leaving: false,
+                },
+            })
+            .expect("cmd json")
+        };
+
+        // Two Routine check-ins while enroll_token is set must hit CHECKIN_PATH only and leave the key intact.
+        for cid in ["routine-before-1", "routine-before-2"] {
+            let ev = st.handle_command(
+                &UplinkCommandFrame {
+                    command_id: cid.to_owned(),
+                    action: "check_in".to_owned(),
+                    lane: "decision".to_owned(),
+                    seq_hint: 0,
+                    payload: make_cmd(grdr_wire::messages::CheckinIntent::Routine),
+                },
+                &clock,
+            );
+            assert!(ev.degraded_reason.is_empty(), "{cid}: {ev:?}");
+        }
+
+        // The Join check-in still finds the preserved token and enrols on 404.
+        let join_ev = st.handle_command(
+            &UplinkCommandFrame {
+                command_id: "join-1".to_owned(),
+                action: "check_in".to_owned(),
+                lane: "decision".to_owned(),
+                seq_hint: 0,
+                payload: make_cmd(grdr_wire::messages::CheckinIntent::Join),
+            },
+            &clock,
+        );
+        assert!(join_ev.degraded_reason.is_empty(), "{join_ev:?}");
+
+        // Consecutive routine check-ins after enrolment hit CHECKIN_PATH only.
+        for cid in ["routine-after-1", "routine-after-2"] {
+            let ev = st.handle_command(
+                &UplinkCommandFrame {
+                    command_id: cid.to_owned(),
+                    action: "check_in".to_owned(),
+                    lane: "decision".to_owned(),
+                    seq_hint: 0,
+                    payload: make_cmd(grdr_wire::messages::CheckinIntent::Routine),
+                },
+                &clock,
+            );
+            assert!(ev.degraded_reason.is_empty(), "{cid}: {ev:?}");
+        }
+
+        let _ = srv.join();
+        let seen = recorded.lock().expect("lock recorded");
+        assert_eq!(seen.len(), 6);
+        assert_eq!(seen[0].path, CHECKIN_PATH);
+        assert_eq!(seen[1].path, CHECKIN_PATH);
+        assert_eq!(seen[2].path, CHECKIN_PATH);
+        assert_eq!(seen[3].path, ENROL_DEVICE_PATH);
         assert_eq!(seen[4].path, CHECKIN_PATH);
+        assert_eq!(seen[5].path, CHECKIN_PATH);
         let _ = std::fs::remove_dir_all(&stage_dir);
     }
 }

@@ -4,6 +4,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod repos_policy_user;
+mod repos_token_use;
 mod schema;
 mod store;
 
@@ -31,6 +32,8 @@ mod tests {
         let store = SqliteRelationalStore::open_in_memory().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
         grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
+        grdr_ports_testkit::assert_token_use_contract(&store).unwrap();
+        grdr_ports_testkit::assert_token_use_race(&store).unwrap();
     }
 
     #[test]

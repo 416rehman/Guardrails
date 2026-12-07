@@ -30,7 +30,7 @@ use crate::runtime_loops::check_in_now;
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::types::ServerEnrolment;
 use crate::uplink::CheckinIntent;
-use crate::uplink_transport::EnrolmentAuth;
+use crate::uplink_transport::{EnrolmentAuth, bump_enrolment_auth_epoch, clear_enrolment_auth};
 
 pub(crate) const CODE_JOIN_REFUSED: &str = "GRDR-ENROL-0006";
 pub(crate) const CODE_JOIN_TIMEOUT: &str = "GRDR-ENROL-0007";
@@ -113,6 +113,7 @@ pub(crate) fn resume_at_boot(state: &DaemonState) {
         if let Err(err) = remove_enrolment_key(&data_dir) {
             tracing::warn!(error = %err, "a leftover enrolment key could not be removed");
         }
+        clear_enrolment_auth(state);
         return;
     };
     if let Ok(mut guard) = state.inner.lock() {
@@ -176,6 +177,8 @@ fn start_join(state: &DaemonState, join: &JoinRequest) -> Result<u64, Refusal> {
     match written {
         Ok(()) => {
             guard.uplink = UplinkState::LocalOnly;
+            drop(guard);
+            bump_enrolment_auth_epoch(state);
             Ok(reservation.attempt)
         }
         Err(refusal) => {
@@ -279,6 +282,7 @@ fn write_joining_record(
         .map_err(|e| (CODE_STATE, e))?;
     if let Err(err) = write_record(state, &record) {
         let _ = remove_enrolment_key(&reservation.data_dir);
+        clear_enrolment_auth(state);
         return Err((CODE_STATE, err));
     }
     Ok(())
@@ -301,8 +305,10 @@ fn leave(state: &DaemonState, request: LeaveRequest) -> Result<DeviceLifecycleSt
         Some(DeviceLifecycleState::Enrolled { .. }) => {}
         Some(DeviceLifecycleState::Enrolling { started_at, .. }) => {
             cancel_join(state, started_at);
-            rollback_join(state, started_at).map_err(|e| (CODE_STATE, e))?;
-            remove_enrolment_key(&data_dir).map_err(|e| (CODE_STATE, e))?;
+            let rollback_res = rollback_join(state, started_at);
+            let remove_res = remove_enrolment_key(&data_dir);
+            clear_enrolment_auth(state);
+            rollback_res.and(remove_res).map_err(|e| (CODE_STATE, e))?;
             return Ok(current_record(state)
                 .ok()
                 .flatten()
@@ -361,7 +367,9 @@ fn leave_locally(
 ) -> Result<DeviceLifecycleState, Refusal> {
     let record = standalone(state);
     write_record(state, &record).map_err(|e| (CODE_STATE, e))?;
-    remove_enrolment_key(data_dir).map_err(|e| (CODE_STATE, e))?;
+    let remove_res = remove_enrolment_key(data_dir);
+    clear_enrolment_auth(state);
+    remove_res.map_err(|e| (CODE_STATE, e))?;
     tracing::warn!(
         code = CODE_LEAVE_REFUSED,
         "left without the server's confirmation; it lists this machine until an administrator releases it"

@@ -11,11 +11,12 @@ use grdr_model::{
     CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, KeyPurpose, SignatureStatus,
     SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
 };
-use grdr_store_local::daemon_codecs::encode_checkin_request_json;
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::open_checkin_reply;
 use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
+pub(crate) use grdr_wire::messages::CheckinIntent;
+use grdr_wire::messages::UplinkCheckinCommand;
 use jiff::Timestamp;
 
 use crate::receipt_audit::now_wall_checked;
@@ -34,14 +35,6 @@ pub struct CheckinRejected {
     pub reason: String,
     /// A retry cannot fix it: the reply failed the pinned fleet trust.
     pub refusal_final: bool,
-}
-
-/// Why a check-in sends what it sends: a routine report, or the last report before the machine
-/// leaves its server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CheckinIntent {
-    Routine,
-    Leave,
 }
 
 impl CheckinRejected {
@@ -98,9 +91,9 @@ pub(crate) fn build_checkin_payload_for(
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_string())?;
-    let mut req = build_checkin_request(&guard);
-    req.leaving = intent == CheckinIntent::Leave;
-    encode_checkin_request_json(&req).map_err(|e| e.to_string())
+    let mut request = build_checkin_request(&guard);
+    request.leaving = intent == CheckinIntent::Leave;
+    serde_json::to_vec(&UplinkCheckinCommand { intent, request }).map_err(|e| e.to_string())
 }
 
 pub fn apply_checkin_reply(

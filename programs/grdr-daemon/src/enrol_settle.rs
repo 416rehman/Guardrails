@@ -19,6 +19,7 @@ use crate::runtime_loops::check_in_now;
 use crate::state::{DaemonState, now_wall};
 use crate::types::ServerEnrolment;
 use crate::uplink::CheckinIntent;
+use crate::uplink_transport::clear_enrolment_auth;
 
 enum Step {
     Idle,
@@ -44,11 +45,7 @@ pub(crate) fn drive(state: &DaemonState) {
             fail_join(state, attempt, CODE_JOIN_TIMEOUT, TIMEOUT_REASON, false);
         }
         Step::CheckIn { attempt } => {
-            match check_in_now(
-                format!("join-checkin-{now_ms}"),
-                state,
-                CheckinIntent::Routine,
-            ) {
+            match check_in_now(format!("join-checkin-{now_ms}"), state, CheckinIntent::Join) {
                 Ok(()) => report(apply_server_terms(state)),
                 Err(failure) if failure.refusal_final => fail_join(
                     state,
@@ -156,6 +153,7 @@ pub(crate) fn apply_server_terms(
     }
     mark_applied(state, &terms);
     advance_join(state, terms.admission);
+    clear_enrolment_auth(state);
     Ok(Some(next))
 }
 
@@ -335,15 +333,13 @@ pub(crate) fn fail_join(
     }) else {
         return;
     };
-    if let Err(err) =
-        rollback_join(state, started_at).and_then(|()| remove_enrolment_key(&data_dir))
-    {
+    let rollback_res = rollback_join(state, started_at);
+    let remove_res = remove_enrolment_key(&data_dir);
+    if let Err(err) = rollback_res.and(remove_res) {
         tracing::warn!(error = %err, "restoring the record after a failed join failed");
     }
-    let Ok(mut guard) = state.inner.lock() else {
-        return;
-    };
-    if let Some(join) = guard.join.as_mut()
+    if let Ok(mut guard) = state.inner.lock()
+        && let Some(join) = guard.join.as_mut()
         && let JoinProgress::Joining {
             attempt: id,
             server_url,
@@ -358,4 +354,5 @@ pub(crate) fn fail_join(
             server_admitted,
         };
     }
+    clear_enrolment_auth(state);
 }

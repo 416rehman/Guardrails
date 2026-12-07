@@ -64,6 +64,13 @@ impl Drop for OutboundAuth {
 }
 
 impl OutboundAuth {
+    pub fn clear_enroll_token(&mut self) {
+        if let Some(ref mut tok) = self.enroll_token {
+            tok.zeroize();
+        }
+        self.enroll_token = None;
+    }
+
     #[must_use]
     pub fn has_credentials(&self) -> bool {
         self.enroll_token
