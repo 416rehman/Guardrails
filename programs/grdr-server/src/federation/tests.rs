@@ -2598,3 +2598,211 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn id_jag_and_device_code_bind_registered_sponsor_before_restart() {
+    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
+    let fed =
+        FederationState::try_new(state.clone(), issuer.clone(), test_limits()).expect("federation");
+    let app = routes::build_console_router_with_federation(
+        state.clone(),
+        None,
+        test_security_config(),
+        fed,
+    );
+    let tok = Some("console-secret");
+
+    let idp_ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("idp")));
+    let (st_idp, idp_body) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "kind": "idp_jag",
+            "jwk": idp_ring.active_jwk(),
+            "issuer_url": "https://idp.example.test"
+        })),
+    )
+    .await;
+    assert_eq!(st_idp, StatusCode::OK, "{idp_body}");
+
+    for agi_id in ["agi_idjag_sponsor", "agi_devcode_sponsor"] {
+        let (st_inst, inst_body) = send_json(
+            &app,
+            "POST",
+            "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+            tok,
+            &[],
+            Some(serde_json::json!({
+                "local_agi_id": agi_id,
+                "org_id": "org-default",
+                "aid_id": "aid_rep",
+                "display_name": agi_id,
+                "sponsor_id": "acc_registered_sponsor",
+                "assurance_level": "AL3"
+            })),
+        )
+        .await;
+        assert_eq!(st_inst, StatusCode::OK, "{inst_body}");
+    }
+
+    let now_sec = Timestamp::now().as_second();
+    let jag_claims = grdr_identity::standards_adapters::IdJagClaims {
+        iss: "https://idp.example.test".into(),
+        sub: "idp-sub-unrelated".into(),
+        aud: issuer,
+        resource: "https://mcp.vendor.example/api".into(),
+        client_id: "cli_replica_test".into(),
+        jti: "jag-registered-sponsor-1".into(),
+        iat: now_sec,
+        exp: now_sec.saturating_add(300),
+        scope: "mcp:read".into(),
+        spiffe_id: Some("spiffe://org-default/agi/agi_idjag_sponsor".into()),
+    };
+    let jag = idp_ring
+        .sign_jwt(
+            grdr_identity::standards_adapters::ID_JAG_TYP_V06,
+            &jag_claims,
+        )
+        .expect("sign jag");
+    let (st_jag, jag_body) = send_json(
+        &app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": jag,
+            "resource": "https://mcp.vendor.example/api",
+            "session_id": "ses_idjag_preboot"
+        })),
+    )
+    .await;
+    assert_eq!(st_jag, StatusCode::OK, "{jag_body}");
+
+    let (st_dev, dev_body) = send_json(
+        &app,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "client_id": "cli_dev_sponsor",
+            "scope": "broker:lease mcp:invoke"
+        })),
+    )
+    .await;
+    assert_eq!(st_dev, StatusCode::OK, "{dev_body}");
+    let device_code = dev_body["device_code"]
+        .as_str()
+        .expect("device_code")
+        .to_owned();
+    let user_code = dev_body["user_code"]
+        .as_str()
+        .expect("user_code")
+        .to_owned();
+    let (st_authz, authz_body) = send_json(
+        &app,
+        "POST",
+        "/oauth2/device_authorize",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "user_code": user_code,
+            "os_username": "alice_local",
+            "idp_subject": "alice@acme.test",
+            "approve": true
+        })),
+    )
+    .await;
+    assert_eq!(st_authz, StatusCode::OK, "{authz_body}");
+
+    let (st_dev_tok, dev_tok_body) = send_json(
+        &app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_dev_sponsor",
+            "device_code": device_code,
+            "instance_agi_id": "agi_devcode_sponsor",
+            "session_id": "ses_devcode_preboot"
+        })),
+    )
+    .await;
+    assert_eq!(st_dev_tok, StatusCode::OK, "{dev_tok_body}");
+
+    assert_eq!(
+        state.session_sponsor("org-default", "ses_idjag_preboot"),
+        Some("acc_registered_sponsor".into())
+    );
+    assert_eq!(
+        state.session_sponsor("org-default", "ses_devcode_preboot"),
+        Some("acc_registered_sponsor".into())
+    );
+
+    let now = Timestamp::now();
+    let expires_at = now
+        .checked_add(jiff::Span::new().seconds(300))
+        .expect("expires");
+    {
+        let mut guard = state.inner.write().await;
+        for (approval_id, session_id) in [
+            ("apr-idjag-sponsor", "ses_idjag_preboot"),
+            ("apr-devcode-sponsor", "ses_devcode_preboot"),
+        ] {
+            guard.approvals.push(grdr_model::ApprovalRequest {
+                id: approval_id.into(),
+                receipt_id: format!("rcp-{approval_id}"),
+                session_id: session_id.into(),
+                device_id: "dev-1".into(),
+                device_name: "macbook".into(),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::FileRead,
+                target: "secret.txt".into(),
+                rule_id: "r1".into(),
+                rule_title: "Secret read".into(),
+                required_grade: grdr_model::ApprovalGrade::G1,
+                reason: "Secret read approval".into(),
+                requested_at: now,
+                state: grdr_model::ApprovalState::Pending { expires_at },
+            });
+        }
+    }
+
+    let sponsor_auth = crate::auth::AuthContext {
+        principal_id: "acc_registered_sponsor".into(),
+        tenant_id: "org-default".into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["policy-approver".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+    let distinct_auth = crate::auth::AuthContext {
+        principal_id: "acc_distinct_approver".into(),
+        ..sponsor_auth.clone()
+    };
+
+    for approval_id in ["apr-idjag-sponsor", "apr-devcode-sponsor"] {
+        let refused = state
+            .require_approval_decider(&sponsor_auth, approval_id)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason(), "REQUESTER_SELF_APPROVAL_FORBIDDEN");
+        assert!(
+            state
+                .require_approval_decider(&distinct_auth, approval_id)
+                .await
+                .is_ok(),
+            "distinct approver should approve {approval_id}"
+        );
+    }
+}

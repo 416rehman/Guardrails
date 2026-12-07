@@ -690,7 +690,7 @@ async fn the_person_an_agent_session_runs_for_never_approves_its_exception() {
 
     // Endpoint-reported `attempts.user_id` and `device.user_id` never bind the Console sponsor.
     assert_eq!(
-        app.approval_requester(&approval_id)
+        app.approval_requester(DEFAULT_TENANT, &approval_id)
             .await
             .and_then(|r| r.person),
         None
@@ -713,7 +713,7 @@ async fn the_person_an_agent_session_runs_for_never_approves_its_exception() {
     );
     app.bind_session_sponsor(DEFAULT_TENANT, &session_id, "acc_maya");
     assert_eq!(
-        app.approval_requester(&approval_id)
+        app.approval_requester(DEFAULT_TENANT, &approval_id)
             .await
             .and_then(|r| r.person),
         Some("acc_maya".into())
@@ -802,5 +802,74 @@ fn agent_session_with_policy_author_cannot_mutate_others_policy_change() {
     assert_eq!(
         forbidden_reason(decide(&kv, &agent, perm::POLICY_CHANGE_PROPOSE, other)),
         "POLICY_CHANGE_NOT_OWNED"
+    );
+}
+
+#[tokio::test]
+async fn session_sponsor_kv_keys_are_prefix_isolated_and_tenant_scoped() {
+    let mut app = AppState::init(StorageBackend::Memory, true).unwrap();
+    let mut limits = (*app.limits).clone();
+    limits.server.federation.max_leases = 3;
+    app.limits = std::sync::Arc::new(limits);
+
+    let (approval_id, session_id) = {
+        let guard = app.inner.read().await;
+        let approval = &guard.approvals[0];
+        (approval.id.clone(), approval.session_id.clone())
+    };
+
+    // Prefix-overlapping tenants must not collide or get evicted together.
+    app.bind_session_sponsor("org:sub", "ses_colon", "acc_colon");
+    app.bind_session_sponsor("org/sub", "ses_slash", "acc_slash");
+    for idx in 0..=3 {
+        app.bind_session_sponsor("org", &format!("ses_org_{idx}"), &format!("acc_org_{idx}"));
+    }
+    assert_eq!(
+        app.session_sponsor("org:sub", "ses_colon"),
+        Some("acc_colon".into())
+    );
+    assert_eq!(
+        app.session_sponsor("org/sub", "ses_slash"),
+        Some("acc_slash".into())
+    );
+    assert_eq!(app.session_sponsor("org", "ses_org_0"), None);
+    assert_eq!(
+        app.session_sponsor("org", "ses_org_3"),
+        Some("acc_org_3".into())
+    );
+
+    // `approval_requester` and `require_approval_decider` scope sponsor lookups to the tenant.
+    app.bind_session_sponsor(DEFAULT_TENANT, &session_id, "acc_default_sponsor");
+    app.bind_session_sponsor("org-other", &session_id, "acc_other_sponsor");
+    assert_eq!(
+        app.approval_requester(DEFAULT_TENANT, &approval_id)
+            .await
+            .and_then(|r| r.person),
+        Some("acc_default_sponsor".into())
+    );
+    assert_eq!(
+        app.approval_requester("org-other", &approval_id)
+            .await
+            .and_then(|r| r.person),
+        Some("acc_other_sponsor".into())
+    );
+
+    let mut approver = ctx(
+        AuthPlane::Console,
+        PrincipalKind::Person,
+        &["policy-approver"],
+    );
+    approver.tenant_id = "org-other".into();
+    approver.principal_id = "acc_other_sponsor".into();
+    let refused = app
+        .require_approval_decider(&approver, &approval_id)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason(), "REQUESTER_SELF_APPROVAL_FORBIDDEN");
+    approver.principal_id = "acc_default_sponsor".into();
+    assert!(
+        app.require_approval_decider(&approver, &approval_id)
+            .await
+            .is_ok()
     );
 }

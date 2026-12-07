@@ -329,6 +329,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "device_owners")? {
             data.device_owners = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "rule_authors")? {
+            data.rule_authors = v;
+        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, AUDIT_KEY)? {
             data.audit = v;
         }
@@ -410,6 +413,12 @@ impl EmbeddedStorage {
             &self.org_ctx,
             "device_owners",
             &data.device_owners,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "rule_authors",
+            &data.rule_authors,
         )?;
         if !data.audit.is_empty() {
             self.merge_audit(&data.audit)?;

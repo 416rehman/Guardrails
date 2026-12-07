@@ -14,7 +14,13 @@ use grdr_model::{
 };
 use grdr_review::{ReviewRequirement, diff_policy_packs};
 
+use super::state_types::RuleAuthor;
 use super::{AppState, StoreData};
+
+enum RuleAuthorEdit<'a> {
+    Set { rule_id: &'a str, actor: &'a str },
+    Remove { rule_id: &'a str },
+}
 
 pub(super) fn sign_policy_pack(
     key: &SigningKeypair,
@@ -42,6 +48,7 @@ impl AppState {
         data: &mut StoreData,
         mut candidate: Vec<PolicyPack>,
         audit: AuditEntry,
+        author_edit: RuleAuthorEdit<'_>,
     ) -> Result<(), CodedError> {
         for (before, after) in data.packs.iter().zip(&mut candidate) {
             if before == after {
@@ -72,17 +79,37 @@ impl AppState {
                 }
             }
         }
-        let previous = std::mem::replace(&mut data.packs, candidate);
+        let previous_packs = std::mem::replace(&mut data.packs, candidate);
+        let previous_authors = data.rule_authors.clone();
+        match author_edit {
+            RuleAuthorEdit::Set { rule_id, actor } => {
+                data.rule_authors.insert(
+                    rule_id.to_owned(),
+                    RuleAuthor {
+                        author: actor.to_owned(),
+                        author_sponsor: None,
+                    },
+                );
+            }
+            RuleAuthorEdit::Remove { rule_id } => {
+                data.rule_authors.remove(rule_id);
+            }
+        }
         data.audit.insert(0, audit);
         if let Err(err) = self.persist_store(data) {
-            data.packs = previous;
+            data.packs = previous_packs;
+            data.rule_authors = previous_authors;
             data.audit.remove(0);
             return Err(err);
         }
         Ok(())
     }
 
-    pub async fn create_rule(&self, input: CreateRuleInput) -> Result<PolicyRule, CodedError> {
+    pub async fn create_rule(
+        &self,
+        input: CreateRuleInput,
+        actor: Option<&str>,
+    ) -> Result<PolicyRule, CodedError> {
         if input.title.trim().is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -125,6 +152,7 @@ impl AppState {
         })?;
         rule.cedar = Some(cedar_source);
 
+        let actor = resolve_rule_actor(actor);
         {
             let mut guard = self.inner.write().await;
             let mut candidate = guard.packs.clone();
@@ -143,13 +171,17 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.created".into(),
-                    actor: "console-operator".into(),
+                    actor: actor.clone(),
                     summary: format!(
                         "Created rule `{}` in mode {}",
                         rule.title,
                         rule.mode.label()
                     ),
                     target: rule.id.clone(),
+                },
+                RuleAuthorEdit::Set {
+                    rule_id: &rule.id,
+                    actor: &actor,
                 },
             )?;
         }
@@ -201,6 +233,7 @@ impl AppState {
                     "Verify the rule id on Protect.",
                 ));
             };
+            let actor = resolve_rule_actor(input.actor.as_deref());
             self.publish_rule_edit(
                 &mut guard,
                 candidate,
@@ -208,7 +241,7 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.mode_updated".into(),
-                    actor: input.actor.unwrap_or_else(|| "console-operator".into()),
+                    actor: actor.clone(),
                     summary: format!(
                         "Changed `{}` mode from {} to {}{}",
                         rule.id,
@@ -221,6 +254,10 @@ impl AppState {
                         }
                     ),
                     target: rule.id.clone(),
+                },
+                RuleAuthorEdit::Set {
+                    rule_id: &rule.id,
+                    actor: &actor,
                 },
             )?;
             rule
@@ -317,6 +354,7 @@ impl AppState {
                     "Verify the rule id on Protect.",
                 ));
             };
+            let actor = resolve_rule_actor(input.actor.as_deref());
             self.publish_rule_edit(
                 &mut guard,
                 candidate,
@@ -324,9 +362,13 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.updated".into(),
-                    actor: input.actor.unwrap_or_else(|| "console-operator".into()),
+                    actor: actor.clone(),
                     summary: format!("Updated rule `{}`", rule.title),
                     target: rule.id.clone(),
+                },
+                RuleAuthorEdit::Set {
+                    rule_id: &rule.id,
+                    actor: &actor,
                 },
             )?;
             rule
@@ -342,8 +384,13 @@ impl AppState {
         Ok(updated)
     }
 
-    pub async fn delete_rule(&self, rule_id: &str) -> Result<PolicyRule, CodedError> {
+    pub async fn delete_rule(
+        &self,
+        rule_id: &str,
+        actor: Option<&str>,
+    ) -> Result<PolicyRule, CodedError> {
         let now = Timestamp::now();
+        let actor = resolve_rule_actor(actor);
         let removed = {
             let mut guard = self.inner.write().await;
             let mut candidate = guard.packs.clone();
@@ -378,10 +425,11 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.deleted".into(),
-                    actor: "console-operator".into(),
+                    actor,
                     summary: format!("Deleted rule `{}`", rule.title),
                     target: rule.id.clone(),
                 },
+                RuleAuthorEdit::Remove { rule_id: &rule.id },
             )?;
             rule
         };
@@ -417,4 +465,12 @@ impl AppState {
             })?;
         Ok(policy::replay_rule(&guard.attempts, &rule, candidate_mode))
     }
+}
+
+fn resolve_rule_actor(actor: Option<&str>) -> String {
+    actor
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .unwrap_or("console-operator")
+        .to_owned()
 }

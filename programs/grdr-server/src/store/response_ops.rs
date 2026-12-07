@@ -14,7 +14,7 @@ use grdr_model::{
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use super::kv::Expect;
+use super::kv::{Expect, tenant_key, tenant_prefix};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -39,7 +39,7 @@ impl AppState {
         auth: &crate::auth::AuthContext,
         approval_id: &str,
     ) -> Result<(), crate::connect_error::ApiError> {
-        let Some(requester) = self.approval_requester(approval_id).await else {
+        let Some(requester) = self.approval_requester(&auth.tenant_id, approval_id).await else {
             return Ok(());
         };
         crate::access::require_on(
@@ -62,8 +62,8 @@ impl AppState {
         if session.is_empty() || sponsor.is_empty() {
             return;
         }
-        let prefix = format!("{tenant_id}:");
-        let key = format!("{prefix}{session}");
+        let prefix = tenant_prefix(tenant_id);
+        let key = tenant_key(tenant_id, session);
         let exists = self
             .kv
             .get::<SessionSponsorBinding>(NS_SESSION_SPONSORS, &key)
@@ -91,7 +91,11 @@ impl AppState {
     }
 
     pub(crate) fn session_sponsor(&self, tenant_id: &str, session_id: &str) -> Option<String> {
-        let key = format!("{tenant_id}:{}", session_id.trim());
+        let session = session_id.trim();
+        if session.is_empty() {
+            return None;
+        }
+        let key = tenant_key(tenant_id, session);
         self.kv
             .get::<SessionSponsorBinding>(NS_SESSION_SPONSORS, &key)
             .ok()
@@ -102,7 +106,11 @@ impl AppState {
     /// The session that asked for Exception `approval_id` and its authoritative sponsor: the person
     /// named by the session's lease/sponsor binding, or else the owner bound when the device was
     /// admitted. Endpoint-reported `attempts.user_id` and `device.user_id` are never used.
-    pub(crate) async fn approval_requester(&self, approval_id: &str) -> Option<ApprovalRequester> {
+    pub(crate) async fn approval_requester(
+        &self,
+        tenant_id: &str,
+        approval_id: &str,
+    ) -> Option<ApprovalRequester> {
         let (session_id, device_owner) = {
             let data = self.inner.read().await;
             let approval = data.approvals.iter().find(|a| a.id == approval_id)?;
@@ -114,7 +122,7 @@ impl AppState {
             (approval.session_id.clone(), device_owner)
         };
         let person = self
-            .session_sponsor(crate::auth::DEFAULT_TENANT, &session_id)
+            .session_sponsor(tenant_id, &session_id)
             .or(device_owner);
         Some(ApprovalRequester { session_id, person })
     }

@@ -198,7 +198,7 @@ pub async fn handle_id_jag_grant(
     }
     st.persist_runtime(&rt)?;
     st.app
-        .bind_session_sponsor(&resolved_tenant, &session_id, &access.sub);
+        .bind_session_sponsor(&resolved_tenant, &session_id, &inst_sponsor_id);
 
     Ok(Json(OAuthTokenResponse {
         access_token: jwt,

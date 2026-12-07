@@ -159,8 +159,8 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use state_types::DeviceOwner;
-pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
+pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
 pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;

@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { getStepUpToken, type CataloguePermission } from "@grdr/api";
+import { useEffect, useState } from "react";
+import {
+  CONNECT_PATHS,
+  buildCreateRoleRequest,
+  buildUpdateRoleRequest,
+  requestStepUpChallenge,
+  sha256Hex,
+  type CataloguePermission,
+} from "@grdr/api";
 import { pluralize } from "@grdr/i18n";
 import {
   Banner,
@@ -29,7 +37,8 @@ export type RoleDraft =
       name: string;
       summary: string;
       permissions: string[];
-      stepUpToken: string;
+      stepUpChallenge: string;
+      stepUpProof: string;
     }
   | {
       mode: "edit";
@@ -39,7 +48,8 @@ export type RoleDraft =
       summary: string;
       permissions: string[];
       originalPermissions: ReadonlySet<string>;
-      stepUpToken: string;
+      stepUpChallenge: string;
+      stepUpProof: string;
     };
 
 /** Role ids are lowercase words joined by hyphens, derived from the name a person types. */
@@ -63,6 +73,118 @@ export function stepUpRequired(
     const permission = permissionsById.get(id);
     return permission?.widens === true || (heldPermissions !== null && !heldPermissions.has(id));
   });
+}
+
+function BearerStepUpPanel({
+  draft,
+  roleSlug,
+  busy,
+  onChange,
+}: {
+  draft: RoleDraft;
+  roleSlug: string;
+  busy: boolean;
+  onChange: (next: RoleDraft) => void;
+}) {
+  const [bodySha256, setBodySha256] = useState("");
+  const [requesting, setRequesting] = useState(false);
+  const [challengeError, setChallengeError] = useState<string | null>(null);
+
+  const requestPath =
+    draft.mode === "edit" ? CONNECT_PATHS.updateRole : CONNECT_PATHS.createRole;
+  const requestJson = JSON.stringify(
+    draft.mode === "edit"
+      ? buildUpdateRoleRequest({
+          id: draft.id,
+          name: draft.name,
+          summary: draft.summary,
+          permissions: draft.permissions,
+          version: draft.version,
+        })
+      : buildCreateRoleRequest({
+          id: roleSlug,
+          name: draft.name,
+          summary: draft.summary,
+          permissions: draft.permissions,
+        }),
+  );
+
+  useEffect(() => {
+    let active = true;
+    void sha256Hex(requestJson)
+      .then((hash) => {
+        if (active) setBodySha256(hash);
+      })
+      .catch(() => {
+        if (active) setBodySha256("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestJson]);
+
+  async function handleRequestChallenge() {
+    setRequesting(true);
+    setChallengeError(null);
+    try {
+      const issued = await requestStepUpChallenge();
+      onChange({
+        ...draft,
+        stepUpChallenge: issued.challenge,
+        stepUpProof: "",
+      });
+    } catch (err) {
+      setChallengeError(
+        err instanceof Error ? err.message : "Could not request step-up challenge.",
+      );
+    } finally {
+      setRequesting(false);
+    }
+  }
+
+  return (
+    <VStack gap={2}>
+      <Banner
+        status="info"
+        title="Signed challenge proof required for bearer-token step-up"
+        description="Added permissions widen access or go beyond your own. Request a challenge from POST /v1/step-up:challenge and sign it with your approval key, or sign in via browser passkey."
+        collapsible={false}
+      />
+      {challengeError ? (
+        <Banner status="error" title={challengeError} collapsible={false} />
+      ) : null}
+      <HStack gap={2} align="center" wrap="wrap">
+        <Button
+          variant="secondary"
+          size="sm"
+          label={requesting ? "Requesting challenge..." : "Request step-up challenge"}
+          isDisabled={busy || requesting}
+          onClick={() => void handleRequestChallenge()}
+        />
+        {bodySha256 ? (
+          <Text size="sm" color="secondary">
+            POST <code className="mono">{requestPath}</code> · Body SHA-256:{" "}
+            <code className="mono">{bodySha256}</code>
+          </Text>
+        ) : null}
+      </HStack>
+      <TextInput
+        label="Step-up challenge (X-Grdr-Step-Up-Challenge)"
+        autoComplete="off"
+        value={draft.stepUpChallenge}
+        onChange={(stepUpChallenge) => onChange({ ...draft, stepUpChallenge })}
+        placeholder="Request a challenge or paste nonce from POST /v1/step-up:challenge"
+      />
+      <TextInput
+        label="Step-up signature proof (X-Grdr-Step-Up-Proof)"
+        autoComplete="off"
+        value={draft.stepUpProof}
+        onChange={(stepUpProof) => onChange({ ...draft, stepUpProof })}
+        placeholder="Paste Ed25519 signature over <principal>|<challenge>|POST|<path>||<body_sha256>"
+        description="Signed with domain grdr.step-up.v1 using your registered approval key."
+      />
+    </VStack>
+  );
 }
 
 export function RoleEditor({
@@ -90,10 +212,14 @@ export function RoleEditor({
 }) {
   const granted = new Set(draft.permissions);
   const id = draft.mode === "edit" ? draft.id : roleId(draft.name);
-  const bearerNeedsToken = needsStepUp && !isBrowserSession && !getStepUpToken();
+  const bearerNeedsProof =
+    needsStepUp &&
+    !isBrowserSession &&
+    (draft.stepUpChallenge.trim() === "" || draft.stepUpProof.trim() === "");
   const toggle = (permissionId: string, on: boolean) =>
     onChange({
       ...draft,
+      stepUpProof: "",
       permissions: on
         ? draft.permissions.includes(permissionId)
           ? draft.permissions
@@ -122,7 +248,7 @@ export function RoleEditor({
       <TextInput
         label="Name"
         value={draft.name}
-        onChange={(name) => onChange({ ...draft, name })}
+        onChange={(name) => onChange({ ...draft, name, stepUpProof: "" })}
         description={
           draft.mode === "edit"
             ? undefined
@@ -134,7 +260,7 @@ export function RoleEditor({
       <TextInput
         label="Summary"
         value={draft.summary}
-        onChange={(summary) => onChange({ ...draft, summary })}
+        onChange={(summary) => onChange({ ...draft, summary, stepUpProof: "" })}
       />
       {KIND_ORDER.map((kind) => (
         <VStack key={kind} gap={1}>
@@ -167,15 +293,7 @@ export function RoleEditor({
             collapsible={false}
           />
         ) : (
-          <TextInput
-            label="Fresh step-up verification credential"
-            type="password"
-            autoComplete="off"
-            value={draft.stepUpToken}
-            onChange={(stepUpToken) => onChange({ ...draft, stepUpToken })}
-            placeholder="Enter step-up verification token"
-            description="Added permissions widen access or go beyond your own and require step-up verification."
-          />
+          <BearerStepUpPanel draft={draft} roleSlug={id} busy={busy} onChange={onChange} />
         )
       ) : null}
       <HStack gap={2}>
@@ -187,7 +305,7 @@ export function RoleEditor({
             !id ||
             draft.name.trim() === "" ||
             draft.permissions.length === 0 ||
-            (bearerNeedsToken && draft.stepUpToken.trim() === "")
+            bearerNeedsProof
           }
           onClick={onSave}
         />

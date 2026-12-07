@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,14 @@ use grdr_model::{
 
 use super::operator_ceiling::OperatorCeiling;
 use super::{surfaces_respond, surfaces_types, users};
+
+/// Who created or last updated a policy rule, for Review Queue promotion separation (D-55).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleAuthor {
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_sponsor: Option<String>,
+}
 
 /// The person a device belongs to, as bound when the device was admitted. A device's own
 /// check-in cannot set or change it, so it is what an Ask is attributed to.
@@ -43,6 +52,8 @@ pub struct StoreData {
     pub findings: Vec<Finding>,
     #[serde(default)]
     pub device_owners: BTreeMap<String, DeviceOwner>,
+    #[serde(default)]
+    pub rule_authors: BTreeMap<String, RuleAuthor>,
     pub kill_switch: KillSwitchState,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
@@ -109,6 +120,7 @@ impl Default for StoreData {
             grants: Vec::new(),
             findings: Vec::new(),
             device_owners: BTreeMap::new(),
+            rule_authors: BTreeMap::new(),
             kill_switch: KillSwitchState::Inactive,
             audit: Vec::new(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
@@ -117,4 +129,43 @@ impl Default for StoreData {
             operator_ceiling: OperatorCeiling::default(),
         }
     }
+}
+
+static BASELINE_RULE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let mut ids: BTreeSet<String> = grdr_model::eval::essentials_rules()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    if let Ok(pack) = grdr_core::policy::canonical_essentials_pack() {
+        ids.extend(pack.rules.into_iter().map(|r| r.id));
+    }
+    ids
+});
+
+pub(crate) fn resolve_rule_author(data: &StoreData, rule_id: &str) -> (String, Option<String>) {
+    if let Some(entry) = data.rule_authors.get(rule_id) {
+        return (entry.author.clone(), entry.author_sponsor.clone());
+    }
+    let actor = data
+        .audit
+        .iter()
+        .find(|e| {
+            e.target == rule_id
+                && matches!(
+                    e.kind.as_str(),
+                    "policy.rule.updated"
+                        | "policy.rule.created"
+                        | "policy.rule.mode_updated"
+                        | "detect.rule.promoted"
+                        | "detect.rule.mode_updated"
+                        | "review.promote"
+                )
+        })
+        .map(|e| e.actor.clone())
+        .unwrap_or_default();
+    (actor, None)
+}
+
+pub(crate) fn is_baseline_rule(rule_id: &str) -> bool {
+    BASELINE_RULE_IDS.contains(rule_id)
 }

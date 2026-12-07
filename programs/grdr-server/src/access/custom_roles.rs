@@ -20,7 +20,7 @@ use super::role_guard::{self, RoleChange};
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, ConnectCode};
 use crate::store::AppState;
-use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
+use crate::store::kv::{DurableKv, Expect, KvError, Versioned, tenant_key as key, tenant_prefix};
 
 const NS_ROLES: &str = "access.custom_roles";
 
@@ -49,16 +49,6 @@ pub(crate) struct RoleDraft {
     pub name: String,
     pub summary: String,
     pub permissions: Vec<String>,
-}
-
-/// The store key of a role. The organisation id is length-prefixed, so no organisation's key
-/// range contains another's whatever characters its id holds.
-fn key(tenant: &str, id: &str) -> String {
-    format!("{}{id}", tenant_prefix(tenant))
-}
-
-fn tenant_prefix(tenant: &str) -> String {
-    format!("{}:{tenant}/", tenant.len())
 }
 
 pub(crate) fn get(

@@ -7,7 +7,6 @@ import {
   api,
   fetchBffSession,
   getApiToken,
-  getStepUpToken,
   listPasskeys,
   type BffSessionProbe,
   type CataloguePermission,
@@ -49,7 +48,8 @@ function createDraftFrom(role: RoleEntry): RoleDraft {
     name: `${role.name} custom`,
     summary: role.summary,
     permissions: [...role.permissions],
-    stepUpToken: "",
+    stepUpChallenge: "",
+    stepUpProof: "",
   };
 }
 
@@ -62,7 +62,8 @@ function editDraftFrom(role: RoleEntry): RoleDraft {
     summary: role.summary,
     permissions: [...role.permissions],
     originalPermissions: new Set(role.permissions),
-    stepUpToken: "",
+    stepUpChallenge: "",
+    stepUpProof: "",
   };
 }
 
@@ -89,7 +90,8 @@ function computeHeldPermissions(
 function mutationAuth(
   needsStepUp: boolean,
   isBrowserSession: boolean,
-  stepUpToken: string,
+  stepUpChallenge: string,
+  stepUpProof: string,
 ): RoleMutationOptions {
   if (!needsStepUp) {
     return {};
@@ -97,11 +99,9 @@ function mutationAuth(
   if (isBrowserSession) {
     return { passkey: true };
   }
-  const token = stepUpToken.trim() || getStepUpToken();
-  return {
-    step_up: true,
-    step_up_token: token || undefined,
-  };
+  const challenge = stepUpChallenge.trim();
+  const proof = stepUpProof.trim();
+  return challenge && proof ? { step_up_proof: { challenge, proof } } : {};
 }
 
 function errorText(error: unknown): string {
@@ -159,7 +159,8 @@ export function RolesSection() {
       const auth = mutationAuth(
         stepUpRequired(next, permissionsById, heldPermissions),
         isBrowserSession,
-        next.stepUpToken,
+        next.stepUpChallenge,
+        next.stepUpProof,
       );
       if (next.mode === "edit") {
         return api.updateRole({

@@ -330,6 +330,8 @@ impl GitopsStore {
             Some(&diff.effective_hash_before),
             PackChange::Console {
                 actor: &auth.principal_id,
+                author: &rec.proposer_id,
+                author_sponsor: rec.proposer_sponsor.as_deref(),
                 summary: &audit_summary,
             },
         )

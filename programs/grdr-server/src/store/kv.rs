@@ -402,6 +402,17 @@ impl From<KvError> for crate::connect_error::ApiError {
     }
 }
 
+/// Prefix scoping KV keys to one organisation. The length prefix ensures one organisation's key
+/// range never contains another's regardless of delimiters inside its id.
+pub(crate) fn tenant_prefix(tenant_id: &str) -> String {
+    format!("{}:{tenant_id}/", tenant_id.len())
+}
+
+/// Length-prefixed KV key scoped to `tenant_id`.
+pub(crate) fn tenant_key(tenant_id: &str, id: &str) -> String {
+    format!("{}{id}", tenant_prefix(tenant_id))
+}
+
 /// AIP-154 `ETAG_MISMATCH`: the caller's precondition no longer holds.
 pub(crate) fn etag_mismatch(message: &str) -> crate::connect_error::ApiError {
     use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};

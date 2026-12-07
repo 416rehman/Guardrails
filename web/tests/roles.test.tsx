@@ -56,7 +56,11 @@ function headerRecord(init?: RequestInit): Record<string, string> {
   return out;
 }
 
-function installRolesMock(opts?: { accountRoles?: string[]; passkeys?: unknown[] }) {
+function installRolesMock(opts?: {
+  accountRoles?: string[];
+  passkeys?: unknown[];
+  challengeError?: string;
+}) {
   const calls: CallRecord[] = [];
   let roles = [
     {
@@ -116,6 +120,28 @@ function installRolesMock(opts?: { accountRoles?: string[]; passkeys?: unknown[]
     }
     if (path === "/auth/webauthn/step-up/finish") {
       return jsonResp({ proof: "passkey-proof-xyz" });
+    }
+    if (path === "/v1/step-up:challenge") {
+      if (opts?.challengeError) {
+        return jsonResp(
+          {
+            code: "failed_precondition",
+            message: opts.challengeError,
+            details: [
+              {
+                debug: {
+                  reason: "STEP_UP_KEY_NOT_REGISTERED",
+                  metadata: { code: "GRDR-AUTH-0003" },
+                },
+              },
+            ],
+          },
+          412,
+        );
+      }
+      return jsonResp({
+        challenge: { challenge: "nonce-hex-123", expiresUnix: 2_000_000_120 },
+      });
     }
     if (path === CONNECT_PATHS.listRoles) {
       return jsonResp({ roles, permissions });
@@ -190,6 +216,22 @@ describe("roleApi and RolesSection", () => {
       passkey: true,
     });
     expect(created.id).toBe("triage-custom");
+
+    const signedRole = await api.createRole({
+      id: "triage-signed",
+      name: "Triage signed",
+      summary: "Handles findings",
+      permissions: ["finding.read"],
+      step_up_proof: { challenge: "nonce-api-1", proof: "sig-api-1" },
+    });
+    expect(signedRole.id).toBe("triage-signed");
+    const signedCreateCall = calls.find(
+      (c) => c.path === CONNECT_PATHS.createRole && c.body?.id === "triage-signed",
+    );
+    expect(signedCreateCall?.headers["x-grdr-confirm"]).toBe("confirmed");
+    expect(signedCreateCall?.headers["x-grdr-step-up-challenge"]).toBe("nonce-api-1");
+    expect(signedCreateCall?.headers["x-grdr-step-up-proof"]).toBe("sig-api-1");
+    expect(signedCreateCall?.headers["x-grdr-step-up"]).toBeUndefined();
 
     const updated = await api.updateRole({
       id: "triage-custom",
@@ -298,20 +340,51 @@ describe("roleApi and RolesSection", () => {
     expect(updateCall?.body?.version).toBe(5);
   });
 
-  it("collects a fresh step-up token on RolesSection when signed in with an API bearer token", async () => {
+  it("requests and sends signed challenge step-up headers on RolesSection for API bearer tokens", async () => {
     setApiToken("bearer-tok");
     const { calls } = installRolesMock();
     renderRolesSection();
 
     fireEvent.click(await screen.findByRole("button", { name: "New role from Owner" }));
-    const input = await screen.findByLabelText("Fresh step-up verification credential");
-    fireEvent.change(input, { target: { value: "step-up-bearer-1" } });
+    expect(await screen.findByText(/Body SHA-256:/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Request step-up challenge" }));
+    const challengeInput = await screen.findByLabelText(
+      "Step-up challenge (X-Grdr-Step-Up-Challenge)",
+    );
+    await waitFor(() => {
+      if (!(challengeInput instanceof HTMLInputElement)) {
+        throw new Error("Expected HTMLInputElement");
+      }
+      expect(challengeInput.value).toBe("nonce-hex-123");
+    });
+
+    const proofInput = screen.getByLabelText("Step-up signature proof (X-Grdr-Step-Up-Proof)");
+    fireEvent.change(proofInput, { target: { value: "sig-b64-proof-1" } });
     fireEvent.click(screen.getByRole("button", { name: /Create role with / }));
 
     await waitFor(() => {
       expect(calls.some((c) => c.path === CONNECT_PATHS.createRole)).toBe(true);
     });
     const createCall = calls.find((c) => c.path === CONNECT_PATHS.createRole);
-    expect(createCall?.headers["x-grdr-step-up"]).toBe("step-up-bearer-1");
+    expect(createCall?.headers["x-grdr-confirm"]).toBe("confirmed");
+    expect(createCall?.headers["x-grdr-step-up-challenge"]).toBe("nonce-hex-123");
+    expect(createCall?.headers["x-grdr-step-up-proof"]).toBe("sig-b64-proof-1");
+    expect(createCall?.headers["x-grdr-step-up"]).toBeUndefined();
+  });
+
+  it("surfaces step-up challenge errors when the bearer principal lacks a registered approval key", async () => {
+    setApiToken("bearer-tok");
+    installRolesMock({
+      challengeError: "Register step_up_public_key for your Console principal in --principals-file to enable step-up.",
+    });
+    renderRolesSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "New role from Owner" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Request step-up challenge" }));
+
+    expect(
+      await screen.findByText(/GRDR-AUTH-0003: Register step_up_public_key/),
+    ).toBeTruthy();
   });
 });

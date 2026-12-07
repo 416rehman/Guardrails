@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
@@ -19,7 +19,7 @@ use crate::auth::AuthContext;
 
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
 use super::surfaces_why::resolve_rule_meta;
-use super::{AppState, StoreData};
+use super::{AppState, StoreData, is_baseline_rule, resolve_rule_author};
 
 struct ClusterAccum {
     id: String,
@@ -118,7 +118,7 @@ impl AppState {
             }
         };
 
-        let (existing, rule_record, rule_author) = {
+        let (existing, rule_record, rule_author, author_sponsor) = {
             let guard = self.inner.read().await;
             let cluster = build_review_clusters(&guard, &auth.tenant_id)
                 .into_iter()
@@ -136,23 +136,8 @@ impl AppState {
                 .flat_map(|p| p.rules.iter())
                 .find(|r| r.id == cluster.rule_id)
                 .cloned();
-            let rule_author = guard
-                .audit
-                .iter()
-                .find(|e| {
-                    e.target == cluster.rule_id
-                        && matches!(
-                            e.kind.as_str(),
-                            "policy.rule.updated"
-                                | "policy.rule.created"
-                                | "detect.rule.promoted"
-                                | "detect.rule.mode_updated"
-                                | "review.decision.promoted"
-                        )
-                })
-                .map(|e| e.actor.clone())
-                .unwrap_or_default();
-            (cluster, found_rule, rule_author)
+            let (rule_author, author_sponsor) = resolve_rule_author(&guard, &cluster.rule_id);
+            (cluster, found_rule, rule_author, author_sponsor)
         };
 
         if target_state == ReviewDecisionState::Promoted {
@@ -182,6 +167,17 @@ impl AppState {
                 ));
             }
             if mode_rank(next_mode) > mode_rank(Mode::Watch) {
+                if rule_author.trim().is_empty() && !is_baseline_rule(&rule.id) {
+                    return Err(CodedError::new(
+                        CODE_POLICY_DENIED,
+                        format!(
+                            "Promoting rule `{}` out of Watch to {} requires recorded rule authorship.",
+                            rule.id,
+                            next_mode.label(),
+                        ),
+                        "Create or update the rule via an authenticated principal so authorship can be verified.",
+                    ));
+                }
                 crate::access::require_on(
                     self,
                     auth,
@@ -189,12 +185,12 @@ impl AppState {
                     crate::access::Target::PolicyChange {
                         id: &existing.id,
                         author: &rule_author,
-                        author_sponsor: None,
+                        author_sponsor: author_sponsor.as_deref(),
                     },
                 )
                 .map_err(|err| {
                     CodedError::new(
-                        CODE_UNAUTHORIZED,
+                        CODE_POLICY_DENIED,
                         format!(
                             "Promoting rule `{}` out of Watch to {} requires `{}` ({}).",
                             rule.id,

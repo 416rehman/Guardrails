@@ -93,7 +93,7 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
         if tenant != DEFAULT_TENANT {
             return None;
         }
-        let requester = app.approval_requester(id).await?;
+        let requester = app.approval_requester(tenant, id).await?;
         return Some(Owner::Requester {
             requester: requester.session_id,
             sponsor: requester.person,

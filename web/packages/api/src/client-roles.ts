@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectPasskeyPost, connectPost } from "./connect";
+import {
+  CONNECT_PATHS,
+  connectConfirmedPost,
+  connectPasskeyPost,
+  connectPost,
+  type StepUpProof,
+} from "./connect";
 import { rec, recArr, str, strArr, type RawRecord } from "./normalize";
 
 export type PermissionKind = "read" | "propose" | "write";
@@ -32,8 +38,37 @@ export interface RoleCatalogue {
 
 export interface RoleMutationOptions {
   passkey?: boolean;
-  step_up?: boolean;
-  step_up_token?: string;
+  step_up_proof?: StepUpProof;
+}
+
+export interface CreateRolePayload {
+  id: string;
+  name: string;
+  summary: string;
+  permissions: string[];
+}
+
+export interface UpdateRolePayload extends CreateRolePayload {
+  version: number;
+}
+
+export function buildCreateRoleRequest(body: CreateRolePayload): CreateRolePayload {
+  return {
+    id: body.id,
+    name: body.name,
+    summary: body.summary,
+    permissions: body.permissions,
+  };
+}
+
+export function buildUpdateRoleRequest(body: UpdateRolePayload): UpdateRolePayload {
+  return {
+    id: body.id,
+    name: body.name,
+    summary: body.summary,
+    permissions: body.permissions,
+    version: body.version,
+  };
 }
 
 async function postRoleMutation<T>(
@@ -44,12 +79,10 @@ async function postRoleMutation<T>(
   if (opts?.passkey) {
     return connectPasskeyPost<T>(path, request);
   }
-  return connectConfirmedPost<T>(
-    path,
-    request,
-    opts?.step_up ? "step-up" : "confirmed",
-    opts?.step_up_token,
-  );
+  if (opts?.step_up_proof) {
+    return connectConfirmedPost<T>(path, request, "step-up", opts.step_up_proof);
+  }
+  return connectConfirmedPost<T>(path, request, "confirmed");
 }
 
 function normKind(raw: unknown): PermissionKind {
@@ -88,40 +121,14 @@ export const roleApi = {
     };
   },
 
-  createRole: async (
-    body: {
-      id: string;
-      name: string;
-      summary: string;
-      permissions: string[];
-    } & RoleMutationOptions,
-  ): Promise<RoleEntry> => {
-    const request = {
-      id: body.id,
-      name: body.name,
-      summary: body.summary,
-      permissions: body.permissions,
-    };
+  createRole: async (body: CreateRolePayload & RoleMutationOptions): Promise<RoleEntry> => {
+    const request = buildCreateRoleRequest(body);
     const res = await postRoleMutation<RawRecord>(CONNECT_PATHS.createRole, request, body);
     return normRole(rec(res.role));
   },
 
-  updateRole: async (
-    body: {
-      id: string;
-      name: string;
-      summary: string;
-      permissions: string[];
-      version: number;
-    } & RoleMutationOptions,
-  ): Promise<RoleEntry> => {
-    const request = {
-      id: body.id,
-      name: body.name,
-      summary: body.summary,
-      permissions: body.permissions,
-      version: body.version,
-    };
+  updateRole: async (body: UpdateRolePayload & RoleMutationOptions): Promise<RoleEntry> => {
+    const request = buildUpdateRoleRequest(body);
     const res = await postRoleMutation<RawRecord>(CONNECT_PATHS.updateRole, request, body);
     return normRole(rec(res.role));
   },

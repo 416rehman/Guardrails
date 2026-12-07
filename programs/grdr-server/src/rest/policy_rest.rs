@@ -147,16 +147,19 @@ pub async fn create_rule(
         Err(msg) => return bad_arg(&msg),
     };
     match state
-        .create_rule(CreateRuleInput {
-            pack_id: req.pack_id,
-            title: req.title,
-            description: req.description,
-            mode,
-            min_grade: req.min_grade.and_then(proto_to_approval_grade),
-            matcher,
-            reason_template: req.reason_template,
-            cedar: req.cedar,
-        })
+        .create_rule(
+            CreateRuleInput {
+                pack_id: req.pack_id,
+                title: req.title,
+                description: req.description,
+                mode,
+                min_grade: req.min_grade.and_then(proto_to_approval_grade),
+                matcher,
+                reason_template: req.reason_template,
+                cedar: req.cedar,
+            },
+            Some(&auth.principal_id),
+        )
         .await
     {
         Ok(rule) => {
@@ -222,7 +225,7 @@ pub async fn delete_rule(
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
-    match state.delete_rule(&id).await {
+    match state.delete_rule(&id, Some(&auth.principal_id)).await {
         Ok(rule) => {
             state.bump_revision(CollectionKind::Packs);
             Json(json!({ "deleted": true, "id": rule.id })).into_response()

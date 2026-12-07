@@ -135,6 +135,16 @@ export function setStepUpToken(token: string): void {
 
 export type ConfirmAssertion = "confirmed" | "step-up";
 
+export interface StepUpChallenge {
+  challenge: string;
+  expires_unix: number;
+}
+
+export interface StepUpProof {
+  challenge: string;
+  proof: string;
+}
+
 export function connectLiveUrl(): string {
   return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
 }
@@ -284,13 +294,32 @@ async function postJson<T>(
   return (await resp.json()) as T;
 }
 
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function requestStepUpChallenge(): Promise<StepUpChallenge> {
+  const res = await connectPost<{
+    challenge?: { challenge?: unknown; expiresUnix?: unknown; expires_unix?: unknown };
+  }>("/v1/step-up:challenge", {});
+  const nonce = typeof res.challenge?.challenge === "string" ? res.challenge.challenge.trim() : "";
+  if (!nonce) {
+    throw new Error("Server returned an invalid step-up challenge.");
+  }
+  const expiresRaw = res.challenge?.expiresUnix ?? res.challenge?.expires_unix;
+  return {
+    challenge: nonce,
+    expires_unix: typeof expiresRaw === "number" ? expiresRaw : 0,
+  };
+}
+
 export async function connectPasskeyPost<T>(path: string, body: unknown): Promise<T> {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) {
     throw new Error("This browser cannot confirm the action with a passkey.");
   }
   const payload = JSON.stringify(body);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
-  const body_sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const body_sha256 = await sha256Hex(payload);
   const challenge = await connectPost<{
     id: string;
     options: { publicKey: PublicKeyCredentialRequestOptionsJSON };
@@ -317,15 +346,24 @@ export async function connectConfirmedPost<T>(
   path: string,
   body: unknown = {},
   confirm: ConfirmAssertion = "confirmed",
-  stepUpToken?: string,
+  stepUp?: string | StepUpProof,
 ): Promise<T> {
   const headers: Record<string, string> = {
     "X-Grdr-Confirm": confirm === "step-up" ? "confirmed" : confirm,
   };
   if (confirm === "step-up") {
-    const resolved = stepUpToken?.trim() || getStepUpToken();
-    if (resolved) {
-      headers["X-Grdr-Step-Up"] = resolved;
+    if (typeof stepUp === "object" && stepUp !== null) {
+      const challenge = stepUp.challenge.trim();
+      const proof = stepUp.proof.trim();
+      if (challenge && proof) {
+        headers["X-Grdr-Step-Up-Challenge"] = challenge;
+        headers["X-Grdr-Step-Up-Proof"] = proof;
+      }
+    } else {
+      const resolved = stepUp?.trim() || getStepUpToken();
+      if (resolved) {
+        headers["X-Grdr-Step-Up"] = resolved;
+      }
     }
   }
   return connectPost<T>(path, body, headers);
