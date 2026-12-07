@@ -100,6 +100,21 @@ impl EmbeddedStorage {
         }
     }
 
+    pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
+        match &self.relational {
+            ServerRelational::Sqlite(store) => {
+                Arc::clone(store) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+            ServerRelational::Postgres(store) => {
+                Arc::clone(store) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+        }
+    }
+
+    pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
+        Arc::clone(&self.jobs)
+    }
+
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,

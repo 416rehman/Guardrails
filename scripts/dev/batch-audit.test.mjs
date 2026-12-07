@@ -77,3 +77,20 @@ test("buckets mixed wave commits into trust-core-security, architecture-review, 
   assert.equal(nextPlan.totalCommits, 0);
   assert.equal(nextPlan.due, false);
 });
+
+test("chunks bucket diff generation past 120 files without silently truncating", (t) => {
+  const { dir, stateDir, git, baseSha } = makeWaveRepo(t);
+  for (let i = 0; i < 130; i += 1) {
+    const pad = String(i).padStart(3, "0");
+    writeFileSync(join(dir, `crates/grdr-crypto/src/f${pad}.rs`), `pub fn f${pad}() -> usize { ${i} }\n`, "utf8");
+  }
+  git("add", ".");
+  git("commit", "-m", "feat(crypto): touch 130 files");
+
+  const env = { ...process.env, GRDR_SHIP_STATE_DIR: stateDir };
+  const plan = collectWavePlan({ repoRoot: dir, sinceSha: baseSha, env });
+  const waveDir = writeWaveManifest(plan, { repoRoot: dir, stateDir });
+  const diffText = readFileSync(join(waveDir, "trust-core-security.diff"), "utf8");
+  assert.match(diffText, /crates\/grdr-crypto\/src\/f000\.rs/);
+  assert.match(diffText, /crates\/grdr-crypto\/src\/f129\.rs/);
+});
