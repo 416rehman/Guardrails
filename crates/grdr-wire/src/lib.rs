@@ -17,6 +17,7 @@ mod dialer_net;
 pub mod endpoint;
 pub mod enrolment_file;
 pub mod hook_spool;
+pub mod install_layout;
 pub mod install_settings;
 pub mod socket_units;
 pub mod tar_archive;

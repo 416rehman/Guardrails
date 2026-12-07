@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (665 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (669 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -196,6 +196,7 @@ Generated automatically from `contracts/codes/registry.toml` (665 registered cod
 | `GRDR-DETECT-0004` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0005` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0007` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
@@ -299,6 +300,9 @@ Generated automatically from `contracts/codes/registry.toml` (665 registered cod
 | `GRDR-EXT-0909` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
 | `GRDR-EXT-0910` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
 | `GRDR-EXT-0911` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0912` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0913` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0914` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |

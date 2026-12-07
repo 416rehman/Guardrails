@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
-use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
 use grdr_wire::messages::UplinkCommandFrame;
@@ -25,6 +24,11 @@ use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_re
 use crate::uplink_transport::UplinkSession;
 
 mod hook_spool_ingest;
+mod worker_discovery;
+
+pub(crate) use self::worker_discovery::{
+    WorkerOverrides, discover_trusted_sibling, resolve_worker_bins,
+};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
@@ -226,29 +230,6 @@ fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
         ),
         Err(error) => tracing::warn!(%error, "offline hook spool ingest deferred"),
     }
-}
-
-pub(crate) fn discover_trusted_sibling(base_name: &str, protected: bool) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
-    let filename = if cfg!(windows) && !base_name.ends_with(".exe") {
-        format!("{base_name}.exe")
-    } else {
-        base_name.to_owned()
-    };
-    let candidate = parent.join(filename);
-    if !candidate.is_file() {
-        return None;
-    }
-    if let Err(reason) = verify_binary_ancestors_and_file(&candidate, protected) {
-        tracing::warn!(
-            path = %redact_path_label(&candidate),
-            detail = %reason,
-            "refusing untrusted sibling binary"
-        );
-        return None;
-    }
-    Some(candidate)
 }
 
 fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {

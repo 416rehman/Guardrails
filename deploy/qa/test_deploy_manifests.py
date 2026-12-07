@@ -4,11 +4,14 @@
 
 import fnmatch
 import json
+import os
 import pathlib
 import plistlib
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
 import xml.etree.ElementTree as ET
@@ -1001,6 +1004,215 @@ class DeployManifestTests(unittest.TestCase):
         self.assertGreater(checked, 0)
         self.assertEqual(missing_files, [], f"missing embedded targets: {missing_files}")
         self.assertEqual(excluded_files, [], f"embedded targets excluded by .dockerignore: {excluded_files}")
+
+    def test_nfpm_workers_match_daemon_install_layout(self) -> None:
+        workers = (
+            "grdr-daemon",
+            "grdr-engine",
+            "grdr-uplink",
+            "grdr-updater",
+            "grdr-proxy",
+            "grdr-infer",
+        )
+        layout_rs = (ROOT / "crates/grdr-wire/src/install_layout.rs").read_text("utf-8")
+        self.assertIn('PathBuf::from("/usr/bin")', layout_rs)
+        self.assertIn('PathBuf::from("/usr/libexec").join(ns)', layout_rs)
+        loops_rs = (ROOT / "programs/grdr-daemon/src/runtime_loops/worker_discovery.rs").read_text("utf-8")
+        self.assertIn("discover_trusted_worker_with_layout", loops_rs)
+
+        for pkg in ("deb", "rpm"):
+            nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            for worker in workers:
+                match = re.search(
+                    rf'src:\s*"\$\{{GRDR_BIN_DIR\}}/{re.escape(worker)}"\s*\n\s*dst:\s*"([^"]+)"',
+                    nfpm_txt,
+                )
+                self.assertIsNotNone(match, f"{pkg}/nfpm.yaml missing {worker}")
+                dst = match.group(1)
+                self.assertIn(
+                    dst,
+                    (f"/usr/bin/{worker}", f"/usr/libexec/grdr/{worker}"),
+                    f"{pkg}/nfpm.yaml worker {worker} destination {dst} unresolved",
+                )
+
+    def test_linux_package_scripts_handle_fresh_upgrade_no_start_and_erase(self) -> None:
+        rpm_pre = (ROOT / "deploy/packaging/rpm/scripts/preremove.sh").read_text("utf-8")
+        rpm_pre_code = "\n".join(line for line in rpm_pre.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn("-eq 0", rpm_pre_code)
+        self.assertNotIn("-ge 1", rpm_pre_code)
+
+        for pkg in ("deb", "rpm"):
+            post = (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8")
+            self.assertIn(
+                "systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service",
+                post,
+            )
+            self.assertIn("systemctl restart grdr-daemon.service", post)
+            self.assertIn("--prepare-handover", post)
+            self.assertIn("install.toml", post)
+            self.assertIn("GRDR_INSTALL_NO_START", post)
+
+        if sys.platform == "win32":
+            return
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "POSIX test host requires bash")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            mock_bin = tmp_path / "bin"
+            mock_bin.mkdir()
+            systemd_dir = tmp_path / "systemd"
+            systemd_dir.mkdir()
+            log_file = tmp_path / "calls.log"
+            install_cfg = tmp_path / "install.toml"
+
+            def write_exe(name: str, body: str) -> pathlib.Path:
+                target = mock_bin / name
+                target.write_text(body, encoding="utf-8")
+                target.chmod(0o755)
+                return target
+
+            for noop in ("install", "chown", "chmod", "systemd-sysusers"):
+                write_exe(noop, "#!/usr/bin/env bash\nexit 0\n")
+
+            write_exe(
+                "systemctl",
+                "#!/usr/bin/env bash\n"
+                "echo \"systemctl $*\" >> \"$MOCK_LOG\"\n"
+                "if [ \"${1:-}\" = \"is-active\" ] && [ \"${2:-}\" = \"--quiet\" ]; then\n"
+                "  if [ \"${3:-}\" = \"grdr-daemon.service\" ]; then\n"
+                "    [ \"${MOCK_DAEMON_ACTIVE:-0}\" = \"1\" ]\n"
+                "    exit $?\n"
+                "  fi\n"
+                "  [ \"${MOCK_SOCKETS_ACTIVE:-0}\" = \"1\" ]\n"
+                "  exit $?\n"
+                "fi\n"
+                "exit 0\n",
+            )
+            daemon_bin = write_exe(
+                "grdr-daemon",
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = \"--help\" ]; then\n"
+                "  echo \"--prepare-handover\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "echo \"grdr-daemon $*\" >> \"$MOCK_LOG\"\n",
+            )
+
+            base_env = os.environ.copy()
+            base_env.update({
+                "PATH": f"{mock_bin}:{base_env.get('PATH', '')}",
+                "MOCK_LOG": str(log_file),
+                "GRDR_SYSTEMD_RUNTIME_DIR": str(systemd_dir),
+                "GRDR_DAEMON_BIN": str(daemon_bin),
+                "GRDR_BIN": str(tmp_path / "absent-grdr"),
+                "GRDR_INSTALL_FILE": str(install_cfg),
+            })
+
+            # RPM upgrade ($1 = 1) must not stop or disable the service.
+            log_file.write_text("", encoding="utf-8")
+            res = subprocess.run(
+                [bash, str(ROOT / "deploy/packaging/rpm/scripts/preremove.sh"), "1"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(log_file.read_text("utf-8"), "")
+
+            # RPM erase ($1 = 0) must disable and stop daemon + sockets.
+            res = subprocess.run(
+                [bash, str(ROOT / "deploy/packaging/rpm/scripts/preremove.sh"), "0"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn(
+                "systemctl disable --now grdr-daemon.service grdr-decide.socket grdr-local.socket",
+                log_file.read_text("utf-8"),
+            )
+
+            for pkg in ("deb", "rpm"):
+                post_script = str(ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh")
+
+                # Fresh install starts sockets and daemon.
+                log_file.write_text("", encoding="utf-8")
+                if install_cfg.exists():
+                    install_cfg.unlink()
+                fresh_env = dict(base_env, MOCK_DAEMON_ACTIVE="0", MOCK_SOCKETS_ACTIVE="0")
+                res = subprocess.run([bash, post_script], env=fresh_env, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(
+                    "systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service",
+                    log_file.read_text("utf-8"),
+                )
+
+                # Upgrade prepares handover and restarts daemon while keeping active sockets open.
+                log_file.write_text("", encoding="utf-8")
+                up_env = dict(base_env, MOCK_DAEMON_ACTIVE="1", MOCK_SOCKETS_ACTIVE="1")
+                res = subprocess.run([bash, post_script], env=up_env, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                calls = log_file.read_text("utf-8")
+                self.assertIn("grdr-daemon --prepare-handover", calls)
+                self.assertIn("systemctl restart grdr-daemon.service", calls)
+                self.assertNotIn("systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service", calls)
+
+                # install.toml start = false keeps services stopped.
+                log_file.write_text("", encoding="utf-8")
+                install_cfg.write_text("[install]\nstart = false\n", encoding="utf-8")
+                res = subprocess.run([bash, post_script], env=fresh_env, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                nostart_calls = log_file.read_text("utf-8")
+                self.assertNotIn("systemctl start", nostart_calls)
+                self.assertNotIn("systemctl restart", nostart_calls)
+
+    def test_wix_optional_features_are_opt_in_via_addlocal(self) -> None:
+        wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
+        features = {
+            f.attrib["Id"]: f
+            for f in wxs_root.iter()
+            if (f.tag.endswith("}Feature") or f.tag == "Feature") and "Id" in f.attrib
+        }
+        self.assertIn("Core", features)
+        self.assertEqual(features["Core"].attrib.get("Level"), "1")
+        self.assertEqual(features["Core"].attrib.get("AllowAbsent"), "no")
+        for opt_id in ("Proxy", "Tray", "Desktop"):
+            self.assertIn(opt_id, features)
+            self.assertGreater(
+                int(features[opt_id].attrib["Level"]),
+                1,
+                f"WiX feature {opt_id} must be opt-in (Level > 1)",
+            )
+
+    def test_macos_entitlements_use_systemextension_and_team_prefix_app_group(self) -> None:
+        expected_group = "$(TeamIdentifierPrefix)com.guardrailshq.grdr"
+        expected_ne = [
+            "content-filter-provider-systemextension",
+            "dns-proxy-systemextension",
+            "app-proxy-provider-systemextension",
+        ]
+        ent_paths = [
+            ROOT / "platform/macos/ContainerApp/GuardrailsADR.entitlements",
+            ROOT / "platform/macos/NetworkExtension/NetworkExtension.entitlements",
+            ROOT / "platform/macos/EndpointSecurityExtension/EndpointSecurity.entitlements",
+        ]
+        for ent_path in ent_paths:
+            with ent_path.open("rb") as fh:
+                plist = plistlib.load(fh)
+            self.assertEqual(
+                plist.get("com.apple.security.application-groups"),
+                [expected_group],
+                f"{ent_path} must declare shared TeamIdentifierPrefix app group",
+            )
+            if ent_path.name in ("GuardrailsADR.entitlements", "NetworkExtension.entitlements"):
+                self.assertEqual(
+                    plist.get("com.apple.developer.networking.networkextension"),
+                    expected_ne,
+                    f"{ent_path} must declare -systemextension NetworkExtension capabilities",
+                )
 
 
 if __name__ == "__main__":

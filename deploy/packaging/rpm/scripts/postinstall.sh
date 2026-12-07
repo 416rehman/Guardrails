@@ -14,6 +14,19 @@ ensure_safe_dir() {
   chmod "$mode" "$d"
 }
 
+install_start_disabled() {
+  case "${GRDR_INSTALL_NO_START:-}" in
+    1|true|TRUE|yes|YES) return 0 ;;
+  esac
+  local cfg="${GRDR_INSTALL_FILE:-/etc/grdr/install.toml}"
+  if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
+    if grep -Eq '^[[:space:]]*start[[:space:]]*=[[:space:]]*false([[:space:]]*(#.*)?)?$' "$cfg"; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /usr/lib/sysusers.d/grdr.conf
 fi
@@ -26,8 +39,25 @@ fi
 ensure_safe_dir /var/lib/grdr root root 0750
 ensure_safe_dir /run/guardrails root root 0755
 
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+systemd_dir="${GRDR_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}"
+daemon_bin="${GRDR_DAEMON_BIN:-/usr/bin/grdr-daemon}"
+
+if command -v systemctl >/dev/null 2>&1 && [ -d "$systemd_dir" ]; then
   systemctl daemon-reload
   systemctl preset grdr-decide.socket grdr-local.socket grdr-daemon.service
-  systemctl try-restart grdr-daemon.service || true
+  if ! install_start_disabled; then
+    if systemctl is-active --quiet grdr-daemon.service; then
+      if [ -x "$daemon_bin" ] && "$daemon_bin" --help 2>/dev/null | grep -q -- '--prepare-handover'; then
+        "$daemon_bin" --prepare-handover || true
+      fi
+      for sock in grdr-decide.socket grdr-local.socket; do
+        if ! systemctl is-active --quiet "$sock"; then
+          systemctl start "$sock"
+        fi
+      done
+      systemctl restart grdr-daemon.service
+    else
+      systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service
+    fi
+  fi
 fi

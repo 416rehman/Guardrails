@@ -323,6 +323,7 @@ pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
         secondary_actions: secondary,
         skill_used: a.skill_used,
         compaction: a.compaction,
+        ..ActionAttempt::default()
     })
 }
 
