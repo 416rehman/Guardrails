@@ -251,7 +251,6 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
     brew_env = {
         "HOMEBREW_NO_AUTO_UPDATE": "1",
         "HOMEBREW_NO_INSTALL_CLEANUP": "1",
-        "HOMEBREW_NO_INSTALL_FROM_API": "1",
         "HOMEBREW_NO_ENV_HINTS": "1",
     }
     brew_prefix = pathlib.Path(_run(["brew", "--prefix"], env=brew_env).stdout.strip())

@@ -4,6 +4,8 @@ class @FORMULA_CLASS@ < Formula
   version "@VERSION@"
   license "@LICENSE@"
 
+  depends_on "zstd" => :build
+
   on_macos do
     on_arm do
       url "@ARM64_URL@"
@@ -16,8 +18,6 @@ class @FORMULA_CLASS@ < Formula
     end
   end
 
-  depends_on "zstd" => :build
-
   def install
     entries = buildpath.children.select { |entry| entry.file? && entry.executable? }
     odie "archive contains no executable programs" if entries.empty?
@@ -27,10 +27,6 @@ class @FORMULA_CLASS@ < Formula
       profile = "user"
       update_authority = "managed"
     EOS
-  end
-
-  def post_install
-    (var/"log/@NAMESPACE@").mkpath
   end
 
   service do
