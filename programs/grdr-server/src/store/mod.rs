@@ -14,6 +14,7 @@ mod connector_ingest;
 mod decision_state;
 pub(crate) mod defaults_source;
 mod deployment_credentials;
+pub(crate) mod detection_packs;
 mod device_audit;
 pub(crate) mod device_credentials;
 mod device_inventory;

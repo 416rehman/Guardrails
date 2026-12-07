@@ -98,6 +98,8 @@ pub(crate) fn prepare_approval(
         serde_json::from_slice(payload).map_err(|_| INVALID_APPROVAL.to_owned())?;
     if guard.approvers.is_empty()
         || (caller.uid.is_none() && caller.windows_sid.is_none())
+        || (guard.install_profile == InstallProfile::Protected
+            && caller.containment == crate::types::Containment::Contained)
         || statement.device_id != guard.device_id
         || statement.request_id.is_empty()
         || statement.action_digest.is_empty()
@@ -187,7 +189,7 @@ pub(crate) fn prepare_challenge(
         } else {
             entry.statement.request_id == statement.request_id
         };
-        let same_pending = entry.caller.same_account(caller)
+        let same_pending = entry.caller.same_principal(caller)
             && entry.statement.purpose == statement.purpose
             && same_target;
         !same_pending
@@ -197,14 +199,14 @@ pub(crate) fn prepare_challenge(
     while guard
         .pending_approvals
         .iter()
-        .filter(|entry| entry.caller.same_account(caller))
+        .filter(|entry| entry.caller.same_principal(caller))
         .count()
         >= MAX_PENDING_PER_CALLER
     {
         if let Some(pos) = guard
             .pending_approvals
             .iter()
-            .position(|entry| entry.caller.same_account(caller))
+            .position(|entry| entry.caller.same_principal(caller))
         {
             guard.pending_approvals.remove(pos);
         } else {
@@ -300,7 +302,7 @@ pub(crate) fn accept_queued_proof(
         .find(|entry| {
             entry.statement.request_id == request_id
                 && entry.statement.daemon_challenge == answer.daemon_challenge
-                && entry.caller.same_account(caller)
+                && entry.caller.same_principal(caller)
         })
         .map(|entry| entry.statement.clone())
         .ok_or(INVALID_APPROVAL)?;
@@ -372,7 +374,7 @@ fn accept_proof(
         .iter()
         .position(|entry| {
             let statement = &entry.statement;
-            entry.caller.same_account(caller)
+            entry.caller.same_principal(caller)
                 && statement.purpose == purpose
                 && note.daemon_challenge == statement.daemon_challenge
                 && note.receipt_id == statement.receipt_id
@@ -522,6 +524,25 @@ pub(crate) mod tests {
     use grdr_wire::approval::{EnrolledApprover, ProofAlgorithm, StepUpProof, VerificationMethod};
 
     use crate::grant_ops::{validate_and_insert_grant, verify_matching_active_grant};
+
+    pub(crate) fn has_pending_challenge(
+        guard: &DaemonData,
+        caller: &CallerPrincipal,
+        daemon_challenge: &str,
+    ) -> bool {
+        guard.pending_approvals.iter().any(|entry| {
+            entry.caller.same_principal(caller)
+                && entry.statement.daemon_challenge == daemon_challenge
+        })
+    }
+
+    pub(crate) fn pending_count_for(guard: &DaemonData, caller: &CallerPrincipal) -> usize {
+        guard
+            .pending_approvals
+            .iter()
+            .filter(|entry| entry.caller.same_principal(caller))
+            .count()
+    }
 
     pub(crate) fn install_approver(
         guard: &mut DaemonData,
