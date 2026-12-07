@@ -4,7 +4,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::etw::EtwProviderKind;
+use crate::etw::EtwDecoderId;
 
 const MAX_TDH_TARGET_CHARS: usize = 512;
 const AF_INET_FAMILY: u16 = 2;
@@ -38,16 +38,18 @@ pub struct DecodedEtwPayload {
     pub decoded_via_tdh: bool,
 }
 
+pub(crate) type MofDecoder = fn(u16, usize, &[u8]) -> Option<DecodedEtwPayload>;
+
 impl DecodedEtwPayload {
-    pub fn build_target(&self, kind: EtwProviderKind, event_id: u16) -> String {
+    pub fn build_target(&self, kind: EtwDecoderId, event_id: u16) -> String {
         let raw = match kind {
-            EtwProviderKind::KernelProcess => match (&self.process_image, &self.command_line) {
+            EtwDecoderId::KernelProcess => match (&self.process_image, &self.command_line) {
                 (Some(img), Some(cmd)) => format!("{img} | {cmd}"),
                 (Some(img), None) => img.clone(),
                 (None, Some(cmd)) => cmd.clone(),
                 (None, None) => format!("etw://{kind:?}/{event_id}"),
             },
-            EtwProviderKind::KernelNetwork | EtwProviderKind::WfpDrop => {
+            EtwDecoderId::KernelNetwork | EtwDecoderId::WfpDrop => {
                 match (&self.remote_addr, self.remote_port) {
                     (Some(ip), Some(port)) if ip.contains(':') => format!("[{ip}]:{port}"),
                     (Some(ip), Some(port)) => format!("{ip}:{port}"),
@@ -58,19 +60,19 @@ impl DecodedEtwPayload {
                         .unwrap_or_else(|| format!("etw://{kind:?}/{event_id}")),
                 }
             }
-            EtwProviderKind::KernelFile => self
+            EtwDecoderId::KernelFile => self
                 .file_name
                 .clone()
                 .unwrap_or_else(|| format!("etw://{kind:?}/{event_id}")),
-            EtwProviderKind::KernelRegistry => self
+            EtwDecoderId::KernelRegistry => self
                 .key_name
                 .clone()
                 .unwrap_or_else(|| format!("etw://{kind:?}/{event_id}")),
-            EtwProviderKind::DnsClient => self
+            EtwDecoderId::DnsClient => self
                 .query_name
                 .clone()
                 .unwrap_or_else(|| format!("etw://{kind:?}/{event_id}")),
-            EtwProviderKind::PowerShellScriptBlock => self
+            EtwDecoderId::PowerShellScriptBlock => self
                 .file_name
                 .clone()
                 .or_else(|| self.command_line.clone())
@@ -155,54 +157,53 @@ pub(crate) fn apply_named_property(
     }
 }
 
-fn decode_classic_mof(
-    kind: EtwProviderKind,
+pub(crate) fn decode_process_mof(
     event_id: u16,
     pointer_size: usize,
     bytes: &[u8],
 ) -> Option<DecodedEtwPayload> {
-    let ptr_sz = if pointer_size == 4 { 4 } else { 8 };
-    match kind {
-        EtwProviderKind::KernelProcess if matches!(event_id, 1..=4) => {
-            let claimed_pid = read_u32_le_at(bytes, ptr_sz)?;
-            let parent_pid = read_u32_le_at(bytes, ptr_sz.saturating_add(4))?;
-            let start = ptr_sz.saturating_mul(2).saturating_add(16);
-            let mut cursor = skip_wbem_sid(bytes, start, ptr_sz)?;
-            let image = read_ansi_z(bytes, &mut cursor);
-            let cmd = read_utf16_z(bytes, cursor);
-            Some(DecodedEtwPayload {
-                claimed_pid: Some(claimed_pid),
-                parent_pid: Some(parent_pid),
-                process_image: image,
-                command_line: cmd.map(|s| truncate_chars(&s, MAX_TDH_TARGET_CHARS)),
-                ..DecodedEtwPayload::default()
-            })
-        }
-        EtwProviderKind::KernelNetwork => {
-            let claimed_pid = read_u32_le_at(bytes, 0)?;
-            let is_ipv6 = matches!(event_id, 26..=34);
-            if is_ipv6 {
-                let ip_bytes = read_array_at::<16>(bytes, 8)?;
-                let dport = u16::from_be_bytes(read_array_at::<2>(bytes, 40)?);
-                Some(DecodedEtwPayload {
-                    claimed_pid: Some(claimed_pid),
-                    remote_addr: Some(Ipv6Addr::from(ip_bytes).to_string()),
-                    remote_port: Some(dport),
-                    ..DecodedEtwPayload::default()
-                })
-            } else {
-                let ip_bytes = read_array_at::<4>(bytes, 8)?;
-                let dport = u16::from_be_bytes(read_array_at::<2>(bytes, 16)?);
-                Some(DecodedEtwPayload {
-                    claimed_pid: Some(claimed_pid),
-                    remote_addr: Some(Ipv4Addr::from(ip_bytes).to_string()),
-                    remote_port: Some(dport),
-                    ..DecodedEtwPayload::default()
-                })
-            }
-        }
-        _ => None,
+    if !matches!(event_id, 1..=4) {
+        return None;
     }
+    let ptr_sz = if pointer_size == 4 { 4 } else { 8 };
+    let claimed_pid = read_u32_le_at(bytes, ptr_sz)?;
+    let parent_pid = read_u32_le_at(bytes, ptr_sz.saturating_add(4))?;
+    let start = ptr_sz.saturating_mul(2).saturating_add(16);
+    let mut cursor = skip_wbem_sid(bytes, start, ptr_sz)?;
+    let image = read_ansi_z(bytes, &mut cursor);
+    let cmd = read_utf16_z(bytes, cursor);
+    Some(DecodedEtwPayload {
+        claimed_pid: Some(claimed_pid),
+        parent_pid: Some(parent_pid),
+        process_image: image,
+        command_line: cmd.map(|s| truncate_chars(&s, MAX_TDH_TARGET_CHARS)),
+        ..DecodedEtwPayload::default()
+    })
+}
+
+pub(crate) fn decode_network_mof(
+    event_id: u16,
+    _pointer_size: usize,
+    bytes: &[u8],
+) -> Option<DecodedEtwPayload> {
+    let claimed_pid = read_u32_le_at(bytes, 0)?;
+    let (address, port_offset) = if matches!(event_id, 26..=34) {
+        (
+            Ipv6Addr::from(read_array_at::<16>(bytes, 8)?).to_string(),
+            40,
+        )
+    } else {
+        (
+            Ipv4Addr::from(read_array_at::<4>(bytes, 8)?).to_string(),
+            16,
+        )
+    };
+    Some(DecodedEtwPayload {
+        claimed_pid: Some(claimed_pid),
+        remote_addr: Some(address),
+        remote_port: Some(u16::from_be_bytes(read_array_at::<2>(bytes, port_offset)?)),
+        ..DecodedEtwPayload::default()
+    })
 }
 
 fn skip_wbem_sid(bytes: &[u8], offset: usize, ptr_sz: usize) -> Option<usize> {
@@ -347,7 +348,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 pub(crate) fn decode_fallback_user_data(
-    kind: EtwProviderKind,
+    fallback: Option<MofDecoder>,
     event_id: u16,
     pointer_size: usize,
     bytes: &[u8],
@@ -356,7 +357,7 @@ pub(crate) fn decode_fallback_user_data(
     if bytes.starts_with(SYNTHETIC_TLV_MAGIC) {
         return decode_tlv_payload(bytes);
     }
-    decode_classic_mof(kind, event_id, pointer_size, bytes)
+    fallback?(event_id, pointer_size, bytes)
 }
 
 #[cfg(test)]
@@ -446,8 +447,7 @@ mod tests {
             (TAG_REMOTE_ADDR, &[198, 51, 100, 7]),
             (TAG_REMOTE_PORT, &443u16.to_be_bytes()),
         ]);
-        let decoded = decode_fallback_user_data(EtwProviderKind::DnsClient, 3008, 8, &buf)
-            .expect("tlv decode");
+        let decoded = decode_fallback_user_data(None, 3008, 8, &buf).expect("tlv decode");
         assert_eq!(decoded.claimed_pid, Some(4100));
         assert_eq!(decoded.parent_pid, Some(1200));
         assert_eq!(decoded.process_image.as_deref(), Some("powershell.exe"));
@@ -455,14 +455,16 @@ mod tests {
         assert_eq!(decoded.remote_port, Some(443));
 
         let record = RawEtwRecord {
-            provider: EtwProviderKind::DnsClient,
+            provider: EtwDecoderId::DnsClient,
+            grade: crate::etw::EtwProvenanceGrade::ObservedUser,
+            agent_lineage_only: true,
             event_id: 3008,
             kernel_header_pid: 9999,
             claimed_pid: ClaimedPid::from_payload(decoded.claimed_pid, false),
             parent_pid: decoded.parent_pid.unwrap_or(0),
             process_image: decoded.process_image.clone().unwrap_or_default(),
             lineage: LineageStanding::Member,
-            target: decoded.build_target(EtwProviderKind::DnsClient, 3008),
+            target: decoded.build_target(EtwDecoderId::DnsClient, 3008),
             session_id: "sess-spoof".into(),
             agent_name: "agent".into(),
             timestamp: Timestamp::UNIX_EPOCH,
@@ -488,15 +490,14 @@ mod tests {
         for unit in "claude --help\0".encode_utf16() {
             proc_mof.extend_from_slice(&unit.to_le_bytes());
         }
-        let decoded_proc =
-            decode_fallback_user_data(EtwProviderKind::KernelProcess, 1, 8, &proc_mof)
-                .expect("mof process decode");
+        let decoded_proc = decode_fallback_user_data(Some(decode_process_mof), 1, 8, &proc_mof)
+            .expect("mof process decode");
         assert_eq!(decoded_proc.claimed_pid, Some(7777));
         assert_eq!(decoded_proc.parent_pid, Some(3333));
         assert_eq!(decoded_proc.process_image.as_deref(), Some("claude.exe"));
         assert_eq!(decoded_proc.command_line.as_deref(), Some("claude --help"));
         assert_eq!(
-            decoded_proc.build_target(EtwProviderKind::KernelProcess, 1),
+            decoded_proc.build_target(EtwDecoderId::KernelProcess, 1),
             "claude.exe | claude --help"
         );
 
@@ -506,12 +507,11 @@ mod tests {
         net_mof.extend_from_slice(&[93, 184, 216, 34]);
         net_mof.extend_from_slice(&[127, 0, 0, 1]);
         net_mof.extend_from_slice(&8443u16.to_be_bytes());
-        let decoded_net =
-            decode_fallback_user_data(EtwProviderKind::KernelNetwork, 12, 8, &net_mof)
-                .expect("mof net decode");
+        let decoded_net = decode_fallback_user_data(Some(decode_network_mof), 12, 8, &net_mof)
+            .expect("mof net decode");
         assert_eq!(decoded_net.claimed_pid, Some(8888));
         assert_eq!(
-            decoded_net.build_target(EtwProviderKind::KernelNetwork, 12),
+            decoded_net.build_target(EtwDecoderId::KernelNetwork, 12),
             "93.184.216.34:8443"
         );
     }

@@ -20,6 +20,7 @@ const API_PORT: u16 = 8025;
 const MAILPIT: ServiceSpec = ServiceSpec {
     name: "mailpit",
     image: "axllent/mailpit:v1.34.0",
+    entrypoint: None,
     ports: &[SMTP_PORT, API_PORT],
     env: &[],
     args: &[],

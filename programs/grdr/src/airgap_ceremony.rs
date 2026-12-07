@@ -4,29 +4,34 @@
 //! `contribute` and `sign` phases on its own machine with its own `--key-dir`; `draft` and
 //! `combine` handle public material only.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use grdr_crypto::SigningKeypair;
 use grdr_update::{
     CeremonyContribution, DraftSignature, FreshnessVouchRequest, RootDraft, RootMetadata,
-    SignedMetadata, SnapshotMetadata, TufRootKind, UpdateError, combine_draft, contribute,
-    draft_deployment_root, draft_project_root, issue_freshness_vouch, sign_draft, verify_root_self,
+    SignDraftRequest, SignedMetadata, SnapshotMetadata, TufRootKind, UpdateError, combine_draft,
+    contribute, draft_deployment_root, draft_project_root, issue_freshness_vouch, sign_draft,
+    verify_root_self,
 };
 use jiff::Timestamp;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::airgap::AirgapCliError;
-use crate::airgap::airgap_bundle_sign::refuse_shared_key_directory;
-use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
+use crate::airgap::airgap_bundle_sign::{
+    refuse_shared_key_directory, refuse_shared_key_file_directory,
+};
+use crate::airgap::airgap_bundle_tuf::{load_deployment_signers, load_existing_private_keypair};
 use crate::airgap::airgap_state::validate_safe_path_segment;
-use crate::airgap_limits::{airgap_limits, resolve_vouch_hours};
+use crate::airgap_limits::{airgap_limits, resolve_root_expires_days, resolve_vouch_hours};
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, load_or_create_private_keypair, read_bounded_regular,
 };
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
+const SHA256_HEX_LEN: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CeremonyKindCli {
@@ -75,7 +80,7 @@ pub struct MirrorVouchArgs {
 pub struct KeysCeremonyArgs {
     #[arg(long, value_enum)]
     pub phase: CeremonyPhase,
-    /// Root kind (`contribute` and `draft`); `sign` and `combine` read it from the draft.
+    /// Root kind (`contribute`, `draft`, and `sign`); `combine` reads it from the draft.
     #[arg(long, value_enum)]
     pub kind: Option<CeremonyKindCli>,
     #[arg(long, default_value = "ceremony-01")]
@@ -102,10 +107,17 @@ pub struct KeysCeremonyArgs {
     pub draft: Option<PathBuf>,
     #[arg(long, default_value_t = 2)]
     pub threshold: u32,
-    /// Root lifetime in days; defaults to `airgap.default_root_expires_days`. `sign` refuses a draft
-    /// whose lifetime, ceremony id or threshold differs from its own terms.
+    /// Root lifetime in days; defaults to `airgap.default_root_expires_days` and is capped by
+    /// `airgap.max_root_expires_days`. `sign` checks time, lifetime, and terms against the draft.
     #[arg(long)]
     pub expires_days: Option<i64>,
+    /// Additional private keys held by the signer's environment (`ROLE=PATH`, repeatable) so `sign`
+    /// checks every contribution of that environment.
+    #[arg(long = "env-key")]
+    pub env_keys: Vec<String>,
+    /// Verified contribution digests from the signer's environment (`ROLE=SHA256`, repeatable).
+    #[arg(long = "contribution-digest")]
+    pub contribution_digests: Vec<String>,
     /// Output file (`contribute`, `draft`, `sign`).
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -121,6 +133,7 @@ pub struct CeremonyOutcome {
     pub phase: CeremonyPhase,
     pub output: String,
     pub key_id: Option<String>,
+    pub contribution_sha256: Option<String>,
     pub root_fingerprint: Option<String>,
 }
 
@@ -215,11 +228,13 @@ fn run_contribute(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliE
     let keypair = load_or_create_private_keypair(&key_file(key_dir, role))
         .map_err(|e| io_err(key_dir, &e.to_string()))?;
     let contribution = contribute(&args.ceremony_id, kind, role, environment, &keypair)?;
+    let contribution_sha256 = contribution.sha256()?;
     write_json_pretty(out, &contribution)?;
     Ok(CeremonyOutcome {
         phase,
         output: out.display().to_string(),
         key_id: Some(contribution.key_id),
+        contribution_sha256: Some(contribution_sha256),
         root_fingerprint: None,
     })
 }
@@ -240,6 +255,7 @@ fn run_draft(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError>
         phase,
         output: out.display().to_string(),
         key_id: None,
+        contribution_sha256: None,
         root_fingerprint: None,
     })
 }
@@ -269,6 +285,8 @@ fn draft_from_terms(
 
 fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
     let phase = CeremonyPhase::Sign;
+    let kind = *KeysCeremonyArgs::required(&args.kind, "--kind", phase)?;
+    let root_kind = ceremony_root_kind(kind);
     let draft_path = KeysCeremonyArgs::required(&args.draft, "--draft", phase)?;
     let role = KeysCeremonyArgs::required(&args.role, "--role", phase)?;
     validate_safe_path_segment(role, "role")?;
@@ -277,24 +295,31 @@ fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> 
     let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
     refuse_shared_key_directory(key_dir, &format!("{role}.key"))?;
     let draft: RootDraft = read_json(draft_path, airgap_limits()?.max_ceremony_json_bytes)?;
-    let kind = match draft.root.root_kind {
-        TufRootKind::Project => CeremonyKindCli::Project,
-        TufRootKind::Deployment => CeremonyKindCli::Deployment,
-    };
-    if args.kind.is_some_and(|k| k != kind) {
+    if draft.root.root_kind != root_kind {
         return Err(AirgapCliError::InvalidInput(
             "the draft is a different root kind than --kind".into(),
         ));
     }
+    let expires_days = resolve_root_expires_days(args.expires_days)?;
     let expected = draft_from_terms(args, kind, &draft.contributions, draft.created_at)?;
-    let keypair =
-        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&key_file(key_dir, role))?;
-    let signature = sign_draft(&draft, &expected, role, environment, &keypair)?;
+    let keypair = load_existing_private_keypair(&key_file(key_dir, role))?;
+    let env_digests = collect_env_digests(args, root_kind, role, environment, &keypair)?;
+    let signature = sign_draft(&SignDraftRequest {
+        draft: &draft,
+        expected: &expected,
+        role,
+        environment,
+        keypair: &keypair,
+        now: Timestamp::now(),
+        expires_days,
+        env_contribution_digests: &env_digests,
+    })?;
     write_json_pretty(out, &signature)?;
     Ok(CeremonyOutcome {
         phase,
         output: out.display().to_string(),
         key_id: Some(signature.signature.keyid),
+        contribution_sha256: None,
         root_fingerprint: None,
     })
 }
@@ -321,20 +346,86 @@ fn run_combine(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliErro
         phase,
         output: out_dir.display().to_string(),
         key_id: None,
+        contribution_sha256: None,
         root_fingerprint: Some(bundle.transcript.root_fingerprint),
     })
 }
 
 fn root_expiry(args: &KeysCeremonyArgs, now: Timestamp) -> Result<Timestamp, AirgapCliError> {
-    let days = match args.expires_days {
-        Some(days) => days,
-        None => i64::from(airgap_limits()?.default_root_expires_days),
-    };
+    let days = i64::from(resolve_root_expires_days(args.expires_days)?);
     Timestamp::from_second(
         now.as_second()
-            .saturating_add(days.max(1).saturating_mul(SECONDS_PER_DAY)),
+            .saturating_add(days.saturating_mul(SECONDS_PER_DAY)),
     )
     .map_err(|e| AirgapCliError::InvalidInput(format!("root expiry: {e}")))
+}
+
+fn collect_env_digests(
+    args: &KeysCeremonyArgs,
+    root_kind: TufRootKind,
+    role: &str,
+    environment: &str,
+    keypair: &SigningKeypair,
+) -> Result<BTreeMap<String, String>, AirgapCliError> {
+    let own = contribute(&args.ceremony_id, root_kind, role, environment, keypair)?;
+    let mut digests = BTreeMap::from([(role.trim().to_owned(), own.sha256()?)]);
+    for entry in &args.env_keys {
+        let (env_role, path_str) = parse_role_binding(entry, "--env-key")?;
+        validate_safe_path_segment(env_role, "env-key role")?;
+        let key_path = Path::new(path_str);
+        refuse_shared_key_file_directory(key_path)?;
+        let env_kp = load_existing_private_keypair(key_path)?;
+        let digest =
+            contribute(&args.ceremony_id, root_kind, env_role, environment, &env_kp)?.sha256()?;
+        insert_env_digest(&mut digests, env_role, digest)?;
+    }
+    for entry in &args.contribution_digests {
+        let (digest_role, hex_raw) = parse_role_binding(entry, "--contribution-digest")?;
+        validate_safe_path_segment(digest_role, "contribution-digest role")?;
+        let normalized = hex_raw.trim().to_ascii_lowercase();
+        if normalized.len() != SHA256_HEX_LEN || !normalized.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "--contribution-digest `{digest_role}` must be a {SHA256_HEX_LEN}-char SHA-256 hex digest"
+            )));
+        }
+        insert_env_digest(&mut digests, digest_role, normalized)?;
+    }
+    Ok(digests)
+}
+
+fn parse_role_binding<'a>(
+    entry: &'a str,
+    flag: &str,
+) -> Result<(&'a str, &'a str), AirgapCliError> {
+    let Some((role, value)) = entry.split_once('=') else {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "{flag} expects ROLE=VALUE, got `{entry}`"
+        )));
+    };
+    let role = role.trim();
+    if role.is_empty() || value.trim().is_empty() {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "{flag} expects non-empty ROLE=VALUE, got `{entry}`"
+        )));
+    }
+    Ok((role, value))
+}
+
+fn insert_env_digest(
+    digests: &mut BTreeMap<String, String>,
+    role: &str,
+    digest: String,
+) -> Result<(), AirgapCliError> {
+    if let Some(existing) = digests.get(role)
+        && *existing != digest
+    {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "conflicting environment contribution digest for `{role}`"
+        )));
+    }
+    digests.insert(role.to_owned(), digest);
+    Ok(())
 }
 
 const fn ceremony_root_kind(kind: CeremonyKindCli) -> TufRootKind {
@@ -365,5 +456,285 @@ fn io_err(path: &Path, detail: &str) -> AirgapCliError {
     AirgapCliError::Io {
         path: path.display().to_string(),
         detail: detail.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs_safe::private_test_base_dir;
+    use grdr_update::{PROJECT_ROOT_KEYS, ProjectCustodian};
+    use std::error::Error;
+
+    fn base_ceremony_args(phase: CeremonyPhase, kind: Option<CeremonyKindCli>) -> KeysCeremonyArgs {
+        KeysCeremonyArgs {
+            phase,
+            kind,
+            ceremony_id: "ceremony-unit".into(),
+            role: None,
+            environment: None,
+            key_dir: None,
+            contributions: Vec::new(),
+            signatures: Vec::new(),
+            draft: None,
+            threshold: 2,
+            expires_days: Some(90),
+            env_keys: Vec::new(),
+            contribution_digests: Vec::new(),
+            out: None,
+            out_dir: None,
+            json: false,
+        }
+    }
+
+    fn check(cond: bool, msg: &str) -> Result<(), Box<dyn Error>> {
+        if !cond {
+            return Err(msg.into());
+        }
+        Ok(())
+    }
+
+    fn setup_project_draft(
+        base: &Path,
+        ceremony_id: &str,
+    ) -> Result<(PathBuf, BTreeMap<String, String>), Box<dyn Error>> {
+        let max_bytes = airgap_limits()?.max_ceremony_json_bytes;
+        let mut contrib_paths = Vec::new();
+        let mut digests = BTreeMap::new();
+        for key in PROJECT_ROOT_KEYS {
+            let env = match key.custodian {
+                ProjectCustodian::ReleaseSigner => "release-signer",
+                ProjectCustodian::Rebuilder => "rebuilder",
+            };
+            let out = base.join(format!("contrib/{}.json", key.role));
+            let mut args =
+                base_ceremony_args(CeremonyPhase::Contribute, Some(CeremonyKindCli::Project));
+            args.ceremony_id = ceremony_id.into();
+            args.role = Some(key.role.into());
+            args.environment = Some(env.into());
+            args.key_dir = Some(base.join(format!("keys/{env}/{}", key.role)));
+            args.out = Some(out.clone());
+            let outcome = run_keys_ceremony(&args)?;
+            let emitted = outcome
+                .contribution_sha256
+                .ok_or("contribute must emit contribution_sha256")?;
+            let parsed: CeremonyContribution = read_json(&out, max_bytes)?;
+            check(
+                emitted == parsed.sha256()?,
+                "contribute sha256 must match canonical contribution digest",
+            )?;
+            digests.insert(key.role.to_owned(), emitted);
+            contrib_paths.push(out);
+        }
+        let draft_path = base.join("root.draft.json");
+        let mut draft_args =
+            base_ceremony_args(CeremonyPhase::Draft, Some(CeremonyKindCli::Project));
+        draft_args.ceremony_id = ceremony_id.into();
+        draft_args.contributions = contrib_paths;
+        draft_args.out = Some(draft_path.clone());
+        run_keys_ceremony(&draft_args)?;
+        Ok((draft_path, digests))
+    }
+
+    fn signer_digest_bindings(
+        digests: &BTreeMap<String, String>,
+        uppercase: bool,
+    ) -> Result<Vec<String>, Box<dyn Error>> {
+        PROJECT_ROOT_KEYS
+            .iter()
+            .filter(|k| {
+                k.custodian == ProjectCustodian::ReleaseSigner && k.role != "release-signer-root"
+            })
+            .map(|k| {
+                let raw = digests
+                    .get(k.role)
+                    .ok_or_else(|| format!("missing digest for {}", k.role))?;
+                let val = if uppercase {
+                    raw.to_ascii_uppercase()
+                } else {
+                    raw.clone()
+                };
+                Ok(format!("{}={val}", k.role))
+            })
+            .collect()
+    }
+
+    fn verify_contribute_and_digest_sign() -> Result<(), Box<dyn Error>> {
+        let base = private_test_base_dir()
+            .join(format!("grdr-cer-unit-{}", uuid::Uuid::now_v7().simple()));
+        let (draft_path, digests) = setup_project_draft(&base, "ceremony-unit")?;
+
+        let mut sign_args = base_ceremony_args(CeremonyPhase::Sign, Some(CeremonyKindCli::Project));
+        sign_args.ceremony_id = "ceremony-unit".into();
+        sign_args.role = Some("release-signer-root".into());
+        sign_args.environment = Some("release-signer".into());
+        sign_args.key_dir = Some(base.join("keys/release-signer/release-signer-root"));
+        sign_args.draft = Some(draft_path);
+        sign_args.out = Some(base.join("sig-digest.json"));
+        sign_args.contribution_digests = signer_digest_bindings(&digests, true)?;
+
+        let outcome = run_keys_ceremony(&sign_args)?;
+        check(outcome.phase == CeremonyPhase::Sign, "expected sign phase")?;
+        check(
+            outcome.contribution_sha256.is_none(),
+            "sign outcome must not carry contribution_sha256",
+        )?;
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    fn verify_sign_kind_and_digest_refusals() -> Result<(), Box<dyn Error>> {
+        let base =
+            private_test_base_dir().join(format!("grdr-cer-neg-{}", uuid::Uuid::now_v7().simple()));
+        let (project_draft, digests) = setup_project_draft(&base, "ceremony-unit")?;
+
+        let dep_contrib = base.join("dep/c1.json");
+        let mut c_args =
+            base_ceremony_args(CeremonyPhase::Contribute, Some(CeremonyKindCli::Deployment));
+        c_args.ceremony_id = "dep-unit".into();
+        c_args.role = Some("c1".into());
+        c_args.environment = Some("env-dep".into());
+        c_args.key_dir = Some(base.join("dep/keys/c1"));
+        c_args.out = Some(dep_contrib.clone());
+        run_keys_ceremony(&c_args)?;
+
+        let dep_draft = base.join("dep/root.draft.json");
+        let mut d_args =
+            base_ceremony_args(CeremonyPhase::Draft, Some(CeremonyKindCli::Deployment));
+        d_args.ceremony_id = "dep-unit".into();
+        d_args.threshold = 1;
+        d_args.contributions = vec![dep_contrib];
+        d_args.out = Some(dep_draft.clone());
+        run_keys_ceremony(&d_args)?;
+
+        let valid_digests = signer_digest_bindings(&digests, false)?;
+        let replace_targets_digest = |replacement: &str| -> Vec<String> {
+            valid_digests
+                .iter()
+                .map(|entry| {
+                    if entry.starts_with("release-signer-targets=") {
+                        format!("release-signer-targets={replacement}")
+                    } else {
+                        entry.clone()
+                    }
+                })
+                .collect()
+        };
+
+        let mut base_sign = base_ceremony_args(CeremonyPhase::Sign, Some(CeremonyKindCli::Project));
+        base_sign.ceremony_id = "ceremony-unit".into();
+        base_sign.role = Some("release-signer-root".into());
+        base_sign.environment = Some("release-signer".into());
+        base_sign.key_dir = Some(base.join("keys/release-signer/release-signer-root"));
+        base_sign.draft = Some(project_draft);
+        base_sign.out = Some(base.join("sig-bad.json"));
+
+        let mut missing_kind = base_sign.clone();
+        missing_kind.kind = None;
+        missing_kind.contribution_digests = valid_digests.clone();
+        check(
+            run_keys_ceremony(&missing_kind).is_err(),
+            "missing --kind must fail",
+        )?;
+
+        let mut wrong_kind = base_sign.clone();
+        wrong_kind.kind = Some(CeremonyKindCli::Deployment);
+        wrong_kind.contribution_digests = valid_digests.clone();
+        check(
+            run_keys_ceremony(&wrong_kind).is_err(),
+            "mismatched --kind must fail",
+        )?;
+
+        let mut dep_as_project = base_sign.clone();
+        dep_as_project.ceremony_id = "dep-unit".into();
+        dep_as_project.role = Some("c1".into());
+        dep_as_project.environment = Some("env-dep".into());
+        dep_as_project.key_dir = Some(base.join("dep/keys/c1"));
+        dep_as_project.draft = Some(dep_draft);
+        check(
+            run_keys_ceremony(&dep_as_project).is_err(),
+            "deployment draft with --kind project must fail",
+        )?;
+
+        let mut wrong_id = base_sign.clone();
+        wrong_id.ceremony_id = "other-ceremony".into();
+        wrong_id.contribution_digests = valid_digests.clone();
+        check(
+            run_keys_ceremony(&wrong_id).is_err(),
+            "mismatched --ceremony-id must fail",
+        )?;
+
+        let zeros = "0".repeat(SHA256_HEX_LEN);
+        for bad in [
+            "missing-equals".to_owned(),
+            format!("={zeros}"),
+            "release-signer-targets=   ".to_owned(),
+            format!("../evil={zeros}"),
+            "release-signer-targets=abcd".to_owned(),
+            format!("release-signer-targets={}g", "a".repeat(SHA256_HEX_LEN - 1)),
+        ] {
+            let mut malformed = base_sign.clone();
+            malformed.contribution_digests = vec![bad.clone()];
+            check(
+                run_keys_ceremony(&malformed).is_err(),
+                &format!("malformed digest `{bad}` must fail"),
+            )?;
+        }
+
+        let mut conflict_env_key = base_sign.clone();
+        conflict_env_key.env_keys = vec![format!(
+            "release-signer-targets={}",
+            base.join("keys/release-signer/release-signer-targets/release-signer-targets.key")
+                .display()
+        )];
+        conflict_env_key.contribution_digests = replace_targets_digest(&zeros);
+        check(
+            run_keys_ceremony(&conflict_env_key).is_err(),
+            "conflicting --env-key and --contribution-digest must fail",
+        )?;
+
+        let mut conflict_own = base_sign.clone();
+        conflict_own.contribution_digests = valid_digests.clone();
+        conflict_own
+            .contribution_digests
+            .push(format!("release-signer-root={zeros}"));
+        check(
+            run_keys_ceremony(&conflict_own).is_err(),
+            "conflicting digest for own role must fail",
+        )?;
+
+        let mut conflict_dup = base_sign.clone();
+        conflict_dup.contribution_digests = valid_digests.clone();
+        conflict_dup.contribution_digests.push(format!(
+            "release-signer-targets={}",
+            "f".repeat(SHA256_HEX_LEN)
+        ));
+        check(
+            run_keys_ceremony(&conflict_dup).is_err(),
+            "conflicting duplicate --contribution-digest must fail",
+        )?;
+
+        let mut wrong_digest = base_sign;
+        wrong_digest.contribution_digests = replace_targets_digest(&zeros);
+        check(
+            run_keys_ceremony(&wrong_digest).is_err(),
+            "wrong --contribution-digest must fail",
+        )?;
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn contribute_emits_canonical_sha256_and_sign_accepts_contribution_digest() {
+        let res = verify_contribute_and_digest_sign();
+        assert!(res.is_ok(), "{res:?}");
+    }
+
+    #[test]
+    fn sign_requires_kind_and_rejects_malformed_or_conflicting_digests() {
+        let res = verify_sign_kind_and_digest_refusals();
+        assert!(res.is_ok(), "{res:?}");
     }
 }

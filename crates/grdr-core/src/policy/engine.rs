@@ -20,6 +20,8 @@ use super::engine_types::{
 };
 use super::layers::EffectiveLayerRule;
 use crate::session::SessionRuleState;
+use crate::session::baseline::WorkspaceBaselineTracker;
+use crate::session::file_labels::WrittenFileLabels;
 
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
 pub(crate) const MAX_TRACKED_SESSIONS: usize = 4096;
@@ -60,6 +62,7 @@ pub struct Engine {
     pub(crate) cache_lru_counter: u64,
     pub(crate) approval_streaks: BTreeMap<String, u32>,
     pub(crate) frozen_sessions: BTreeSet<String>,
+    pub(crate) shared_written_files: WrittenFileLabels,
     pub(crate) session_state_seq: u64,
     pub(crate) verdict_cache: BTreeMap<String, CachedVerdictEntry>,
 }
@@ -97,6 +100,7 @@ impl Engine {
             cache_lru_counter: 0,
             approval_streaks: BTreeMap::new(),
             frozen_sessions: BTreeSet::new(),
+            shared_written_files: WrittenFileLabels::default(),
             session_state_seq: 0,
             verdict_cache: BTreeMap::new(),
         })
@@ -205,6 +209,36 @@ impl Engine {
                 options,
                 host_deadline_ms,
             } => Ok(self.step_evaluate(attempt, *options, host_deadline_ms, _entropy, now)),
+            EngineInput::SpawnQuarantinedChild {
+                parent_session_id,
+                child_session_id,
+                allowed_return_fields,
+            } => self.step_spawn_quarantined_child(
+                parent_session_id,
+                child_session_id,
+                allowed_return_fields,
+                now,
+            ),
+            EngineInput::BindWorkspaceBaseline {
+                session_id,
+                snapshot_id,
+                workspace_root,
+                os,
+                volume_case,
+                files,
+            } => {
+                let tracker = WorkspaceBaselineTracker::from_snapshot_in_workspace_with_profile(
+                    snapshot_id,
+                    workspace_root,
+                    os,
+                    volume_case,
+                    files,
+                );
+                self.step_bind_workspace_baseline(session_id, tracker, now)
+            }
+            EngineInput::IssueDeclassificationGrant { grant } => {
+                self.step_issue_declassification_grant(grant, now)
+            }
         }
     }
 
@@ -215,6 +249,15 @@ impl Engine {
             .map(|s| SessionSnapshotEntry {
                 session_id: s.session_id.clone(),
                 labels: s.labels.clone(),
+                extra_labels: s.extra_labels.clone(),
+                taint: s.taint.clone(),
+                baseline: s.baseline.clone(),
+                breaker_state: s.breaker_state,
+                written_files: s.written_files.clone(),
+                action_history: s.action_history.clone(),
+                bulk_mutations: s.bulk_mutations.clone(),
+                latest_ts_sec: s.latest_ts_sec,
+                pending_future_ts: s.pending_future_ts,
                 denial_count: s.denial_count,
                 step_up_count: s.step_up_count,
                 event_seq: s.event_seq,
@@ -238,6 +281,7 @@ impl Engine {
             approval_streaks: self.approval_streaks.clone(),
             frozen_sessions: self.frozen_sessions.clone(),
             sessions,
+            shared_written_files: self.shared_written_files.clone(),
             snapshot_mac: String::new(),
         };
         snap.snapshot_mac = compute_snapshot_mac(&snap, &self.snapshot_key);
@@ -288,6 +332,7 @@ impl Engine {
             .collect();
         engine.approval_streaks = snapshot.approval_streaks;
         engine.frozen_sessions = snapshot.frozen_sessions;
+        engine.shared_written_files = snapshot.shared_written_files;
         engine.session_state_seq = snapshot.session_state_seq;
         for (idx, entry) in snapshot.sessions.into_iter().enumerate() {
             engine.session_lru_seq.insert(
@@ -297,11 +342,21 @@ impl Engine {
             engine.lru_counter = engine
                 .lru_counter
                 .max(u64::try_from(idx.saturating_add(1)).unwrap_or(u64::MAX));
+            engine.shared_written_files.merge_from(&entry.written_files);
             engine.sessions.insert(
                 entry.session_id.clone(),
                 SessionRuleState {
                     session_id: entry.session_id,
                     labels: entry.labels,
+                    extra_labels: entry.extra_labels,
+                    taint: entry.taint,
+                    action_history: entry.action_history,
+                    bulk_mutations: entry.bulk_mutations,
+                    latest_ts_sec: entry.latest_ts_sec,
+                    pending_future_ts: entry.pending_future_ts,
+                    baseline: entry.baseline,
+                    breaker_state: entry.breaker_state,
+                    written_files: entry.written_files,
                     denial_count: entry.denial_count,
                     step_up_count: entry.step_up_count,
                     event_seq: entry.event_seq,
