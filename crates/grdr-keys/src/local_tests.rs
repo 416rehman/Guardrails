@@ -256,3 +256,181 @@ fn open_existing_and_open_create_lock_file_when_absent_and_sync_with_rotate() {
     assert!(lock_path.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn fresh_test_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-keys-{label}-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn non_regular_and_insecure_lock_files_are_refused_without_writing_key() {
+    let dir = fresh_test_dir("bad-lock");
+    std::fs::create_dir_all(&dir).unwrap();
+    let key_path = dir.join("root.key");
+    let lock_path = lock_file_path(&key_path);
+
+    // A directory in place of `<key>.lock` must refuse before `<key>` is written and must not
+    // be masked by `open_existing` when `<key>` is missing.
+    std::fs::create_dir_all(&lock_path).unwrap();
+    assert_eq!(
+        LocalRootKeys::open(LocalRootSource::File(key_path.clone()), 16)
+            .err()
+            .unwrap()
+            .failure,
+        grdr_ports::KeyFailure::Invalid
+    );
+    assert!(!key_path.exists());
+    let existing_dir_err =
+        LocalRootKeys::open_existing(LocalRootSource::File(key_path.clone()), 16)
+            .err()
+            .unwrap();
+    assert!(
+        !existing_dir_err.error.message.contains("does not exist"),
+        "invalid lock file should not be masked: {existing_dir_err:?}"
+    );
+    assert!(!key_path.exists());
+    std::fs::remove_dir(&lock_path).unwrap();
+
+    // A pre-existing lock file with ambient/inherited permissions must be refused before `<key>`
+    // is generated or written.
+    std::fs::write(&lock_path, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(LocalRootKeys::open(LocalRootSource::File(key_path.clone()), 16).is_err());
+    assert!(!key_path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_local_root_creates_owner_only_parent_dir_and_lock_file() {
+    let base = fresh_test_dir("private-create");
+    let nested = base.join("state");
+    let key_path = nested.join("root.key");
+    let lock_path = lock_file_path(&key_path);
+    let _port = LocalRootKeys::open(LocalRootSource::File(key_path), 16).unwrap();
+    grdr_crypto::verify_private_dir_permissions(&nested, KeyFileScope::User).unwrap();
+    grdr_crypto::verify_key_file_permissions(&lock_path, KeyFileScope::User).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_lock_file_and_junction_ancestor_are_refused_without_writing_key() {
+    let base = fresh_test_dir("junction-lock");
+    let state = base.join("state");
+    let target = base.join("target");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+
+    let key_path = state.join("root.key");
+    let lock_path = lock_file_path(&key_path);
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&lock_path)
+        .arg(&target)
+        .status()
+        .unwrap();
+    if status.success() {
+        assert!(LocalRootKeys::open(LocalRootSource::File(key_path.clone()), 16).is_err());
+        assert!(!key_path.exists());
+        let existing_err =
+            LocalRootKeys::open_existing(LocalRootSource::File(key_path.clone()), 16)
+                .err()
+                .unwrap();
+        assert!(
+            !existing_err.error.message.contains("does not exist"),
+            "junction lock file must not be masked: {existing_err:?}"
+        );
+        assert!(!key_path.exists());
+        let _ = std::fs::remove_dir(&lock_path);
+    }
+
+    let junc_dir = base.join("junc-dir");
+    let dir_status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junc_dir)
+        .arg(&target)
+        .status()
+        .unwrap();
+    if dir_status.success() {
+        let junc_key = junc_dir.join("root.key");
+        assert!(LocalRootKeys::open(LocalRootSource::File(junc_key.clone()), 16).is_err());
+        assert!(!target.join("root.key").exists());
+        assert!(LocalRootKeys::open_existing(LocalRootSource::File(junc_key), 16).is_err());
+        let _ = std::fs::remove_dir(&junc_dir);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_and_fifo_lock_files_are_refused_without_writing_key() {
+    let base = fresh_test_dir("unix-bad-lock");
+    std::fs::create_dir_all(&base).unwrap();
+    let target = base.join("outside.lock");
+    std::fs::write(&target, b"").unwrap();
+
+    // Symlinked `<key>.lock` (both live and dangling) must refuse before writing `<key>`.
+    let sym_dir = base.join("sym");
+    std::fs::create_dir_all(&sym_dir).unwrap();
+    let sym_key = sym_dir.join("root.key");
+    let sym_lock = lock_file_path(&sym_key);
+    std::os::unix::fs::symlink(&target, &sym_lock).unwrap();
+    assert!(LocalRootKeys::open(LocalRootSource::File(sym_key.clone()), 16).is_err());
+    assert!(!sym_key.exists());
+    let existing_sym_err = LocalRootKeys::open_existing(LocalRootSource::File(sym_key.clone()), 16)
+        .err()
+        .unwrap();
+    assert!(
+        !existing_sym_err.error.message.contains("does not exist"),
+        "symlink lock file must not be masked: {existing_sym_err:?}"
+    );
+    assert!(!sym_key.exists());
+
+    let dangling_dir = base.join("dangling");
+    std::fs::create_dir_all(&dangling_dir).unwrap();
+    let dangling_key = dangling_dir.join("root.key");
+    let dangling_lock = lock_file_path(&dangling_key);
+    std::os::unix::fs::symlink(base.join("nonexistent"), &dangling_lock).unwrap();
+    assert!(LocalRootKeys::open(LocalRootSource::File(dangling_key.clone()), 16).is_err());
+    assert!(!dangling_key.exists());
+    assert!(LocalRootKeys::open_existing(LocalRootSource::File(dangling_key), 16).is_err());
+
+    // Symlinked `<key>` must return `None` from `file_stamp` and be refused on reload.
+    let real_dir = base.join("real");
+    let real_key = real_dir.join("root.key");
+    let real_port = LocalRootKeys::open(LocalRootSource::File(real_key.clone()), 16).unwrap();
+    assert!(file_stamp(&real_key).is_some());
+    let moved_key = base.join("moved.key");
+    std::fs::rename(&real_key, &moved_key).unwrap();
+    std::os::unix::fs::symlink(&moved_key, &real_key).unwrap();
+    assert!(file_stamp(&real_key).is_none());
+    let binding = RootBinding {
+        organisation: "org-test",
+        kek_version: 1,
+    };
+    assert!(real_port.root_wrap(&binding, b"secret").is_err());
+
+    // FIFO `<key>.lock` must fail closed without blocking and never create `<key>`.
+    let fifo_dir = base.join("fifo");
+    std::fs::create_dir_all(&fifo_dir).unwrap();
+    let fifo_key = fifo_dir.join("root.key");
+    let fifo_lock = lock_file_path(&fifo_key);
+    if std::process::Command::new("mkfifo")
+        .arg(&fifo_lock)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        assert!(LocalRootKeys::open(LocalRootSource::File(fifo_key.clone()), 16).is_err());
+        assert!(!fifo_key.exists());
+        assert!(LocalRootKeys::open_existing(LocalRootSource::File(fifo_key), 16).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -7,7 +7,7 @@
 //! `.lock` file and re-reads the file under it, so no rotation overwrites another.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::SystemTime;
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_crypto::{
-    KeyFileScope, domain_sha256_hex, read_verified_key_bytes, write_private_key_bytes,
+    KeyFileScope, PrivateFileCreate, check_private_file_path, domain_sha256_hex,
+    open_private_rw_file, read_verified_key_bytes, write_private_key_bytes,
     write_private_key_bytes_no_clobber,
 };
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
@@ -82,6 +83,12 @@ enum LockAccess {
     Shared,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockCreate {
+    CreateIfMissing,
+    ExistingOnly,
+}
+
 #[derive(Clone, Copy)]
 enum OpenMode {
     CreateIfMissing,
@@ -141,7 +148,7 @@ impl LocalRootKeys {
     /// file is unchanged since the last read.
     fn reload_if_changed(&self) -> Result<bool, KeyError> {
         let _lock = match &self.source {
-            LocalRootSource::File(path) => Some(lock_file(path, LockAccess::Shared)?),
+            LocalRootSource::File(path) => Some(open_and_lock_required(path, LockAccess::Shared)?),
             LocalRootSource::Credential(_) => None,
         };
         let mut seen = self.seen.lock().map_err(|_| poisoned())?;
@@ -243,7 +250,7 @@ impl KeyPort for LocalRootKeys {
                 "Rotate by re-encrypting the credential with systemd-creds, then restart.",
             ));
         };
-        let _lock = lock_file(path, LockAccess::Exclusive)?;
+        let _lock = open_and_lock_required(path, LockAccess::Exclusive)?;
         let mut disk = read_keys(path, self.max_file_bytes)?.ok_or_else(|| {
             KeyError::invalid(
                 format!("Root key file {} disappeared.", path.display()),
@@ -287,7 +294,10 @@ fn wrap_aad(binding: &RootBinding<'_>) -> Vec<u8> {
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !is_regular_non_link(&meta) {
+        return None;
+    }
     Some(FileStamp {
         modified: meta.modified().ok()?,
         len: meta.len(),
@@ -319,11 +329,8 @@ fn is_regular_non_link(meta: &std::fs::Metadata) -> bool {
     !meta.file_type().is_symlink() && !is_reparse_point(meta) && meta.is_file()
 }
 
-fn existing_regular_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| is_regular_non_link(&meta))
-}
-
 fn check_optional_regular_file(path: &Path, kind: &str) -> Result<bool, KeyError> {
+    check_private_file_path(path).map_err(|e| file_error(path, &e.to_string()))?;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if is_regular_non_link(&meta) => Ok(true),
         Ok(_) => Err(file_error(
@@ -335,33 +342,36 @@ fn check_optional_regular_file(path: &Path, kind: &str) -> Result<bool, KeyError
     }
 }
 
+fn open_and_lock_required(path: &Path, access: LockAccess) -> Result<File, KeyError> {
+    open_and_lock(path, access, LockCreate::CreateIfMissing)?.ok_or_else(|| {
+        let lock_path = lock_file_path(path);
+        file_error(&lock_path, "lock file handle unavailable")
+    })
+}
+
 /// Advisory lock on `<key file>.lock`, released when the handle drops.
-fn lock_file(path: &Path, access: LockAccess) -> Result<File, KeyError> {
+fn open_and_lock(
+    path: &Path,
+    access: LockAccess,
+    create: LockCreate,
+) -> Result<Option<File>, KeyError> {
+    check_private_file_path(path).map_err(|e| file_error(path, &e.to_string()))?;
     let lock_path = lock_file_path(path);
-    let _ = check_optional_regular_file(&lock_path, "lock file")?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| file_error(&lock_path, &format!("cannot open lock file: {e}")))?;
+    let mode = match create {
+        LockCreate::CreateIfMissing => PrivateFileCreate::CreateIfMissing,
+        LockCreate::ExistingOnly => PrivateFileCreate::ExistingOnly,
+    };
+    let Some(file) = open_private_rw_file(&lock_path, KeyFileScope::User, mode)
+        .map_err(|e| file_error(&lock_path, &e.to_string()))?
+    else {
+        return Ok(None);
+    };
     match access {
         LockAccess::Exclusive => file.lock(),
         LockAccess::Shared => file.lock_shared(),
     }
     .map_err(|e| file_error(&lock_path, &format!("cannot lock: {e}")))?;
-    Ok(file)
-}
-
-fn lock_shared_existing(lock_path: &Path) -> Result<File, KeyError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .open(lock_path)
-        .map_err(|e| file_error(lock_path, &format!("cannot open lock file: {e}")))?;
-    file.lock_shared()
-        .map_err(|e| file_error(lock_path, &format!("cannot lock: {e}")))?;
-    Ok(file)
+    Ok(Some(file))
 }
 
 fn missing_root_key_error(path: &Path) -> KeyError {
@@ -375,17 +385,15 @@ fn load_existing_stamped(
     path: &Path,
     max_bytes: usize,
 ) -> Result<(RootKeys, Option<FileStamp>), KeyError> {
-    let lock_path = lock_file_path(path);
-    if existing_regular_file(&lock_path) {
-        let _lock = lock_shared_existing(&lock_path)?;
-        let stamp = file_stamp(path);
-        let keys = read_keys(path, max_bytes)?.ok_or_else(|| missing_root_key_error(path))?;
-        return Ok((keys, stamp));
-    }
-    if !check_optional_regular_file(path, "key file")? {
-        return Err(missing_root_key_error(path));
-    }
-    let _lock = lock_file(path, LockAccess::Shared)?;
+    let _lock = match open_and_lock(path, LockAccess::Shared, LockCreate::ExistingOnly)? {
+        Some(lock) => lock,
+        None => {
+            if !check_optional_regular_file(path, "key file")? {
+                return Err(missing_root_key_error(path));
+            }
+            open_and_lock_required(path, LockAccess::Shared)?
+        }
+    };
     let stamp = file_stamp(path);
     let keys = read_keys(path, max_bytes)?.ok_or_else(|| missing_root_key_error(path))?;
     Ok((keys, stamp))
@@ -395,20 +403,15 @@ fn load_or_create_stamped(
     path: &Path,
     max_bytes: usize,
 ) -> Result<(RootKeys, Option<FileStamp>), KeyError> {
-    let lock_path = lock_file_path(path);
-    if existing_regular_file(&lock_path) {
-        let _lock = lock_shared_existing(&lock_path)?;
-        let stamp = file_stamp(path);
-        if let Some(keys) = read_keys(path, max_bytes)? {
-            return Ok((keys, stamp));
-        }
+    let _ = check_optional_regular_file(path, "key file")?;
+    let _lock = open_and_lock_required(path, LockAccess::Shared)?;
+    let pre_stamp = file_stamp(path);
+    if let Some(keys) = read_keys(path, max_bytes)? {
+        return Ok((keys, pre_stamp));
     }
-    if !check_optional_regular_file(path, "key file")? {
-        let mut keys = RootKeys::new();
-        keys.insert(1, generate_key()?);
-        let _ = write_keys(path, &keys, false, max_bytes)?;
-    }
-    let _lock = lock_file(path, LockAccess::Shared)?;
+    let mut keys = RootKeys::new();
+    keys.insert(1, generate_key()?);
+    let _ = write_keys(path, &keys, false, max_bytes)?;
     let stamp = file_stamp(path);
     let keys = read_keys(path, max_bytes)?.ok_or_else(empty_key_file)?;
     Ok((keys, stamp))

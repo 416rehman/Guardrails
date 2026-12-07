@@ -9,6 +9,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+use grdr_crypto::{KeyFileScope, create_private_dir};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::ProfileKind;
@@ -207,17 +208,8 @@ fn walk_path_prefixes(path: &Path, create_dirs: bool) -> Result<(), CodedError> 
                 if !create_dirs {
                     break;
                 }
-                match fs::create_dir(&acc) {
-                    Ok(()) => {}
-                    Err(create_err) if create_err.kind() == ErrorKind::AlreadyExists => {
-                        let meta = fs::symlink_metadata(&acc)
-                            .map_err(|e| io_error(&acc, &e.to_string()))?;
-                        if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-                            return Err(io_error(&acc, "symlink or non-directory refused"));
-                        }
-                    }
-                    Err(create_err) => return Err(io_error(&acc, &create_err.to_string())),
-                }
+                create_private_dir(&acc, KeyFileScope::User)
+                    .map_err(|e| io_error(&acc, &e.to_string()))?;
             }
             Err(err) => return Err(io_error(&acc, &err.to_string())),
         }
@@ -490,6 +482,28 @@ mod tests {
         {
             assert!(read_deployment_id(&fifo_dir, MAX).is_err());
             assert!(adopt_or_create_deployment_id(&fifo_dir, "dep-a", MAX).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn created_identity_dirs_have_owner_only_permissions() {
+        let base = temp();
+        let outer = base.join("cluster");
+        let inner = outer.join("state");
+        assert_eq!(
+            adopt_or_create_deployment_id(&inner, "dep-private", MAX).unwrap(),
+            "dep-private"
+        );
+        grdr_crypto::verify_private_dir_permissions(&outer, KeyFileScope::User).unwrap();
+        grdr_crypto::verify_private_dir_permissions(&inner, KeyFileScope::User).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [&outer, &inner] {
+                let mode = std::fs::symlink_metadata(dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "expected 0700 on {}", dir.display());
+            }
         }
         let _ = std::fs::remove_dir_all(&base);
     }

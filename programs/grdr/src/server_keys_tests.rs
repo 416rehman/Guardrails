@@ -1730,3 +1730,132 @@ fn post_migration_directory_without_lock_files_locks_before_reading() {
     assert!(dir.join(ROOT_KEY_LOCK_FILE).is_file());
     assert_freshness_current(&site, &dep_root, &root_file);
 }
+
+fn parse_ceremony_cli(argv: &[&str]) -> KeysCeremonyArgs {
+    let cli = crate::Cli::try_parse_from(argv).expect("valid ceremony CLI args");
+    let crate::Command::Server { action } = cli.command else {
+        panic!("expected `server` command");
+    };
+    let crate::server_cmd::ServerCommand::Site(site_cmd) = action else {
+        panic!("expected site server command");
+    };
+    let crate::airgap::airgap_site_cmd::SiteServerCommand::Keys { action: keys_cmd } = *site_cmd
+    else {
+        panic!("expected `server keys` command");
+    };
+    let crate::airgap::airgap_site_cmd::KeysCommand::Init(init) = keys_cmd else {
+        panic!("expected `server keys init` command");
+    };
+    init.ceremony_args
+}
+
+#[test]
+fn deployment_ceremony_defaults_to_threshold_one_when_omitted() {
+    let site = Site::embedded();
+    let online = place(&site).unwrap();
+
+    let mut contributions = Vec::new();
+    for (role, env) in CUSTODIANS {
+        let out = site.base.join(format!("{role}.default.json"));
+        let contribute_args = parse_ceremony_cli(&[
+            "grdr",
+            "server",
+            "keys",
+            "init",
+            "--ceremony",
+            "--phase",
+            "contribute",
+            "--kind",
+            "deployment",
+            "--ceremony-id",
+            CEREMONY,
+            "--role",
+            role,
+            "--environment",
+            env,
+            "--key-dir",
+            site.base.join(format!("keys-{role}")).to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        run_keys_ceremony(&contribute_args).unwrap();
+        contributions.push(out);
+    }
+
+    let draft_path = site.base.join("default-threshold.draft.json");
+    let draft_args = parse_ceremony_cli(&[
+        "grdr",
+        "server",
+        "keys",
+        "init",
+        "--ceremony",
+        "--phase",
+        "draft",
+        "--kind",
+        "deployment",
+        "--ceremony-id",
+        CEREMONY,
+        "--contribution",
+        contributions[0].to_str().unwrap(),
+        "--contribution",
+        contributions[1].to_str().unwrap(),
+        "--online-keys",
+        online.to_str().unwrap(),
+        "--out",
+        draft_path.to_str().unwrap(),
+    ]);
+    assert_eq!(draft_args.threshold, 1);
+    run_keys_ceremony(&draft_args).unwrap();
+
+    let (role, env) = CUSTODIANS[0];
+    let sig_path = site.base.join("custodian-1.default.sig.json");
+    let sign_cli_args = parse_ceremony_cli(&[
+        "grdr",
+        "server",
+        "keys",
+        "init",
+        "--ceremony",
+        "--phase",
+        "sign",
+        "--kind",
+        "deployment",
+        "--ceremony-id",
+        CEREMONY,
+        "--role",
+        role,
+        "--environment",
+        env,
+        "--key-dir",
+        site.base.join(format!("keys-{role}")).to_str().unwrap(),
+        "--draft",
+        draft_path.to_str().unwrap(),
+        "--online-keys",
+        online.to_str().unwrap(),
+        "--out",
+        sig_path.to_str().unwrap(),
+    ]);
+    assert_eq!(sign_cli_args.threshold, 1);
+    run_keys_ceremony(&sign_cli_args).unwrap();
+
+    let out_dir = site.base.join("default-out");
+    let combine_args = parse_ceremony_cli(&[
+        "grdr",
+        "server",
+        "keys",
+        "init",
+        "--ceremony",
+        "--phase",
+        "combine",
+        "--draft",
+        draft_path.to_str().unwrap(),
+        "--signature",
+        sig_path.to_str().unwrap(),
+        "--out-dir",
+        out_dir.to_str().unwrap(),
+    ]);
+    run_keys_ceremony(&combine_args).unwrap();
+
+    let raw = std::fs::read(out_dir.join("1.root.json")).unwrap();
+    let root: SignedMetadata<RootMetadata> = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(root.signed.roles.get(&TufRole::Root).unwrap().threshold, 1);
+}

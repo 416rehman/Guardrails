@@ -122,7 +122,8 @@ pub struct KeysCeremonyArgs {
     pub deployment_id: Option<String>,
     #[command(flatten)]
     pub keys: KeysBackendArgs,
-    #[arg(long, default_value_t = 2)]
+    /// Signature threshold for deployment roots (default 1 of 2; pass 2 for 2 of 3).
+    #[arg(long, default_value_t = 1)]
     pub threshold: u32,
     /// Root lifetime in days; defaults to `airgap.default_root_expires_days`. `sign` refuses a draft
     /// whose lifetime, ceremony id or threshold differs from its own terms.
