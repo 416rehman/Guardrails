@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (661 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (662 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -196,6 +196,7 @@ Generated automatically from `contracts/codes/registry.toml` (661 registered cod
 | `GRDR-DETECT-0004` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0005` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0007` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
