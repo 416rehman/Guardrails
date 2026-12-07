@@ -3,7 +3,8 @@
 // OS-portable pooled NVMe build runner and fast touched-crate verifier.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,40 +86,97 @@ function readSlotPid(lockPath, ownerPath) {
   return -1;
 }
 
+function readTicketPid(ticketPath) {
+  try {
+    const first = readFileSync(ticketPath, "utf8").split(/\r?\n/)[0].trim();
+    return /^\d+$/.test(first) ? Number.parseInt(first, 10) : -1;
+  } catch {
+    return -1;
+  }
+}
+
+export function registerWaitTicket(queueDir) {
+  mkdirSync(queueDir, { recursive: true });
+  for (;;) {
+    const ticketName = `${String(Date.now()).padStart(15, "0")}-${String(process.pid).padStart(8, "0")}-${randomBytes(4).toString("hex")}.wait`;
+    const ticketPath = join(queueDir, ticketName);
+    try {
+      writeFileSync(ticketPath, `${process.pid}\n`, { encoding: "utf8", flag: "wx" });
+      return { ticketName, ticketPath };
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+    }
+  }
+}
+
+export function isTurnInQueue(queueDir, ticketName, count) {
+  let entries;
+  try {
+    entries = readdirSync(queueDir).filter((name) => name.endsWith(".wait")).sort();
+  } catch {
+    return true;
+  }
+  let liveAhead = 0;
+  for (const entry of entries) {
+    if (entry >= ticketName) break;
+    const entryPath = join(queueDir, entry);
+    try {
+      const st = statSync(entryPath);
+      const pid = readTicketPid(entryPath);
+      if (Date.now() - st.mtimeMs > STALE_LOCK_MS && !isPidAlive(pid)) {
+        unlinkSync(entryPath);
+        continue;
+      }
+      liveAhead += 1;
+    } catch {}
+  }
+  return liveAhead < count;
+}
+
 export function acquireSlot(slotsDir, prefix, count) {
   mkdirSync(slotsDir, { recursive: true });
-  for (;;) {
-    for (let i = 0; i < count; i += 1) {
-      const lockPath = join(slotsDir, `${prefix}-${i}.lock`);
-      const ownerPath = join(slotsDir, `${prefix}-${i}.owner`);
-      for (let tries = 0; tries < 2; tries += 1) {
-        try {
-          const fd = openSync(lockPath, "wx");
-          writeFileSync(fd, `${process.pid}\n${Date.now()}\n`);
-          closeSync(fd);
-          try {
-            writeFileSync(ownerPath, `${process.pid}\n`, "utf8");
-          } catch {}
-          return { index: i, lockPath, ownerPath };
-        } catch (err) {
-          if (err?.code !== "EEXIST") throw err;
-          let reclaimed = false;
-          try {
-            const ownerPid = readSlotPid(lockPath, ownerPath);
-            if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS && !isPidAlive(ownerPid)) {
-              const stalePath = `${lockPath}.stale.${process.pid}.${Date.now()}`;
-              renameSync(lockPath, stalePath);
+  const queueDir = join(slotsDir, `${prefix}.queue`);
+  const { ticketName, ticketPath } = registerWaitTicket(queueDir);
+  try {
+    for (;;) {
+      if (isTurnInQueue(queueDir, ticketName, count)) {
+        for (let i = 0; i < count; i += 1) {
+          const lockPath = join(slotsDir, `${prefix}-${i}.lock`);
+          const ownerPath = join(slotsDir, `${prefix}-${i}.owner`);
+          for (let tries = 0; tries < 2; tries += 1) {
+            try {
+              const fd = openSync(lockPath, "wx");
+              writeFileSync(fd, `${process.pid}\n${Date.now()}\n`);
+              closeSync(fd);
               try {
-                unlinkSync(stalePath);
+                writeFileSync(ownerPath, `${process.pid}\n`, "utf8");
               } catch {}
-              reclaimed = true;
+              return { index: i, lockPath, ownerPath };
+            } catch (err) {
+              if (err?.code !== "EEXIST") throw err;
+              let reclaimed = false;
+              try {
+                const ownerPid = readSlotPid(lockPath, ownerPath);
+                if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS && !isPidAlive(ownerPid)) {
+                  const stalePath = `${lockPath}.stale.${process.pid}.${Date.now()}`;
+                  renameSync(lockPath, stalePath);
+                  try {
+                    unlinkSync(stalePath);
+                  } catch {}
+                  reclaimed = true;
+                }
+              } catch {}
+              if (!reclaimed) break;
             }
-          } catch {}
-          if (!reclaimed) break;
+          }
         }
       }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 750);
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 750);
+  } finally {
+    try {
+      unlinkSync(ticketPath);
+    } catch {}
   }
 }
 

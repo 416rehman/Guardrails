@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod audit;
 pub mod binding;
 pub mod binding_verify;
 pub mod diff;

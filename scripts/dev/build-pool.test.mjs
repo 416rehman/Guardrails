@@ -3,7 +3,7 @@
 // Unit tests for scripts/dev/build-pool.mjs covering slots, env isolation, and free space guards.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -12,6 +12,7 @@ import {
   acquireSlot,
   buildSlotEnv,
   classifyCommandKind,
+  isTurnInQueue,
   normalizeSubprocessStatus,
   releaseSlot,
   resolveBuildRoot,
@@ -122,5 +123,37 @@ test("GRDR_NO_KACHE=1 clears wrapper env and disables rustc-wrapper on cargo bui
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("FIFO waiter queue gates younger tickets, reclaims stale dead-PID tickets, and cleans up after acquireSlot", () => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-fifo-"));
+  try {
+    const queueDir = join(dir, "slot.queue");
+    mkdirSync(queueDir, { recursive: true });
+    const t1 = join(queueDir, "000000000000100-00000001-aaaa.wait");
+    const t2 = join(queueDir, "000000000000200-00000002-bbbb.wait");
+    const tDead = join(queueDir, "000000000000050-00999999-dead.wait");
+    const tMine = "000000000000300-00000003-cccc.wait";
+
+    writeFileSync(t1, `${process.pid}\n`, "utf8");
+    writeFileSync(t2, `${process.pid}\n`, "utf8");
+    writeFileSync(tDead, "999999\n", "utf8");
+    const staleTime = new Date(Date.now() - 20_000);
+    utimesSync(tDead, staleTime, staleTime);
+    writeFileSync(join(queueDir, tMine), `${process.pid}\n`, "utf8");
+
+    assert.equal(isTurnInQueue(queueDir, tMine, 2), false);
+    assert.equal(existsSync(tDead), false);
+
+    rmSync(t1);
+    assert.equal(isTurnInQueue(queueDir, tMine, 2), true);
+
+    rmSync(queueDir, { recursive: true, force: true });
+    const slot = acquireSlot(dir, "slot", 2);
+    assert.equal(readdirSync(queueDir).length, 0);
+    releaseSlot(slot.lockPath);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

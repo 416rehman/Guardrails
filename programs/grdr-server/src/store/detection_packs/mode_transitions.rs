@@ -108,6 +108,7 @@ impl AppState {
                 layer
             ),
             target: pack_id.to_owned(),
+            policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
         Ok(next_overall)
@@ -231,6 +232,7 @@ impl AppState {
                 to_mode.label()
             ),
             target: rule_id.to_owned(),
+            policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
 
