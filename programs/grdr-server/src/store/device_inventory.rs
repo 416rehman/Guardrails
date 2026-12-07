@@ -205,7 +205,7 @@ impl AppState {
         }
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "inventory:read",
+            crate::access::perm::INVENTORY_READ,
             "inventory.device",
             format!(
                 "Endpoint {} checked in ({} agents)",

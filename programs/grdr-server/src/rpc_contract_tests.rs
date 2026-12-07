@@ -16,7 +16,9 @@ use tower::ServiceExt as _;
 
 use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::routes;
 use crate::store::access_audit::{AccessChannel, AccessRecord};
 use crate::store::{AppState, StorageBackend};
@@ -55,7 +57,8 @@ fn security(max_body_bytes: usize) -> ServerSecurityConfig {
                 principal_id: principal.to_owned(),
                 tenant_id: tenant.to_owned(),
                 plane: AuthPlane::Console,
-                scopes: vec!["*".into()],
+                kind: PrincipalKind::Person,
+                roles: crate::access::builtin_roles_without_response(),
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );

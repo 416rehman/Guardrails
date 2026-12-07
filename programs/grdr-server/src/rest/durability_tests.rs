@@ -25,7 +25,10 @@ fn auth(tenant: &str) -> AuthContext {
         principal_id: "alice".into(),
         tenant_id: tenant.into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

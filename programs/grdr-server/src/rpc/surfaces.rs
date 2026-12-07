@@ -217,6 +217,9 @@ pub async fn approve_reidentification(
         state,
         request,
         |state, auth, req: ApproveReidentificationRequest| async move {
+            state
+                .require_reidentification_decider(&auth, req.request_id.trim())
+                .await?;
             let out = state.approve_reidentification(req, &auth).await?;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);

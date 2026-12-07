@@ -25,6 +25,7 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
+pub use crate::auth_context::{AuthContext, PrincipalKind};
 use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
 };
@@ -54,17 +55,9 @@ pub struct PrincipalIdentity {
     pub principal_id: String,
     pub tenant_id: String,
     pub plane: AuthPlane,
-    pub scopes: Vec<String>,
+    pub kind: PrincipalKind,
+    pub roles: Vec<String>,
     pub assurance: ConfirmAssertion,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthContext {
-    pub principal_id: String,
-    pub tenant_id: String,
-    pub plane: AuthPlane,
-    pub scopes: Vec<String>,
-    pub confirmation: ConfirmAssertion,
 }
 
 /// Secret bearer credential cleared from memory on drop and hidden from debug logs.
@@ -169,25 +162,6 @@ impl ConfirmAssertion {
 
     pub fn is_step_up(self) -> bool {
         matches!(self, Self::StepUpVerified)
-    }
-}
-
-impl AuthContext {
-    pub fn allows_scope(&self, required: &str) -> bool {
-        if required.is_empty() {
-            return true;
-        }
-        if required.starts_with("operator:") && self.plane != AuthPlane::Operator {
-            return false;
-        }
-        let service_prefix = required
-            .split_once(':')
-            .map(|(ns, _)| format!("{ns}:*"))
-            .unwrap_or_default();
-        self.scopes.iter().any(|s| {
-            let allow_star = s == "*" && !required.starts_with("operator:");
-            allow_star || s == required || (!service_prefix.is_empty() && s == &service_prefix)
-        })
     }
 }
 

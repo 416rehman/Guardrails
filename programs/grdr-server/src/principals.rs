@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Principals the operator configures: who may call the API, on which plane, with which scopes.
+//! Principals the operator configures: who may call the API, on which plane, with which roles.
 //! Tokens are stored as SHA-256 digests, never in clear. A principal may also register an
 //! Ed25519 public key; the GitOps lock proves each approval with it.
 
@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::auth::{
     AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT, DEVICE_ENROLLER_ID,
-    OPERATOR_ADMIN_ID, PrincipalIdentity,
+    OPERATOR_ADMIN_ID, PrincipalIdentity, PrincipalKind,
 };
 use crate::bff::{BOOTSTRAP_PRINCIPAL_ID, OPERATOR_TENANT};
 use crate::console_launch::LAUNCH_PRINCIPAL_ID;
@@ -37,7 +37,9 @@ struct PrincipalEntry {
     id: String,
     tenant: String,
     plane: PlaneName,
-    scopes: Vec<String>,
+    roles: Vec<String>,
+    #[serde(default)]
+    kind: KindName,
     #[serde(default)]
     assurance: AssuranceName,
     token_sha256: String,
@@ -50,6 +52,15 @@ struct PrincipalEntry {
 enum PlaneName {
     Console,
     Operator,
+}
+
+/// What the token stands for: an automation, or an agent session acting for a person.
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum KindName {
+    #[default]
+    ServiceAccount,
+    AgentSession,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -98,30 +109,6 @@ pub(crate) fn is_reserved_principal_id(id: &str) -> bool {
         )
 }
 
-pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
-    !scope.is_empty()
-        && scope.trim() == scope
-        && !scope.chars().any(|c| c.is_control() || c.is_whitespace())
-        && match plane {
-            AuthPlane::Console => {
-                scope != "*"
-                    && !scope.ends_with(":*")
-                    && !scope.starts_with("provider:")
-                    && !scope.starts_with("operator:")
-            }
-            AuthPlane::Operator => matches!(
-                scope,
-                "operator:*"
-                    | "operator:read"
-                    | "operator:write"
-                    | "operator:backup"
-                    | "operator:audit:read"
-                    | "operator:step-up"
-            ),
-            AuthPlane::Device => false,
-        }
-}
-
 pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
     let file: PrincipalsFile =
         serde_json::from_str(raw).map_err(|e| invalid(format!("principals file: {e}")))?;
@@ -165,7 +152,11 @@ pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
             principal_id: entry.id.clone(),
             tenant_id: entry.tenant,
             plane: entry.plane.as_auth_plane(),
-            scopes: entry.scopes,
+            kind: match entry.kind {
+                KindName::ServiceAccount => PrincipalKind::ServiceAccount,
+                KindName::AgentSession => PrincipalKind::AgentSession,
+            },
+            roles: entry.roles,
             assurance: match entry.assurance {
                 AssuranceName::None => ConfirmAssertion::None,
                 AssuranceName::ConfirmedIntent => ConfirmAssertion::ConfirmedIntent,
@@ -185,9 +176,9 @@ fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
     let clean = |value: &str| {
         !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
     };
-    if !clean(&entry.id) || !clean(&entry.tenant) || entry.scopes.is_empty() {
+    if !clean(&entry.id) || !clean(&entry.tenant) || entry.roles.is_empty() {
         return Err(invalid(
-            "every principal needs a valid id, tenant, and at least one scope".into(),
+            "every principal needs a valid id, tenant, and at least one role".into(),
         ));
     }
     let id_lower = entry.id.to_ascii_lowercase();
@@ -218,11 +209,17 @@ fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
             entry.id
         )));
     }
+    if matches!(entry.plane, PlaneName::Operator) && entry.kind == KindName::AgentSession {
+        return Err(invalid(format!(
+            "principal `{}`: agent sessions belong to the Console plane",
+            entry.id
+        )));
+    }
     let auth_plane = entry.plane.as_auth_plane();
-    for scope in &entry.scopes {
-        if !is_valid_plane_scope(auth_plane, scope) {
+    for role in &entry.roles {
+        if !crate::access::is_bindable_role(auth_plane, role) {
             return Err(invalid(format!(
-                "principal `{}` requests invalid or cross-plane scope `{scope}`",
+                "principal `{}` names `{role}`, which is not a role of its plane",
                 entry.id
             )));
         }
@@ -246,7 +243,7 @@ mod tests {
 
     fn file(extra: &str) -> String {
         format!(
-            r#"{{"schema":"{SCHEMA}","principals":[{{"id":"op-1","tenant":"operator-realm","plane":"operator","scopes":["operator:write"],"token_sha256":"{DIGEST}"{extra}}}]}}"#
+            r#"{{"schema":"{SCHEMA}","principals":[{{"id":"op-1","tenant":"operator-realm","plane":"operator","roles":["platform-operator"],"token_sha256":"{DIGEST}"{extra}}}]}}"#
         )
     }
 
@@ -260,12 +257,27 @@ mod tests {
     }
 
     #[test]
+    fn binds_built_in_and_custom_roles_with_a_kind() {
+        let raw = format!(
+            r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_bot","tenant":"org-default","plane":"console","roles":["auditor","help-desk"],"kind":"agent_session","token_sha256":"{DIGEST}"}}]}}"#
+        );
+        let loaded = parse_principals(&raw).unwrap();
+        let id = &loaded.by_token_sha256[DIGEST];
+        assert_eq!(id.roles, ["auditor", "help-desk"]);
+        assert_eq!(id.kind, PrincipalKind::AgentSession);
+        assert_eq!(
+            parse_principals(&file("")).unwrap().by_token_sha256[DIGEST].kind,
+            PrincipalKind::ServiceAccount
+        );
+    }
+
+    #[test]
     fn one_approval_key_cannot_back_two_principals() {
         let key = grdr_crypto::SigningKeypair::from_seed(grdr_crypto::sha256_digest(b"shared"))
             .public_key_b64();
         let entry = |id: &str, digest: &str| {
             format!(
-                r#"{{"id":"{id}","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"{digest}","step_up_public_key":"{key}"}}"#
+                r#"{{"id":"{id}","tenant":"operator-realm","plane":"operator","roles":["platform-operator"],"token_sha256":"{digest}","step_up_public_key":"{key}"}}"#
             )
         };
         let other = DIGEST.replace('1', "2");
@@ -288,12 +300,12 @@ mod tests {
         assert!(parse_principals(&file(r#","token":"plain""#)).is_err());
         assert!(parse_principals(&file("").replace(DIGEST, "abc")).is_err());
         assert!(parse_principals(&file(r#","step_up_public_key":"not-a-key""#)).is_err());
-        let entry = r#"{"id":"op-1","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"DIGEST"}"#
+        let entry = r#"{"id":"op-1","tenant":"operator-realm","plane":"operator","roles":["platform-operator"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         let doubled = format!(r#"{{"schema":"{SCHEMA}","principals":[{entry},{entry}]}}"#);
         assert!(parse_principals(&doubled).is_err());
         assert!(parse_principals(&file("").replace(SCHEMA, "other")).is_err());
-        let bad_op_tenant = r#"{"id":"op-t","tenant":"org-1","plane":"operator","scopes":["operator:read"],"token_sha256":"DIGEST"}"#
+        let bad_op_tenant = r#"{"id":"op-t","tenant":"org-1","plane":"operator","roles":["platform-operator"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         assert!(
             parse_principals(&format!(
@@ -301,7 +313,7 @@ mod tests {
             ))
             .is_err()
         );
-        let bad_console_tenant = r#"{"id":"c-t","tenant":"operator-realm","plane":"console","scopes":["overview:read"],"token_sha256":"DIGEST"}"#
+        let bad_console_tenant = r#"{"id":"c-t","tenant":"operator-realm","plane":"console","roles":["auditor"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         assert!(
             parse_principals(&format!(
@@ -309,7 +321,7 @@ mod tests {
             ))
             .is_err()
         );
-        let cross_op = r#"{"id":"op-x","tenant":"operator-realm","plane":"operator","scopes":["policy:write"],"token_sha256":"DIGEST"}"#
+        let cross_op = r#"{"id":"op-x","tenant":"operator-realm","plane":"operator","roles":["policy-author"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         assert!(
             parse_principals(&format!(
@@ -317,7 +329,7 @@ mod tests {
             ))
             .is_err()
         );
-        let cross_console = r#"{"id":"c-x","tenant":"org-1","plane":"console","scopes":["operator:write"],"token_sha256":"DIGEST"}"#
+        let cross_console = r#"{"id":"c-x","tenant":"org-1","plane":"console","roles":["platform-operator"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         assert!(
             parse_principals(&format!(
@@ -341,46 +353,46 @@ mod tests {
             "session:123",
         ] {
             let raw = format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"{reserved}","tenant":"t","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"{reserved}","tenant":"t","plane":"console","roles":["auditor"],"token_sha256":"{DIGEST}"}}]}}"#
             );
             assert!(parse_principals(&raw).is_err(), "reserved id `{reserved}`");
         }
         for bad in [
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":" ","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":" ","plane":"console","roles":["auditor"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["*"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","roles":["*"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["overview:*"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","roles":["auditor:*"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["provider:admin"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","roles":["Auditor"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["operator:write"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","roles":["platform-operator"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"OPR_1","tenant":"org-default","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"OPR_1","tenant":"org-default","plane":"console","roles":["auditor"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"operator-realm","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"operator-realm","plane":"console","roles":["auditor"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"ACC_1","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"ACC_1","tenant":"operator-realm","plane":"operator","roles":["platform-observer"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"org-default","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"org-default","plane":"operator","roles":["platform-observer"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["device:checkin"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","roles":["help-desk"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","roles":["auditor"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["policy:*"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","roles":["platform-operator"],"kind":"agent_session","token_sha256":"{DIGEST}"}}]}}"#
             ),
         ] {
             assert!(parse_principals(&bad).is_err(), "expected rejection: {bad}");

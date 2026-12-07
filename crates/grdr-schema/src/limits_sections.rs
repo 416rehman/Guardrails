@@ -279,6 +279,11 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "suspended_grace_days",
             "free_inactive_days",
             "structural_default_retention_days",
+            "custom_roles_max",
+            "custom_role_name_max_chars",
+            "custom_role_summary_max_chars",
+            "custom_role_cache_secs",
+            "custom_role_cache_entries",
         ],
     ),
     (

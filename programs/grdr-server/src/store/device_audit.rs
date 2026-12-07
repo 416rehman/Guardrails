@@ -103,14 +103,21 @@ impl AppState {
         target: &str,
         summary: &str,
     ) -> Result<(), CodedError> {
-        let entry = [AuditEntry {
+        self.record_audit(AuditEntry {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: kind.to_owned(),
             actor: actor.to_owned(),
             summary: summary.to_owned(),
             target: target.to_owned(),
-        }];
+        })
+        .await
+    }
+
+    /// Adds `entry` to the audit log durably. An entry whose id is already there is not added
+    /// again, so a record can be delivered more than once.
+    pub(crate) async fn record_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
+        let entry = [entry];
         if let Some(storage) = &self.storage {
             let merged = storage.merge_audit(&entry)?;
             let mut data = self.inner.write().await;

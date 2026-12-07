@@ -20,7 +20,7 @@ use url::{Host, Url};
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    api_bad_request, api_denied, api_not_found, require_console_scope, update_tenant_persisted,
+    api_bad_request, api_denied, api_not_found, console_caller, update_tenant_persisted,
 };
 use super::types::{FedError, FederationState, TenantFederationState};
 
@@ -276,7 +276,7 @@ pub async fn register_trust_anchor(
     Json(req): Json<RegisterTrustAnchorRequest>,
 ) -> Result<Json<RegisterTrustAnchorResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     if req
         .tenant_id
         .as_ref()
@@ -419,7 +419,7 @@ pub async fn list_trust_anchors(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<WorkloadAnchorSummary>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
+    let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
     Ok(Json(
         rt.tenant(&ctx.tenant_id)
@@ -440,7 +440,7 @@ pub async fn remove_trust_anchor(
     Json(req): Json<WorkloadAnchorRequest>,
 ) -> Result<Json<()>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     if req
         .tenant_id
         .as_ref()

@@ -15,8 +15,10 @@ pub mod overview;
 pub mod policy;
 pub(crate) mod quota;
 pub mod response;
+pub mod roles;
 pub mod surfaces;
 pub mod tenancy;
+pub mod tenancy_routes;
 pub mod verdict;
 
 use std::future::Future;
@@ -40,7 +42,7 @@ use crate::aip::filter::FilterFieldSpec;
 use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
 };
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };
@@ -132,12 +134,16 @@ where
         );
     };
 
-    let auth = if method_path == PUBLIC_HEALTH_PATH {
+    let public = method_path == PUBLIC_HEALTH_PATH;
+    let auth = if public {
         AuthContext {
             principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
-            scopes: vec!["overview:read".into()],
+            kind: PrincipalKind::ServiceAccount,
+            roles: Vec::new(),
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::None,
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
@@ -153,7 +159,7 @@ where
         );
     };
 
-    if let Err(err) = authorize_descriptor(desc, &auth) {
+    if !public && let Err(err) = authorize_descriptor(desc, &auth, &state) {
         return encode_connect_error(encoding, &request_id, &err);
     }
 

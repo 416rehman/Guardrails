@@ -10,96 +10,47 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::ServerSecurityConfig;
 use crate::federation::FederationState;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
+/// MCP access tokens the tests mint: alias, organisation, subject and OAuth scopes. Catalogue
+/// permission ids in the scope are what the agent session may exercise.
+const GRANTS: &[(&str, &str, &str, &str)] = &[
+    ("tok-no-mcp", "org-1", "user-1", "console:read"),
+    ("tok-mcp-read", "org-1", "analyst", "mcp:read"),
+    (
+        "tok-mcp-full",
+        "org-1",
+        "responder",
+        "mcp:read mcp:propose mcp:api-read overview.read",
+    ),
+    (
+        "tok-mcp-no-underlying",
+        "org-1",
+        "limited-rpc",
+        "mcp:read mcp:api-read",
+    ),
+    (
+        "tok-mcp-other-agent",
+        "org-1",
+        "other",
+        "mcp:read mcp:propose",
+    ),
+    ("tok-mcp-org2", "org-2", "org2", "mcp:read mcp:propose"),
+    (
+        "tok-mcp-inventory",
+        "org-1",
+        "analyst",
+        "mcp:read mcp:api-read inventory.read",
+    ),
+];
+
 fn mcp_security() -> ServerSecurityConfig {
-    let mut tokens = BTreeMap::new();
-    tokens.insert(
-        "tok-no-mcp".into(),
-        PrincipalIdentity {
-            principal_id: "user-1".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["console:read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-read".into(),
-        PrincipalIdentity {
-            principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-full".into(),
-        PrincipalIdentity {
-            principal_id: "agent:responder".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec![
-                "mcp:read".into(),
-                "mcp:propose".into(),
-                "mcp:api-read".into(),
-                "overview:read".into(),
-            ],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-no-underlying".into(),
-        PrincipalIdentity {
-            principal_id: "agent:limited-rpc".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:api-read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-other-agent".into(),
-        PrincipalIdentity {
-            principal_id: "agent:other".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-org2".into(),
-        PrincipalIdentity {
-            principal_id: "agent:org2".into(),
-            tenant_id: "org-2".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-inventory".into(),
-        PrincipalIdentity {
-            principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec![
-                "mcp:read".into(),
-                "mcp:api-read".into(),
-                "inventory:read".into(),
-            ],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
     ServerSecurityConfig {
         api_token: Some("admin".into()),
         cors_origins: vec!["https://console.acme.example:8787".into()],
-        principal_tokens: tokens,
         ..Default::default()
     }
 }
@@ -114,21 +65,11 @@ async fn mcp_app(state: AppState) -> (axum::Router, Tokens, FederationState) {
     let security = mcp_security();
     let fed = FederationState::from_app(state.clone());
     let mut tokens = BTreeMap::new();
-    for (alias, id) in &security.principal_tokens {
-        let subject = id
-            .principal_id
-            .strip_prefix("agent:")
-            .unwrap_or(&id.principal_id);
+    for (alias, tenant, subject, scope) in GRANTS {
         let jwt = fed
-            .mint_test_token(
-                &id.tenant_id,
-                subject,
-                &id.scopes.join(" "),
-                MCP_AUDIENCE,
-                TOKEN_TTL_SECS,
-            )
+            .mint_test_token(tenant, subject, scope, MCP_AUDIENCE, TOKEN_TTL_SECS)
             .await;
-        tokens.insert(alias.clone(), jwt);
+        tokens.insert((*alias).to_owned(), jwt);
     }
     let app = routes::build_console_router_with_federation(state, None, security, fed.clone());
     (app, tokens, fed)
@@ -465,7 +406,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     .await;
     assert!(self_get.get("error").is_some());
 
-    // 2. call_read_method requires underlying RPC scope (`overview:read`)
+    // 2. call_read_method requires the method's permission (`overview.read`)
     let (_, _, missing_underlying) = mcp_rpc(
         &app,
         &tokens["tok-mcp-no-underlying"],
@@ -477,7 +418,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         missing_underlying["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("overview:read")
+            .contains("overview.read")
     );
 
     // 3. RFC 9728 WWW-Authenticate on unauthenticated POST /mcp + dynamic origin metadata + RFC 8707 aud validation
@@ -888,4 +829,89 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
     .unwrap();
     let issuer = fed.issuer_url().await;
     assert_eq!(meta_json["authorization_servers"], json!([issuer]));
+}
+
+/// The tool's OAuth scope is not enough: the sponsor's roles must grant the tool's permission.
+#[tokio::test]
+async fn mcp_tools_need_the_sponsors_permission_as_well_as_the_scope() {
+    use crate::access::Binding;
+    use crate::auth::PrincipalKind;
+    use crate::federation::TEST_SPONSOR;
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, tokens, _fed) = mcp_app(state.clone()).await;
+    let call = |name: &'static str, arguments: Value| {
+        let app = app.clone();
+        let token = tokens["tok-mcp-full"].clone();
+        async move {
+            mcp_rpc(
+                &app,
+                &token,
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await
+            .2
+        }
+    };
+    let (_, _, listed) = mcp_rpc(&app, &tokens["tok-mcp-full"], "tools/list", json!({})).await;
+    assert!(listed.to_string().contains("search_findings"));
+    let allowed = call("search_findings", json!({})).await;
+    assert!(allowed["result"]["structuredContent"]["findings"].is_array());
+
+    // The change records its sponsor, so the sponsor cannot approve what their agent proposed.
+    let proposed = call(
+        "propose_policy_change",
+        json!({
+            "title": "Watch paste sites",
+            "operations": [{ "kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch" }]
+        }),
+    )
+    .await;
+    let change_id = proposed["result"]["structuredContent"]["proposal"]["linkedPolicyChangeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let change = state
+        .kv
+        .get::<crate::routes::gitops::types::PolicyChangeRecord>(
+            crate::routes::gitops::store::NS_CHANGES,
+            &crate::routes::gitops::store::tenant_key("org-1", &change_id),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.value.proposer_sponsor.as_deref(), Some(TEST_SPONSOR));
+
+    for roles in [vec!["gateway".to_owned()], Vec::new()] {
+        state.role_bindings.rebind(
+            "org-1",
+            TEST_SPONSOR,
+            Binding {
+                kind: PrincipalKind::Person,
+                roles,
+            },
+        );
+        for (tool, arguments) in [
+            ("search_findings", json!({})),
+            ("list_users", json!({})),
+            ("get_session_trace", json!({ "session_id": "sess-1" })),
+            (
+                "propose_triage_decision",
+                json!({ "finding_id": "f", "lifecycle": "closed" }),
+            ),
+        ] {
+            let refused = call(tool, arguments).await;
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("grants")),
+                "{tool} must be refused without the sponsor's permission: {refused}"
+            );
+        }
+        let (_, _, listed) = mcp_rpc(&app, &tokens["tok-mcp-full"], "tools/list", json!({})).await;
+        let listed = listed.to_string();
+        assert!(!listed.contains("search_findings"));
+        assert!(!listed.contains("propose_policy_change"));
+        assert!(listed.contains("get_proposal"));
+    }
 }

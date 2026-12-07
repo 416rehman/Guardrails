@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use grdr_ports::operator_namespaces::BFF_OPERATOR_REALM;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::listeners::ListenAddress;
 use crate::store::kv::Expect;
 use crate::store::{AppState, StorageBackend};
@@ -43,7 +45,13 @@ fn security(console: Credential, operator: Credential) -> ServerSecurityConfig {
                         principal_id: "usr_a".into(),
                         tenant_id: "org-default".into(),
                         plane,
-                        scopes: Vec::new(),
+                        kind: PrincipalKind::Person,
+                        roles: crate::access::all_builtin_roles(match plane {
+                            AuthPlane::Console => grdr_schema::access::Realm::Console,
+                            AuthPlane::Operator | AuthPlane::Device => {
+                                grdr_schema::access::Realm::Operator
+                            }
+                        }),
                         assurance: ConfirmAssertion::None,
                     },
                 );

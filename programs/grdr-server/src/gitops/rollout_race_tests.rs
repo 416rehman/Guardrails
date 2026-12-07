@@ -23,7 +23,10 @@ fn human(name: &str, step_up: bool) -> AuthContext {
         principal_id: name.into(),
         tenant_id: "org-1".into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: if step_up {
             ConfirmAssertion::StepUpVerified
         } else {
@@ -193,12 +196,15 @@ async fn resuming_a_halted_widening_requires_a_distinct_approver() {
         .unwrap();
 
     let writer = AuthContext {
-        scopes: vec!["policy:write".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         ..human("bob", true)
     };
     for (actor, reason) in [
         (&author, "PROPOSER_SELF_APPROVAL_FORBIDDEN"),
-        (&writer, "MISSING_APPROVE_SCOPE"),
+        (&writer, "PERMISSION_DENIED"),
     ] {
         let error = store
             .resume_change(&state, actor, &checked.id)
@@ -227,7 +233,10 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         principal_id: "op-alice".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let binding = serde_json::from_value(git_binding_body()).unwrap();
@@ -259,7 +268,10 @@ fn operator() -> AuthContext {
         principal_id: "op-alice".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }

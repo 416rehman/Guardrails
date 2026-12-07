@@ -23,6 +23,8 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+#[cfg(test)]
+mod lake_test_api;
 pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
@@ -140,8 +142,6 @@ use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::{ErasureReceipt, LakeManifest, ProfileKind};
-#[cfg(test)]
-use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
@@ -159,8 +159,8 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use state_types::DeviceOwner;
-pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
+pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
 pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
@@ -168,7 +168,7 @@ pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 #[derive(Clone)]
 pub(crate) struct TenantLiveEvent {
     pub tenant: String,
-    pub scope: &'static str,
+    pub permission: &'static str,
     pub event: LiveEvent,
 }
 
@@ -200,6 +200,9 @@ pub struct AppState {
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+    /// Roles bound to each configured principal, resolved per request.
+    pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
+    pub(crate) role_cache: Arc<crate::access::RoleCache>,
     pub operator_kv: kv::DurableKv,
     pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
     /// Serialises every change to the policy packs and the GitOps binding across the console and
@@ -356,12 +359,17 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let role_cache = Arc::new(crate::access::RoleCache::from_limits(
+            &limits.server.tenancy,
+        ));
         let write_gate = Arc::new(write_revision::WriteGate::new(
             limits.server.rpc.write_lock_stripes,
         ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            role_bindings: Arc::default(),
+            role_cache,
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -454,14 +462,14 @@ impl AppState {
     pub(crate) fn emit_live(
         &self,
         tenant: &str,
-        scope: &'static str,
+        permission: &'static str,
         topic: &str,
         summary: String,
         verdict: Option<Verdict>,
     ) {
         let _ = self.live_tx.send(TenantLiveEvent {
             tenant: tenant.into(),
-            scope,
+            permission,
             event: LiveEvent {
                 id: format!("evt_{}", Uuid::now_v7().simple()),
                 topic: topic.into(),
@@ -472,7 +480,7 @@ impl AppState {
         });
     }
 
-    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, CodedError> {
+    pub(super) fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, CodedError> {
         self.storage.as_deref().ok_or_else(|| {
             CodedError::new(
                 CODE_STORE_IO,
@@ -480,21 +488,6 @@ impl AppState {
                 "Initialize server with StorageBackend::Disk.",
             )
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        self.disk_storage("Lake flush")?.flush_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        self.disk_storage("Lake query")?.query_lake(query)
     }
 
     pub(crate) fn erase_lake_session(

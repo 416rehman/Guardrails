@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
@@ -19,7 +19,7 @@ use crate::auth::AuthContext;
 
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
 use super::surfaces_why::resolve_rule_meta;
-use super::{AppState, StoreData};
+use super::{AppState, StoreData, is_baseline_rule, resolve_rule_author};
 
 struct ClusterAccum {
     id: String,
@@ -118,7 +118,7 @@ impl AppState {
             }
         };
 
-        let (existing, rule_record) = {
+        let (existing, rule_record, rule_author, author_sponsor) = {
             let guard = self.inner.read().await;
             let cluster = build_review_clusters(&guard, &auth.tenant_id)
                 .into_iter()
@@ -136,7 +136,8 @@ impl AppState {
                 .flat_map(|p| p.rules.iter())
                 .find(|r| r.id == cluster.rule_id)
                 .cloned();
-            (cluster, found_rule)
+            let (rule_author, author_sponsor) = resolve_rule_author(&guard, &cluster.rule_id);
+            (cluster, found_rule, rule_author, author_sponsor)
         };
 
         if target_state == ReviewDecisionState::Promoted {
@@ -165,17 +166,44 @@ impl AppState {
                     "Use policy exceptions or create a scoped rule instead.",
                 ));
             }
-            if mode_rank(next_mode) > mode_rank(Mode::Watch) && !auth.allows_scope("policy:approve")
-            {
-                return Err(CodedError::new(
-                    CODE_UNAUTHORIZED,
-                    format!(
-                        "Promoting rule `{}` out of Watch to {} requires the approver role (`policy:approve`).",
-                        rule.id,
-                        next_mode.label()
-                    ),
-                    "Authenticate with a principal carrying `policy:approve` before promoting rules out of Watch.",
-                ));
+            if mode_rank(next_mode) > mode_rank(Mode::Watch) {
+                if rule_author.trim().is_empty() && !is_baseline_rule(&rule.id) {
+                    return Err(CodedError::new(
+                        CODE_POLICY_DENIED,
+                        format!(
+                            "Promoting rule `{}` out of Watch to {} requires recorded rule authorship.",
+                            rule.id,
+                            next_mode.label(),
+                        ),
+                        "Create or update the rule via an authenticated principal so authorship can be verified.",
+                    ));
+                }
+                crate::access::require_on(
+                    self,
+                    auth,
+                    crate::access::perm::POLICY_CHANGE_APPROVE,
+                    crate::access::Target::PolicyChange {
+                        id: &existing.id,
+                        author: &rule_author,
+                        author_sponsor: author_sponsor.as_deref(),
+                    },
+                )
+                .map_err(|err| {
+                    CodedError::new(
+                        CODE_POLICY_DENIED,
+                        format!(
+                            "Promoting rule `{}` out of Watch to {} requires `{}` ({}).",
+                            rule.id,
+                            next_mode.label(),
+                            crate::access::perm::POLICY_CHANGE_APPROVE,
+                            err.reason(),
+                        ),
+                        format!(
+                            "Authenticate with another principal holding `{}` before promoting rules out of Watch.",
+                            crate::access::perm::POLICY_CHANGE_APPROVE,
+                        ),
+                    )
+                })?;
             }
             if mode_rank(next_mode) < mode_rank(rule.mode) && !auth.confirmation.is_step_up() {
                 return Err(CodedError::new(
@@ -247,7 +275,7 @@ impl AppState {
 
         self.emit_live(
             &auth.tenant_id,
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.changed",
             format!("Review triage applied on {}", updated.rule_id),
             None,

@@ -246,12 +246,13 @@ fn shared_store() -> (PathBuf, impl Fn() -> AppState) {
     })
 }
 
-fn principal(scopes: &[&str], assurance: ConfirmAssertion) -> PrincipalIdentity {
+fn principal(roles: &[&str], assurance: ConfirmAssertion) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: "op-rotation@acme.example".to_owned(),
         tenant_id: "operator-realm".to_owned(),
         plane: AuthPlane::Operator,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
         assurance,
     }
 }
@@ -260,15 +261,15 @@ fn operator_router(state: &AppState) -> Router {
     let principal_tokens = BTreeMap::from([
         (
             OPERATOR_TOKEN.to_owned(),
-            principal(&["operator:*"], ConfirmAssertion::StepUpVerified),
+            principal(&["platform-operator"], ConfirmAssertion::StepUpVerified),
         ),
         (
             READER_TOKEN.to_owned(),
-            principal(&["operator:read"], ConfirmAssertion::StepUpVerified),
+            principal(&["platform-observer"], ConfirmAssertion::StepUpVerified),
         ),
         (
             NO_STEP_UP_TOKEN.to_owned(),
-            principal(&["operator:*"], ConfirmAssertion::None),
+            principal(&["platform-operator"], ConfirmAssertion::None),
         ),
     ]);
     routes::build_operator_router_with_security(
@@ -553,7 +554,7 @@ async fn an_operator_with_step_up_can_switch_before_the_last_device_confirms() {
             READER_TOKEN,
             true,
             StatusCode::FORBIDDEN,
-            "operator:read cannot approve",
+            "a platform observer cannot approve",
         ),
         (
             NO_STEP_UP_TOKEN,

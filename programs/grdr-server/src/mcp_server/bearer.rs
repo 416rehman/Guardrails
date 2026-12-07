@@ -12,7 +12,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, ServerSecurityConfig};
 use crate::federation::FederationState;
 
 use super::{
@@ -66,11 +66,19 @@ pub(super) async fn require_mcp_bearer(
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
     request.extensions_mut().insert(McpOrigin(origin));
+    let roles = state
+        .federation
+        .app
+        .role_bindings
+        .roles(&verified.tenant_id, &verified.sponsor_id);
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,
         plane: AuthPlane::Console,
-        scopes: verified.scopes,
+        kind: PrincipalKind::AgentSession,
+        roles,
+        token_scopes: Some(verified.scopes),
+        sponsor: Some(verified.sponsor_id),
         confirmation: ConfirmAssertion::None,
     });
     next.run(request).await

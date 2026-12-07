@@ -33,7 +33,7 @@ pub async fn get_kill_switch(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("response:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let ks = state.inner.read().await.kill_switch.clone();
@@ -49,10 +49,7 @@ pub async fn put_kill_switch(
     Extension(auth): Extension<AuthContext>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("response:kill", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let Ok(Value::Object(obj)) =
@@ -66,6 +63,9 @@ pub async fn put_kill_switch(
     let Some(scope) = obj.get("scope").and_then(parse_kill_scope) else {
         return bad_arg("Missing or invalid kill-switch scope");
     };
+    if let Err(err) = crate::access::require_kill_scope(&state, &auth, scope) {
+        return api_error_json_response(&err);
+    }
     let target_id = match obj_strict_opt_str(&obj, "targetId", "target_id") {
         Ok(v) => v.unwrap_or_default(),
         Err(msg) => return bad_arg(&msg),
@@ -101,10 +101,7 @@ pub async fn update_finding(
     Path(id): Path<String>,
     Json(req): Json<UpdateFindingRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("response:write", AssuranceRule::None),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::None)) {
         return api_error_json_response(&err);
     }
     let Some(lifecycle) = proto_to_finding_lifecycle(req.lifecycle) else {
@@ -140,10 +137,10 @@ pub async fn decide_approval(
     if action != "decide" {
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
     }
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("response:approve", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
+        return api_error_json_response(&err);
+    }
+    if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
     match state
@@ -170,7 +167,7 @@ pub async fn list_integrations(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("integrations:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let integrations: Vec<_> = state
@@ -186,7 +183,7 @@ pub async fn list_deployment_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let keys = match state.deployment_keys() {
@@ -202,7 +199,7 @@ pub async fn get_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let found = match state.deployment_keys() {
@@ -228,10 +225,7 @@ pub async fn create_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateDeploymentKeyRequest>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(
-        &auth,
-        RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     match state
@@ -261,10 +255,7 @@ pub async fn delete_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(
-        &auth,
-        RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     match state.revoke_deployment_key(&id).await {
@@ -281,7 +272,7 @@ pub async fn get_operation(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     match gitops.get_operation(&auth, &id).await {
@@ -306,10 +297,7 @@ pub async fn operation_action(
     if action != "cancel" {
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
     }
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     match state.cancel_operation(&auth, id).await {

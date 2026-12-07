@@ -94,7 +94,7 @@ message IngestBatchResponse {
 service VerdictService {
   // Evaluates a single agent action attempt against active packs and grants.
   rpc Evaluate(EvaluateRequest) returns (EvaluateResponse) {
-    option (grdr.common.v1alpha1.scope) = "verdict:evaluate";
+    option (grdr.common.v1alpha1.permission) = "verdict.evaluate";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -102,7 +102,7 @@ service VerdictService {
 
   // Evaluates a managed browser AI upload or paste action.
   rpc EvaluateBrowser(EvaluateBrowserRequest) returns (EvaluateBrowserResponse) {
-    option (grdr.common.v1alpha1.scope) = "verdict:evaluate";
+    option (grdr.common.v1alpha1.permission) = "verdict.evaluate";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -110,7 +110,7 @@ service VerdictService {
 
   // Ingests batched action attempts and locally signed decision receipts from endpoints.
   rpc IngestBatch(IngestBatchRequest) returns (IngestBatchResponse) {
-    option (grdr.common.v1alpha1.scope) = "ingest:write";
+    option (grdr.common.v1alpha1.permission) = "device.self.ingest";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_NONE;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

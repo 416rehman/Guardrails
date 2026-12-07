@@ -229,7 +229,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         error_detail(cross_tenant).await["message"]
             .as_str()
             .unwrap()
-            .contains("provider:act_as")
+            .contains("delegation.use")
     );
 
     let proposal = send(
@@ -249,7 +249,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     let change: Value =
         serde_json::from_slice(&to_bytes(proposal.into_body(), 32_768).await.unwrap()).unwrap();
     let change_id = change["change"]["id"].as_str().unwrap();
-    let forbidden = send(
+    let submitted = send(
         &app,
         local_request(
             Method::POST,
@@ -263,7 +263,83 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         "{}",
     )
     .await;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(submitted.status(), StatusCode::OK);
+    let submitted: Value =
+        serde_json::from_slice(&to_bytes(submitted.into_body(), 32_768).await.unwrap()).unwrap();
+    assert_eq!(
+        submitted["change"]["state"], "AWAITING_APPROVAL",
+        "the local Console only proposes, so its widening change waits for an approver"
+    );
+
+    for suffix in ["check", "simulate"] {
+        let denied = send(
+            &app,
+            local_request(
+                Method::POST,
+                &format!("/v1/policy-changes/{change_id}:{suffix}"),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie)
+            .header("x-grdr-csrf", csrf),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            denied.status(),
+            StatusCode::FORBIDDEN,
+            "local Console must not run :{suffix}"
+        );
+    }
+
+    let other_created = send(
+        &app,
+        local_request(Method::POST, "/v1/policy-changes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer console-token")
+            .header("x-grdr-confirm", "confirmed")
+            .header("idempotency-key", "admin-proposal"),
+        json!({
+            "title": "Admin proposal",
+            "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch"}]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(other_created.status(), StatusCode::OK);
+    let other_json: Value =
+        serde_json::from_slice(&to_bytes(other_created.into_body(), 32_768).await.unwrap())
+            .unwrap();
+    let other_id = other_json["change"]["id"].as_str().unwrap();
+    let other_cancel = send(
+        &app,
+        local_request(
+            Method::POST,
+            &format!("/v1/policy-changes/{other_id}:cancel"),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "launch-cancel-other"),
+        "{}",
+    )
+    .await;
+    assert_eq!(other_cancel.status(), StatusCode::FORBIDDEN);
+    let own_cancel = send(
+        &app,
+        local_request(
+            Method::POST,
+            &format!("/v1/policy-changes/{change_id}:cancel"),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "launch-cancel-own"),
+        "{}",
+    )
+    .await;
+    assert_eq!(own_cancel.status(), StatusCode::OK);
 
     let prior_mode = state_privacy(&app, &cookie).await;
     let invalid = send(
@@ -448,7 +524,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
             Account {
                 id: LAUNCH_PRINCIPAL_ID.into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec![],
+                roles: vec![],
             },
             SignIn::LocalConsole,
         ),

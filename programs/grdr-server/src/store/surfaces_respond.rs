@@ -358,7 +358,7 @@ impl AppState {
         self.persist_store(&guard)?;
         self.emit_live(
             &org_id,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "response.action",
             format!("Response containment {:?} persisted", entry.stage),
             None,

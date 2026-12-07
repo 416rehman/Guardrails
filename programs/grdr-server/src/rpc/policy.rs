@@ -47,11 +47,11 @@ pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -
 }
 
 pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
         state,
         request,
-        |state, req: CreateRuleRequest| async move {
+        |state, auth, req: CreateRuleRequest| async move {
             let mode = proto_to_mode(req.mode).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -81,16 +81,19 @@ pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) 
                     )
                 })?;
             let rule = state
-                .create_rule(CreateRuleInput {
-                    pack_id: req.pack_id,
-                    title: req.title,
-                    description: req.description,
-                    mode,
-                    min_grade: req.min_grade.and_then(proto_to_approval_grade),
-                    matcher,
-                    reason_template: req.reason_template,
-                    cedar: req.cedar,
-                })
+                .create_rule(
+                    CreateRuleInput {
+                        pack_id: req.pack_id,
+                        title: req.title,
+                        description: req.description,
+                        mode,
+                        min_grade: req.min_grade.and_then(proto_to_approval_grade),
+                        matcher,
+                        reason_template: req.reason_template,
+                        cedar: req.cedar,
+                    },
+                    Some(&auth.principal_id),
+                )
                 .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -106,11 +109,11 @@ pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
         state,
         request,
-        |state, req: UpdateRuleRequest| async move {
+        |state, auth, req: UpdateRuleRequest| async move {
             let matcher = req
                 .matcher
                 .map(proto_to_rule_match)
@@ -134,7 +137,7 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
                         matcher,
                         reason_template: req.reason_template,
                         cedar: req.cedar,
-                        actor: req.actor,
+                        actor: Some(auth.principal_id),
                     },
                 )
                 .await?;
@@ -152,12 +155,12 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
         state,
         request,
-        |state, req: DeleteRuleRequest| async move {
-            state.delete_rule(&req.id).await?;
+        |state, auth, req: DeleteRuleRequest| async move {
+            state.delete_rule(&req.id, Some(&auth.principal_id)).await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((DeleteRuleResponse {}, None))
@@ -167,11 +170,11 @@ pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
         state,
         request,
-        |state, req: UpdateRuleModeRequest| async move {
+        |state, auth, req: UpdateRuleModeRequest| async move {
             let mode = proto_to_mode(req.mode).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -185,7 +188,7 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
                     &req.id,
                     UpdateRuleModeInput {
                         mode,
-                        actor: req.actor,
+                        actor: Some(auth.principal_id),
                         replay_confirmed: req.replay_confirmed,
                     },
                 )

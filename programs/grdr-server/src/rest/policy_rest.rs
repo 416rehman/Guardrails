@@ -31,7 +31,7 @@ pub async fn list_packs(
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "packs");
@@ -54,7 +54,7 @@ pub async fn list_browser_policies(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let policies: Vec<_> = state
@@ -75,10 +75,7 @@ pub async fn update_browser_policy(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -134,10 +131,7 @@ pub async fn create_rule(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateRuleRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -153,16 +147,19 @@ pub async fn create_rule(
         Err(msg) => return bad_arg(&msg),
     };
     match state
-        .create_rule(CreateRuleInput {
-            pack_id: req.pack_id,
-            title: req.title,
-            description: req.description,
-            mode,
-            min_grade: req.min_grade.and_then(proto_to_approval_grade),
-            matcher,
-            reason_template: req.reason_template,
-            cedar: req.cedar,
-        })
+        .create_rule(
+            CreateRuleInput {
+                pack_id: req.pack_id,
+                title: req.title,
+                description: req.description,
+                mode,
+                min_grade: req.min_grade.and_then(proto_to_approval_grade),
+                matcher,
+                reason_template: req.reason_template,
+                cedar: req.cedar,
+            },
+            Some(&auth.principal_id),
+        )
         .await
     {
         Ok(rule) => {
@@ -180,10 +177,7 @@ pub async fn update_rule(
     Path(id): Path<String>,
     Json(req): Json<UpdateRuleRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -224,17 +218,14 @@ pub async fn delete_rule(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
-    match state.delete_rule(&id).await {
+    match state.delete_rule(&id, Some(&auth.principal_id)).await {
         Ok(rule) => {
             state.bump_revision(CollectionKind::Packs);
             Json(json!({ "deleted": true, "id": rule.id })).into_response()
@@ -255,10 +246,9 @@ pub async fn rule_action(
     };
     match action {
         "mode" => {
-            if let Err(err) = authorize_rest(
-                &auth,
-                RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-            ) {
+            if let Err(err) =
+                authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed))
+            {
                 return api_error_json_response(&err);
             }
             let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -293,7 +283,7 @@ pub async fn rule_action(
             }
         }
         "replay" => {
-            if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+            if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
                 return api_error_json_response(&err);
             }
             let Ok(Value::Object(obj)) =

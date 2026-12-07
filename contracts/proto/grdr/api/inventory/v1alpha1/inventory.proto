@@ -441,7 +441,7 @@ service InventoryService {
   // Lists enrolled devices with keyset pagination and AIP-160 filters.
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -450,7 +450,7 @@ service InventoryService {
 
   // Exchanges an enrol-only credential and proof of possession for device registration.
   rpc EnrolDevice(DeviceCheckinRequest) returns (DeviceCheckinResponse) {
-    option (grdr.common.v1alpha1.scope) = "device:enrol";
+    option (grdr.common.v1alpha1.permission) = "device.self.enrol";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -458,7 +458,7 @@ service InventoryService {
 
   // Refreshes inventory from an authenticated endpoint and returns signed policy packs and grants.
   rpc DeviceCheckin(DeviceCheckinRequest) returns (DeviceCheckinResponse) {
-    option (grdr.common.v1alpha1.scope) = "device:checkin";
+    option (grdr.common.v1alpha1.permission) = "device.self.checkin";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_NONE;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -466,7 +466,7 @@ service InventoryService {
 
   // Changes the key for an enrolled device after both keys authorize the transition.
   rpc RotateDeviceKey(RotateDeviceKeyRequest) returns (RotateDeviceKeyResponse) {
-    option (grdr.common.v1alpha1.scope) = "device:rotate";
+    option (grdr.common.v1alpha1.permission) = "device.self.rotate_key";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -474,7 +474,7 @@ service InventoryService {
 
   // Revokes one device's access to check-in and ingest.
   rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse) {
-    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.permission) = "device.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -482,7 +482,7 @@ service InventoryService {
 
   // Authorizes an explicitly named replacement key for a revoked device.
   rpc AllowDeviceReenrolment(AllowDeviceReenrolmentRequest) returns (AllowDeviceReenrolmentResponse) {
-    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.permission) = "device.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -491,7 +491,7 @@ service InventoryService {
   // Lists discovered AI coding agents across the fleet with keyset pagination.
   rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -501,7 +501,7 @@ service InventoryService {
   // Lists discovered MCP servers across the fleet with keyset pagination.
   rpc ListMcpServers(ListMcpServersRequest) returns (ListMcpServersResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -511,7 +511,7 @@ service InventoryService {
   // Lists discovered skills, rules, plugins, commands, and subagents with keyset pagination.
   rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -521,7 +521,7 @@ service InventoryService {
   // Returns endpoint onboarding installers, deployment keys, OTLP fanout, and integrations.
   rpc GetConnectConfig(GetConnectConfigRequest) returns (GetConnectConfigResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -529,7 +529,7 @@ service InventoryService {
 
   // Creates a new enrolment deployment key.
   rpc CreateDeploymentKey(CreateDeploymentKeyRequest) returns (CreateDeploymentKeyResponse) {
-    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.permission) = "device.enrol";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -537,7 +537,7 @@ service InventoryService {
 
   // Revokes an active enrolment deployment key.
   rpc RevokeDeploymentKey(RevokeDeploymentKeyRequest) returns (RevokeDeploymentKeyResponse) {
-    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.permission) = "device.enrol";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -546,7 +546,7 @@ service InventoryService {
   // Renders an enterprise MDM or browser GPO deployment artifact.
   rpc RenderMdmConfig(RenderMdmConfigRequest) returns (RenderMdmConfigResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -555,7 +555,7 @@ service InventoryService {
   // Lists configured directory, SaaS, and export integrations.
   rpc ListIntegrations(ListIntegrationsRequest) returns (ListIntegrationsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "integrations:read";
+    option (grdr.common.v1alpha1.permission) = "integration.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -564,7 +564,7 @@ service InventoryService {
 
   // Runs live readiness probes for a configured integration.
   rpc CheckIntegrationReadiness(CheckIntegrationReadinessRequest) returns (CheckIntegrationReadinessResponse) {
-    option (grdr.common.v1alpha1.scope) = "integrations:write";
+    option (grdr.common.v1alpha1.permission) = "integration.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

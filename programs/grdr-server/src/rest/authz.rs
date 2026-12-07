@@ -30,30 +30,24 @@ pub enum AssuranceRule {
     StepUp,
 }
 
+/// What a handler asks of the caller beyond the operation's catalogue permission, which the
+/// permission middleware has already decided from the endpoint manifest.
 #[derive(Debug, Clone, Copy)]
 pub struct RestPolicy {
-    pub scope: &'static str,
-    pub alt_scope: Option<&'static str>,
     pub assurance: AssuranceRule,
     pub actor: ActorRule,
     pub plane: PlaneRule,
 }
 
 impl RestPolicy {
-    pub const fn read(scope: &'static str) -> Self {
-        Self {
-            scope,
-            alt_scope: None,
-            assurance: AssuranceRule::None,
-            actor: ActorRule::AnyAuthenticated,
-            plane: PlaneRule::ConsoleOnly,
-        }
-    }
+    pub const READ: Self = Self {
+        assurance: AssuranceRule::None,
+        actor: ActorRule::AnyAuthenticated,
+        plane: PlaneRule::ConsoleOnly,
+    };
 
-    pub const fn human_write(scope: &'static str, assurance: AssuranceRule) -> Self {
+    pub const fn human_write(assurance: AssuranceRule) -> Self {
         Self {
-            scope,
-            alt_scope: None,
             assurance,
             actor: ActorRule::HumanOnly,
             plane: PlaneRule::ConsoleOnly,
@@ -84,16 +78,6 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             "AGENT_SESSION_PROPOSE_ONLY",
             "AgentSession identities may only propose changes; direct mutations are blocked.",
             "Submit a proposal and await human review.",
-        ));
-    }
-    let has_scope = auth.allows_scope(policy.scope)
-        || policy.alt_scope.is_some_and(|alt| auth.allows_scope(alt));
-    if !has_scope {
-        return Err(permission_err(
-            "GRDR-AUTH-0403",
-            "PERMISSION_DENIED",
-            &format!("Missing required scope `{}`.", policy.scope),
-            "Authenticate with a principal carrying the required scope.",
         ));
     }
     if policy.assurance == AssuranceRule::StepUp {

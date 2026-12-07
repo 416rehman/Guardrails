@@ -14,9 +14,11 @@ use grdr_core::detect::modes::{
     resolve_mode_with_default,
 };
 use grdr_core::detect::types::{FindingCeiling, LoadReport, RuleOrigin, SigmaStatus};
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
 use grdr_model::eval::add_seconds;
 use grdr_model::{CodedError, LayerKind, LayerLock, LayerModeSetting, Mode};
+
+use crate::auth::{AuthContext, AuthPlane};
 
 const SECS_PER_DAY: i64 = 86_400;
 const PROMOTION_WINDOW_DAYS: i64 = 7;
@@ -39,6 +41,8 @@ pub struct StoredDetectionPack {
     pub pack_id: String,
     pub version: String,
     pub installed_at: Timestamp,
+    #[serde(default)]
+    pub installed_by: String,
     pub rules: Vec<StoredDetectionRule>,
 }
 
@@ -329,4 +333,64 @@ pub(super) fn trim_simulated_hits(hits: &mut Vec<SimulatedDetectionRecord>) {
         let drop_count = hits.len().saturating_sub(max_hits);
         hits.drain(..drop_count);
     }
+}
+
+pub(super) fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedError> {
+    if auth.plane != AuthPlane::Console {
+        return Err(CodedError::new(
+            CODE_UNAUTHORIZED,
+            "Detection pack configuration requires Console realm credentials.",
+            "Authenticate on the tenant Console plane.",
+        ));
+    }
+    if org_id.trim().is_empty() || auth.tenant_id != org_id {
+        return Err(CodedError::new(
+            CODE_UNAUTHORIZED,
+            "Detection pack changes must target the authenticated organisation.",
+            "Target your own tenant organisation id.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn enforce_approver_for_transition(
+    roles: &dyn crate::access::RoleSource,
+    auth: &AuthContext,
+    pack_id: &str,
+    installed_by: &str,
+    previous: Mode,
+    next: Mode,
+) -> Result<(), CodedError> {
+    let needs_approver = matches!(next, Mode::Ask | Mode::Block)
+        || (previous == Mode::Watch && next != Mode::Watch)
+        || next > previous;
+    if !needs_approver {
+        return Ok(());
+    }
+    crate::access::require_on(
+        roles,
+        auth,
+        crate::access::perm::POLICY_CHANGE_APPROVE,
+        crate::access::Target::PolicyChange {
+            id: pack_id,
+            author: installed_by,
+            author_sponsor: None,
+        },
+    )
+    .map_err(|err| {
+        CodedError::new(
+            CODE_UNAUTHORIZED,
+            format!(
+                "Transitioning detection mode from {} to {} requires `{}` ({}).",
+                previous.label(),
+                next.label(),
+                crate::access::perm::POLICY_CHANGE_APPROVE,
+                err.reason(),
+            ),
+            format!(
+                "Authenticate with another principal holding `{}` before promoting out of Watch or to Block.",
+                crate::access::perm::POLICY_CHANGE_APPROVE,
+            ),
+        )
+    })
 }

@@ -222,6 +222,15 @@ payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90
 structural_default_retention_days = 184
+# Custom roles one organisation may define (design/21 section 7).
+custom_roles_max = 200
+# The longest name and summary a custom role may carry, in characters.
+custom_role_name_max_chars = 80
+custom_role_summary_max_chars = 280
+# How long a replica reuses a custom role's permissions before reading it again, and how many it
+# keeps. A change made on this replica applies at once; one made on another applies within this.
+custom_role_cache_secs = 5
+custom_role_cache_entries = 10000
 
 [server.preflight]
 backup_max_age_hours = 24

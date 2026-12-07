@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::store::RuleAuthor;
 use crate::store::kv::etag_mismatch;
 use crate::store::{AppState, OperatorAuditRecord};
 
@@ -31,7 +32,12 @@ pub const OPERATOR_GITOPS_ACTOR: &str = "operator:gitops";
 #[derive(Debug, Clone, Copy)]
 pub enum PackChange<'a> {
     /// A console PolicyChange: one tenant audit entry naming the console principal.
-    Console { actor: &'a str, summary: &'a str },
+    Console {
+        actor: &'a str,
+        author: &'a str,
+        author_sponsor: Option<&'a str>,
+        summary: &'a str,
+    },
     /// An operator GitOps change: the operator ledger names the operators; the tenant audit
     /// names only the effect. An EditAnyway `bypass` also raises a drift Finding.
     Operator {
@@ -216,11 +222,19 @@ pub async fn apply_packs_to_store(
         PackChange::Console { .. } => None,
     };
     let (actor, summary) = match &change {
-        PackChange::Console { actor, summary } => (*actor, *summary),
+        PackChange::Console { actor, summary, .. } => (*actor, *summary),
         PackChange::Operator { tenant_summary, .. } => (OPERATOR_GITOPS_ACTOR, *tenant_summary),
     };
     let drift = matches!(change, PackChange::Operator { bypass: true, .. });
     let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+    let previous_authors = store.rule_authors.clone();
+    let store_data = &mut *store;
+    update_rule_authors_from_pack_change(
+        &previous_packs,
+        &store_data.packs,
+        &change,
+        &mut store_data.rule_authors,
+    );
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
     store.audit.insert(
@@ -239,6 +253,7 @@ pub async fn apply_packs_to_store(
     }
     if let Err(err) = app_state.persist_store(&store) {
         store.packs = previous_packs;
+        store.rule_authors = previous_authors;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
             store.findings = findings;
@@ -256,6 +271,44 @@ pub async fn apply_packs_to_store(
         app_state.bump_revision(CollectionKind::Findings);
     }
     Ok(())
+}
+
+fn update_rule_authors_from_pack_change(
+    previous_packs: &[PolicyPack],
+    next_packs: &[PolicyPack],
+    change: &PackChange<'_>,
+    rule_authors: &mut BTreeMap<String, RuleAuthor>,
+) {
+    let prev_rules: BTreeMap<&str, &PolicyRule> = previous_packs
+        .iter()
+        .flat_map(|p| p.rules.iter())
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    let next_ids: BTreeSet<&str> = next_packs
+        .iter()
+        .flat_map(|p| p.rules.iter())
+        .map(|r| r.id.as_str())
+        .collect();
+    rule_authors.retain(|id, _| next_ids.contains(id.as_str()));
+    let PackChange::Console {
+        author,
+        author_sponsor,
+        ..
+    } = change
+    else {
+        return;
+    };
+    for rule in next_packs.iter().flat_map(|p| p.rules.iter()) {
+        if prev_rules.get(rule.id.as_str()) != Some(&rule) {
+            rule_authors.insert(
+                rule.id.clone(),
+                RuleAuthor {
+                    author: (*author).to_owned(),
+                    author_sponsor: author_sponsor.map(str::to_owned),
+                },
+            );
+        }
+    }
 }
 
 /// A High tamper Finding for a two-operator EditAnyway bypass, so the tenant sees that its

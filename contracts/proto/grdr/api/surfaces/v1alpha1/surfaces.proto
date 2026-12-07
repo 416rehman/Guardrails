@@ -686,7 +686,7 @@ service SurfaceService {
   // Invokes ExplainReceipt.
   rpc ExplainReceipt(ExplainReceiptRequest) returns (ExplainReceiptResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "overview:read";
+    option (grdr.common.v1alpha1.permission) = "overview.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -695,7 +695,7 @@ service SurfaceService {
   // Invokes ListReviewQueue.
   rpc ListReviewQueue(ListReviewQueueRequest) returns (ListReviewQueueResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "review:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -703,7 +703,7 @@ service SurfaceService {
   }
   // Invokes DecideReviewCluster.
   rpc DecideReviewCluster(DecideReviewClusterRequest) returns (DecideReviewClusterResponse) {
-    option (grdr.common.v1alpha1.scope) = "review:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -712,7 +712,7 @@ service SurfaceService {
   // Invokes GetComplianceWorkspace.
   rpc GetComplianceWorkspace(GetComplianceWorkspaceRequest) returns (GetComplianceWorkspaceResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "compliance:read";
+    option (grdr.common.v1alpha1.permission) = "compliance.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -720,7 +720,7 @@ service SurfaceService {
   }
   // Invokes UpdateCompliancePolicy.
   rpc UpdateCompliancePolicy(UpdateCompliancePolicyRequest) returns (UpdateCompliancePolicyResponse) {
-    option (grdr.common.v1alpha1.scope) = "compliance:write";
+    option (grdr.common.v1alpha1.permission) = "compliance.settings.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_PROPOSE;
@@ -728,7 +728,7 @@ service SurfaceService {
   }
   // Invokes CreateLegalHold.
   rpc CreateLegalHold(CreateLegalHoldRequest) returns (CreateLegalHoldResponse) {
-    option (grdr.common.v1alpha1.scope) = "compliance:hold";
+    option (grdr.common.v1alpha1.permission) = "legal_hold.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -736,7 +736,7 @@ service SurfaceService {
   }
   // Invokes ApproveLegalHold.
   rpc ApproveLegalHold(ApproveLegalHoldRequest) returns (ApproveLegalHoldResponse) {
-    option (grdr.common.v1alpha1.scope) = "compliance:hold";
+    option (grdr.common.v1alpha1.permission) = "legal_hold.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_QUORUM;
@@ -744,7 +744,7 @@ service SurfaceService {
   }
   // Invokes ExportComplianceArtifact.
   rpc ExportComplianceArtifact(ExportComplianceArtifactRequest) returns (ExportComplianceArtifactResponse) {
-    option (grdr.common.v1alpha1.scope) = "compliance:export";
+    option (grdr.common.v1alpha1.permission) = "compliance.export";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -752,7 +752,7 @@ service SurfaceService {
   }
   // Invokes PushGrcEvidence.
   rpc PushGrcEvidence(PushGrcEvidenceRequest) returns (PushGrcEvidenceResponse) {
-    option (grdr.common.v1alpha1.scope) = "compliance:export";
+    option (grdr.common.v1alpha1.permission) = "compliance.export";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -760,7 +760,7 @@ service SurfaceService {
   }
   // Invokes RequestReidentification.
   rpc RequestReidentification(RequestReidentificationRequest) returns (RequestReidentificationResponse) {
-    option (grdr.common.v1alpha1.scope) = "privacy:quorum";
+    option (grdr.common.v1alpha1.permission) = "reidentify.request";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_PROPOSE;
@@ -768,7 +768,7 @@ service SurfaceService {
   }
   // Invokes ApproveReidentification.
   rpc ApproveReidentification(ApproveReidentificationRequest) returns (ApproveReidentificationResponse) {
-    option (grdr.common.v1alpha1.scope) = "privacy:quorum";
+    option (grdr.common.v1alpha1.permission) = "reidentify.approve";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_QUORUM;
@@ -776,7 +776,7 @@ service SurfaceService {
   }
   // Invokes CompleteFirstRun.
   rpc CompleteFirstRun(CompleteFirstRunRequest) returns (CompleteFirstRunResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -785,7 +785,7 @@ service SurfaceService {
   // Invokes GetProviderWorkspace.
   rpc GetProviderWorkspace(GetProviderWorkspaceRequest) returns (GetProviderWorkspaceResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "provider:read";
+    option (grdr.common.v1alpha1.permission) = "report.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -793,7 +793,7 @@ service SurfaceService {
   }
   // Invokes SwitchProviderOrg.
   rpc SwitchProviderOrg(SwitchProviderOrgRequest) returns (SwitchProviderOrgResponse) {
-    option (grdr.common.v1alpha1.scope) = "provider:act_as";
+    option (grdr.common.v1alpha1.permission) = "delegation.use";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -801,7 +801,7 @@ service SurfaceService {
   }
   // Invokes AdvanceProviderRing.
   rpc AdvanceProviderRing(AdvanceProviderRingRequest) returns (AdvanceProviderRingResponse) {
-    option (grdr.common.v1alpha1.scope) = "provider:write";
+    option (grdr.common.v1alpha1.permission) = "baseline.assign";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_PROPOSE;

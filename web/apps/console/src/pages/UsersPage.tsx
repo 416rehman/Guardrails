@@ -29,6 +29,7 @@ import {
 import { CursorPagerBar } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import { consoleQueryKeys } from "../queries";
+import { RolesSection } from "./RolesSection";
 import type { ConsoleSearchParams } from "../searchSchema";
 import {
   capitalizeTier,
@@ -453,6 +454,8 @@ export function UsersPage({
           onOpenSessionTurn={onOpenSessionTurn}
         />
       </div>
+
+      <RolesSection />
     </VStack>
   );
 }

@@ -20,7 +20,7 @@ Setup writes three separate credentials and a private CA into the data directory
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
 
-For a network deployment, point `--browser-auth-file` at your sign-in configuration and use different HTTPS hostnames for the Console and Operator Plane. Keep the Operator listener on your management network. The two hostnames have independent sessions. See [Browser sign-in](src/bff/README.md) for identity provider setup, the first Operator passkey and session management. Automation can use `--api-token`, `--operator-token` or separate principals configured in `--principals-file`.
+For a network deployment, point `--browser-auth-file` at your sign-in configuration and use different HTTPS hostnames for the Console and Operator Plane. Keep the Operator listener on your management network. The two hostnames have independent sessions. See [Browser sign-in](src/bff/README.md) for identity provider setup, the first Operator passkey and session management. Automation can use `--api-token`, `--operator-token` or separate principals configured in `--principals-file`. Each principal there names its `roles` from the [permission catalogue](../../contracts/access/README.md) and an optional `kind` (`service_account`, the default, or `agent_session`). The `--api-token` holds every built-in Console role and the `--operator-token` every Operator role.
 
 ```sh
 sudo -u grdr-server /usr/libexec/grdr-server/grdr server init --tls private-ca \

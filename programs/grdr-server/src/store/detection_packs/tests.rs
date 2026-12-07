@@ -13,7 +13,7 @@ use grdr_core::detect::types::{
 use grdr_model::error::CODE_UNAUTHORIZED;
 use grdr_model::{ActionClass, LayerKind, LayerLock, LayerModeSetting, Mode};
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::store::detection_packs::DetectionRuleModeChange;
 use crate::store::{AppState, StorageBackend};
 
@@ -28,11 +28,10 @@ fn approver_ctx(org_id: &str) -> AuthContext {
         principal_id: "approver@acme.example".to_owned(),
         tenant_id: org_id.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec![
-            "policy:read".to_owned(),
-            "policy:write".to_owned(),
-            "policy:approve".to_owned(),
-        ],
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-approver".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }
@@ -42,7 +41,10 @@ fn writer_without_approver_ctx(org_id: &str) -> AuthContext {
         principal_id: "writer@acme.example".to_owned(),
         tenant_id: org_id.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec!["policy:read".to_owned(), "policy:write".to_owned()],
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-author".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }
@@ -98,7 +100,7 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     // Even if caller supplies Block in VerifiedDetectionContent, newly installed pack defaults to Watch.
     let installed = state
         .install_detection_pack(
-            &approver,
+            &non_approver,
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.suite".to_owned(),
@@ -187,7 +189,7 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     // Operator plane and wrong org are also refused.
     let op_ctx = AuthContext {
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:*".to_owned(), "policy:approve".to_owned()],
+        roles: vec!["platform-operator".to_owned()],
         ..approver.clone()
     };
     let op_err = state
@@ -314,7 +316,7 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     }
     let core_summary = reopened
         .install_detection_pack(
-            &approver,
+            &non_approver,
             org,
             &VerifiedDetectionContent {
                 pack_id: "grdr.det.core".to_owned(),
@@ -363,6 +365,32 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
         .expect_err("non-approver cannot promote pack out of Watch");
     assert_eq!(pack_err.code, CODE_UNAUTHORIZED);
 
+    let self_err = reopened
+        .set_detection_pack_mode(
+            &AuthContext {
+                roles: vec!["policy-author".to_owned(), "policy-approver".to_owned()],
+                ..non_approver.clone()
+            },
+            org,
+            "grdr.det.core",
+            LayerKind::Org,
+            LayerModeSetting {
+                mode: Mode::Block,
+                lock: LayerLock::Default,
+            },
+            t0,
+        )
+        .await
+        .expect_err("installer cannot self-approve promoting own pack");
+    assert_eq!(self_err.code, CODE_UNAUTHORIZED);
+    assert!(
+        self_err
+            .message
+            .contains("PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        "expected self-approval forbid reason, got: {}",
+        self_err.message
+    );
+
     let pack_ok = reopened
         .set_detection_pack_mode(
             &approver,
@@ -398,12 +426,14 @@ async fn experimental_and_deprecated_rules_refuse_block_promotion_and_unknown_pa
     let approver = approver_ctx(org);
     let t0 = Timestamp::from_second(1_700_000_000).expect("t0");
 
+    let writer = writer_without_approver_ctx(org);
+
     let exp_yaml = "title: \"Exp\"\nid: 44444444-4444-4444-8444-444444444444\nstatus: experimental\nauthor: \"Sec\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel:\n    action_class: \"exec\"\n  condition: sel\nx_grdr:\n  row: 103\n  rule_id: mem.exp\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: record\n".to_owned();
     let dep_yaml = "title: \"Dep\"\nid: 55555555-5555-4555-8555-555555555555\nstatus: deprecated\nauthor: \"Sec\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel:\n    action_class: \"exec\"\n  condition: sel\nx_grdr:\n  row: 104\n  rule_id: mem.dep\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: record\n".to_owned();
 
     state
         .install_detection_pack(
-            &approver,
+            &writer,
             org,
             &VerifiedDetectionContent {
                 pack_id: "mem.pack".to_owned(),

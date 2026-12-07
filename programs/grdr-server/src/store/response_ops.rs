@@ -11,10 +11,122 @@ use grdr_model::{
     GrantScope, KillAction, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
     UpdateFindingInput,
 };
+use serde::{Deserialize, Serialize};
 
 use super::AppState;
+use super::kv::{Expect, tenant_key, tenant_prefix};
+
+const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionSponsorBinding {
+    sponsor_id: String,
+    bound_at: i64,
+}
+
+/// Who asked for an Exception, for the self-approval forbid.
+pub(crate) struct ApprovalRequester {
+    pub session_id: String,
+    pub person: Option<String>,
+}
 
 impl AppState {
+    /// Refuses a decision on an Exception by the agent session that asked for it or by the person
+    /// that session runs for (D-55 invariant 2). An approval that does not exist is left to the
+    /// decision itself to report.
+    pub(crate) async fn require_approval_decider(
+        &self,
+        auth: &crate::auth::AuthContext,
+        approval_id: &str,
+    ) -> Result<(), crate::connect_error::ApiError> {
+        let Some(requester) = self.approval_requester(&auth.tenant_id, approval_id).await else {
+            return Ok(());
+        };
+        crate::access::require_on(
+            self,
+            auth,
+            crate::access::perm::EXCEPTION_APPROVE,
+            crate::access::Target::Requested {
+                id: approval_id,
+                requester: &requester.session_id,
+                requester_sponsor: requester.person.as_deref(),
+            },
+        )
+    }
+
+    /// Records the authoritative Console sponsor (`sponsor_id`) bound to agent session `session_id`
+    /// from an OAuth / ID-JAG lease, bounded per organisation.
+    pub(crate) fn bind_session_sponsor(&self, tenant_id: &str, session_id: &str, sponsor_id: &str) {
+        let session = session_id.trim();
+        let sponsor = sponsor_id.trim();
+        if session.is_empty() || sponsor.is_empty() {
+            return;
+        }
+        let prefix = tenant_prefix(tenant_id);
+        let key = tenant_key(tenant_id, session);
+        let exists = self
+            .kv
+            .get::<SessionSponsorBinding>(NS_SESSION_SPONSORS, &key)
+            .ok()
+            .flatten()
+            .is_some();
+        let cap = self.limits.server.federation.max_leases;
+        if !exists
+            && cap > 0
+            && let Ok(rows) = self
+                .kv
+                .list::<SessionSponsorBinding>(NS_SESSION_SPONSORS, &prefix)
+            && rows.len() >= cap
+            && let Some((oldest, _)) = rows.iter().min_by_key(|(_, entry)| entry.value.bound_at)
+        {
+            let _ = self.kv.delete(NS_SESSION_SPONSORS, oldest);
+        }
+        let binding = SessionSponsorBinding {
+            sponsor_id: sponsor.to_owned(),
+            bound_at: Timestamp::now().as_second(),
+        };
+        let _ = self
+            .kv
+            .put(NS_SESSION_SPONSORS, &key, Expect::Any, &binding);
+    }
+
+    pub(crate) fn session_sponsor(&self, tenant_id: &str, session_id: &str) -> Option<String> {
+        let session = session_id.trim();
+        if session.is_empty() {
+            return None;
+        }
+        let key = tenant_key(tenant_id, session);
+        self.kv
+            .get::<SessionSponsorBinding>(NS_SESSION_SPONSORS, &key)
+            .ok()
+            .flatten()
+            .map(|entry| entry.value.sponsor_id)
+    }
+
+    /// The session that asked for Exception `approval_id` and its authoritative sponsor: the person
+    /// named by the session's lease/sponsor binding, or else the owner bound when the device was
+    /// admitted. Endpoint-reported `attempts.user_id` and `device.user_id` are never used.
+    pub(crate) async fn approval_requester(
+        &self,
+        tenant_id: &str,
+        approval_id: &str,
+    ) -> Option<ApprovalRequester> {
+        let (session_id, device_owner) = {
+            let data = self.inner.read().await;
+            let approval = data.approvals.iter().find(|a| a.id == approval_id)?;
+            let device_owner = data
+                .device_owners
+                .get(&approval.device_id)
+                .filter(|owner| owner.bound_at <= approval.requested_at)
+                .map(|owner| owner.user_id.clone());
+            (approval.session_id.clone(), device_owner)
+        };
+        let person = self
+            .session_sponsor(tenant_id, &session_id)
+            .or(device_owner);
+        Some(ApprovalRequester { session_id, person })
+    }
+
     pub async fn decide_approval(
         &self,
         approval_id: &str,
@@ -140,7 +252,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "approval.decided",
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
             None,
@@ -192,7 +304,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "finding.updated",
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
             None,
@@ -245,7 +357,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "kill_switch.updated",
             "Kill switch state updated".into(),
             None,

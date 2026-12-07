@@ -20,6 +20,8 @@ pub struct VerifiedResourceToken {
     pub subject: String,
     pub scopes: Vec<String>,
     pub jti: String,
+    /// The principal the agent acts for; its roles bound what the token's scopes may reach.
+    pub sponsor_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,9 +128,15 @@ impl FederationState {
             subject: claims.sub,
             scopes: claims.scope.split_whitespace().map(str::to_owned).collect(),
             jti: claims.jti,
+            sponsor_id: lease.sponsor_id.clone(),
         })
     }
 }
+
+/// The sponsor of test tokens, bound to every built-in Console role so a test's scopes alone
+/// decide what its agent reaches.
+#[cfg(test)]
+pub(crate) const TEST_SPONSOR: &str = "sponsor_test";
 
 #[cfg(test)]
 impl FederationState {
@@ -176,10 +184,20 @@ impl FederationState {
             session_id: "ses_test".into(),
             instance_agi_id: "agi_test".into(),
             device_id: Some("dev_test".into()),
-            sponsor_id: "sponsor_test".into(),
+            sponsor_id: TEST_SPONSOR.into(),
             expires_at: now.saturating_add(ttl_secs.max(0)),
             revoked: false,
         });
+        self.app
+            .bind_session_sponsor(tenant_id, "ses_test", TEST_SPONSOR);
+        self.app.role_bindings.rebind(
+            tenant_id,
+            TEST_SPONSOR,
+            crate::access::Binding {
+                kind: crate::auth::PrincipalKind::Person,
+                roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            },
+        );
         token
     }
 }

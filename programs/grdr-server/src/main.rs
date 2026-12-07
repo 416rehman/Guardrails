@@ -6,8 +6,10 @@ compile_error!(
     "The `demo-seed` feature is for development builds and cannot be enabled in a release build."
 );
 
+mod access;
 mod aip;
 mod auth;
+mod auth_context;
 mod auth_principals;
 mod bff;
 mod boot_config;
@@ -298,6 +300,10 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
+    if let Err(message) = access::preflight() {
+        error!(message = %message, "The permission catalogue did not load");
+        return ExitCode::FAILURE;
+    }
     let principals = match principals::load_principals(&boot) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -308,6 +314,14 @@ async fn main() -> ExitCode {
 
     if let Err(reason) = device_auth::parse_trusted_proxies(&args.trusted_proxies) {
         error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
+        return ExitCode::FAILURE;
+    }
+
+    if let Err(conflict) = state
+        .role_bindings
+        .bind_principals(principals.by_token_sha256.values())
+    {
+        error!(code = access::CODE_ROLE_BINDING_CONFLICT, %conflict, "Conflicting role bindings");
         return ExitCode::FAILURE;
     }
 
@@ -506,6 +520,8 @@ async fn main() -> ExitCode {
         Ok(services) => services,
         Err(code) => return code,
     };
+    access::custom_roles::recover_pending_audit(&state).await;
+    access::custom_roles::warn_unresolved(&state);
     let bootstrap_notice = services.start(&state);
     if let Some(operator) = &browser.operator {
         operator.start_bootstrap_worker();

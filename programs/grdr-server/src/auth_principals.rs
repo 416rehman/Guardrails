@@ -8,13 +8,14 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use grdr_crypto::sha256_hex;
+use grdr_schema::access::Realm;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
     AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT,
-    OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
+    OPERATOR_ADMIN_ID, PrincipalIdentity, PrincipalKind, ServerSecurityConfig, constant_time_eq,
 };
 
 impl ServerSecurityConfig {
@@ -62,19 +63,16 @@ pub(crate) fn resolve_console_principal(
             principal_id: CONSOLE_ADMIN_ID.into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: PrincipalKind::ServiceAccount,
+            roles: crate::access::all_builtin_roles(Realm::Console),
+            token_scopes: None,
+            sponsor: None,
             confirmation: hdr_confirm,
         });
     }
     security
         .principal_for_token(token, AuthPlane::Console)
-        .map(|id| AuthContext {
-            principal_id: id.principal_id.clone(),
-            tenant_id: id.tenant_id.clone(),
-            plane: AuthPlane::Console,
-            scopes: id.scopes.clone(),
-            confirmation: parse_confirm_assertion(headers, id.assurance),
-        })
+        .map(|id| configured_context(id, AuthPlane::Console, headers))
 }
 
 pub(crate) fn resolve_operator_principal(
@@ -90,24 +88,33 @@ pub(crate) fn resolve_operator_principal(
             principal_id: OPERATOR_ADMIN_ID.into(),
             tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into()],
+            kind: PrincipalKind::ServiceAccount,
+            roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: hdr_confirm,
         });
     }
     security
         .principal_for_token(token, AuthPlane::Operator)
-        .map(|id| AuthContext {
-            principal_id: id.principal_id.clone(),
-            tenant_id: id.tenant_id.clone(),
-            plane: AuthPlane::Operator,
-            scopes: id
-                .scopes
-                .iter()
-                .filter(|scope| scope.starts_with("operator:"))
-                .cloned()
-                .collect(),
-            confirmation: parse_confirm_assertion(headers, id.assurance),
-        })
+        .map(|id| configured_context(id, AuthPlane::Operator, headers))
+}
+
+fn configured_context(
+    id: &PrincipalIdentity,
+    plane: AuthPlane,
+    headers: &HeaderMap,
+) -> AuthContext {
+    AuthContext {
+        principal_id: id.principal_id.clone(),
+        tenant_id: id.tenant_id.clone(),
+        plane,
+        kind: id.kind,
+        roles: id.roles.clone(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: parse_confirm_assertion(headers, id.assurance),
+    }
 }
 
 pub(crate) fn parse_confirm_assertion(

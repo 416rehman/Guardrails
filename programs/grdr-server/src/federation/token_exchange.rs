@@ -341,6 +341,8 @@ pub async fn handle_token_exchange(
         now_sec,
     )?;
     st.persist_runtime(&rt)?;
+    st.app
+        .bind_session_sponsor(&tenant_id, &subject_lease.session_id, &sponsor_id);
 
     Ok(Json(OAuthTokenResponse {
         access_token: jwt,

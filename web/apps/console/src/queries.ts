@@ -35,6 +35,7 @@ export const consoleQueryKeys = {
   userDetail: (id: string, identityMode?: string) =>
     [CONSOLE_SCOPE, "userDetail", { id, identityMode }] as const,
   privacyConfig: () => [CONSOLE_SCOPE, "privacyConfig", {}] as const,
+  roles: () => [CONSOLE_SCOPE, "roles", {}] as const,
   devices: (params: Record<string, unknown> = {}) => [CONSOLE_SCOPE, "devices", params] as const,
   devicesPage: (params: Record<string, unknown>) => [CONSOLE_SCOPE, "devicesPage", params] as const,
   agentsPage: (params: Record<string, unknown>) => [CONSOLE_SCOPE, "agentsPage", params] as const,

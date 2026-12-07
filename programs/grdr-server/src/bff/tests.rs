@@ -36,7 +36,7 @@ fn console_account(id: &str) -> Account {
     Account {
         id: id.into(),
         tenant: DEFAULT_TENANT.into(),
-        scopes: vec!["overview:read".into(), "activity:read".into()],
+        roles: vec!["content-reader".into()],
     }
 }
 
@@ -90,7 +90,7 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
         .issue(Account {
             id: "opr_floor".into(),
             tenant: OPERATOR_TENANT.into(),
-            scopes: vec!["operator:*".into()],
+            roles: vec!["platform-operator".into()],
         })
         .unwrap();
     let console_routes = routes::build_console_router_with_security(
@@ -681,21 +681,21 @@ async fn live_events_apply_tenant_and_scope_before_serializing() {
     let mut stream = response.into_body().into_data_stream();
     app.emit_live(
         "org_other",
-        "activity:read",
+        "session.metadata.read",
         "activity",
         "other-tenant".into(),
         None,
     );
     app.emit_live(
         DEFAULT_TENANT,
-        "audit:read",
+        "audit.read",
         "audit",
         "outside-scope".into(),
         None,
     );
     app.emit_live(
         DEFAULT_TENANT,
-        "activity:read",
+        "session.metadata.read",
         "activity",
         "allowed-event".into(),
         None,
@@ -1375,16 +1375,21 @@ mod security_audit_e2e {
             principal_id: "op_cli".into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:write".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["platform-operator".into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::StepUpVerified,
         };
-        assert!(crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(60)).is_ok());
+        assert!(
+            crate::bff::operator_policy::authorize_revision(&app(), &step_up_ctx, Some(60)).is_ok()
+        );
         assert_eq!(
-            crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(301)),
+            crate::bff::operator_policy::authorize_revision(&app(), &step_up_ctx, Some(301)),
             Err(Error::Forbidden)
         );
         assert_eq!(
-            crate::bff::operator_policy::authorize_revision(&step_up_ctx, None),
+            crate::bff::operator_policy::authorize_revision(&app(), &step_up_ctx, None),
             Err(Error::Forbidden)
         );
 
@@ -1395,7 +1400,10 @@ mod security_audit_e2e {
             principal_id: "op_cli".into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:read".into(), "operator:write".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["platform-observer".into(), "platform-operator".into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
         let challenge = issue_challenge(&app.operator_kv, 60, &cli_auth).unwrap();
@@ -1406,7 +1414,8 @@ mod security_audit_e2e {
                 principal_id: "op_cli".into(),
                 tenant_id: DEFAULT_TENANT.into(),
                 plane: AuthPlane::Operator,
-                scopes: vec!["operator:read".into(), "operator:write".into()],
+                kind: crate::auth::PrincipalKind::ServiceAccount,
+                roles: vec!["platform-observer".into(), "platform-operator".into()],
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );
@@ -1845,7 +1854,7 @@ mod security_audit_e2e {
             Account {
                 id: "acc_alice".into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec![],
+                roles: vec![],
             },
         )]);
         assert!(config::validate_accounts(&console, &empty_scopes).is_ok());
@@ -1854,17 +1863,22 @@ mod security_audit_e2e {
             Account {
                 id: "acc_alice".into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec!["".into()],
+                roles: vec!["".into()],
             },
             Account {
                 id: "acc_alice".into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec!["policy:*".into()],
+                roles: vec!["policy:*".into()],
             },
             Account {
                 id: "acc_alice".into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec!["policy: read".into()],
+                roles: vec!["policy: read".into()],
+            },
+            Account {
+                id: "acc_alice".into(),
+                tenant: DEFAULT_TENANT.into(),
+                roles: vec!["platform-operator".into()],
             },
         ] {
             let accounts = BTreeMap::from([("sub-bad".into(), bad_console)]);
@@ -1875,7 +1889,7 @@ mod security_audit_e2e {
             Account {
                 id: crate::auth::CONSOLE_ADMIN_ID.to_ascii_uppercase(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec!["overview:read".into()],
+                roles: vec!["auditor".into()],
             },
         )]);
         assert!(config::validate_accounts(&console, &reserved_console).is_err());
@@ -1884,22 +1898,27 @@ mod security_audit_e2e {
             Account {
                 id: "opr_alice".into(),
                 tenant: OPERATOR_TENANT.into(),
-                scopes: vec!["".into()],
+                roles: vec!["".into()],
             },
             Account {
                 id: "opr_alice".into(),
                 tenant: OPERATOR_TENANT.into(),
-                scopes: vec!["operator:bogus".into()],
+                roles: vec!["operator:bogus".into()],
             },
             Account {
                 id: "opr_alice".into(),
                 tenant: OPERATOR_TENANT.into(),
-                scopes: vec!["policy:*".into()],
+                roles: vec!["policy:*".into()],
+            },
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                roles: vec!["auditor".into()],
             },
             Account {
                 id: "opr_BOOTSTRAP_OWNER".into(),
                 tenant: OPERATOR_TENANT.into(),
-                scopes: vec!["operator:read".into()],
+                roles: vec!["platform-observer".into()],
             },
         ] {
             let accounts = BTreeMap::from([("sub-bad-op".into(), bad_operator)]);
@@ -1909,12 +1928,12 @@ mod security_audit_e2e {
         assert!(bootstrap::is_bootstrap_account(&Account {
             id: "opr_BOOTSTRAP_OWNER".into(),
             tenant: "OPERATOR-REALM".into(),
-            scopes: vec!["operator:*".into()],
+            roles: vec!["platform-operator".into()],
         }));
         assert!(!bootstrap::is_bootstrap_account(&Account {
             id: "opr_alice".into(),
             tenant: OPERATOR_TENANT.into(),
-            scopes: vec!["operator:read".into()],
+            roles: vec!["platform-observer".into()],
         }));
     }
 

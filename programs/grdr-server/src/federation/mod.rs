@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod authzen_resources;
 mod enrol;
 mod enrol_json;
 mod enrol_validate;
@@ -21,6 +22,7 @@ mod oauth_token;
 mod oidc;
 mod oidc_authzen;
 mod persist;
+mod route_permissions;
 mod runtime;
 mod scim;
 mod scim_resources;
@@ -35,6 +37,8 @@ mod workload_enrol;
 use axum::Router;
 use axum::routing::{get, post};
 
+#[cfg(test)]
+pub(crate) use mcp_access::TEST_SPONSOR;
 pub use persist::load_limits;
 pub use types::FederationState;
 
@@ -171,5 +175,9 @@ pub fn protected_routes(state: FederationState) -> Router<()> {
             "/grdr.api.connect.v1alpha1.ConnectService/CheckGoldenImagePrepare",
             post(enrol_validate::check_golden_image_prepare),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            route_permissions::require_route_permission,
+        ))
         .with_state(state)
 }

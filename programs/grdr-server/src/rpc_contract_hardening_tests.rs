@@ -78,7 +78,10 @@ async fn mcp_sensitive_reads_record_the_agent_channel_and_the_user() {
         principal_id: "user@alpha.example".into(),
         tenant_id: ALPHA_TENANT.into(),
         plane: AuthPlane::Console,
-        scopes: vec!["mcp:api-read".into(), "users:read".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["auditor".to_owned()],
+        token_scopes: Some(vec!["mcp:api-read".into(), "account.read".into()]),
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
     let spec = find_method(USERS_LIST).unwrap();

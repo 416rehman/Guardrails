@@ -33,13 +33,12 @@ pub use self::types::{
 use self::types::{
     ScopedDetectionLayer, SimulatedDetectionRecord, StoredDetectionPack, StoredDetectionRule,
     build_detection_rule_overviews, count_rule_hits_7d, effective_stored_rule_mode,
-    get_stored_pack, get_stored_rule, pack_storage_key, resolve_from_scoped, resolve_pack_modes,
-    trim_simulated_hits, upsert_layer_pack_mode, upsert_layer_rule_mode,
+    enforce_approver_for_transition, get_stored_pack, get_stored_rule, pack_storage_key,
+    require_console_tenant, resolve_from_scoped, resolve_pack_modes, trim_simulated_hits,
+    upsert_layer_pack_mode, upsert_layer_rule_mode,
 };
 use super::AppState;
-use crate::auth::{AuthContext, AuthPlane};
-
-const APPROVER_SCOPE: &str = "policy:approve";
+use crate::auth::AuthContext;
 
 #[cfg_attr(
     not(test),
@@ -59,10 +58,13 @@ impl AppState {
         now: Timestamp,
     ) -> Result<InstalledDetectionPackSummary, CodedError> {
         require_console_tenant(auth, org_id)?;
-        if !auth.allows_scope("policy:write") {
+        if !crate::access::permits(self, auth, crate::access::perm::POLICY_DRAFT_WRITE) {
             return Err(CodedError::new(
                 CODE_UNAUTHORIZED,
-                "Installing a detection pack requires `policy:write`.",
+                format!(
+                    "Installing a detection pack requires `{}`.",
+                    crate::access::perm::POLICY_DRAFT_WRITE,
+                ),
                 "Authenticate with a principal authorized to install detection packs.",
             ));
         }
@@ -130,6 +132,7 @@ impl AppState {
             pack_id: content.pack_id.clone(),
             version: content.version.clone(),
             installed_at: now,
+            installed_by: auth.principal_id.clone(),
             rules,
         };
 
@@ -295,9 +298,18 @@ impl AppState {
     ) -> Result<ResolvedDetectionPackModes, CodedError> {
         require_console_tenant(auth, org_id)?;
         let mut guard = self.inner.write().await;
-        let _ = get_stored_pack(&guard.detections, org_id, pack_id)?;
+        let installed_by = get_stored_pack(&guard.detections, org_id, pack_id)?
+            .installed_by
+            .clone();
         let prev = resolve_pack_modes(&guard.detections, org_id, pack_id)?;
-        enforce_approver_for_transition(auth, prev.pack_mode, setting.mode)?;
+        enforce_approver_for_transition(
+            self,
+            auth,
+            pack_id,
+            &installed_by,
+            prev.pack_mode,
+            setting.mode,
+        )?;
 
         let mut candidate = guard
             .detections
@@ -374,8 +386,18 @@ impl AppState {
         }
 
         let prev = resolve_pack_modes(&guard.detections, org_id, pack_id)?;
+        let installed_by = get_stored_pack(&guard.detections, org_id, pack_id)?
+            .installed_by
+            .clone();
         let prev_effective = effective_stored_rule_mode(&rule, &prev);
-        enforce_approver_for_transition(auth, prev_effective, setting.mode)?;
+        enforce_approver_for_transition(
+            self,
+            auth,
+            pack_id,
+            &installed_by,
+            prev_effective,
+            setting.mode,
+        )?;
 
         let mut candidate = guard
             .detections
@@ -431,44 +453,4 @@ impl AppState {
                 )
             })
     }
-}
-
-fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedError> {
-    if auth.plane != AuthPlane::Console {
-        return Err(CodedError::new(
-            CODE_UNAUTHORIZED,
-            "Detection pack configuration requires Console realm credentials.",
-            "Authenticate on the tenant Console plane.",
-        ));
-    }
-    if org_id.trim().is_empty() || auth.tenant_id != org_id {
-        return Err(CodedError::new(
-            CODE_UNAUTHORIZED,
-            "Detection pack changes must target the authenticated organisation.",
-            "Target your own tenant organisation id.",
-        ));
-    }
-    Ok(())
-}
-
-fn enforce_approver_for_transition(
-    auth: &AuthContext,
-    previous: Mode,
-    next: Mode,
-) -> Result<(), CodedError> {
-    let needs_approver = matches!(next, Mode::Ask | Mode::Block)
-        || (previous == Mode::Watch && next != Mode::Watch)
-        || next > previous;
-    if needs_approver && !auth.allows_scope(APPROVER_SCOPE) {
-        return Err(CodedError::new(
-            CODE_UNAUTHORIZED,
-            format!(
-                "Transitioning detection mode from {} to {} requires the approver role (`{APPROVER_SCOPE}`).",
-                previous.label(),
-                next.label()
-            ),
-            "Authenticate with a principal carrying `policy:approve` before promoting out of Watch or to Block.",
-        ));
-    }
-    Ok(())
 }

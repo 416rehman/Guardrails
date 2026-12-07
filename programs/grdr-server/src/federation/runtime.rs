@@ -186,6 +186,15 @@ fn build_federation_state(
     let load_error = state_dir
         .as_ref()
         .and_then(|dir| load_snapshot_strict(dir, &snapshot_key, max_bytes, &mut rt).err());
+    if load_error.is_none() {
+        for (tenant_id, tenant) in &rt.tenants {
+            for lease in &tenant.leases {
+                if !lease.revoked {
+                    app.bind_session_sponsor(tenant_id, &lease.session_id, &lease.sponsor_id);
+                }
+            }
+        }
+    }
     let ledger = TokenUseLedger::from_app(&app);
     FederationState {
         app,
@@ -353,16 +362,22 @@ pub(super) fn update_tenant_persisted<T>(
     Ok(result)
 }
 
-pub fn require_console_scope<'a>(
+pub fn require_console_permission<'a>(
+    roles: &dyn crate::access::RoleSource,
     auth: Option<&'a AuthContext>,
-    scope: &str,
+    permission: &str,
 ) -> Result<&'a AuthContext, FedError> {
+    let ctx = console_caller(auth)?;
+    crate::access::require(roles, ctx, permission).map_err(FedError)?;
+    Ok(ctx)
+}
+
+/// The console principal calling a federation route, whose permission `routes.json` names and
+/// the route layer has already checked.
+pub fn console_caller(auth: Option<&AuthContext>) -> Result<&AuthContext, FedError> {
     let ctx = auth.ok_or_else(|| api_unauthorized("authenticated console principal required"))?;
-    if ctx.plane != AuthPlane::Console || !ctx.allows_scope(scope) {
-        return Err(api_denied(&format!(
-            "principal `{}` lacks required `{scope}` scope",
-            ctx.principal_id
-        )));
+    if ctx.plane != AuthPlane::Console {
+        return Err(api_denied("a Console principal is required"));
     }
     Ok(ctx)
 }

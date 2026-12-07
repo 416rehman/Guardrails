@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
-use super::methods_surfaces::SURFACES_AND_OPERATOR_METHODS;
+use super::methods::{IdempotencyLevel, MethodDescriptor};
 use super::types::{AuditClass, ConfirmClass, RateClass};
 
 const OPERATIONS_SVC: &str = "grdr.api.operations.v1alpha1.OperationsService";
@@ -13,7 +12,7 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         method: "GetOperation",
         path: "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
         idempotency: IdempotencyLevel::NoSideEffects,
-        scope: "operations:read",
+        permission: "policy.read",
         audit: AuditClass::Read,
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
@@ -25,7 +24,7 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         method: "ListOperations",
         path: "/grdr.api.operations.v1alpha1.OperationsService/ListOperations",
         idempotency: IdempotencyLevel::NoSideEffects,
-        scope: "operations:read",
+        permission: "policy.read",
         audit: AuditClass::Read,
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
@@ -37,7 +36,7 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         method: "CancelOperation",
         path: "/grdr.api.operations.v1alpha1.OperationsService/CancelOperation",
         idempotency: IdempotencyLevel::Unknown,
-        scope: "operations:write",
+        permission: "policy.draft.write",
         audit: AuditClass::Mutation,
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::Consequence,
@@ -49,7 +48,7 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         method: "WaitOperation",
         path: "/grdr.api.operations.v1alpha1.OperationsService/WaitOperation",
         idempotency: IdempotencyLevel::NoSideEffects,
-        scope: "operations:read",
+        permission: "policy.read",
         audit: AuditClass::Read,
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
@@ -57,15 +56,3 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         collection: None,
     },
 ];
-
-/// Every served RPC method, from each table, in one pass.
-pub fn all_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
-    ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-        .chain(OPERATIONS_METHODS.iter())
-}
-
-pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
-    all_methods().find(|entry| entry.path == path)
-}
