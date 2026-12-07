@@ -1215,7 +1215,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict` and run `grdr doctor`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:006f3bd7e6e6e4e7edadcf87b467009fbdea09777f199eb7787f48969b9f8cd8 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:b8ec5cfded145b469a9797fd134fc888afc05db062ea42c89bc16d5e9443f78b -->
 ---
 id: ref-error-codes
 type: reference
@@ -1237,7 +1237,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (659 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (660 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1414,6 +1414,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-DETECT-0004` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0005` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0007` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |

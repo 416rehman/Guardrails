@@ -55,6 +55,7 @@ pub(crate) struct DetectorBridge {
     install_profile: InstallProfile,
     default_mode: Mode,
     active_mode: Mode,
+    rule_overrides: BTreeMap<String, Mode>,
     content_detector: ContentGuardDetector,
     sigma: SigmaDetectionEngine,
     intel_indexes: Vec<IntelIndex>,
@@ -148,7 +149,8 @@ impl DetectorBridge {
             remediate_approvers: BTreeMap::new(),
         };
 
-        let sigma = load_sigma_engine(&host, default_mode)?;
+        let rule_overrides = BTreeMap::new();
+        let sigma = load_sigma_engine(&host, default_mode, rule_overrides.clone())?;
         let intel_indexes = load_intel_indexes(EMBEDDED_INTEL_PACKS)?;
         let mut hmac_key = [0u8; 32];
         fill_random(&mut hmac_key)
@@ -159,6 +161,7 @@ impl DetectorBridge {
             install_profile,
             default_mode,
             active_mode: default_mode,
+            rule_overrides,
             content_detector: ContentGuardDetector { hmac_key },
             sigma,
             intel_indexes,
@@ -173,16 +176,25 @@ impl DetectorBridge {
         self.default_mode
     }
 
-    pub(crate) fn reload_mode(&mut self, next_mode: Mode) -> Result<(), EngineError> {
+    pub(crate) fn reload_modes(
+        &mut self,
+        next_mode: Mode,
+        next_overrides: BTreeMap<String, Mode>,
+    ) -> Result<(), EngineError> {
         if next_mode == self.active_mode {
+            if next_overrides != self.rule_overrides {
+                self.sigma.set_rule_overrides(next_overrides.clone());
+                self.rule_overrides = next_overrides;
+            }
             return Ok(());
         }
         let saved = self.sigma.snapshot();
-        let mut next = load_sigma_engine(&self.host, next_mode)?;
+        let mut next = load_sigma_engine(&self.host, next_mode, next_overrides.clone())?;
         next.restore(&saved)
             .map_err(|err| EngineError::InvalidBundle(format!("sigma restore: {err}")))?;
         self.sigma = next;
         self.active_mode = next_mode;
+        self.rule_overrides = next_overrides;
         Ok(())
     }
 
@@ -456,10 +468,12 @@ fn run_sigma_rules(
         if intent.simulated {
             continue;
         }
-        let next_v = if intent.mode_applied >= Mode::Block {
-            Some(Verdict::Deny)
-        } else if intent.mode_applied == Mode::Ask {
+        let next_v = if intent.verbs.iter().any(|v| v == "hold-for-grant") {
             Some(Verdict::StepUp)
+        } else if intent.mode_applied >= Mode::Block
+            && intent.verbs.iter().any(|v| v != "capture-evidence")
+        {
+            Some(Verdict::Deny)
         } else {
             None
         };
@@ -493,6 +507,7 @@ fn derive_target_classes<'a>(attempt: &ActionAttempt, tags: &'a [String]) -> Vec
 fn load_sigma_engine(
     host: &HostProfile,
     pack_mode: Mode,
+    rule_overrides: BTreeMap<String, Mode>,
 ) -> Result<SigmaDetectionEngine, EngineError> {
     let raw_rules_yaml: Vec<String> = EMBEDDED_DETECTION_RULES
         .iter()
@@ -504,7 +519,8 @@ fn load_sigma_engine(
         raw_rules_yaml,
         pack_mode,
     };
-    let (sigma, _report) = SigmaDetectionEngine::load(&content, host)
-        .map_err(|err| EngineError::InvalidBundle(format!("sigma load: {err}")))?;
+    let (sigma, _report) =
+        SigmaDetectionEngine::load_with_overrides(&content, rule_overrides, host)
+            .map_err(|err| EngineError::InvalidBundle(format!("sigma load: {err}")))?;
     Ok(sigma)
 }

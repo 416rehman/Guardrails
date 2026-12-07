@@ -10,8 +10,9 @@ use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity, Prove
 
 use crate::detect::corr::compute_scoped_dedup_key;
 use crate::detect::types::{
-    DetectOutput, DetectState, EventView, MAX_ENGINE_DEDUP_KEYS, MAX_ENGINE_LINEAGES,
-    MAX_PROBE_BUCKETS,
+    DEFAULT_DETECT_LAG_BACKLOG_EVENTS, DEFAULT_DETECT_LAG_MS, DetectError, DetectOutput,
+    DetectState, EventView, MAX_CORRELATION_ENTRIES_PER_LINEAGE, MAX_ENGINE_DEDUP_KEYS,
+    MAX_ENGINE_LINEAGES, MAX_GROUP_KEYS_PER_LINEAGE, MAX_GROUP_KEYS_PER_RULE, MAX_PROBE_BUCKETS,
 };
 
 const HOOK_SILENT_WINDOW_SECS: i64 = 120;
@@ -334,4 +335,136 @@ pub(super) fn deterministic_id(kind: &str, device_id: &str, suffix: &str) -> Str
     let digest = domain_sha256_digest("grdr.detect.id.v1", &buf);
     let hex = encode_lower_hex(&digest);
     hex.get(..20).unwrap_or(&hex).to_owned()
+}
+
+pub(super) fn emit_detect_lag_finding(
+    device_id: &str,
+    device_name: &str,
+    queued_events: usize,
+    lag_ms: i64,
+    observed_at: jiff::Timestamp,
+    out: &mut DetectOutput,
+) {
+    if queued_events <= DEFAULT_DETECT_LAG_BACKLOG_EVENTS && lag_ms <= DEFAULT_DETECT_LAG_MS {
+        return;
+    }
+    out.coverage_gaps.push("detect-lag".into());
+    out.findings.push(Finding {
+        organisation: None,
+        id: format!(
+            "fnd_{}",
+            deterministic_id("detect-lag", device_id, &queued_events.to_string())
+        ),
+        session_id: "system".into(),
+        device_id: device_id.to_owned(),
+        device_name: device_name.to_owned(),
+        agent_name: "grdr-engine".into(),
+        class: FindingClass::CoverageGap,
+        finding_class_other: None,
+        severity: FindingSeverity::Medium,
+        lifecycle: FindingLifecycle::Open,
+        rule_id: Some("health.coverage.detect-lag".into()),
+        title: "Detection pipeline backlog exceeded target".into(),
+        summary: format!("queued={queued_events}, lag_ms={lag_ms}"),
+        target: "detect-lag".into(),
+        detected_at: observed_at,
+    });
+}
+
+pub(super) fn emit_state_overflow_finding(
+    state: &mut DetectState,
+    ev: &EventView<'_>,
+    rule_id: &str,
+    container_key: &str,
+    out: &mut DetectOutput,
+) {
+    out.coverage_gaps.push("detect.state-overflow".into());
+    emit_builtin_finding(
+        state,
+        ev,
+        &BuiltinFindingSpec {
+            rule_id: "detect.state-overflow",
+            class: FindingClass::CoverageGap,
+            severity: FindingSeverity::Medium,
+            title: "Correlation state capacity reached; evicted oldest group key",
+            summary: "Rule reached 256 group keys or 4096 lineage entries; oldest key evicted.",
+        },
+        &format!(
+            "{}:{}:{}:{}",
+            rule_id.len(),
+            rule_id,
+            container_key.len(),
+            container_key
+        ),
+        out,
+    );
+}
+
+pub(super) fn validate_restored_state(s: &DetectState) -> Result<(), DetectError> {
+    const MAX_PROBE_ENTRIES_PER_BUCKET: usize = 128;
+    if s.by_lineage.len() > MAX_ENGINE_LINEAGES
+        || s.emitted_dedup_keys.len() > MAX_ENGINE_DEDUP_KEYS
+        || s.emitted_dedup_order.len() != s.emitted_dedup_keys.len()
+        || s.judge_probe_history.len() > MAX_PROBE_BUCKETS
+        || s.judge_probe_pending_future_sec.len() > MAX_PROBE_BUCKETS
+        || s.hook_last_seen_sec.len() > MAX_ENGINE_LINEAGES
+        || s.sensor_exec_without_hook.len() > MAX_ENGINE_LINEAGES
+        || s.sensor_exec_last_seen_sec.len() > MAX_ENGINE_LINEAGES
+    {
+        return Err(DetectError::StateRestore(
+            "restored engine state exceeds global map bounds".into(),
+        ));
+    }
+    if !s
+        .judge_probe_pending_future_sec
+        .keys()
+        .all(|k| s.judge_probe_history.contains_key(k))
+        || s.sensor_exec_last_seen_sec.len() != s.sensor_exec_without_hook.len()
+        || !s
+            .sensor_exec_last_seen_sec
+            .keys()
+            .all(|k| s.sensor_exec_without_hook.contains_key(k))
+    {
+        return Err(DetectError::StateRestore(
+            "restored companion map invariant mismatch".into(),
+        ));
+    }
+    let order_set: BTreeSet<&str> = s.emitted_dedup_order.iter().map(String::as_str).collect();
+    if order_set.len() != s.emitted_dedup_keys.len()
+        || !s
+            .emitted_dedup_keys
+            .iter()
+            .all(|k| order_set.contains(k.as_str()))
+    {
+        return Err(DetectError::StateRestore(
+            "restored dedup key/order invariant mismatch".into(),
+        ));
+    }
+    if s.judge_probe_history
+        .values()
+        .any(|v| v.is_empty() || v.len() > MAX_PROBE_ENTRIES_PER_BUCKET)
+    {
+        return Err(DetectError::StateRestore(
+            "restored judge probe bucket exceeds entry bound".into(),
+        ));
+    }
+    for lineage in s.by_lineage.values() {
+        if lineage.entries.len() > MAX_CORRELATION_ENTRIES_PER_LINEAGE
+            || lineage.group_keys_by_rule.len() > MAX_GROUP_KEYS_PER_LINEAGE
+            || lineage.overflow_emitted_rules.len() > MAX_GROUP_KEYS_PER_LINEAGE
+            || !lineage
+                .overflow_emitted_rules
+                .iter()
+                .all(|r| lineage.group_keys_by_rule.contains_key(r))
+            || lineage
+                .group_keys_by_rule
+                .values()
+                .any(|keys| keys.len() > MAX_GROUP_KEYS_PER_RULE)
+        {
+            return Err(DetectError::StateRestore(
+                "restored correlation state exceeds lineage bounds".into(),
+            ));
+        }
+    }
+    Ok(())
 }

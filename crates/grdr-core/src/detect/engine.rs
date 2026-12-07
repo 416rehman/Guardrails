@@ -4,17 +4,17 @@
 //! `SigmaDetectionEngine` implementing `DetectionEngine` with bounded state, precompiled rules,
 //! built-in telemetry tamper/gap detectors, and deterministic SHA-256 deduplication (`D-09`, `D-54`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use jiff::Timestamp;
 
-use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity, Mode};
+use grdr_model::Mode;
 use grdr_schema::limits::load_embedded_limits;
 
 use crate::detect::builtins::{
-    BuiltinFindingSpec, deterministic_id, emit_builtin_finding, evaluate_builtin_rules,
-    insert_bounded_dedup_key,
+    emit_detect_lag_finding, emit_state_overflow_finding, evaluate_builtin_rules,
+    insert_bounded_dedup_key, validate_restored_state,
 };
 use crate::detect::corr::{
     compute_scoped_dedup_key, correlation_container_key, derive_hit_rule_key,
@@ -23,15 +23,16 @@ use crate::detect::corr::{
 use crate::detect::eval::{
     CompiledSigmaRule, compile_sigma_rule, evaluate_compiled_rule, scope_permits_rule,
 };
+use crate::detect::modes::{
+    FindingDisposition, build_rule_finding, classify_finding_notification,
+    experimental_disposition, resolve_rule_effective_mode,
+};
 use crate::detect::pack_sig::load_signed_detection_pack_from_dir;
 use crate::detect::response::{ResponseBreakerState, ResponseExecutor, ResponsePlanRequest};
-use crate::detect::sigma::parse_sigma_rule_for_verified_pack;
+use crate::detect::sigma::parse_sigma_rule_for_pack;
 use crate::detect::types::{
-    DEFAULT_DETECT_LAG_BACKLOG_EVENTS, DEFAULT_DETECT_LAG_MS, DetectError, DetectOutput,
-    DetectState, DetectionEngine, EventView, HostProfile, LoadReport,
-    MAX_CORRELATION_ENTRIES_PER_LINEAGE, MAX_ENGINE_DEDUP_KEYS, MAX_ENGINE_LINEAGES,
-    MAX_GROUP_KEYS_PER_LINEAGE, MAX_GROUP_KEYS_PER_RULE, MAX_PROBE_BUCKETS, SigmaRule, SkippedRule,
-    VerifiedDetectionContent,
+    DetectError, DetectOutput, DetectState, DetectionEngine, EventView, HostProfile, LoadReport,
+    MAX_ENGINE_LINEAGES, SigmaRule, SigmaStatus, SkippedRule, VerifiedDetectionContent,
 };
 
 const JUDGE_PROBE_WINDOW_SECS: i64 = 600;
@@ -42,6 +43,8 @@ pub struct SigmaDetectionEngine {
     rules: Vec<CompiledSigmaRule>,
     loaded_ids: BTreeSet<String>,
     pack_mode: Mode,
+    rule_overrides: BTreeMap<String, Mode>,
+    experimental_hits: BTreeMap<String, u64>,
     host: HostProfile,
     state: DetectState,
     executor: ResponseExecutor,
@@ -64,6 +67,46 @@ impl SigmaDetectionEngine {
         self.rules.iter().map(|compiled| &compiled.rule)
     }
 
+    #[must_use]
+    pub const fn pack_mode(&self) -> Mode {
+        self.pack_mode
+    }
+
+    pub fn set_rule_overrides(&mut self, rule_overrides: BTreeMap<String, Mode>) {
+        self.rule_overrides = rule_overrides;
+    }
+
+    #[must_use]
+    pub fn effective_rule_mode(&self, rule_id: &str) -> Option<Mode> {
+        self.rules
+            .iter()
+            .find(|c| c.rule.rule_id == rule_id)
+            .map(|c| resolve_rule_effective_mode(&c.rule, self.pack_mode, &self.rule_overrides))
+    }
+
+    #[must_use]
+    pub fn experimental_hits(&self) -> &BTreeMap<String, u64> {
+        &self.experimental_hits
+    }
+
+    /// Loads a pack with explicit per-rule mode overrides from organisation layer settings.
+    pub fn load_with_overrides(
+        content: &VerifiedDetectionContent,
+        rule_overrides: BTreeMap<String, Mode>,
+        host: &HostProfile,
+    ) -> Result<(Self, LoadReport), DetectError> {
+        Self::load_internal(content, rule_overrides, host, None, false)
+    }
+
+    /// Loads a verified pack including `deprecated` rules solely for historical replay.
+    pub fn load_for_replay(
+        content: &VerifiedDetectionContent,
+        rule_overrides: BTreeMap<String, Mode>,
+        host: &HostProfile,
+    ) -> Result<(Self, LoadReport), DetectError> {
+        Self::load_internal(content, rule_overrides, host, None, true)
+    }
+
     /// Loads and cryptographically verifies a signed detection pack directory directly from disk (`P14`).
     pub fn load_signed_pack(
         pack_dir: &std::path::Path,
@@ -72,19 +115,46 @@ impl SigmaDetectionEngine {
         pack_mode: Mode,
         host: &HostProfile,
     ) -> Result<(Self, LoadReport), DetectError> {
+        Self::load_signed_pack_with_overrides(
+            pack_dir,
+            trust_roots_path,
+            expected_pack_id,
+            pack_mode,
+            BTreeMap::new(),
+            host,
+        )
+    }
+
+    /// Loads and verifies a signed detection pack directory with per-rule layer overrides.
+    pub fn load_signed_pack_with_overrides(
+        pack_dir: &std::path::Path,
+        trust_roots_path: &std::path::Path,
+        expected_pack_id: &str,
+        pack_mode: Mode,
+        rule_overrides: BTreeMap<String, Mode>,
+        host: &HostProfile,
+    ) -> Result<(Self, LoadReport), DetectError> {
         let (content, verified) = load_signed_detection_pack_from_dir(
             pack_dir,
             trust_roots_path,
             expected_pack_id,
             pack_mode,
         )?;
-        Self::load_with_verified_digests(&content, host, Some(&verified.verified_rule_sha256s))
+        Self::load_internal(
+            &content,
+            rule_overrides,
+            host,
+            Some(&verified.verified_rule_sha256s),
+            false,
+        )
     }
 
-    fn load_with_verified_digests(
+    fn load_internal(
         content: &VerifiedDetectionContent,
+        rule_overrides: BTreeMap<String, Mode>,
         host: &HostProfile,
         verified_rule_digests: Option<&BTreeSet<String>>,
+        include_deprecated: bool,
     ) -> Result<(Self, LoadReport), DetectError> {
         let max_mb = detections_max_mb_cached();
         let max_bytes = max_mb.saturating_mul(BYTES_PER_MIB);
@@ -99,22 +169,11 @@ impl SigmaDetectionEngine {
         let mut loaded_ids = BTreeSet::new();
         let mut report = LoadReport::default();
         let mut max_span: i64 = 3_600;
-        let allow_official_origin = matches!(
-            content.pack_id.as_str(),
-            "grdr.det.core" | "grdr.det.experimental" | "grdr.det.tripwires"
-        );
-        let verify_shipped_core =
-            verified_rule_digests.is_none() && content.pack_id == "grdr.det.core";
 
         for (idx, raw) in content.raw_rules_yaml.iter().enumerate() {
-            match parse_sigma_rule_for_verified_pack(
-                raw,
-                allow_official_origin,
-                verified_rule_digests,
-                verify_shipped_core,
-            ) {
+            match parse_sigma_rule_for_pack(raw, &content.pack_id, verified_rule_digests) {
                 Ok(rule) => {
-                    if rule.status == crate::detect::types::SigmaStatus::Deprecated {
+                    if rule.status == SigmaStatus::Deprecated && !include_deprecated {
                         report.skipped_rules.push(SkippedRule {
                             rule_id: rule.rule_id,
                             reason: "could not evaluate: deprecated rules are replay-only".into(),
@@ -168,6 +227,8 @@ impl SigmaDetectionEngine {
                 rules,
                 loaded_ids,
                 pack_mode: content.pack_mode,
+                rule_overrides,
+                experimental_hits: BTreeMap::new(),
                 host: host.clone(),
                 state: DetectState::default(),
                 executor: ResponseExecutor::default(),
@@ -189,33 +250,14 @@ impl SigmaDetectionEngine {
         observed_at: Timestamp,
         out: &mut DetectOutput,
     ) {
-        if queued_events > DEFAULT_DETECT_LAG_BACKLOG_EVENTS || lag_ms > DEFAULT_DETECT_LAG_MS {
-            out.coverage_gaps.push("detect-lag".into());
-            out.findings.push(Finding {
-                organisation: None,
-                id: format!(
-                    "fnd_{}",
-                    deterministic_id(
-                        "detect-lag",
-                        &self.host.device_id,
-                        &queued_events.to_string(),
-                    )
-                ),
-                session_id: "system".into(),
-                device_id: self.host.device_id.clone(),
-                device_name: self.host.device_name.clone(),
-                agent_name: "grdr-engine".into(),
-                class: FindingClass::CoverageGap,
-                finding_class_other: None,
-                severity: FindingSeverity::Medium,
-                lifecycle: FindingLifecycle::Open,
-                rule_id: Some("health.coverage.detect-lag".into()),
-                title: "Detection pipeline backlog exceeded target".into(),
-                summary: format!("queued={queued_events}, lag_ms={lag_ms}"),
-                target: "detect-lag".into(),
-                detected_at: observed_at,
-            });
-        }
+        emit_detect_lag_finding(
+            &self.host.device_id,
+            &self.host.device_name,
+            queued_events,
+            lag_ms,
+            observed_at,
+            out,
+        );
     }
 
     fn process_matched_rule(
@@ -274,26 +316,7 @@ impl SigmaDetectionEngine {
             record_and_evaluate_correlation(lineage_state, &rule.rule_id, hit_rule_key, corr, ev)
         };
         if outcome.overflow_triggered_now {
-            out.coverage_gaps.push("detect.state-overflow".into());
-            emit_builtin_finding(
-                &mut self.state,
-                ev,
-                &BuiltinFindingSpec {
-                    rule_id: "detect.state-overflow",
-                    class: FindingClass::CoverageGap,
-                    severity: FindingSeverity::Medium,
-                    title: "Correlation state capacity reached; evicted oldest group key",
-                    summary: "Rule reached 256 group keys or 4096 lineage entries; oldest key evicted.",
-                },
-                &format!(
-                    "{}:{}:{}:{}",
-                    rule.rule_id.len(),
-                    rule.rule_id,
-                    container_key.len(),
-                    container_key
-                ),
-                out,
-            );
+            emit_state_overflow_finding(&mut self.state, ev, &rule.rule_id, &container_key, out);
         }
         if outcome.matched {
             let win = i64::try_from(corr.timespan_secs.max(1)).unwrap_or(1);
@@ -318,25 +341,28 @@ impl SigmaDetectionEngine {
         out: &mut DetectOutput,
     ) {
         let rule = &compiled.rule;
+        let effective_mode =
+            resolve_rule_effective_mode(rule, self.pack_mode, &self.rule_overrides);
         out.dedup_keys.push(dedup_key.to_owned());
-        out.findings.push(Finding {
-            organisation: None,
-            id: format!("fnd_{}", dedup_key.get(..24).unwrap_or(dedup_key)),
-            session_id: ev.session_id.to_owned(),
-            device_id: ev.device_id.to_owned(),
-            device_name: ev.device_name.to_owned(),
-            agent_name: ev.agent_name.to_owned(),
-            class: rule.finding_class,
-            finding_class_other: rule.finding_class_other.clone(),
-            severity: rule.severity,
-            lifecycle: FindingLifecycle::Open,
-            rule_id: Some(rule.rule_id.clone()),
-            title: rule.title.clone(),
-            summary: format!("row={} version={}", rule.row, rule.version),
-            target: ev.target.to_owned(),
-            detected_at: ev.observed_at,
-        });
+        if rule.status == SigmaStatus::Experimental {
+            let count = self
+                .experimental_hits
+                .get(&rule.rule_id)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1);
+            self.experimental_hits.insert(rule.rule_id.clone(), count);
+            out.experimental_hits.insert(rule.rule_id.clone(), count);
+            out.finding_dispositions
+                .push(experimental_disposition(rule, effective_mode));
+            return;
+        }
 
+        let finding = build_rule_finding(rule, ev, dedup_key, effective_mode);
+        let finding_id = finding.id.clone();
+        out.findings.push(finding);
+
+        let mut response_simulated = true;
         if let Some(binding) = &rule.response {
             let effective_ceiling = rule.ceiling.clamp_by_origin(rule.status, rule.origin);
             let external_remediate_approved = self
@@ -352,7 +378,7 @@ impl SigmaDetectionEngine {
                 dedup_key,
                 binding,
                 ceiling: effective_ceiling,
-                pack_mode: self.pack_mode,
+                pack_mode: effective_mode,
                 device_id: ev.device_id,
                 fleet_active_devices: self.fleet_active_devices,
                 now_sec: ev.observed_at.as_second(),
@@ -362,9 +388,23 @@ impl SigmaDetectionEngine {
                     out.coverage_gaps
                         .push("response.fleet-share-breaker".into());
                 }
+                response_simulated = plan.intent.simulated;
                 out.response_intents.push(plan.intent);
             }
         }
+        out.finding_dispositions.push(FindingDisposition {
+            finding_id: Some(finding_id),
+            rule_id: rule.rule_id.clone(),
+            status: rule.status,
+            finding_class: rule.finding_class,
+            mode_applied: effective_mode,
+            notification: classify_finding_notification(
+                rule.status,
+                rule.finding_class,
+                effective_mode,
+            ),
+            response_simulated,
+        });
     }
 }
 
@@ -373,7 +413,7 @@ impl DetectionEngine for SigmaDetectionEngine {
         content: &VerifiedDetectionContent,
         host: &HostProfile,
     ) -> Result<(Self, LoadReport), DetectError> {
-        Self::load_with_verified_digests(content, host, None)
+        Self::load_internal(content, BTreeMap::new(), host, None, false)
     }
 
     fn on_event(&mut self, ev: &EventView<'_>, out: &mut DetectOutput) {
@@ -384,14 +424,18 @@ impl DetectionEngine for SigmaDetectionEngine {
             ev,
             out,
         );
-        if self.pack_mode == Mode::Off {
+        if self.pack_mode == Mode::Off && self.rule_overrides.is_empty() {
             return;
         }
         let matching_indices: Vec<usize> = self
             .rules
             .iter()
             .enumerate()
-            .filter(|(_, compiled)| evaluate_compiled_rule(compiled, ev))
+            .filter(|(_, compiled)| {
+                resolve_rule_effective_mode(&compiled.rule, self.pack_mode, &self.rule_overrides)
+                    != Mode::Off
+                    && evaluate_compiled_rule(compiled, ev)
+            })
             .map(|(i, _)| i)
             .collect();
         for idx in matching_indices {
@@ -425,71 +469,7 @@ impl DetectionEngine for SigmaDetectionEngine {
     }
 
     fn restore(&mut self, s: &DetectState) -> Result<(), DetectError> {
-        const MAX_PROBE_ENTRIES_PER_BUCKET: usize = 128;
-        if s.by_lineage.len() > MAX_ENGINE_LINEAGES
-            || s.emitted_dedup_keys.len() > MAX_ENGINE_DEDUP_KEYS
-            || s.emitted_dedup_order.len() != s.emitted_dedup_keys.len()
-            || s.judge_probe_history.len() > MAX_PROBE_BUCKETS
-            || s.judge_probe_pending_future_sec.len() > MAX_PROBE_BUCKETS
-            || s.hook_last_seen_sec.len() > MAX_ENGINE_LINEAGES
-            || s.sensor_exec_without_hook.len() > MAX_ENGINE_LINEAGES
-            || s.sensor_exec_last_seen_sec.len() > MAX_ENGINE_LINEAGES
-        {
-            return Err(DetectError::StateRestore(
-                "restored engine state exceeds global map bounds".into(),
-            ));
-        }
-        if !s
-            .judge_probe_pending_future_sec
-            .keys()
-            .all(|k| s.judge_probe_history.contains_key(k))
-            || s.sensor_exec_last_seen_sec.len() != s.sensor_exec_without_hook.len()
-            || !s
-                .sensor_exec_last_seen_sec
-                .keys()
-                .all(|k| s.sensor_exec_without_hook.contains_key(k))
-        {
-            return Err(DetectError::StateRestore(
-                "restored companion map invariant mismatch".into(),
-            ));
-        }
-        let order_set: BTreeSet<&str> = s.emitted_dedup_order.iter().map(String::as_str).collect();
-        if order_set.len() != s.emitted_dedup_keys.len()
-            || !s
-                .emitted_dedup_keys
-                .iter()
-                .all(|k| order_set.contains(k.as_str()))
-        {
-            return Err(DetectError::StateRestore(
-                "restored dedup key/order invariant mismatch".into(),
-            ));
-        }
-        if s.judge_probe_history
-            .values()
-            .any(|v| v.is_empty() || v.len() > MAX_PROBE_ENTRIES_PER_BUCKET)
-        {
-            return Err(DetectError::StateRestore(
-                "restored judge probe bucket exceeds entry bound".into(),
-            ));
-        }
-        for lineage in s.by_lineage.values() {
-            if lineage.entries.len() > MAX_CORRELATION_ENTRIES_PER_LINEAGE
-                || lineage.group_keys_by_rule.len() > MAX_GROUP_KEYS_PER_LINEAGE
-                || lineage.overflow_emitted_rules.len() > MAX_GROUP_KEYS_PER_LINEAGE
-                || !lineage
-                    .overflow_emitted_rules
-                    .iter()
-                    .all(|r| lineage.group_keys_by_rule.contains_key(r))
-                || lineage
-                    .group_keys_by_rule
-                    .values()
-                    .any(|keys| keys.len() > MAX_GROUP_KEYS_PER_RULE)
-            {
-                return Err(DetectError::StateRestore(
-                    "restored correlation state exceeds lineage bounds".into(),
-                ));
-            }
-        }
+        validate_restored_state(s)?;
         let mut restored_exec = self.executor.clone();
         restored_exec.restore_devices(&s.breaker_hourly_devices)?;
         self.state = s.clone();
