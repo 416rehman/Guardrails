@@ -16,6 +16,7 @@ mod aes_gcm;
 mod asymmetric;
 mod fips;
 pub mod key_file_acl;
+mod key_file_acl_rw;
 #[cfg(windows)]
 mod key_file_acl_win;
 #[cfg(windows)]
@@ -31,6 +32,10 @@ pub use asymmetric::{
 pub use key_file_acl::{
     KeyFileScope, MAX_KEY_FILE_BYTES, read_verified_key_bytes, verify_key_file_permissions,
     write_private_key_bytes, write_private_key_bytes_no_clobber,
+};
+pub use key_file_acl_rw::{
+    PrivateFileCreate, check_private_file_path, create_private_dir, open_private_rw_file,
+    verify_private_dir_permissions,
 };
 #[cfg(windows)]
 pub use key_file_acl_win_sd::verify_win32_security_descriptor;

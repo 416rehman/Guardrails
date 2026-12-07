@@ -16,6 +16,14 @@ pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The online deployment keys, sealed under a KEK the Keys back end wraps.
+pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
+/// Locked while placing or rewrapping [`DEPLOYMENT_KEYS_FILE`].
+pub const DEPLOYMENT_KEYS_LOCK_FILE: &str = "deployment-keys.lock";
+/// The `local` Keys back end's root key file when no other is configured.
+pub const ROOT_KEY_FILE: &str = "root.key";
+/// Locked by the `local` Keys back end while it rotates [`ROOT_KEY_FILE`].
+pub const ROOT_KEY_LOCK_FILE: &str = "root.key.lock";
 pub const FEDERATION_FILE: &str = "federation.json";
 pub const RESPOND_FILE: &str = "respond-ops.json";
 pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
@@ -45,6 +53,8 @@ const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     File,
+    /// Owner-only key material, read and written only with the key-file permission checks.
+    KeyFile,
     Sqlite,
     Dir,
 }
@@ -87,6 +97,13 @@ pub struct LayoutEntry {
     pub migration: Migration,
 }
 
+/// The object-store and state directories of an `ha` or `distributed` server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterDirs {
+    pub object_store_dir: PathBuf,
+    pub state_dir: PathBuf,
+}
+
 /// Everything an embedded server keeps in `server.data_dir`.
 pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(RELATIONAL_FILE, EntryKind::Sqlite, Migration::Rows),
@@ -103,6 +120,22 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
         EntryKind::File,
         state(ClusterHome::StateDir),
     ),
+    entry(
+        DEPLOYMENT_KEYS_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        DEPLOYMENT_KEYS_LOCK_FILE,
+        EntryKind::File,
+        Migration::Runtime,
+    ),
+    entry(
+        ROOT_KEY_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(ROOT_KEY_LOCK_FILE, EntryKind::File, Migration::Runtime),
     entry(
         FEDERATION_FILE,
         EntryKind::File,
@@ -161,13 +194,6 @@ pub fn refuse_unfinished_import<J: JobPort + ?Sized>(
         )),
         LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
     }
-}
-
-/// The object-store and state directories of an `ha` or `distributed` server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterDirs {
-    pub object_store_dir: PathBuf,
-    pub state_dir: PathBuf,
 }
 
 /// Resolves the cluster directories from `server.data_dir` and `storage.object_store.dir`

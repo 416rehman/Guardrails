@@ -15,7 +15,7 @@ use crate::airgap::airgap_ceremony::{
     CeremonyKindCli, CeremonyPhase, KeysCeremonyArgs, run_keys_ceremony,
 };
 use crate::airgap::airgap_import::{
-    ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
+    CommonImportOptions, ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
 };
 use crate::airgap::airgap_s31_authority::{
     build_with_authority, create_authority, run_phased_ceremony,
@@ -26,7 +26,11 @@ use crate::airgap_bundle::{
 use crate::egress::NetworkMode;
 use crate::enrol::{JoinOptions, execute_join};
 
-fn request<'a>(packs_dir: &'a Path, out: &'a Path, version: &'a str) -> AirgapFullBuildRequest<'a> {
+pub(crate) fn request<'a>(
+    packs_dir: &'a Path,
+    out: &'a Path,
+    version: &'a str,
+) -> AirgapFullBuildRequest<'a> {
     AirgapFullBuildRequest {
         base: AirgapBuildRequest {
             packs_dir,
@@ -65,7 +69,7 @@ fn request<'a>(packs_dir: &'a Path, out: &'a Path, version: &'a str) -> AirgapFu
     }
 }
 
-fn setup_packs(base: &Path) -> std::path::PathBuf {
+pub(crate) fn setup_packs(base: &Path) -> std::path::PathBuf {
     let packs_dir = base.join("src-packs");
     crate::airgap::airgap_s31_extended::write_s31_packs(&packs_dir).unwrap();
     packs_dir
@@ -277,6 +281,9 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
         contributions: Vec::new(),
         signatures: Vec::new(),
         draft: None,
+        online_keys: None,
+        deployment_id: None,
+        keys: Default::default(),
         threshold: 2,
         expires_days: Some(90),
         out: Some(base.join("c1.json")),
@@ -294,6 +301,9 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
         contributions: Vec::new(),
         signatures: Vec::new(),
         draft: None,
+        online_keys: None,
+        deployment_id: None,
+        keys: Default::default(),
         threshold: 2,
         expires_days: Some(90),
         out: Some(base.join("c2.json")),
@@ -471,25 +481,28 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
     let bad_dep_import = run_server_airgap_import(&ServerAirgapImportArgs {
         bundle: v2_tar,
         options: ImportOptions {
-            root: None,
-            expected_fingerprint: None,
-            state_dir: state_dir.clone(),
-            blob_store_dir: base.join("blobs"),
-            mirror_dir: None,
-            org_id: "site-enrol".into(),
-            registry_out: None,
-            installed_base_sha256: None,
-            print_root: false,
-            accept_terms: Some(v2_sum.manifest_sha256),
-            operator_id: "op-enrol".into(),
-            yanks_file: None,
-            deployment_root: Some(rogue_dep_dir.join("out/1.root.json")),
+            common: CommonImportOptions {
+                root: None,
+                expected_fingerprint: None,
+                state_dir: state_dir.clone(),
+                blob_store_dir: base.join("blobs"),
+                mirror_dir: None,
+                org_id: "site-enrol".into(),
+                registry_out: None,
+                installed_base_sha256: None,
+                print_root: false,
+                accept_terms: Some(v2_sum.manifest_sha256),
+                operator_id: "op-enrol".into(),
+                yanks_file: None,
+                deployment_root: Some(rogue_dep_dir.join("out/1.root.json")),
+                resume_session: None,
+                pause_after_blobs: None,
+                json: false,
+            },
             deployment_key_dir: Some(rogue_dep_keys),
+            keys: Default::default(),
             deployment_keys: Vec::new(),
             valid_hours: None,
-            resume_session: None,
-            pause_after_blobs: None,
-            json: false,
         },
     });
     assert!(matches!(
@@ -744,25 +757,28 @@ fn deployment_vouch_rejects_half_flags_and_shared_dir_accepts_separate_keys() {
                    deployment_root: Option<std::path::PathBuf>,
                    deployment_key_dir: Option<std::path::PathBuf>,
                    deployment_keys: Vec<std::path::PathBuf>| ImportOptions {
-        root: Some(authority.root_path.clone()),
-        expected_fingerprint: Some(authority.fingerprint.clone()),
-        state_dir: base.join(format!("state-{name}")),
-        blob_store_dir: base.join(format!("blobs-{name}")),
-        mirror_dir: None,
-        org_id: "site-vouch".into(),
-        registry_out: None,
-        installed_base_sha256: None,
-        print_root: false,
-        accept_terms: Some(summary.manifest_sha256.clone()),
-        operator_id: "op-vouch".into(),
-        yanks_file: None,
-        deployment_root,
+        common: CommonImportOptions {
+            root: Some(authority.root_path.clone()),
+            expected_fingerprint: Some(authority.fingerprint.clone()),
+            state_dir: base.join(format!("state-{name}")),
+            blob_store_dir: base.join(format!("blobs-{name}")),
+            mirror_dir: None,
+            org_id: "site-vouch".into(),
+            registry_out: None,
+            installed_base_sha256: None,
+            print_root: false,
+            accept_terms: Some(summary.manifest_sha256.clone()),
+            operator_id: "op-vouch".into(),
+            yanks_file: None,
+            deployment_root,
+            resume_session: None,
+            pause_after_blobs: None,
+            json: false,
+        },
         deployment_key_dir,
+        keys: Default::default(),
         deployment_keys,
         valid_hours: None,
-        resume_session: None,
-        pause_after_blobs: None,
-        json: false,
     };
 
     assert!(matches!(

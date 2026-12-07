@@ -1262,7 +1262,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:593aeb3deba1d68b86a951eddcdf18db455270e0479342a6105a1d9d44730a11 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:a076cc0bc32383ebab2d5cb85240a73bdf1c678147086dbb866c404e20d1f671 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1284,7 +1284,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (661 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (662 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1323,6 +1323,7 @@ Generated automatically from `contracts/codes/registry.toml` (661 registered cod
 | `GRDR-AIRGAP-0014` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-AIRGAP-0015` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-AIRGAP-0016` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0017` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |

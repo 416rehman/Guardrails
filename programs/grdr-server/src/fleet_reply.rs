@@ -14,26 +14,23 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::Response;
 use grdr_crypto::SigningKeypair;
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
 use grdr_proto::common::ErrorClass;
+use grdr_server_config::identity::{adopt_or_create_deployment_id, new_deployment_id};
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::sign_checkin_reply;
 use grdr_wire::fleet_response::{
     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
-    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate, is_valid_rfc9421_token,
-    max_response_cert_lifetime_s, sign_response,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate, max_response_cert_lifetime_s,
+    sign_response,
 };
 use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode, WireEncoding, encode_connect_error,
 };
 use crate::store::AppState;
-
-const DEPLOYMENT_ID_FILE: &str = grdr_server_config::state_layout::DEPLOYMENT_ID_FILE;
 
 /// Issues the response keys that sign check-in replies and signs each reply.
 pub(crate) struct FleetReplySigner {
@@ -190,39 +187,14 @@ impl ReplyProof {
 
 /// The deployment id that devices pin, generated once and kept in `dir`. A server with no state
 /// directory is ephemeral and gets a fresh id each start, like its signing key.
-pub(crate) fn load_or_create_deployment_id(dir: Option<&Path>) -> Result<String, CodedError> {
-    let fresh = || format!("dep-{}", Uuid::now_v7().simple());
-    let io_error = |detail: String| {
-        CodedError::new(
-            CODE_STORE_IO,
-            format!("Failed initializing the fleet deployment id: {detail}"),
-            "Verify write permissions in the data or state directory.",
-        )
-    };
-    let Some(dir) = dir else {
-        return Ok(fresh());
-    };
-    let path = dir.join(DEPLOYMENT_ID_FILE);
-    let staged = dir.join(format!("{DEPLOYMENT_ID_FILE}.{}", Uuid::now_v7().simple()));
-    let id = fresh();
-    std::fs::write(&staged, id.as_bytes()).map_err(|e| io_error(e.to_string()))?;
-    let linked = std::fs::hard_link(&staged, &path);
-    let _ = std::fs::remove_file(&staged);
-    match linked {
-        Ok(()) => Ok(id),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let stored = std::fs::read_to_string(&path).map_err(|e| io_error(e.to_string()))?;
-            let id = stored.trim().to_owned();
-            if is_valid_rfc9421_token(&id) {
-                Ok(id)
-            } else {
-                Err(io_error(format!(
-                    "{} holds an unusable deployment id",
-                    path.display()
-                )))
-            }
-        }
-        Err(err) => Err(io_error(err.to_string())),
+pub(crate) fn load_or_create_deployment_id(
+    dir: Option<&Path>,
+    max_bytes: u64,
+) -> Result<String, CodedError> {
+    let fresh = new_deployment_id()?;
+    match dir {
+        Some(dir) => adopt_or_create_deployment_id(dir, &fresh, max_bytes),
+        None => Ok(fresh),
     }
 }
 
@@ -324,22 +296,29 @@ mod tests {
         assert!(!proof.response_cert_b64.is_empty());
     }
 
+    const MAX_ID: u64 = 256;
+
     #[test]
     fn deployment_id_is_generated_once_and_kept() {
-        let dir = std::env::temp_dir().join(format!("grdr-deploy-id-{}", Uuid::now_v7().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("grdr-deploy-id-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).expect("dir");
-        let first = load_or_create_deployment_id(Some(&dir)).expect("first");
+        let first = load_or_create_deployment_id(Some(&dir), MAX_ID).expect("first");
         assert!(first.starts_with("dep-"));
         assert_eq!(
-            load_or_create_deployment_id(Some(&dir)).expect("second"),
+            load_or_create_deployment_id(Some(&dir), MAX_ID).expect("second"),
             first
         );
         assert_ne!(
-            load_or_create_deployment_id(None).expect("ephemeral"),
-            load_or_create_deployment_id(None).expect("ephemeral")
+            load_or_create_deployment_id(None, MAX_ID).expect("ephemeral"),
+            load_or_create_deployment_id(None, MAX_ID).expect("ephemeral")
         );
-        std::fs::write(dir.join(DEPLOYMENT_ID_FILE), "bad\"id").expect("corrupt");
-        assert!(load_or_create_deployment_id(Some(&dir)).is_err());
+        std::fs::write(
+            dir.join(grdr_server_config::state_layout::DEPLOYMENT_ID_FILE),
+            "bad\"id",
+        )
+        .expect("corrupt");
+        assert!(load_or_create_deployment_id(Some(&dir), MAX_ID).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

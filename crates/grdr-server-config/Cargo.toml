@@ -16,6 +16,7 @@ grdr-crypto = { workspace = true }
 grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-wire = { workspace = true }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }

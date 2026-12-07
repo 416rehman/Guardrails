@@ -79,6 +79,7 @@ struct Plan {
     dirs: ClusterDirs,
     chunk_bytes: usize,
     bus_batch: usize,
+    key_bounds: state::KeyFileBounds,
 }
 
 impl Plan {
@@ -180,6 +181,15 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
+        key_bounds: state::KeyFileBounds {
+            deployment_key_set_bytes: usize::try_from(
+                limits.server.keys.max_deployment_key_set_bytes,
+            )
+            .unwrap_or(usize::MAX),
+            root_key_bytes: grdr_keys::max_root_key_file_bytes(
+                limits.server.keys.max_root_key_versions,
+            ),
+        },
     };
     copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
     Ok(plan)
@@ -362,6 +372,7 @@ fn copy_everything(
             path,
             dst.as_deref(),
             plan.chunk_bytes,
+            &plan.key_bounds,
         )?);
     }
     Ok(verification)

@@ -13,6 +13,7 @@ use crate::airgap::airgap_mirror::{
     run_mirror_export, run_mirror_sync, run_mirror_vouch,
 };
 use crate::airgap::airgap_update_import::{UpdateImportArgs, handle_update_import};
+use crate::airgap::server_keys::{KeysRotateRootArgs, rotate_root};
 use crate::airgap::{AirgapCliError, exit_code_of};
 
 #[derive(Debug, Subcommand)]
@@ -27,7 +28,7 @@ pub enum SiteServerCommand {
         #[command(subcommand)]
         action: MirrorCommand,
     },
-    /// Create project or deployment trust roots.
+    /// Create trust roots and the deployment's online keys, or rotate the root key.
     Keys {
         #[command(subcommand)]
         action: KeysCommand,
@@ -46,8 +47,12 @@ pub enum MirrorCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum KeysCommand {
-    /// Run a multi-custodian root ceremony writing `1.root.json` and its transcript.
-    Init(KeysInitArgs),
+    /// Run a multi-custodian root ceremony writing `1.root.json` and its transcript; for a
+    /// deployment root, `--phase place` first creates the online keys in the Keys back end.
+    Init(Box<KeysInitArgs>),
+    /// Start a new root key version in the Keys back end and rewrap the deployment keys under it,
+    /// or rewrap under the current version with `--rewrap-only`.
+    RotateRoot(KeysRotateRootArgs),
 }
 
 #[derive(Debug, Args)]
@@ -117,7 +122,31 @@ fn run_mirror_command(cmd: MirrorCommand) -> Result<ExitCode, AirgapCliError> {
 }
 
 fn run_keys_command(cmd: KeysCommand) -> Result<ExitCode, AirgapCliError> {
-    let KeysCommand::Init(args) = cmd;
+    let args = match cmd {
+        KeysCommand::Init(args) => args,
+        KeysCommand::RotateRoot(args) => {
+            let outcome = rotate_root(&args)?;
+            if args.json {
+                print_json_pretty(&outcome)?;
+            } else if let Some(version) = outcome.root_version {
+                println!(
+                    "Root key version {version} is current in the {} back end{}",
+                    outcome.backend,
+                    if outcome.deployment_keys_rewrapped {
+                        "; deployment keys rewrapped under it"
+                    } else {
+                        ""
+                    }
+                );
+            } else {
+                println!(
+                    "Deployment keys rewrapped under the current {} root key",
+                    outcome.backend
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
     if !args.ceremony {
         return Err(AirgapCliError::InvalidInput(
             "`keys init` runs the root ceremony only; pass --ceremony".into(),
@@ -134,13 +163,23 @@ fn run_keys_command(cmd: KeysCommand) -> Result<ExitCode, AirgapCliError> {
             outcome.output,
             outcome
                 .key_id
+                .as_ref()
                 .map(|k| format!(" (key {k})"))
                 .unwrap_or_default(),
             outcome
                 .root_fingerprint
+                .as_ref()
                 .map(|fp| format!(" root fingerprint {fp}"))
                 .unwrap_or_default()
         );
+        for key in &outcome.online_keys {
+            println!("  online {} key {}", key.role, key.key_id);
+        }
+        if let Some(digest) = &outcome.online_keys_sha256 {
+            println!(
+                "  online keys SHA-256 {digest}; every custodian must see this same value before signing"
+            );
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
