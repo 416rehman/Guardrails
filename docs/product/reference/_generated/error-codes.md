@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (659 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (662 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -77,6 +77,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0409` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+| `GRDR-API-0429` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-APRV-0001` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
 | `GRDR-APRV-0002` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
 | `GRDR-APRV-0003` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
@@ -566,6 +567,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-STORE-0005` | `grdr-server` | `programs/grdr-server/src/store/persistence_lease.rs` |
 | `GRDR-STORE-0006` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
+| `GRDR-STORE-0008` | `grdr-ports` | `crates/grdr-ports/src/transport.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
@@ -581,6 +583,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
+| `GRDR-TOKEN-0001` | `grdr-ports` | `crates/grdr-ports/src/token_use.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
