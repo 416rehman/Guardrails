@@ -668,3 +668,308 @@ fn releasing_a_pending_join_clears_join_progress_from_status() {
         Some(DeviceLifecycleState::Standalone { .. })
     ));
 }
+
+fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::KillSwitchState) {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::{
+        ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyPack, PolicyRule, RuleMatch,
+        SigningKeypairExt as _,
+    };
+
+    let fleet = SigningKeypair::generate().expect("fleet key");
+    let now = crate::state::now_wall();
+    let exp = now
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .expect("expiry");
+
+    let mut local_pack = PolicyPack {
+        id: "pack-local-custom".into(),
+        name: "Local protection".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "local".into(),
+        rules: vec![PolicyRule {
+            id: "local.protect.secret".into(),
+            title: "Local block".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: Vec::new(),
+                target_contains: vec!["local-secret".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "local block".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+
+    let mut org_pack = PolicyPack {
+        id: "pack-org-custom".into(),
+        name: "Org pack".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "fleet".into(),
+        rules: vec![PolicyRule {
+            id: "org.custom.block-curl".into(),
+            title: "Org block".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: true,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::Exec],
+                target_prefixes: Vec::new(),
+                target_contains: vec!["org-only-target".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "org block".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    fleet.sign_pack(&mut org_pack).expect("sign org pack");
+
+    let mut guard = fixture.state.inner.lock().expect("lock");
+    guard
+        .signing_key
+        .sign_pack(&mut local_pack)
+        .expect("sign local pack");
+    guard.grant_signer = crate::grant_signer::LocalGrantSigner::open().expect("grant signer");
+    let device_id = guard.device_id.clone();
+
+    let mut org_grant = Grant {
+        grant_id: "gr-org-1".into(),
+        rule_id: "essentials.credential-stores".into(),
+        session_id: "sess-org".into(),
+        device_id: device_id.clone(),
+        action_class: ActionClass::FileRead,
+        target_pattern: "/tmp/org".into(),
+        scope: GrantScope::OneHour,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: Some(exp),
+        remaining_uses: None,
+        note: "org".into(),
+        key_id: None,
+        signature: None,
+    };
+    fleet.sign_grant(&mut org_grant).expect("sign org grant");
+
+    let mut local_owned_grant = Grant {
+        grant_id: "gr-local-owned".into(),
+        rule_id: "essentials.credential-stores".into(),
+        session_id: "sess-local".into(),
+        device_id: device_id.clone(),
+        action_class: ActionClass::FileRead,
+        target_pattern: "/tmp/local-owned".into(),
+        scope: GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: Some(exp),
+        remaining_uses: Some(1),
+        note: "local".into(),
+        key_id: None,
+        signature: None,
+    };
+    guard
+        .grant_signer
+        .sign(&mut local_owned_grant)
+        .expect("sign local owned grant");
+    guard
+        .local_grant_owners
+        .insert(local_owned_grant.grant_id.clone(), default_principal());
+
+    let mut local_queued_grant = Grant {
+        grant_id: format!("{}kept-1", grdr_model::Grant::LOCAL_APPROVAL_PREFIX),
+        rule_id: "essentials.credential-stores".into(),
+        session_id: "sess-local".into(),
+        device_id,
+        action_class: ActionClass::FileRead,
+        target_pattern: "/tmp/local-apr".into(),
+        scope: GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: Some(exp),
+        remaining_uses: Some(1),
+        note: "apr".into(),
+        key_id: None,
+        signature: None,
+    };
+    guard
+        .grant_signer
+        .sign(&mut local_queued_grant)
+        .expect("sign local queued grant");
+
+    guard.trusted_keys = vec![fleet.public_info_for(&grdr_model::KeyPurpose::fleet_delegable())];
+    guard.packs = vec![local_pack, org_pack];
+    guard.grants = vec![org_grant, local_owned_grant, local_queued_grant];
+    guard.kill_switch = kill_switch;
+    guard.fleet = crate::state::FleetEnrollment::Enrolled;
+    fixture
+        .state
+        .prepare_engine_bundle_from_data(&mut guard)
+        .expect("prepare bundle");
+}
+
+fn assert_org_state_shed_and_local_kept(fixture: &Fixture) {
+    use grdr_model::KillSwitchState;
+
+    assert!(matches!(
+        fixture.record(),
+        Some(DeviceLifecycleState::Standalone { ref local_org_id, .. }) if local_org_id == LOCAL_ORG_ID
+    ));
+    {
+        let guard = fixture.state.inner.lock().expect("lock");
+        assert!(guard.join.is_none());
+        assert_eq!(guard.fleet, crate::state::FleetEnrollment::Unenrolled);
+        assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(pack_ids, ["pack-local-custom"]);
+        let grant_ids: Vec<&str> = guard.grants.iter().map(|g| g.grant_id.as_str()).collect();
+        assert_eq!(
+            grant_ids,
+            [
+                "gr-local-owned",
+                &format!("{}kept-1", grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+            ]
+        );
+        assert!(
+            !guard
+                .floor
+                .doc
+                .rules
+                .iter()
+                .any(|r| r.rule_id == "org.custom.block-curl"),
+            "org rules must be shed from compiled floor"
+        );
+        assert!(
+            guard
+                .floor
+                .doc
+                .rules
+                .iter()
+                .any(|r| r.rule_id == "local.protect.secret"),
+            "local-signed pack rules must remain in compiled floor"
+        );
+    }
+
+    let reopened = DaemonState::initialize(
+        fixture.base.join("data"),
+        fixture.base.join("state"),
+        InstallProfile::User,
+    )
+    .expect("reopen daemon state");
+    let guard = reopened.inner.lock().expect("lock");
+    let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(pack_ids, ["pack-local-custom"]);
+    assert!(!guard.grants.iter().any(|g| g.grant_id == "gr-org-1"));
+    assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+    assert!(
+        !guard
+            .floor
+            .doc
+            .rules
+            .iter()
+            .any(|r| r.rule_id == "org.custom.block-curl")
+    );
+}
+
+#[test]
+fn released_machine_sheds_org_packs_grants_and_kill_switch_while_preserving_local_protection() {
+    let fixture = Fixture::new("released-sheds-org");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_freeze = grdr_model::KillSwitchState::Frozen {
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org freeze".into(),
+        issued_at: now,
+        expires_at: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("exp"),
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_freeze);
+
+    fixture.server_says(DeviceAdmission::Released);
+    drive(&fixture.state);
+
+    assert_org_state_shed_and_local_kept(&fixture);
+}
+
+#[test]
+fn forced_leave_sheds_org_state_and_clears_join_even_on_early_return() {
+    // 1. Enrolled record with unreachable server.
+    let fixture = Fixture::new("force-sheds-org");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_kill = grdr_model::KillSwitchState::Killed {
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org kill".into(),
+        issued_at: now,
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_kill.clone());
+    {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        guard.join = Some(JoinAttempt {
+            progress: JoinProgress::Pending {
+                attempt: 1,
+                server_url: SERVER.into(),
+            },
+            started_at: now,
+            deadline_ms: 0,
+            next_checkin_ms: 0,
+        });
+        guard.server_enrolment = ServerEnrolment::Applied(terms(DeviceAdmission::Admitted));
+    }
+
+    let forced = fixture.leave(true);
+    assert!(!refused(&forced), "{}", forced.message);
+    assert_eq!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Unknown
+    );
+    assert_org_state_shed_and_local_kept(&fixture);
+
+    // 2. Edited record after restart hitting early-return leave_locally branch.
+    let edited = Fixture::new("force-edited-early");
+    edited.seed(&enrolled_record(SERVER));
+    seed_mixed_org_and_local_policy(&edited, org_kill);
+    edited.edit_by_hand("fleet.example.test", "attacker.example.test");
+    edited.restart();
+    {
+        let mut guard = edited.state.inner.lock().expect("lock");
+        guard.join = Some(JoinAttempt {
+            progress: JoinProgress::Pending {
+                attempt: 2,
+                server_url: SERVER.into(),
+            },
+            started_at: now,
+            deadline_ms: 0,
+            next_checkin_ms: 0,
+        });
+        guard.server_enrolment = ServerEnrolment::Unapplied(terms(DeviceAdmission::Admitted));
+    }
+
+    let forced_early = edited.leave(true);
+    assert!(!refused(&forced_early), "{}", forced_early.message);
+    assert_eq!(
+        edited.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Unknown
+    );
+    assert_org_state_shed_and_local_kept(&edited);
+}

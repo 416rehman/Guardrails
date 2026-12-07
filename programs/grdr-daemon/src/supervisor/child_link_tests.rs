@@ -57,6 +57,7 @@ struct FakeEngine {
     bundle_epochs: Receiver<u64>,
     /// How many grants each bundle carried, in the order the bundles arrived.
     bundle_grants: Receiver<usize>,
+    bundle_frames: Receiver<BundleLoadFrame>,
     refuse_commands: Arc<AtomicBool>,
     events: Receiver<String>,
     checkin_reply: FakeCheckinSlot,
@@ -85,6 +86,7 @@ struct FakeEngineChannels {
     release: Receiver<()>,
     bundles: mpsc::Sender<u64>,
     grants: mpsc::Sender<usize>,
+    bundle_frames: mpsc::Sender<BundleLoadFrame>,
     events: mpsc::Sender<String>,
     refuse_commands: Arc<AtomicBool>,
     checkin_reply: FakeCheckinSlot,
@@ -102,6 +104,7 @@ fn connect_fake(
     let (release, release_rx) = sync_channel::<()>(1);
     let (bundle_tx, bundle_epochs) = mpsc::channel::<u64>();
     let (grants_tx, bundle_grants) = mpsc::channel::<usize>();
+    let (bundle_frames_tx, bundle_frames) = mpsc::channel::<BundleLoadFrame>();
     let (events_tx, events) = mpsc::channel::<String>();
     let (uplink_tx, uplink_commands) = mpsc::channel::<(String, Vec<u8>)>();
     let refuse_commands = Arc::new(AtomicBool::new(false));
@@ -110,6 +113,7 @@ fn connect_fake(
         release: release_rx,
         bundles: bundle_tx,
         grants: grants_tx,
+        bundle_frames: bundle_frames_tx,
         events: events_tx,
         refuse_commands: Arc::clone(&refuse_commands),
         checkin_reply: Arc::clone(&checkin_reply),
@@ -132,6 +136,7 @@ fn connect_fake(
             release,
             bundle_epochs,
             bundle_grants,
+            bundle_frames,
             refuse_commands,
             events,
             checkin_reply,
@@ -219,6 +224,7 @@ fn run_fake_engine(
                 let _ = hooks.bundles.send(bundle.epoch);
                 let _ = hooks.grants.send(bundle.grant_blobs.len());
                 let _ = hooks.events.send(format!("bundle:{}", bundle.epoch));
+                let _ = hooks.bundle_frames.send(bundle);
                 continue;
             }
             Some(WirePayload::EngineForward(fwd)) => {
@@ -3027,6 +3033,183 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
         child.kill_and_wait();
     }
     uplink_proc.thread.join().expect("uplink thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_engine() {
+    use grdr_model::enrolment::{
+        CaptureLevel, DeviceAdmission, DeviceLifecycleState, FleetTrust, LOCAL_ORG_ID,
+    };
+    use grdr_model::{
+        ActionClass, ApprovalGrade, DeviceEnrolment, Grant, GrantScope, KillScope, KillSwitchState,
+        Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt as _,
+    };
+
+    let (base, state) = test_state("standalone-engine-push");
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: 1,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+    let fleet = grdr_crypto::SigningKeypair::generate().expect("fleet key");
+    let now = jiff::Timestamp::now();
+    let exp = now
+        .checked_add(jiff::SignedDuration::from_secs(300))
+        .expect("expiry");
+
+    let mut local_pack = PolicyPack {
+        id: "pack-local-only".into(),
+        name: "Local".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "local".into(),
+        rules: vec![PolicyRule {
+            id: "local.ask".into(),
+            title: "Local".into(),
+            description: String::new(),
+            mode: Mode::Ask,
+            min_grade: ApprovalGrade::G0,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: Vec::new(),
+                target_contains: vec!["local-secret".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "local".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let mut org_pack = local_pack.clone();
+    org_pack.id = "pack-org-only".into();
+    fleet.sign_pack(&mut org_pack).expect("sign org pack");
+
+    let enrolled = DeviceLifecycleState::Enrolled {
+        server_url: "https://fleet.example.test".into(),
+        profile: grdr_model::InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        server_org_id: "org-a".into(),
+        readers: Vec::new(),
+        locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        joined_at: now,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::new(FleetTrust::default()),
+    };
+    crate::enrol_files::write_record(&state, &enrolled).expect("seed enrolled");
+
+    let expected_local_grant_id = format!("{}engine-1", Grant::LOCAL_APPROVAL_PREFIX);
+    {
+        let mut guard = state.inner.lock().expect("state");
+        guard
+            .signing_key
+            .sign_pack(&mut local_pack)
+            .expect("sign local pack");
+        guard.grant_signer = crate::grant_signer::LocalGrantSigner::open().expect("grant signer");
+        let device_id = guard.device_id.clone();
+
+        let mut org_grant = Grant {
+            grant_id: "gr-org-engine".into(),
+            rule_id: "essentials.credential-stores".into(),
+            session_id: "sess-org".into(),
+            device_id: device_id.clone(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "/tmp/org".into(),
+            scope: GrantScope::OneHour,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: Some(exp),
+            remaining_uses: None,
+            note: "org".into(),
+            key_id: None,
+            signature: None,
+        };
+        fleet.sign_grant(&mut org_grant).expect("sign org grant");
+
+        let mut local_grant = Grant {
+            grant_id: expected_local_grant_id.clone(),
+            rule_id: "local.ask".into(),
+            session_id: "sess-local".into(),
+            device_id,
+            action_class: ActionClass::FileRead,
+            target_pattern: "/tmp/local".into(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G0,
+            granted_at: now,
+            expires_at: Some(exp),
+            remaining_uses: Some(1),
+            note: "local".into(),
+            key_id: None,
+            signature: None,
+        };
+        guard
+            .grant_signer
+            .sign(&mut local_grant)
+            .expect("sign local grant");
+
+        guard.trusted_keys =
+            vec![fleet.public_info_for(&grdr_model::KeyPurpose::fleet_delegable())];
+        guard.packs = vec![local_pack, org_pack];
+        guard.grants = vec![org_grant, local_grant];
+        guard.kill_switch = KillSwitchState::Frozen {
+            scope: KillScope::Organisation,
+            target_id: "*".into(),
+            reason: "org freeze".into(),
+            issued_at: now,
+            expires_at: exp,
+        };
+        guard.fleet = crate::state::FleetEnrollment::Enrolled;
+        guard.server_enrolment.observe(DeviceEnrolment {
+            org_id: "org-a".into(),
+            admission: DeviceAdmission::Released,
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+        });
+    }
+
+    crate::enrol_settle::drive(&state);
+
+    let pushed = engine
+        .bundle_frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("engine bundle pushed on release");
+    assert!(!pushed.kill_switch_active);
+    assert!(pushed.kill_switch_reason.is_empty());
+    let pushed_packs: Vec<String> = pushed
+        .pack_blobs
+        .iter()
+        .map(|blob| serde_json::from_slice::<PolicyPack>(blob).expect("pack").id)
+        .collect();
+    assert_eq!(pushed_packs, ["pack-local-only"]);
+    let pushed_grants: Vec<String> = pushed
+        .grant_blobs
+        .iter()
+        .map(|blob| {
+            serde_json::from_slice::<Grant>(blob)
+                .expect("grant")
+                .grant_id
+        })
+        .collect();
+    assert_eq!(pushed_grants, [expected_local_grant_id]);
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }
 

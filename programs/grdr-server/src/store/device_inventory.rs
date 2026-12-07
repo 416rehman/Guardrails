@@ -5,7 +5,7 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest, DeviceCheckinResponse,
-    Grant, SignatureStatus, verify_grant, verify_pack,
+    Grant, KillSwitchState, SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -230,7 +230,11 @@ impl AppState {
                     })
                     .cloned()
                     .collect(),
-                guard.kill_switch.clone(),
+                if admitted {
+                    guard.kill_switch.clone()
+                } else {
+                    KillSwitchState::Inactive
+                },
             )
         };
 

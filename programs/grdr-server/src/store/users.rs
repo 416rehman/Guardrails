@@ -340,11 +340,6 @@ impl AppState {
         })
     }
 
-    pub async fn artifacts(&self) -> Vec<ArtifactEntry> {
-        let guard = self.inner.read().await;
-        collect_sorted_artifacts(&guard.devices)
-    }
-
     pub async fn privacy_config(&self) -> OrgPrivacyConfig {
         let guard = self.inner.read().await;
         guard.effective_privacy()

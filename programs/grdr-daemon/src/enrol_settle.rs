@@ -7,9 +7,9 @@
 //! reply: a join becomes `Pending` or `Joined` when that reply says so, an approval turns a
 //! pending machine into a joined one, and a release returns the machine to standalone.
 
-use grdr_model::DeviceEnrolment;
 use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, DeviceLifecycleState};
 use grdr_model::enrolment_join::JoinProgress;
+use grdr_model::{DeviceEnrolment, Grant, KillSwitchState};
 use grdr_wire::limits::embedded_limits;
 
 use crate::enrol_files::{current_record, remove_enrolment_key, rollback_join, write_record};
@@ -140,6 +140,7 @@ pub(crate) fn apply_server_terms(
             return Ok(None);
         }
     };
+    let became_standalone = matches!(next, DeviceLifecycleState::Standalone { .. });
     if let Err(err) = write_record(state, &next) {
         if joining.is_some()
             && let Some(attempt) = joining_attempt(state)
@@ -154,7 +155,69 @@ pub(crate) fn apply_server_terms(
     mark_applied(state, &terms);
     advance_join(state, terms.admission);
     clear_enrolment_auth(state);
+    if became_standalone {
+        shed_org_policy_for_standalone(state)?;
+    }
     Ok(Some(next))
+}
+
+/// Drops organisation packs, grants, kill switches, and compiled org floor rules when returning
+/// to standalone, keeping locally signed packs and local approvals, then recompiles and pushes
+/// the standalone bundle to the engine.
+pub(crate) fn shed_org_policy_for_standalone(state: &DaemonState) -> Result<(), String> {
+    let order = state.bundle_order();
+    let now = crate::receipt_audit::now_wall_checked()?;
+    {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "daemon state lock poisoned".to_owned())?;
+        if guard.lifecycle.is_recovery() {
+            retain_local_policy_for_standalone(&mut guard, now);
+            guard.fleet = crate::state::FleetEnrollment::Unenrolled;
+            guard.uplink = crate::state::UplinkState::LocalOnly;
+            return Ok(());
+        }
+        let backup = crate::state::RuleStateBackup::capture(&guard);
+        retain_local_policy_for_standalone(&mut guard, now);
+        if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
+            backup.restore(&mut guard);
+            return Err(err);
+        }
+        guard.fleet = crate::state::FleetEnrollment::Unenrolled;
+        guard.uplink = crate::state::UplinkState::LocalOnly;
+    }
+    state.push_bundle_in_order(&order)
+}
+
+fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now: jiff::Timestamp) {
+    let local_key_id = guard.signing_key.key_id().to_owned();
+    if guard
+        .packs
+        .iter()
+        .any(|pack| pack.key_id.as_deref() != Some(local_key_id.as_str()))
+    {
+        let previous_packs = std::mem::take(&mut guard.packs);
+        guard.packs = previous_packs
+            .iter()
+            .filter(|pack| pack.key_id.as_deref() == Some(local_key_id.as_str()))
+            .cloned()
+            .collect();
+        crate::approval_mutations::invalidate_approvals_for_rule_changes(
+            guard,
+            &previous_packs,
+            now,
+        );
+    }
+    guard.grants.retain(|grant| {
+        guard.local_grant_owners.contains_key(&grant.grant_id)
+            || grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
+    });
+    if guard.kill_switch != KillSwitchState::Inactive {
+        crate::approval_ops::invalidate_kill_switch_approvals(guard);
+        guard.kill_switch = KillSwitchState::Inactive;
+    }
+    guard.prior_floor_rules.clear();
 }
 
 fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: usize) -> Next {

@@ -22,9 +22,9 @@ use crate::dir_guard::DirTrust;
 use crate::enrol_files::{
     current_record, remove_enrolment_key, rollback_join, write_enrolment_key, write_record,
 };
-use crate::enrol_settle::{apply_server_terms, fail_join};
+use crate::enrol_settle::{apply_server_terms, fail_join, shed_org_policy_for_standalone};
 use crate::enrolment_record::CODE_ENROLMENT;
-use crate::local_dispatch::{local_err, local_ok};
+use crate::local_dispatch::{local_err, local_err_for_message, local_ok};
 use crate::p8_scrub::scrub_p8_text;
 use crate::runtime_loops::check_in_now;
 use crate::state::{DaemonState, UplinkState, now_wall};
@@ -88,7 +88,7 @@ pub(crate) fn handle_leave(req: &LocalRequestFrame, state: &DaemonState) -> Loca
         .and_then(|record| serde_json::to_vec(&record).map_err(|e| (CODE_STATE, e.to_string())))
     {
         Ok(payload) => local_ok(req, "standalone", payload, Some(state.health_summary())),
-        Err((code, reason)) => local_err(req, code, &scrub_p8_text(&reason)),
+        Err((code, reason)) => local_err_for_message(req, code, &scrub_p8_text(&reason)),
     }
 }
 
@@ -370,6 +370,11 @@ fn leave_locally(
     let remove_res = remove_enrolment_key(data_dir);
     clear_enrolment_auth(state);
     remove_res.map_err(|e| (CODE_STATE, e))?;
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.join = None;
+        guard.server_enrolment = crate::types::ServerEnrolment::Unknown;
+    }
+    shed_org_policy_for_standalone(state).map_err(|e| (CODE_STATE, e))?;
     tracing::warn!(
         code = CODE_LEAVE_REFUSED,
         "left without the server's confirmation; it lists this machine until an administrator releases it"

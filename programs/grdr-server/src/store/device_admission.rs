@@ -15,7 +15,7 @@ use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::device_credentials::{forbidden, not_enrolled};
+use super::device_credentials::{CredentialStatus, forbidden, not_enrolled};
 use super::{AppState, StoreData};
 use crate::bff::OPERATOR_TENANT;
 
@@ -375,7 +375,9 @@ impl AppState {
             .devices
             .iter()
             .filter(|(_, device)| {
-                device.org_id == org_id && device.admission == DeviceAdmission::Pending
+                device.org_id == org_id
+                    && device.admission == DeviceAdmission::Pending
+                    && matches!(device.status, CredentialStatus::Active)
             })
             .map(|(id, device)| {
                 let inventory = guard.devices.iter().find(|d| &d.id == id);
@@ -468,6 +470,12 @@ impl AppState {
                         "Refresh the device list.",
                     )
                 })?;
+            if to == DeviceAdmission::Admitted && !matches!(device.status, CredentialStatus::Active)
+            {
+                return Err(wrong_state(
+                    "A revoked or reset device cannot be approved for admission.",
+                ));
+            }
             if !from.contains(&device.admission) {
                 return Err(wrong_state(
                     "The device is not in a state this action changes.",

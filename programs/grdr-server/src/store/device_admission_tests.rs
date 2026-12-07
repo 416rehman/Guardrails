@@ -1186,3 +1186,248 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].status, grdr_model::DeploymentKeyStatus::Active);
 }
+
+#[tokio::test]
+async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_grants() {
+    use grdr_model::{
+        ActionClass, ApprovalGrade, Grant, GrantScope, KillScope, KillSwitchState, Mode,
+        PolicyPack, PolicyRule, RuleMatch,
+    };
+    use jiff::{SignedDuration, Timestamp};
+
+    let fleet = Fleet::new();
+    let now = Timestamp::now();
+    let active_ks = KillSwitchState::Frozen {
+        scope: KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org containment".into(),
+        issued_at: now,
+        expires_at: now.checked_add(SignedDuration::from_hours(1)).expect("exp"),
+    };
+    let approval_key = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "ks-isolation");
+    let mut org_pack = PolicyPack {
+        id: "pack-org-checkin".into(),
+        name: "Org Pack".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "fleet".into(),
+        rules: vec![PolicyRule {
+            id: "org.rule.1".into(),
+            title: "Org Rule".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: true,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: Vec::new(),
+                target_contains: vec!["/etc/shadow".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked by org".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    fleet
+        .state
+        .signing_key
+        .sign_pack(&mut org_pack)
+        .expect("sign org pack");
+    let mut grant = Grant {
+        grant_id: "gr-org-1".into(),
+        rule_id: "essentials.credential-stores".into(),
+        session_id: "sess-1".into(),
+        device_id: device.id.clone(),
+        action_class: ActionClass::FileRead,
+        target_pattern: "/tmp/ok".into(),
+        scope: GrantScope::OneHour,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: Some(now.checked_add(SignedDuration::from_hours(1)).expect("exp")),
+        remaining_uses: None,
+        note: "org grant".into(),
+        key_id: None,
+        signature: None,
+    };
+    fleet
+        .state
+        .signing_key
+        .sign_grant(&mut grant)
+        .expect("sign org grant");
+    {
+        let mut guard = fleet.state.inner.write().await;
+        guard.packs.push(org_pack);
+        guard.kill_switch = active_ks.clone();
+        guard.grants.push(grant);
+    }
+
+    // 1. Pending device must receive Inactive kill switch, no packs, no grants.
+    let (status, pending_reply) = fleet.device_call(&device, Some(&approval_key), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let pending_reply = pending_reply.expect("pending reply");
+    assert_eq!(admission(&pending_reply), DeviceAdmission::Pending);
+    assert!(pending_reply.packs.is_empty());
+    assert!(pending_reply.grants.is_empty());
+    assert_eq!(pending_reply.kill_switch, KillSwitchState::Inactive);
+
+    // 2. Approving the device delivers org packs, org grants, and the active org kill switch.
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, admitted_reply) = fleet.device_call(&device, None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    let admitted_reply = admitted_reply.expect("admitted reply");
+    assert_eq!(admission(&admitted_reply), DeviceAdmission::Admitted);
+    assert!(!admitted_reply.packs.is_empty());
+    assert_eq!(admitted_reply.grants.len(), 1);
+    assert_eq!(admitted_reply.kill_switch, active_ks);
+
+    // 3. Releasing via admin ReleaseDevice stops org kill switch, packs, and grants.
+    let (status, _) = fleet
+        .console("ReleaseDevice", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, released_reply) = fleet.device_call(&device, None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    let released_reply = released_reply.expect("released reply");
+    assert_eq!(admission(&released_reply), DeviceAdmission::Released);
+    assert!(released_reply.packs.is_empty());
+    assert!(released_reply.grants.is_empty());
+    assert_eq!(released_reply.kill_switch, KillSwitchState::Inactive);
+
+    // 4. Killed org kill switch must also not reach a leaving (Released) device.
+    let open_key = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let leaver = TestEndpoint::named(&fleet.state, "ks-leave-killed");
+    let (status, _) = fleet.device_call(&leaver, Some(&open_key), false).await;
+    assert_eq!(status, StatusCode::OK);
+    fleet.state.inner.write().await.kill_switch = KillSwitchState::Killed {
+        scope: KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org lock".into(),
+        issued_at: now,
+    };
+    let (status, leave_reply) = fleet.device_call(&leaver, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    let leave_reply = leave_reply.expect("leave reply");
+    assert_eq!(admission(&leave_reply), DeviceAdmission::Released);
+    assert!(leave_reply.packs.is_empty());
+    assert!(leave_reply.grants.is_empty());
+    assert_eq!(leave_reply.kill_switch, KillSwitchState::Inactive);
+}
+
+#[tokio::test]
+async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_refuse_approval() {
+    let fleet = Fleet::new();
+    let approval_key = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "pending-revoked");
+
+    let (status, reply) = fleet.device_call(&device, Some(&approval_key), false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(admission(&reply.expect("reply")), DeviceAdmission::Pending);
+    assert_eq!(
+        fleet
+            .state
+            .waiting_devices(DEFAULT_TENANT)
+            .await
+            .expect("waiting")
+            .len(),
+        1
+    );
+
+    // Revoking a Pending device removes it from the waiting queue and blocks approval.
+    let (status, _) = fleet
+        .console("RevokeDevice", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, listed) = fleet.console("ListDeviceAdmissions", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed["admissions"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        fleet
+            .state
+            .waiting_devices(DEFAULT_TENANT)
+            .await
+            .expect("waiting")
+            .is_empty()
+    );
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(
+        fleet
+            .state
+            .approve_device_admission(DEFAULT_TENANT, &device.id, "admin")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fleet
+            .state
+            .credentials()
+            .expect("creds")
+            .devices
+            .get(&device.id)
+            .map(|d| d.admission),
+        Some(DeviceAdmission::Pending),
+        "revoked device must remain Pending, never Admitted"
+    );
+
+    // AllowDeviceReenrolment also keeps it out of waiting_devices and refuses approval.
+    let rep_kp = grdr_crypto::SigningKeypair::generate().expect("replacement key");
+    let (status, _) = fleet
+        .console(
+            "AllowDeviceReenrolment",
+            json!({
+                "deviceId": device.id,
+                "replacementKey": {
+                    "keyId": rep_kp.key_id(),
+                    "publicKeyB64": rep_kp.public_key_b64(),
+                    "purposes": ["KEY_PURPOSE_RECEIPT"],
+                }
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        fleet
+            .state
+            .waiting_devices(DEFAULT_TENANT)
+            .await
+            .expect("waiting")
+            .is_empty()
+    );
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_ne!(status, StatusCode::OK);
+
+    // Once re-enrolled with the replacement key, it becomes Active + Pending again and can be approved.
+    let replacement_dev = TestEndpoint::with_key(&fleet.state, rep_kp, device.id.clone());
+    let (status, reply) = fleet
+        .device_call(&replacement_dev, Some(&approval_key), false)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(admission(&reply.expect("reply")), DeviceAdmission::Pending);
+    assert_eq!(
+        fleet
+            .state
+            .waiting_devices(DEFAULT_TENANT)
+            .await
+            .expect("waiting")
+            .len(),
+        1
+    );
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}

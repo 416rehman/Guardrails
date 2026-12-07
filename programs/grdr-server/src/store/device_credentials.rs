@@ -158,6 +158,29 @@ impl AppState {
         self.update_device_record(CREDENTIALS, crate::auth::DEFAULT_TENANT, update)
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_test_admitted_device(
+        &self,
+        device_id: &str,
+        org_id: &str,
+        key: TrustedKeyInfo,
+    ) -> Result<(), CodedError> {
+        self.update_credentials(|creds| {
+            creds.devices.insert(
+                device_id.to_owned(),
+                DeviceCredential {
+                    key: key.clone(),
+                    previous_keys: Vec::new(),
+                    deployment_key_id: format!("dk-{org_id}"),
+                    status: CredentialStatus::Active,
+                    org_id: org_id.to_owned(),
+                    admission: DeviceAdmission::Admitted,
+                },
+            );
+            Ok(())
+        })
+    }
+
     fn update_device_record<S, T>(
         &self,
         namespace: &str,
