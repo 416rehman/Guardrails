@@ -90,8 +90,8 @@ pub struct SupportBundleCliArgs {
     pub key_file: Option<PathBuf>,
     #[arg(long)]
     pub state_dir: Option<PathBuf>,
-    #[arg(long, value_enum, default_value_t = BundleProfileArg::User)]
-    pub profile: BundleProfileArg,
+    #[arg(long, value_enum)]
+    pub profile: Option<BundleProfileArg>,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -106,8 +106,9 @@ pub enum SupportBundleError {
 
 pub fn handle_support_bundle_args(args: SupportBundleCliArgs) -> ExitCode {
     let profile = match args.profile {
-        BundleProfileArg::User => InstallProfile::User,
-        BundleProfileArg::Protected => InstallProfile::Protected,
+        Some(BundleProfileArg::User) => InstallProfile::User,
+        Some(BundleProfileArg::Protected) => InstallProfile::Protected,
+        None => crate::check::wire_to_install_profile(crate::check::active_default_profile()),
     };
     run_support_bundle_command(
         &SupportBundleOptions {

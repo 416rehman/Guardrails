@@ -13,6 +13,7 @@ use grdr_proto::api::surfaces::{
 use grdr_proto::common::SubjectRequestStatus;
 
 use crate::store::StoreData;
+use crate::store::defaults_source::{compliance_setting_sources_proto, config_options_to_proto};
 use crate::store::surfaces_comply_helpers::{
     build_first_run_state, build_retention_summary, clean_customer_basis,
     compute_disclosure_metrics, evaluate_live_evidence_with_lake, evidence_result_str,
@@ -151,7 +152,7 @@ pub(crate) fn assemble_workspace_response(
 
     let comp = state.as_ref();
     let retention = comp.map(|c| {
-        let mut r = build_retention_summary(c, tenant_id);
+        let mut r = build_retention_summary(c, tenant_id, &guard.defaults.config.retention);
         if let Some(ref note) = error_note {
             if r.conflict_note.is_empty() {
                 r.conflict_note = note.clone();
@@ -161,6 +162,10 @@ pub(crate) fn assemble_workspace_response(
         }
         r
     });
+    let setting_sources = match (comp, retention.as_ref()) {
+        (Some(c), Some(summary)) => compliance_setting_sources_proto(c, &guard.defaults, summary),
+        _ => Vec::new(),
+    };
     let legal_holds = comp
         .map(|c| collect_legal_holds(c, tenant_id))
         .unwrap_or_default();
@@ -230,6 +235,8 @@ pub(crate) fn assemble_workspace_response(
         disclosure_metrics,
         first_run,
         revision: None,
+        config_options: Some(config_options_to_proto(&guard.defaults.config.options)),
+        setting_sources,
     }
 }
 

@@ -83,3 +83,44 @@ message RevisionMeta {
   uint64 high_water_mark = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
+
+// Value-and-label option entry supplied by server configuration schemas.
+message ConfigOption {
+  // Stable identifier value submitted to API requests.
+  string value = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Human-readable display label for console and operator forms.
+  string label = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Effective configuration key alongside its winning override layer.
+message SettingValueSource {
+  // Canonical dotted setting key from defaults.toml.
+  string key = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Active string representation of the setting value.
+  string value = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Winning configuration layer (shipped, distribution, organisation, install).
+  string source = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Allowed configuration option catalogues served from defaults.toml.
+message ConfigSchemaOptions {
+  // Install profile options.
+  repeated ConfigOption install_profiles = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation-selectable capture levels.
+  repeated ConfigOption capture_levels = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator-ceiling capture levels.
+  repeated ConfigOption operator_capture_levels = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Privacy ceiling profile options.
+  repeated ConfigOption privacy_profiles = 4 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Retention preset options.
+  repeated ConfigOption retention_presets = 5 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Release channel options.
+  repeated ConfigOption release_channels = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Data residency zone options.
+  repeated ConfigOption residency_zones = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Deployment key profile options.
+  repeated ConfigOption deployment_key_profiles = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}

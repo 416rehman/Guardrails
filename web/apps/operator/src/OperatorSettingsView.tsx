@@ -329,19 +329,39 @@ export function OperatorSettingsView({ snapshot, onNavigate, onMutated }: Operat
           </div>
           <div className="kv-row">
             <Text color="secondary">Privacy regime</Text>
-            <Text>{formatPrivacyProfile(cfg.privacy_profile)}</Text>
+            <Text>
+              {formatPrivacyProfile(
+                cfg.privacy_profile,
+                snapshot.operatorState.config_options?.privacy_profiles,
+              )}
+            </Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Capture ceiling</Text>
-            <Text>{formatCaptureLevel(cfg.capture_level)}</Text>
+            <Text>
+              {formatCaptureLevel(
+                cfg.capture_level,
+                snapshot.operatorState.config_options?.operator_capture_levels,
+              )}
+            </Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Retention preset</Text>
-            <Text>{formatRetentionPreset(cfg.retention_preset)}</Text>
+            <Text>
+              {formatRetentionPreset(
+                cfg.retention_preset,
+                snapshot.operatorState.config_options?.retention_presets,
+              )}
+            </Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Release channel</Text>
-            <Text>{formatReleaseChannel(cfg.release_channel)}</Text>
+            <Text>
+              {formatReleaseChannel(
+                cfg.release_channel,
+                snapshot.operatorState.config_options?.release_channels,
+              )}
+            </Text>
           </div>
           <div className="kv-row">
             <Text color="secondary">Operator realm auth</Text>

@@ -16,8 +16,8 @@ use grdr_proto::canonical::{
     identity, ingest, inventory, local, operator, provider,
 };
 use grdr_proto::common::{
-    AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo, RateClass,
-    RevisionMeta, all_methods,
+    AuditClass, ConfigOption, ConfigSchemaOptions, ConfirmClass, ErrorDetail, ErrorInfo,
+    IdempotencyLevel, PageInfo, RateClass, RevisionMeta, SettingValueSource, all_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
@@ -942,6 +942,18 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse",
             operator_rpc::ApproveServerCertificateSwitchResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.common.v1alpha1.ConfigOption",
+            ConfigOption::KNOWN_TAGS,
+        ),
+        (
+            "grdr.common.v1alpha1.SettingValueSource",
+            SettingValueSource::KNOWN_TAGS,
+        ),
+        (
+            "grdr.common.v1alpha1.ConfigSchemaOptions",
+            ConfigSchemaOptions::KNOWN_TAGS,
         ),
     ];
 

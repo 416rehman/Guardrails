@@ -6,33 +6,20 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use grdr_schema::defaults::{RetentionDefaults, load_embedded_defaults};
+
 use crate::ComplyError;
 use crate::pack_loader::{
-    load_yaml_checked, yaml_req_bool, yaml_req_seq, yaml_req_str, yaml_req_u32,
+    load_yaml_checked, yaml_opt_u32, yaml_req_bool, yaml_req_seq, yaml_req_str, yaml_req_u32,
+};
+pub use crate::retention_names::{
+    PrivacyCeilingProfile, RetentionPreset, parse_privacy_profile, parse_retention_preset,
+    privacy_profile_str, retention_preset_str,
 };
 
 const EMBEDDED_RETENTION_YAML: &str = include_str!("../data/retention-presets.yaml");
 /// The scope a deployment-wide default resolves under, in place of an organisation id.
 pub const DEPLOYMENT_RETENTION_SCOPE: &str = "deployment";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RetentionPreset {
-    Default,
-    EuAiActDeployer,
-    PciDss4,
-    Hipaa,
-    Nydfs500,
-    ColoradoAdm,
-    SoxItgc,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PrivacyCeilingProfile {
-    Standard,
-    WorksCouncil,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetSpec {
@@ -95,19 +82,47 @@ pub struct RetentionPolicy {
 }
 
 pub fn load_retention_catalogue_yaml(raw: &str) -> Result<RetentionCatalogue, ComplyError> {
+    let embedded = load_embedded_defaults().map_err(|e| ComplyError::VerificationFailed {
+        detail: e.to_string(),
+    })?;
+    load_retention_catalogue_yaml_with_defaults(raw, &embedded.config.retention)
+}
+
+pub fn load_retention_catalogue_yaml_with_defaults(
+    raw: &str,
+    defaults: &RetentionDefaults,
+) -> Result<RetentionCatalogue, ComplyError> {
     let doc = load_yaml_checked(raw, "retention-presets.yaml")?;
     let mut presets = BTreeMap::new();
     for node in yaml_req_seq(&doc, "presets", "retention-presets.yaml")? {
         let name = yaml_req_str(node, "preset", "retention preset")?;
-        let preset = parse_preset_id(name)?;
+        let preset = parse_retention_preset(name)?;
+        let (content_days, activity_days, decision_days, audit_days, hot_days) =
+            if preset == RetentionPreset::Default {
+                (
+                    yaml_opt_u32(node, "content_days", name)?.unwrap_or(defaults.content_days),
+                    yaml_opt_u32(node, "activity_days", name)?.unwrap_or(defaults.activity_days),
+                    yaml_opt_u32(node, "decision_days", name)?.unwrap_or(defaults.decision_days),
+                    yaml_opt_u32(node, "audit_days", name)?.unwrap_or(defaults.audit_days),
+                    yaml_opt_u32(node, "hot_days", name)?.unwrap_or(defaults.hot_days),
+                )
+            } else {
+                (
+                    yaml_req_u32(node, "content_days", name)?,
+                    yaml_req_u32(node, "activity_days", name)?,
+                    yaml_req_u32(node, "decision_days", name)?,
+                    yaml_req_u32(node, "audit_days", name)?,
+                    yaml_req_u32(node, "hot_days", name)?,
+                )
+            };
         let spec = PresetSpec {
             preset,
             clause_id: yaml_req_str(node, "clause_id", name)?.to_owned(),
-            content_days: yaml_req_u32(node, "content_days", name)?,
-            activity_days: yaml_req_u32(node, "activity_days", name)?,
-            decision_days: yaml_req_u32(node, "decision_days", name)?,
-            audit_days: yaml_req_u32(node, "audit_days", name)?,
-            hot_days: yaml_req_u32(node, "hot_days", name)?,
+            content_days,
+            activity_days,
+            decision_days,
+            audit_days,
+            hot_days,
             legal_basis: yaml_req_str(node, "legal_basis", name)?.to_owned(),
             requires_recorded_basis: yaml_req_bool(node, "requires_recorded_basis", name)?,
         };
@@ -121,7 +136,7 @@ pub fn load_retention_catalogue_yaml(raw: &str) -> Result<RetentionCatalogue, Co
     let mut ceilings = BTreeMap::new();
     for node in yaml_req_seq(&doc, "ceilings", "retention-presets.yaml")? {
         let name = yaml_req_str(node, "profile", "retention ceiling")?;
-        let profile = parse_profile_id(name)?;
+        let profile = parse_privacy_profile(name)?;
         let spec = CeilingSpec {
             profile,
             clause: yaml_req_str(node, "clause", name)?.to_owned(),
@@ -144,6 +159,23 @@ pub fn load_retention_catalogue_yaml(raw: &str) -> Result<RetentionCatalogue, Co
 
 pub fn default_retention_catalogue() -> Result<RetentionCatalogue, ComplyError> {
     load_retention_catalogue_yaml(EMBEDDED_RETENTION_YAML)
+}
+
+pub fn default_retention_catalogue_with_defaults(
+    defaults: &RetentionDefaults,
+) -> Result<RetentionCatalogue, ComplyError> {
+    let mut cat = load_retention_catalogue_yaml_with_defaults(EMBEDDED_RETENTION_YAML, defaults)?;
+    if let Some(default_spec) = cat.presets.get_mut(&RetentionPreset::Default) {
+        default_spec.content_days = defaults.content_days;
+        default_spec.activity_days = defaults.activity_days;
+        default_spec.decision_days = defaults.decision_days;
+        default_spec.audit_days = defaults.audit_days;
+        default_spec.hot_days = defaults.hot_days;
+    }
+    for ceiling in cat.ceilings.values_mut() {
+        ceiling.backup_days_max = defaults.backup_days_max;
+    }
+    Ok(cat)
 }
 
 pub fn preset_spec(preset: RetentionPreset) -> Result<PresetSpec, ComplyError> {
@@ -173,6 +205,14 @@ pub fn resolve_retention_policy(
     resolve_retention_policy_with_catalogue(proposal, &cat)
 }
 
+pub fn resolve_retention_policy_with_defaults(
+    proposal: &RetentionProposal,
+    defaults: &RetentionDefaults,
+) -> Result<RetentionPolicy, ComplyError> {
+    let cat = default_retention_catalogue_with_defaults(defaults)?;
+    resolve_retention_policy_with_catalogue(proposal, &cat)
+}
+
 /// Resolves the deployment-wide retention default the operator plane stages. It belongs to no
 /// organisation, so the caller passes none; each preset uses its catalogue legal basis.
 pub fn resolve_deployment_retention_default(
@@ -180,6 +220,24 @@ pub fn resolve_deployment_retention_default(
     ceiling_profile: PrivacyCeilingProfile,
 ) -> Result<RetentionPolicy, ComplyError> {
     let cat = default_retention_catalogue()?;
+    resolve_deployment_with_cat(presets, ceiling_profile, &cat)
+}
+
+/// Resolves the deployment-wide retention default against overridden starting retention defaults.
+pub fn resolve_deployment_retention_default_with_defaults(
+    presets: &[RetentionPreset],
+    ceiling_profile: PrivacyCeilingProfile,
+    defaults: &RetentionDefaults,
+) -> Result<RetentionPolicy, ComplyError> {
+    let cat = default_retention_catalogue_with_defaults(defaults)?;
+    resolve_deployment_with_cat(presets, ceiling_profile, &cat)
+}
+
+fn resolve_deployment_with_cat(
+    presets: &[RetentionPreset],
+    ceiling_profile: PrivacyCeilingProfile,
+    cat: &RetentionCatalogue,
+) -> Result<RetentionPolicy, ComplyError> {
     let mut legal_basis = BTreeMap::new();
     for preset in presets {
         let spec = cat
@@ -201,7 +259,7 @@ pub fn resolve_deployment_retention_default(
             audit_days: None,
             hot_days: None,
         },
-        &cat,
+        cat,
     )
 }
 
@@ -372,31 +430,6 @@ pub fn resolve_retention_policy_with_catalogue(
         legal_basis: basis_list,
         ceilings_from: proposal.ceiling_profile,
     })
-}
-
-fn parse_preset_id(raw: &str) -> Result<RetentionPreset, ComplyError> {
-    match raw {
-        "default" => Ok(RetentionPreset::Default),
-        "eu-ai-act-deployer" => Ok(RetentionPreset::EuAiActDeployer),
-        "pci-dss-4" => Ok(RetentionPreset::PciDss4),
-        "hipaa" => Ok(RetentionPreset::Hipaa),
-        "nydfs-500" => Ok(RetentionPreset::Nydfs500),
-        "colorado-adm" => Ok(RetentionPreset::ColoradoAdm),
-        "sox-itgc" => Ok(RetentionPreset::SoxItgc),
-        other => Err(ComplyError::Serialization {
-            detail: format!("unknown retention preset `{other}`"),
-        }),
-    }
-}
-
-fn parse_profile_id(raw: &str) -> Result<PrivacyCeilingProfile, ComplyError> {
-    match raw {
-        "standard" => Ok(PrivacyCeilingProfile::Standard),
-        "works-council" => Ok(PrivacyCeilingProfile::WorksCouncil),
-        other => Err(ComplyError::Serialization {
-            detail: format!("unknown privacy profile `{other}`"),
-        }),
-    }
 }
 
 fn update_floor(current: &mut (u32, String), candidate_days: u32, clause: &str) {

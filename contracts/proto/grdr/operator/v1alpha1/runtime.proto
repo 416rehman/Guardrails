@@ -169,6 +169,12 @@ message GetOperatorStateResponse {
   repeated BackupDrillRecord drills = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Field revision.
   grdr.common.v1alpha1.RevisionMeta revision = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Allowed configuration option catalogues served from defaults.toml.
+  grdr.common.v1alpha1.ConfigSchemaOptions config_options = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Default residency zone declared in defaults.toml.
+  string default_residency_zone = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective operator setting values annotated with their configuration source layer.
+  repeated grdr.common.v1alpha1.SettingValueSource setting_sources = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

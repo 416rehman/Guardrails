@@ -20,8 +20,10 @@ import type {
   ComplianceExportArtifact,
   ComplianceWorkspaceResponse,
   ConfigDiffEntry,
+  ConfigOption,
   ConfigRevisionEntry,
   ConfigRevisionState,
+  ConfigSchemaOptions,
   DisclosureLedgerEntry,
   DisclosureMetrics,
   FirstRunState,
@@ -39,10 +41,49 @@ import type {
   ReviewCluster,
   ReviewQueueResponse,
   ReviewStatus,
+  SettingValueSource,
   SubjectRequestEntry,
   TargetHealthEntry,
   WhyExplanation,
 } from "./types-surfaces";
+
+export function normConfigOptionsList(raw: unknown): ConfigOption[] {
+  return recArr(raw)
+    .map((item) => ({
+      value: str(item.value),
+      label: str(item.label, str(item.value)),
+    }))
+    .filter((item) => item.value.length > 0);
+}
+
+export function normSettingSources(raw: unknown): SettingValueSource[] {
+  return recArr(raw)
+    .map((item) => ({
+      key: str(item.key),
+      value: str(item.value),
+      source: str(item.source, "shipped"),
+    }))
+    .filter((item) => item.key.length > 0);
+}
+
+export function normConfigSchemaOptions(raw: unknown): ConfigSchemaOptions | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = rec(raw);
+  return {
+    install_profiles: normConfigOptionsList(r.installProfiles ?? r.install_profiles),
+    capture_levels: normConfigOptionsList(r.captureLevels ?? r.capture_levels),
+    operator_capture_levels: normConfigOptionsList(
+      r.operatorCaptureLevels ?? r.operator_capture_levels,
+    ),
+    privacy_profiles: normConfigOptionsList(r.privacyProfiles ?? r.privacy_profiles),
+    retention_presets: normConfigOptionsList(r.retentionPresets ?? r.retention_presets),
+    release_channels: normConfigOptionsList(r.releaseChannels ?? r.release_channels),
+    residency_zones: normConfigOptionsList(r.residencyZones ?? r.residency_zones),
+    deployment_key_profiles: normConfigOptionsList(
+      r.deploymentKeyProfiles ?? r.deployment_key_profiles,
+    ),
+  };
+}
 
 export function normWhyExplanation(raw: RawRecord): WhyExplanation {
   return {
@@ -129,14 +170,15 @@ export function normRetention(raw: RawRecord): RetentionStateSummary {
     organisation: str(raw.organisation, "org-default"),
     privacy_profile: prof === "works-council" ? "works-council" : "standard",
     presets: presets.length > 0 ? presets : ["default"],
-    content_days: num(raw.contentDays ?? raw.content_days, 30),
-    activity_days: num(raw.activityDays ?? raw.activity_days, 90),
-    decision_days: num(raw.decisionDays ?? raw.decision_days, 396),
-    audit_days: num(raw.auditDays ?? raw.audit_days, 396),
-    hot_days: num(raw.hotDays ?? raw.hot_days, 30),
-    backup_days_max: num(raw.backupDaysMax ?? raw.backup_days_max, 35),
+    content_days: num(raw.contentDays ?? raw.content_days),
+    activity_days: num(raw.activityDays ?? raw.activity_days),
+    decision_days: num(raw.decisionDays ?? raw.decision_days),
+    audit_days: num(raw.auditDays ?? raw.audit_days),
+    hot_days: num(raw.hotDays ?? raw.hot_days),
+    backup_days_max: num(raw.backupDaysMax ?? raw.backup_days_max),
     legal_basis: strArr(raw.legalBasis ?? raw.legal_basis),
     conflict_note: str(raw.conflictNote ?? raw.conflict_note),
+    capture_level: optStr(raw.captureLevel ?? raw.capture_level) ?? undefined,
   };
 }
 
@@ -261,6 +303,8 @@ export function normComplianceWorkspace(raw: RawRecord): ComplianceWorkspaceResp
     disclosures,
     disclosure_metrics,
     first_run: normFirstRunState(rec(raw.firstRun ?? raw.first_run)),
+    config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),
+    setting_sources: normSettingSources(raw.settingSources ?? raw.setting_sources),
   };
 }
 
@@ -414,5 +458,8 @@ export function normOperatorState(raw: RawRecord): OperatorStateResponse {
     overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible ?? true),
     targets: recArr(raw.targets).map(normTargetHealth),
     drills: recArr(raw.drills).map(normBackupDrill),
+    config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),
+    default_residency_zone: optStr(raw.defaultResidencyZone ?? raw.default_residency_zone) ?? undefined,
+    setting_sources: normSettingSources(raw.settingSources ?? raw.setting_sources),
   };
 }

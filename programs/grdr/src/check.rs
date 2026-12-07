@@ -86,7 +86,24 @@ pub(crate) fn active_default_profile() -> Profile {
             return Profile::Protected;
         }
     }
-    Profile::User
+    match grdr_wire::defaults::load_effective_defaults() {
+        Ok(d)
+            if matches!(
+                grdr_wire::defaults::parse_install_profile(&d.config.install.profile),
+                Ok(grdr_model::InstallProfile::Protected)
+            ) =>
+        {
+            Profile::Protected
+        }
+        _ => Profile::User,
+    }
+}
+
+pub(crate) const fn wire_to_install_profile(profile: Profile) -> grdr_model::InstallProfile {
+    match profile {
+        Profile::Protected => grdr_model::InstallProfile::Protected,
+        Profile::User | Profile::Inherited => grdr_model::InstallProfile::User,
+    }
 }
 
 pub(crate) fn evaluate_via_daemon_or_offline(

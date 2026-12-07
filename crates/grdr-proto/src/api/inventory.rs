@@ -4,10 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ArtifactEntry, CheckinRefusal, Device, DiscoveredAgent, Grant, KillSwitchState, McpServerEntry,
-    PageInfo, PolicyPack, RevisionMeta, TrustedKeyInfo, deployment_key_status_serde,
-    install_profile_serde, integration_category_serde, integration_health_state_serde,
-    mdm_format_serde,
+    ArtifactEntry, CheckinRefusal, ConfigOption, Device, DiscoveredAgent, Grant, KillSwitchState,
+    McpServerEntry, PageInfo, PolicyPack, RevisionMeta, TrustedKeyInfo,
+    deployment_key_status_serde, install_profile_serde, integration_category_serde,
+    integration_health_state_serde, mdm_format_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -419,6 +419,21 @@ pub struct GetConnectConfigResponse {
     pub integrations: Vec<IntegrationEntry>,
     #[prost(message, optional, tag = "6")]
     pub revision: Option<RevisionMeta>,
+    #[prost(message, repeated, tag = "7")]
+    #[serde(alias = "deployment_key_profile_options")]
+    pub deployment_key_profile_options: Vec<ConfigOption>,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "default_key_profile")]
+    pub default_key_profile: String,
+    #[prost(string, tag = "9")]
+    #[serde(alias = "default_key_wave")]
+    pub default_key_wave: String,
+    #[prost(uint32, tag = "10")]
+    #[serde(alias = "default_key_max_uses")]
+    pub default_key_max_uses: u32,
+    #[prost(uint32, tag = "11")]
+    #[serde(alias = "default_key_ttl_days")]
+    pub default_key_ttl_days: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

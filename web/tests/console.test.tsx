@@ -694,6 +694,15 @@ const connectFixture: ConnectConfigResponse = {
       ],
     },
   ],
+  deployment_key_profile_options: [
+    { value: "standard", label: "Standard" },
+    { value: "enforced", label: "Enforced boundary" },
+    { value: "watch", label: "Watch baseline" },
+  ],
+  default_key_profile: "standard",
+  default_key_wave: "wave-1",
+  default_key_max_uses: 50,
+  default_key_ttl_days: 30,
 };
 
 type SseListenerMap = Map<string, Set<() => void>>;

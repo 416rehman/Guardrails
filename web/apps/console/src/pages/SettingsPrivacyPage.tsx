@@ -2,7 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, type ComplianceWorkspaceResponse, type RetentionStateSummary } from "@grdr/api";
+import {
+  api,
+  type ComplianceWorkspaceResponse,
+  type ConfigOption,
+  type RetentionStateSummary,
+  type SettingValueSource,
+} from "@grdr/api";
 import { capitalizeLabel } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
@@ -38,6 +44,7 @@ interface PolicyDraft {
   preset?: string;
   captureLevel?: string;
   overrideBasis: string;
+  latestSources?: SettingValueSource[];
 }
 
 type PolicyDialogState = { kind: "closed" } | { kind: "confirming"; stepUpToken: string };
@@ -57,6 +64,33 @@ function readServerCaptureLevel(retention: RetentionStateSummary | undefined): s
   return retention.privacy_profile === "works-council" || retention.content_days === 0
     ? "metadata-only"
     : "metadata-and-signals";
+}
+
+function optionListWithCurrent(
+  options: readonly ConfigOption[] | undefined,
+  currentValue: string,
+): ConfigOption[] {
+  if (options && options.length > 0) {
+    return [...options];
+  }
+  return currentValue ? [{ value: currentValue, label: currentValue.replace(/-/g, " ") }] : [];
+}
+
+function settingSourceMeta(
+  sources: readonly SettingValueSource[] | undefined,
+  key: string,
+): { label: string; variant: "neutral" | "info" | "warning" | "success" } | null {
+  const entry = sources?.find((item) => item.key === key);
+  if (!entry) return null;
+  const variant =
+    entry.source === "organisation"
+      ? "success"
+      : entry.source === "install"
+        ? "warning"
+        : entry.source === "distribution"
+          ? "info"
+          : "neutral";
+  return { label: `Source: ${entry.source}`, variant };
 }
 
 export function SettingsPrivacyPage({
@@ -84,6 +118,13 @@ export function SettingsPrivacyPage({
   const privacyProfile = policyDraft.privacyProfile ?? retention?.privacy_profile ?? "standard";
   const preset = policyDraft.preset ?? retention?.presets[0] ?? "default";
   const captureLevel = policyDraft.captureLevel ?? serverCaptureLevel;
+  const settingSources = policyDraft.latestSources ?? ws?.setting_sources ?? [];
+  const privacySource = settingSourceMeta(settingSources, "privacy.profile");
+  const presetSource = settingSourceMeta(settingSources, "retention.preset");
+  const captureSource = settingSourceMeta(settingSources, "capture.level");
+  const privacyOptions = optionListWithCurrent(ws?.config_options?.privacy_profiles, privacyProfile);
+  const presetOptions = optionListWithCurrent(ws?.config_options?.retention_presets, preset);
+  const captureOptions = optionListWithCurrent(ws?.config_options?.capture_levels, captureLevel);
 
   const reidPseudo =
     reidForm.pseudonymId ??
@@ -145,7 +186,7 @@ export function SettingsPrivacyPage({
         step_up: token.length > 0,
         step_up_token: token || undefined,
       });
-      setPolicyDraft({ overrideBasis: "" });
+      setPolicyDraft({ overrideBasis: "", latestSources: updated.setting_sources });
       setPhase({
         kind: "ok",
         message: `Applied ${updated.privacy_profile} privacy regime (${updated.activity_days}d activity / ${updated.audit_days}d audit).`,
@@ -248,28 +289,30 @@ export function SettingsPrivacyPage({
 
           <div className="grid-2">
             <VStack gap={2}>
-              <Text size="sm" weight="semibold">Privacy profile</Text>
+              <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 6 }}>
+                <Text size="sm" weight="semibold">Privacy profile</Text>
+                {privacySource && <Badge variant={privacySource.variant} label={privacySource.label} />}
+              </HStack>
               <UiSdkSegmentedControl
                 ariaLabel="Privacy regime profile"
                 value={privacyProfile}
-                onChange={(next) => setPolicyDraft((prev) => ({ ...prev, privacyProfile: next }))}
-                options={[
-                  { value: "standard", label: "Standard (named)" },
-                  { value: "works-council", label: "Works council (pseudonymous)" },
-                ]}
+                onChange={(next) =>
+                  setPolicyDraft((prev) => ({ ...prev, privacyProfile: next as "standard" | "works-council" }))
+                }
+                options={privacyOptions}
               />
               <GrdrSelect
                 label="Retention preset"
                 value={preset}
                 onChange={(next) => setPolicyDraft((prev) => ({ ...prev, preset: next }))}
-                options={[
-                  { value: "default", label: "Default baseline (396d decision)" },
-                  { value: "eu-ai-act-deployer", label: "EU AI Act Art. 26(6) (184d activity)" },
-                  { value: "pci-dss-4", label: "PCI DSS 4.0 (365d audit)" },
-                  { value: "hipaa", label: "HIPAA Security Rule" },
-                  { value: "sox-itgc", label: "SOX ITGC" },
-                ]}
+                options={presetOptions}
               />
+              {presetSource && (
+                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 6 }}>
+                  <Text size="sm" color="secondary">Retention regime source</Text>
+                  <Badge variant={presetSource.variant} label={presetSource.label} />
+                </HStack>
+              )}
             </VStack>
 
             <VStack gap={2}>
@@ -277,11 +320,14 @@ export function SettingsPrivacyPage({
                 label="Endpoint capture ceiling"
                 value={captureLevel}
                 onChange={(next) => setPolicyDraft((prev) => ({ ...prev, captureLevel: next }))}
-                options={[
-                  { value: "metadata-only", label: "Metadata only (strict)" },
-                  { value: "metadata-and-signals", label: "Metadata + anomaly signals" },
-                ]}
+                options={captureOptions}
               />
+              {captureSource && (
+                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 6 }}>
+                  <Text size="sm" color="secondary">Capture ceiling source</Text>
+                  <Badge variant={captureSource.variant} label={captureSource.label} />
+                </HStack>
+              )}
               <TextInput
                 label={requiresEthicalStepUp ? "Explicit legal basis override (required)" : "Explicit legal basis override (optional)"}
                 placeholder="Required when leaving works-council or widening capture"

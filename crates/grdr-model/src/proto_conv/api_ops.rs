@@ -218,6 +218,18 @@ pub fn connect_config_to_proto(
         }),
         integrations: c.integrations.iter().map(integration_to_proto).collect(),
         revision,
+        deployment_key_profile_options: c
+            .deployment_key_profile_options
+            .iter()
+            .map(|o| pb::ConfigOption {
+                value: o.value.clone(),
+                label: o.label.clone(),
+            })
+            .collect(),
+        default_key_profile: c.default_key_profile.clone(),
+        default_key_wave: c.default_key_wave.clone(),
+        default_key_max_uses: c.default_key_max_uses,
+        default_key_ttl_days: c.default_key_ttl_days,
     }
 }
 

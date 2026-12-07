@@ -20,6 +20,7 @@ import {
   stripEnum,
   type RawRecord,
 } from "./normalize";
+import { normConfigOptionsList } from "./normalize-surfaces";
 import type {
   ApprovalRequest,
   ApprovalState,
@@ -372,6 +373,19 @@ export function normConnectConfig(raw: RawRecord): ConnectConfigResponse {
       accepted_spans_24h: num(otlp.acceptedSpans24h ?? otlp.accepted_spans_24h),
     },
     integrations: recArr(raw.integrations).map(normIntegration),
+    deployment_key_profile_options: normConfigOptionsList(
+      raw.deploymentKeyProfileOptions ?? raw.deployment_key_profile_options,
+    ),
+    default_key_profile: optStr(raw.defaultKeyProfile ?? raw.default_key_profile) ?? undefined,
+    default_key_wave: optStr(raw.defaultKeyWave ?? raw.default_key_wave) ?? undefined,
+    default_key_max_uses:
+      raw.defaultKeyMaxUses !== undefined || raw.default_key_max_uses !== undefined
+        ? num(raw.defaultKeyMaxUses ?? raw.default_key_max_uses)
+        : undefined,
+    default_key_ttl_days:
+      raw.defaultKeyTtlDays !== undefined || raw.default_key_ttl_days !== undefined
+        ? num(raw.defaultKeyTtlDays ?? raw.default_key_ttl_days)
+        : undefined,
   };
 }
 

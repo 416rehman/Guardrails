@@ -462,6 +462,20 @@ fn doctor_section_filters_net_hooks_and_unknown_section_behave_as_specified()
     let unk_doc: Value = serde_json::from_slice(&unknown.stdout)?;
     assert_eq!(unk_doc["error"]["code"], "GRDR-DOC-0003");
 
+    let override_file = dir.join("defaults-override.toml");
+    fs::write(&override_file, "[install]\nprofile = \"protected\"\n")?;
+    let scan_override = run_grdr(
+        &["scan", "--json"],
+        &dir,
+        &[(
+            "GRDR_DEFAULTS_FILE",
+            override_file.to_str().ok_or("utf8 path")?,
+        )],
+    )?;
+    assert_eq!(scan_override.status.code(), Some(0));
+    let scan_doc: Value = serde_json::from_slice(&scan_override.stdout)?;
+    assert_eq!(scan_doc["install_profile"], "protected");
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

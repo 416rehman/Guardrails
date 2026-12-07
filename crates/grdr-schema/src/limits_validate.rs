@@ -123,10 +123,6 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             s.relational.set_transaction_life_ms,
         ),
         (
-            "server.tenancy.structural_default_retention_days",
-            u64::from(s.tenancy.structural_default_retention_days),
-        ),
-        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),

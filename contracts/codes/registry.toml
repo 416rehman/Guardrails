@@ -102,6 +102,8 @@ GRDR-CFG-0020 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.
 GRDR-CFG-0021 = { owner = "grdr", file = "programs/grdr/src/egress.rs" }
 GRDR-CFG-0030 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/lib.rs" }
 GRDR-CFG-0031 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/lib.rs" }
+GRDR-CFG-0040 = { owner = "grdr-schema", file = "crates/grdr-schema/src/defaults.rs", shared_with = ["grdr-wire"] }
+GRDR-CFG-0041 = { owner = "grdr-wire", file = "crates/grdr-wire/src/defaults.rs" }
 GRDR-CLI-0001 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
 GRDR-CLI-0002 = { owner = "grdr", file = "programs/grdr/src/mcp_proxy.rs" }
 GRDR-CLI-0003 = { owner = "grdr", file = "programs/grdr/src/runner.rs" }

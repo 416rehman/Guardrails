@@ -3,7 +3,10 @@
 
 use jiff::Timestamp;
 
-use grdr_comply::{PrivacyCeilingProfile, resolve_deployment_retention_default};
+use grdr_comply::{
+    parse_privacy_profile, parse_retention_preset,
+    resolve_deployment_retention_default_with_defaults,
+};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_proto::api::operator::{
@@ -17,11 +20,14 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
 use super::AppState;
+use super::defaults_source::{
+    config_options_to_proto, operator_setting_sources_proto, validate_option_value,
+};
 use super::operator_ceiling::OperatorCeiling;
 use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
-use super::surfaces_comply_helpers::profile_str;
+use super::surfaces_comply_helpers::{comply_to_coded, profile_str};
 use super::surfaces_operator_helpers::{
-    compute_config_diff, config_to_proto, is_revision_widening, parse_op_preset, revision_to_proto,
+    compute_config_diff, config_to_proto, is_revision_widening, revision_to_proto,
     validate_operator_text_len,
 };
 use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
@@ -106,6 +112,9 @@ impl AppState {
             runtime_config: Some(config_to_proto(&op.current)),
             revisions: op.revisions.iter().map(revision_to_proto).collect(),
             revision: Some(rev.clone()),
+            config_options: Some(config_options_to_proto(&self.defaults.config.options)),
+            default_residency_zone: self.defaults.config.install.default_residency_zone.clone(),
+            setting_sources: operator_setting_sources_proto(&op.current, &self.defaults),
             ..Default::default()
         };
         if matches!(view, OperatorView::Configuration) {
@@ -129,47 +138,25 @@ impl AppState {
         if_match: Option<&str>,
     ) -> Result<ConfigRevisionEntry, ApiError> {
         let now = Timestamp::now();
-        let capture = match req.capture_level.trim().to_ascii_lowercase().as_str() {
-            "metadata-only" => "metadata-only".to_owned(),
-            "metadata-and-signals" => "metadata-and-signals".to_owned(),
-            "content-grant-only" => "content-grant-only".to_owned(),
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Invalid capture level `{}`.", req.capture_level),
-                    "Use `metadata-only`, `metadata-and-signals` or `content-grant-only`.",
-                )
-                .into());
-            }
-        };
-        let profile = match req.privacy_profile.trim().to_ascii_lowercase().as_str() {
-            "standard" => PrivacyCeilingProfile::Standard,
-            "works-council" | "works_council" => PrivacyCeilingProfile::WorksCouncil,
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Invalid privacy profile `{}`.", req.privacy_profile),
-                    "Use `standard` or `works-council`.",
-                )
-                .into());
-            }
-        };
-        let preset = parse_op_preset(&req.retention_preset)?;
-        let channel = match req.release_channel.trim().to_ascii_lowercase().as_str() {
-            "stable" => "stable".to_owned(),
-            "canary" => "canary".to_owned(),
-            "airgap" => "airgap".to_owned(),
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Unsupported release channel `{}`.", req.release_channel),
-                    "Use stable, canary, or airgap.",
-                )
-                .into());
-            }
-        };
+        let capture = validate_option_value(
+            &self.defaults.config.options.operator_capture_levels,
+            &req.capture_level,
+            "capture level",
+        )?;
+        let profile = parse_privacy_profile(&req.privacy_profile).map_err(comply_to_coded)?;
+        let preset = parse_retention_preset(&req.retention_preset).map_err(comply_to_coded)?;
+        let channel = validate_option_value(
+            &self.defaults.config.options.release_channels,
+            &req.release_channel,
+            "release channel",
+        )?;
 
-        let policy = resolve_deployment_retention_default(&[preset], profile).map_err(|e| {
+        let policy = resolve_deployment_retention_default_with_defaults(
+            &[preset],
+            profile,
+            &self.defaults.config.retention,
+        )
+        .map_err(|e| {
             CodedError::new(
                 CODE_INVALID_INPUT,
                 e.to_string(),

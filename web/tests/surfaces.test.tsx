@@ -225,7 +225,69 @@ function installSurfacesMock(opts?: {
       return jsonResp({
         frameworks: [{ framework_id: "nist-800-53", display_title: "NIST 800-53 Rev 5", total_controls: 10, addressed_controls: 8, coverage_percent: 80 }],
         evidence_items: [{ id: "ev-1", capability: "receipt.signing", statement: "Ed25519 signing enabled", result: "met", responsibility: "provider", control_refs: ["AU-9"], sample_ids: ["rcpt-1"], period_end: "2026-11-24", signature_status: "verified" }],
-        retention: { organisation: "org-default", privacy_profile: "standard", presets: ["default"], content_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, hot_days: 30, backup_days_max: 35, legal_basis: ["legitimate-interest"], conflict_note: "" },
+        retention: {
+          organisation: "org-default",
+          privacy_profile: "standard",
+          presets: ["default"],
+          content_days: 30,
+          activity_days: 184,
+          decision_days: 396,
+          audit_days: 396,
+          hot_days: 30,
+          backup_days_max: 35,
+          legal_basis: ["legitimate-interest"],
+          conflict_note: "",
+          capture_level: "metadata-only",
+        },
+        config_options: {
+          install_profiles: [
+            { value: "protected", label: "Protected" },
+            { value: "user", label: "User" },
+          ],
+          capture_levels: [
+            { value: "metadata-only", label: "Metadata only (strict)" },
+            { value: "metadata-and-signals", label: "Metadata + anomaly signals" },
+          ],
+          operator_capture_levels: [
+            { value: "metadata-only", label: "Metadata only" },
+            { value: "metadata-and-signals", label: "Metadata and signals" },
+            { value: "content-grant-only", label: "Content grant only" },
+          ],
+          privacy_profiles: [
+            { value: "standard", label: "Standard" },
+            { value: "works-council", label: "Works council" },
+          ],
+          retention_presets: [
+            { value: "default", label: "Default baseline (396d decision)" },
+            { value: "eu-ai-act-deployer", label: "EU AI Act Art. 26(6) (184d activity)" },
+            { value: "pci-dss-4", label: "PCI DSS 4.0 (365d audit)" },
+            { value: "hipaa", label: "HIPAA Security Rule" },
+            { value: "nydfs-500", label: "NYDFS 23 NYCRR 500" },
+            { value: "colorado-adm", label: "Colorado AI Act" },
+            { value: "sox-itgc", label: "SOX ITGC" },
+          ],
+          release_channels: [
+            { value: "stable", label: "Stable" },
+            { value: "canary", label: "Canary" },
+            { value: "airgap", label: "Air-gapped" },
+          ],
+          residency_zones: [
+            { value: "eu-central", label: "EU Central" },
+            { value: "us-east", label: "US East" },
+            { value: "uk-london", label: "UK London" },
+            { value: "on-prem-airgap", label: "Self-hosted isolated" },
+          ],
+          deployment_key_profiles: [
+            { value: "standard", label: "Standard" },
+            { value: "enforced", label: "Enforced boundary" },
+            { value: "watch", label: "Watch baseline" },
+          ],
+        },
+        setting_sources: [
+          { key: "privacy.profile", value: "standard", source: "distribution" },
+          { key: "retention.preset", value: "default", source: "shipped" },
+          { key: "capture.level", value: "metadata-only", source: "install" },
+        ],
         legal_holds: [],
         subject_requests: [],
         connectors: [{ id: "ciso-assistant", name: "CISO Assistant", kind: "grc", stability: "beta", circuit_state: "closed", queued_items: 0, delivered_items: 1, capture_ceiling: "metadata-only", assurance_label: "Signed", last_delivery_at: null, summary: "Connected" }],
@@ -261,6 +323,36 @@ function installSurfacesMock(opts?: {
         overall_compatible: true,
         targets: [{ id: "tgt-ledger", name: "Local SQLite Ledger", tier: 0, kind: "sqlite", status: "healthy", circuit_state: "closed", failure_count: 0, latency_ms: 2, detail: "WAL nominal", last_checked_at: "2026-11-24T00:00:00Z" }],
         drills: [{ drill_id: "drl-01", kind: "backup", status: "passed", snapshot_digest: "abc123def456", record_count: 42, verified_tables: 6, duration_ms: 14, executed_at: "2026-11-24T00:00:00Z", actor: "system", note: "Baseline drill" }],
+        default_residency_zone: "uk-london",
+        config_options: {
+          install_profiles: [{ value: "protected", label: "Protected" }],
+          capture_levels: [{ value: "metadata-only", label: "Metadata only (strict)" }],
+          operator_capture_levels: [
+            { value: "metadata-only", label: "Metadata only" },
+            { value: "metadata-and-signals", label: "Metadata and signals" },
+          ],
+          privacy_profiles: [
+            { value: "standard", label: "Standard" },
+            { value: "works-council", label: "Works council" },
+          ],
+          retention_presets: [
+            { value: "default", label: "Default" },
+            { value: "hipaa", label: "HIPAA Server Label" },
+          ],
+          release_channels: [
+            { value: "stable", label: "Stable" },
+            { value: "canary", label: "Canary" },
+          ],
+          residency_zones: [
+            { value: "eu-central", label: "EU Central" },
+            { value: "uk-london", label: "UK London" },
+          ],
+          deployment_key_profiles: [{ value: "standard", label: "Standard" }],
+        },
+        setting_sources: [
+          { key: "privacy.profile", value: "standard", source: "shipped" },
+          { key: "install.default_residency_zone", value: "uk-london", source: "organisation" },
+        ],
       });
     }
     return jsonResp({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
@@ -487,5 +579,35 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     expect(
       fetchSpy.mock.calls.some((c) => String(c[0]).includes(CONNECT_PATHS.issueLiveTicket)),
     ).toBe(false);
+  });
+
+  it("renders setting source layers and server-supplied option catalogues in Settings and Operator", async () => {
+    setApiToken("");
+    window.history.replaceState(null, "", CONSOLE_ROUTES["settings.privacy"].path);
+    installSurfacesMock();
+    const privacyView = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText("Source: distribution")).toBeTruthy();
+      expect(screen.getByText("Source: shipped")).toBeTruthy();
+      expect(screen.getByText("Source: install")).toBeTruthy();
+    });
+    privacyView.unmount();
+
+    setApiToken("operator-test-token");
+    window.history.replaceState(null, "", "/settings");
+    const opSettings = render(<OperatorApp />);
+    await waitFor(() => {
+      expect(screen.getByText("HIPAA Server Label")).toBeTruthy();
+    });
+    opSettings.unmount();
+
+    window.history.replaceState(null, "", "/organisations");
+    const opOrgs = render(<OperatorApp />);
+    await waitFor(() => {
+      expect(screen.getByText("Provision organization manifest")).toBeTruthy();
+      expect(screen.getByText(/uk-london/)).toBeTruthy();
+    });
+    opOrgs.unmount();
+    setApiToken("");
   });
 });

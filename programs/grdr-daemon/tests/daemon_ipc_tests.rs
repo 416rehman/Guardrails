@@ -3008,3 +3008,51 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
         require_kernel_peer_token: true,
     })
 }
+
+#[test]
+fn defaults_override_changes_daemon_startup_profile() -> Result<(), Box<dyn Error>> {
+    let daemon_exe = env!("CARGO_BIN_EXE_grdr-daemon");
+    let root = std::env::temp_dir().join(format!(
+        "daemon-defaults-override-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+
+    let user_override = root.join("user-defaults.toml");
+    std::fs::write(&user_override, "[install]\nprofile = \"user\"\n")?;
+    let user_out = Command::new(daemon_exe)
+        .args(["--self-test"])
+        .env("GRDR_DEFAULTS_FILE", &user_override)
+        .output()?;
+    if !user_out.status.success() {
+        let _ = std::fs::remove_dir_all(&root);
+        return Err(format!(
+            "user profile override --self-test failed: {}",
+            String::from_utf8_lossy(&user_out.stderr)
+        )
+        .into());
+    }
+
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    std::fs::write(
+        state_dir.join("install.toml"),
+        "[install]\nprofile = \"protected\"\n",
+    )?;
+    let protected_out = Command::new(daemon_exe)
+        .args(["--self-test", "--state-dir"])
+        .arg(&state_dir)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&protected_out.stderr);
+    let _ = std::fs::remove_dir_all(&root);
+    if protected_out.status.success() || !stderr.contains("Protected profile prohibits --self-test")
+    {
+        return Err(format!(
+            "expected Protected profile override rejection, got status={:?} stderr={stderr}",
+            protected_out.status.code()
+        )
+        .into());
+    }
+    Ok(())
+}
