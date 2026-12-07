@@ -16,6 +16,7 @@ pub const CODE_DETECT_STATE_RESTORE: &str = "GRDR-DETECT-0003";
 pub const CODE_DETECT_CONFIG_TAMPER: &str = "GRDR-DETECT-0004";
 pub const CODE_DETECT_RESPONSE_BREAKER: &str = "GRDR-DETECT-0005";
 pub const CODE_DETECT_L0_UNSUPPORTED: &str = "GRDR-DETECT-0006";
+pub const CODE_DETECT_LAYER_VIOLATION: &str = "GRDR-DETECT-0007";
 
 pub const MAX_CORRELATION_ENTRIES_PER_LINEAGE: usize = 4_096;
 pub const MAX_GROUP_KEYS_PER_RULE: usize = 256;
@@ -41,6 +42,8 @@ pub enum DetectError {
     ResponseBreaker(String),
     #[error("GRDR-DETECT-0006: L0 compilation unsupported for target: {0}")]
     L0Unsupported(String),
+    #[error("GRDR-DETECT-0007: detection layer setting violation: {0}")]
+    LayerViolation(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -177,6 +180,8 @@ pub struct SigmaRule {
     pub finding_class_other: Option<String>,
     pub severity: FindingSeverity,
     pub ceiling: FindingCeiling,
+    #[serde(default)]
+    pub mode_default: Option<Mode>,
     pub scope: DeploymentScope,
     pub min_provenance: u8,
     pub stage: Option<String>,
@@ -258,6 +263,10 @@ pub struct DetectOutput {
     pub dedup_keys: Vec<String>,
     pub response_intents: Vec<TriggeredResponseIntent>,
     pub coverage_gaps: Vec<String>,
+    #[serde(default)]
+    pub finding_dispositions: Vec<crate::detect::modes::FindingDisposition>,
+    #[serde(default)]
+    pub experimental_hits: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,12 +329,24 @@ impl From<DetectError> for CodedError {
             DetectError::ConfigTamper(_) => CODE_DETECT_CONFIG_TAMPER,
             DetectError::ResponseBreaker(_) => CODE_DETECT_RESPONSE_BREAKER,
             DetectError::L0Unsupported(_) => CODE_DETECT_L0_UNSUPPORTED,
+            DetectError::LayerViolation(_) => CODE_DETECT_LAYER_VIOLATION,
         };
         CodedError::new(
             code,
             err.to_string(),
             "Inspect detection pack rule schema and engine constraints.",
         )
+    }
+}
+
+impl SigmaRule {
+    /// Bounds a rule's declared default Mode by the active pack Mode when no layer override exists.
+    #[must_use]
+    pub fn effective_default_mode(&self, pack_mode: Mode) -> Mode {
+        match self.mode_default {
+            Some(def) => pack_mode.min(def),
+            None => pack_mode,
+        }
     }
 }
 

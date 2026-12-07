@@ -82,7 +82,7 @@ A squad owns paths and a design-document set. Its lead is spawned when one of it
 | `content` | SQ-08, SQ-09 | `detect` module of `grdr-core`, content-repository `packs/` and `rules/`, intelligence mirror, `crates/grdr-judge-*` | 13, 14, 19 | Core; a sensor for L0 content; the judge back-end trait (D-29) |
 | `fleet` | SQ-12 | `crates/grdr-update`, `programs/grdr-{uplink,updater}` | 22 | Daemon |
 | `server` | SQ-13 | `programs/grdr-server`, `crates/grdr-{rel-*,lake,bus-*,blob}`, API SDKs in `sdk/` | 18, 20, 21, 23, 32 | Core; wire; S-02 and S-03 (D-33, D-34) |
-| `interfaces` | SQ-14 | `contracts/interface/` (D-69), `web/` including `web/extension/` (R-55), `site/`, `desktop/`, `programs/grdr-{tray,desktop}` | 27, 28 | Daemon local API; view-model crate and S-19 for the Rune desktop app; server for the full web console |
+| `interfaces` | SQ-14 | `contracts/interface/` (D-69), `web/` including `web/extension/` (R-55), `resources/`, `desktop/`, `programs/grdr-{tray,desktop}` | 27, 28 | Daemon local API; view-model crate and S-19 for the Rune desktop app; server for the full web console |
 | `ecosystem` | SQ-15 | `crates/grdr-{export,integrations}`, `docs/spec/`, `conformance/` | 25, 26 | Core (`grdr-ffi` seams); S-21 and an embedding partner for L3 to L6 (D-41, D-60) |
 | `release` | SQ-16 (release part) | `deploy/`, `contracts/interface/brand/`, `security/deny.toml`, `deploy/release/dist.toml`, `deploy/release/release-please-config.json`, `deploy/release/.release-please-manifest.json`, `deploy/release/`, `.github/workflows/release-please.yml` | 24 | Nothing |
 | `lab` | SQ-16 (lab part) | `deploy/qa/`, matrix jobs, the held-out evaluator client | Spine D-45, D-64 | Core; replay model endpoint |
