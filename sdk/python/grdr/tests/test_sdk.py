@@ -188,7 +188,17 @@ class PythonAgentSdkTests(unittest.TestCase):
                 raise_on_deny=True,
             )
 
-    def test_unreachable_policies_and_local_floor(self) -> None:
+    def test_unreachable_policies(self) -> None:
+        prev_policy = os.environ.pop("GRDR_ON_UNREACHABLE", None)
+        try:
+            default_cfg = ClientConfig(endpoint="http://127.0.0.1:1")
+            self.assertEqual(default_cfg.on_unreachable, FailurePolicy.FAIL_CLOSED)
+            env_cfg = ClientConfig.from_env()
+            self.assertEqual(env_cfg.on_unreachable, FailurePolicy.FAIL_CLOSED)
+        finally:
+            if prev_policy is not None:
+                os.environ["GRDR_ON_UNREACHABLE"] = prev_policy
+
         closed_client = GuardrailsClient(
             ClientConfig(
                 endpoint="http://127.0.0.1:1",
@@ -200,6 +210,7 @@ class PythonAgentSdkTests(unittest.TestCase):
             DecideInput(agent_name="a", action_class="exec", target="echo hi")
         )
         self.assertEqual(rcpt_closed.verdict, Verdict.BLOCK)
+        self.assertEqual(rcpt_closed.rule_id, "sdk.fail_closed")
         self.assertTrue(rcpt_closed.degraded)
 
         open_client = GuardrailsClient(
@@ -213,30 +224,24 @@ class PythonAgentSdkTests(unittest.TestCase):
             DecideInput(agent_name="a", action_class="exec", target="echo hi")
         )
         self.assertEqual(rcpt_open.verdict, Verdict.ALLOW)
+        self.assertEqual(rcpt_open.rule_id, "sdk.fail_open")
         self.assertTrue(rcpt_open.degraded)
 
-        floor_client = GuardrailsClient(
-            ClientConfig(
-                endpoint="http://127.0.0.1:1",
-                timeout_seconds=0.2,
-                on_unreachable=FailurePolicy.LOCAL_FLOOR,
-            ),
-            local_floor=lambda inp: closed_client._handle_unreachable(inp, RuntimeError("ok"))
-            if "id_rsa" in inp.target
-            else open_client._handle_unreachable(inp, RuntimeError("ok")),
-        )
-        self.assertEqual(
-            floor_client.decide(
-                DecideInput(agent_name="a", action_class="file.read", target="~/.ssh/id_rsa")
-            ).verdict,
-            Verdict.BLOCK,
-        )
-        self.assertEqual(
-            floor_client.decide(
-                DecideInput(agent_name="a", action_class="file.read", target="src/main.rs")
-            ).verdict,
-            Verdict.ALLOW,
-        )
+    def test_rejects_local_floor_policy(self) -> None:
+        with self.assertRaises(ValueError):
+            FailurePolicy.parse("local_floor")
+        with self.assertRaises(ValueError):
+            FailurePolicy.parse("local-floor")
+        prev_policy = os.environ.get("GRDR_ON_UNREACHABLE")
+        os.environ["GRDR_ON_UNREACHABLE"] = "local_floor"
+        try:
+            with self.assertRaises(ValueError):
+                ClientConfig.from_env()
+        finally:
+            if prev_policy is None:
+                os.environ.pop("GRDR_ON_UNREACHABLE", None)
+            else:
+                os.environ["GRDR_ON_UNREACHABLE"] = prev_policy
 
     def test_framework_middlewares_and_guard_decorator(self) -> None:
         _MockGatewayHandler.ingested.clear()

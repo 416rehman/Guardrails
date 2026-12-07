@@ -4,9 +4,12 @@
 use grdr_core::analyze::{classify_target, normalize_attempt_target};
 use grdr_core::policy::{
     ActorKind, CryptoEntropy, EngineInput, EngineOutput, EngineSnapshot, RequestBuildOptions,
+    VerificationHints,
 };
 use grdr_core::session::SessionRuleState;
-use grdr_model::{ApprovalGrade, CommandParseStatus, IdentityMode, Mode, Verdict};
+use grdr_model::{
+    ApprovalGrade, CommandParseStatus, ControlPoint, IdentityMode, Mode, ProvenanceSource, Verdict,
+};
 use grdr_wire::messages::{EngineForwardFrame, EngineResultFrame};
 use jiff::Timestamp;
 
@@ -67,6 +70,20 @@ impl StatelessEngine {
             attribution_grade: ApprovalGrade::G2,
             min_attribution_grade: ApprovalGrade::G1,
             eligible_grant_ids: Some(fwd.eligible_grant_ids.iter().cloned().collect()),
+            verification: VerificationHints {
+                llm_tenant_verified: attempt.control_point == ControlPoint::Proxy
+                    && attempt.provenance == ProvenanceSource::Mediated
+                    && fwd
+                        .attributes
+                        .get("tenant.verified")
+                        .is_some_and(|v| v == "true"),
+                cloud_verified: attempt.control_point == ControlPoint::Proxy
+                    && attempt.provenance == ProvenanceSource::Mediated
+                    && fwd
+                        .attributes
+                        .get("cloud.verified")
+                        .is_some_and(|v| v == "true"),
+            },
             ..RequestBuildOptions::default()
         };
 

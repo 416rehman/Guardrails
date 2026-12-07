@@ -61,6 +61,7 @@ Generated automatically from `contracts/architecture.toml` (70 registered crates
 | `3` | `grdr-rel-sqlite` |
 | `3` | `grdr-saas` |
 | `3` | `grdr-sandbox-engine` |
+| `3` | `grdr-sensor-host` |
 | `3` | `grdr-sensor-linux` |
 | `3` | `grdr-sensor-macos` |
 | `3` | `grdr-sensor-windows` |

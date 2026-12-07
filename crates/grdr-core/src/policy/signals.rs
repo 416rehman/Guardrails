@@ -4,7 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use grdr_model::{ActionAttempt, ActionClass, CommandParseStatus, Mode, PolicyPack};
+use grdr_model::{
+    ActionAttempt, ActionClass, CommandParseStatus, ControlPoint, Mode, PolicyPack,
+    ProvenanceSource,
+};
 
 use super::request::RequestBuildOptions;
 use super::signals_scan::{
@@ -119,7 +122,14 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         }
     }
 
-    if contains_any(&raw_lower, &norm_lower, &signals.secret_value_patterns) {
+    if contains_any(&raw_lower, &norm_lower, &signals.secret_value_patterns)
+        || (attempt.control_point == ControlPoint::Proxy
+            && attempt.provenance == ProvenanceSource::Mediated
+            && attempt
+                .attributes
+                .get("content.secret")
+                .is_some_and(|v| v == "true"))
+    {
         resource_classes.insert("secret-material".into());
         facts.insert("content.secret".into());
     }
@@ -241,7 +251,7 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
 
     if attempt.action_class == ActionClass::LlmRequest {
         llm_tenant_classes.insert("external-model".into());
-        if !opts.verification.llm_tenant_verified {
+        if !opts.effective_llm_tenant_verified(attempt) {
             sink_classes.insert("llm-non-tenant".into());
         }
     } else if matches!(
@@ -288,7 +298,15 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         }
     }
     resource_classes.extend(extra_pack_matches);
-    let cloud_provider = detect_cloud_provider_with_catalog(&raw_lower, &norm_lower, endpoints);
+    let mut cloud_provider = detect_cloud_provider_with_catalog(&raw_lower, &norm_lower, endpoints);
+    if cloud_provider.is_empty()
+        && attempt.control_point == ControlPoint::Proxy
+        && attempt.provenance == ProvenanceSource::Mediated
+        && let Some(attr_provider) = attempt.attributes.get("cloud.provider")
+        && matches!(attr_provider.as_str(), "aws" | "azure" | "gcp")
+    {
+        cloud_provider = attr_provider.clone();
+    }
     let llm_provider = detect_llm_provider_with_catalog(&raw_lower, &norm_lower, endpoints);
 
     CedarSignals {

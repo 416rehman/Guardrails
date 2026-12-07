@@ -72,7 +72,9 @@ pub(crate) fn populate_uncertainty(
             absent.insert(ContextField::CloudMeta);
         }
     }
-    if attempt.action_class == ActionClass::LlmRequest && !opts.verification.llm_tenant_verified {
+    if attempt.action_class == ActionClass::LlmRequest
+        && !opts.effective_llm_tenant_verified(attempt)
+    {
         absent.insert(ContextField::LlmTenant);
     }
     if matches!(
@@ -224,7 +226,7 @@ pub(crate) fn build_context(
                     ("tenant_classes", set_expr(&signals.cloud_tenant_classes)),
                     (
                         "verified",
-                        RestrictedExpression::new_bool(opts.verification.cloud_verified),
+                        RestrictedExpression::new_bool(opts.effective_cloud_verified(attempt)),
                     ),
                 ])?,
             ));
@@ -236,7 +238,7 @@ pub(crate) fn build_context(
                     ("classes", set_expr(&signals.llm_tenant_classes)),
                     (
                         "verified",
-                        RestrictedExpression::new_bool(opts.verification.llm_tenant_verified),
+                        RestrictedExpression::new_bool(opts.effective_llm_tenant_verified(attempt)),
                     ),
                 ])?,
             ));

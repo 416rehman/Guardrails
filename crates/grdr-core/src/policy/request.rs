@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cedar_policy::{Entities, Request};
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, Grant, IdentityMode,
-    InstallProfile, Mode, PolicyPack,
+    ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, Grant, IdentityMode,
+    InstallProfile, Mode, PolicyPack, ProvenanceSource,
 };
 pub use grdr_model::{ActorKind, SessionFreezeState};
 use jiff::Timestamp;
@@ -79,6 +79,36 @@ pub struct McpRequestHints {
 pub struct VerificationHints {
     pub llm_tenant_verified: bool,
     pub cloud_verified: bool,
+}
+
+impl RequestBuildOptions {
+    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
+    /// proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
+    }
+
+    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
+    /// explicit proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "tenant.verified")
+            .unwrap_or(self.verification.llm_tenant_verified)
+    }
+}
+
+fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
+    if attempt.control_point != ControlPoint::Proxy
+        || attempt.provenance != ProvenanceSource::Mediated
+    {
+        return None;
+    }
+    match attempt.attributes.get(key).map(String::as_str) {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    }
 }
 
 // grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha1.cedarschema
