@@ -1262,7 +1262,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:8bbd6d00c60c3ea2a57f44540e869753c56348cbbeba5a2dba71fa248b74a751 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:593aeb3deba1d68b86a951eddcdf18db455270e0479342a6105a1d9d44730a11 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1284,7 +1284,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (659 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (661 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1341,6 +1341,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0409` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+| `GRDR-API-0429` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-APRV-0001` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
 | `GRDR-APRV-0002` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
 | `GRDR-APRV-0003` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
@@ -1846,6 +1847,7 @@ Generated automatically from `contracts/codes/registry.toml` (659 registered cod
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
+| `GRDR-TOKEN-0001` | `grdr-ports` | `crates/grdr-ports/src/token_use.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
