@@ -29,11 +29,10 @@ use grdr_core::detect::l0::{
 use grdr_core::detect::response::{ResponseBreakerState, ResponseExecutor, ResponsePlanRequest};
 use grdr_core::detect::sigma::parse_sigma_rule;
 use grdr_core::detect::types::{
-    DeploymentScope, DetectOutput, DetectState, DetectionEngine, EventView, FindingCeiling,
-    HostProfile, MAX_CORRELATION_ENTRIES_PER_LINEAGE, ResponseBinding, ResponseExecutionMode,
-    VerifiedDetectionContent,
+    DeploymentScope, DetectError, DetectOutput, DetectState, DetectionEngine, EventView,
+    FindingCeiling, HostProfile, MAX_CORRELATION_ENTRIES_PER_LINEAGE, ResponseBinding,
+    ResponseExecutionMode, VerifiedDetectionContent,
 };
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
 use grdr_core::session::SessionRuleState;
 use grdr_core::session::baseline::{
     EnvironmentEvidenceOrigin, HoneytokenCredential, LateLabelStatus,
@@ -47,6 +46,7 @@ use grdr_core::session::taint::{
     TypedReturnValue,
 };
 use grdr_crypto::sha256_hex;
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Mode, ProvenanceSource};
 
 fn repo_root() -> PathBuf {
@@ -596,5 +596,16 @@ fn config_integrity_session_rules_taint_baseline_and_url_detectors_work() {
         diff.drifts
             .iter()
             .any(|d| d.class == McpDriftClass::NameShadow)
+    );
+}
+
+#[test]
+fn yaml_error_conversion_does_not_double_detect_prefix() {
+    let yaml_err = parse_yaml("a:\n\tb: 1\n").expect_err("tabs must be rejected");
+    let detect_err = DetectError::from(yaml_err.clone());
+    assert_eq!(detect_err.to_string(), yaml_err.to_string());
+    assert_eq!(
+        detect_err.to_string().matches("GRDR-DETECT-0001").count(),
+        1
     );
 }

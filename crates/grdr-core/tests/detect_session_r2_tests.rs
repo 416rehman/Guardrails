@@ -22,7 +22,6 @@ use grdr_core::detect::types::{
     HostProfile, MAX_ENGINE_LINEAGES, ResponseBinding, ResponseExecutionMode, RuleOrigin,
     SigmaStatus, VerifiedDetectionContent,
 };
-use grdr_core::detect::yaml::parse_yaml;
 use grdr_core::session::SessionRuleState;
 use grdr_core::session::baseline::{
     MASS_CHANGE_THRESHOLD_DEFAULT, MassChangeBreakerState, WorkspaceBaselineFile,
@@ -33,6 +32,7 @@ use grdr_core::session::taint::{
     DeclassificationDecision, DigestDeclassificationGrant, IntegrityTaintAxis, TwoAxisTaintState,
 };
 use grdr_crypto::sha256_hex;
+use grdr_discover::yaml::parse_yaml;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Mode, Verdict};
 use jiff::Timestamp;
 

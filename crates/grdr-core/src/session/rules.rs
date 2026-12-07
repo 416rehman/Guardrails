@@ -11,7 +11,7 @@ use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdic
 
 use crate::analyze::TargetAnalysis;
 use crate::detect::types::DetectError;
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const EMBEDDED_ESSENTIALS_SESSION_YAML: &str =
     include_str!("../../../../packs/essentials/session-rules.yaml");

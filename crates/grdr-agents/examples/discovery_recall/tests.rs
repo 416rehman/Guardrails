@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use grdr_core::discover::{ClassifierConfig, DiscoveryVisibilityTier as Visibility};
+use grdr_discover::discover::{ClassifierConfig, DiscoveryVisibilityTier as Visibility};
 use serde_json::json;
 
 use crate::cells::{Cell, Connection, Label, Packaging, Partition, Suite, Tool};

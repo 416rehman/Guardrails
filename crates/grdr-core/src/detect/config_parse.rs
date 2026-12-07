@@ -17,7 +17,7 @@ use crate::detect::config_integrity::{
     ConfigBaselineEntry, ConfigParseStatus, MonitoredConfigKind,
 };
 use crate::detect::config_toml::extract_from_toml;
-use crate::detect::yaml::parse_yaml;
+use grdr_discover::yaml::parse_yaml;
 
 const BYTES_PER_MIB: usize = 1_048_576;
 

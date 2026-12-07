@@ -27,7 +27,6 @@ use grdr_core::detect::types::{
     MAX_GROUP_KEYS_PER_RULE, ResponseBinding, ResponseExecutionMode, RuleOrigin, SigmaStatus,
     VerifiedDetectionContent,
 };
-use grdr_core::detect::yaml::parse_yaml;
 use grdr_core::session::baseline::{
     MassChangeBreakerState, WorkspaceBaselineFile, WorkspaceBaselineTracker, check_honeytoken_hit,
 };
@@ -38,6 +37,7 @@ use grdr_core::session::taint::{
 };
 use grdr_core::session::{SessionRuleState, replay_session_states_checked};
 use grdr_crypto::sha256_hex;
+use grdr_discover::yaml::parse_yaml;
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Mode, Verdict};
 use jiff::Timestamp;
 

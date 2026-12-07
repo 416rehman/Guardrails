@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use grdr_core::{detect, discover, session};
+use grdr_core::{detect, session};
+use grdr_discover::discover;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
     ApprovalState, CodedError, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth,

@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_core::discover::{ProgramIdentity, canonical_sha256_hex};
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
+use grdr_discover::discover::{ProgramIdentity, canonical_sha256_hex};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 

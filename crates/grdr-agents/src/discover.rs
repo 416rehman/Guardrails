@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use grdr_core::discover::{
+use grdr_discover::discover::{
     BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
     classify_agentic_loop, evaluate_pass1_routes,
 };

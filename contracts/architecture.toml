@@ -8,6 +8,7 @@ schema = "grdr.architecture.v1"
   "grdr-compat",
   "grdr-core",
   "grdr-crypto",
+  "grdr-discover",
   "grdr-fastpath",
   "grdr-fastpath-ffi",
   "grdr-ffi",
@@ -74,7 +75,8 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
 "grdr-agents" = ["grdr-peer-os"]
-"grdr-core" = ["grdr-crypto", "grdr-fastpath", "grdr-model"]
+"grdr-core" = ["grdr-crypto", "grdr-discover", "grdr-fastpath", "grdr-model"]
+"grdr-discover" = ["grdr-crypto", "grdr-model"]
 "grdr-fastpath-ffi" = ["grdr-fastpath"]
 "grdr-egress" = ["grdr-wire"]
 "grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]

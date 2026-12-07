@@ -6,7 +6,6 @@ pub mod analyze;
 pub mod audit;
 pub mod compile;
 pub mod detect;
-pub mod discover;
 pub mod policy;
 pub mod session;
 

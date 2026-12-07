@@ -17,7 +17,7 @@ use grdr_agents::{
     recorded_hook_command, render_mdm_snippet, scan_artifacts_for_roots_with_catalogue,
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, verify_hook_canary,
 };
-use grdr_core::discover::{
+use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, ExecutionEnvironmentSignal, IdentityHints,
     Pass1MatchState, ProgramIdentity,
 };
@@ -131,6 +131,10 @@ fn embedded_catalogue_and_blocks_match_directory_manifests_with_17_plus_agents()
         "building-blocks.yaml drifted from packs/building-blocks/blocks/*.yaml"
     );
     assert_eq!(embedded_blocks.classifier, dir_blocks.classifier);
+
+    let locators = grdr_agents::load_embedded_credential_locators()
+        .expect("embedded credential locators load without content-scan");
+    assert!(!locators.is_empty());
 
     let aider = dir_cat.resolve("aider").unwrap();
     let aider_mdm = render_mdm_snippet(aider, "grdr-hook", MdmTemplateFormat::Json).unwrap_err();
@@ -1247,7 +1251,7 @@ fn multi_language_pass2_scanners_and_budget_enforcement() {
         ScanBudget, has_corroborated_mcp_sdk, scan_embedded_binary_markers,
         scan_workspace_building_blocks_with_budget,
     };
-    use grdr_core::discover::ScanBlockedReason;
+    use grdr_discover::discover::ScanBlockedReason;
 
     let root = std::env::temp_dir().join(format!("grdr-pass2-lang-{}", uuid::Uuid::now_v7()));
     fs::create_dir_all(root.join(".venv/lib/python3.12/site-packages/langgraph.dist-info"))
@@ -1338,10 +1342,9 @@ fn multi_language_pass2_scanners_and_budget_enforcement() {
 #[test]
 fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
     use grdr_agents::{
-        CredentialExposure, FleetDeclarationRecord, FleetInventoryState, ModelEndpointRegistry,
-        ModelEndpointState, OrgEntryAttributes, QuarantineList, TriageDisposition, TriageItem,
-        TriageObservationUpdate, TriageReopenTrigger, apply_triage_disposition,
-        build_credential_inventory_record, diff_agent_boms, evaluate_triage_reopen,
+        FleetDeclarationRecord, FleetInventoryState, ModelEndpointRegistry, ModelEndpointState,
+        OrgEntryAttributes, QuarantineList, TriageDisposition, TriageItem, TriageObservationUpdate,
+        TriageReopenTrigger, apply_triage_disposition, diff_agent_boms, evaluate_triage_reopen,
         export_cyclonedx_1_7, export_ocsf_5020, generate_org_catalogue_entry, import_acp_registry,
         import_ai_detection_spec, import_uber_adr_signatures, lint_catalogue_pack_yaml,
         lint_cedar_block_on_advisory, parse_grdr_agent_toml, reconcile_fleet_states,
@@ -1474,20 +1477,24 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
     assert_eq!(reg.reject_endpoint("llm.local").unwrap(), "audit.admin");
     assert!(!reg.in_inference_set("llm.local"));
 
-    let secret_raw = ["sk", "-", "ant", "-api03-secretvalue123456"].concat();
-    let cred = build_credential_inventory_record(
-        &tenant_salt,
-        "mcp.github.env.ANTHROPIC_API_KEY",
-        Some("user"),
-        Some(&secret_raw),
-        Some(500),
-    )
-    .unwrap();
-    assert!(cred.id.starts_with("crd_"));
-    assert_eq!(cred.exposure, CredentialExposure::Plaintext);
-    assert!(cred.policy_violation_finding);
-    let cred_json = serde_json::to_string(&cred).unwrap();
-    assert!(!cred_json.contains(&secret_raw));
+    #[cfg(feature = "content-scan")]
+    {
+        use grdr_agents::{CredentialExposure, build_credential_inventory_record};
+        let secret_raw = ["sk", "-", "ant", "-api03-secretvalue123456"].concat();
+        let cred = build_credential_inventory_record(
+            &tenant_salt,
+            "mcp.github.env.ANTHROPIC_API_KEY",
+            Some("user"),
+            Some(&secret_raw),
+            Some(500),
+        )
+        .unwrap();
+        assert!(cred.id.starts_with("crd_"));
+        assert_eq!(cred.exposure, CredentialExposure::Plaintext);
+        assert!(cred.policy_violation_finding);
+        let cred_json = serde_json::to_string(&cred).unwrap();
+        assert!(!cred_json.contains(&secret_raw));
+    }
 
     // P7 linter, importers w/ quarantine.json, grdr-agent.toml, CycloneDX 1.7 / OCSF 5020 + diff.
     let bad_p7 = "id: evil\ncommands: [\"rm -rf /\"]\n";
@@ -1571,17 +1578,16 @@ expected_children = [ "psql" ]
 #[test]
 fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
     use grdr_agents::{
-        AgentDeclaration, CredentialExposure, ModelEndpointRegistry, ObservedAgentState,
-        OrgEntryAttributes, PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState,
-        PresenceState, QuarantineList, TriageDisposition, TriageItem, TriageObservationUpdate,
-        TriageReopenTrigger, apply_triage_disposition, build_agent_bom,
-        build_credential_inventory_record, check_adapter_version_support, evaluate_triage_reopen,
-        export_cyclonedx_1_7, export_ocsf_5020, generate_org_catalogue_entry,
-        lint_catalogue_pack_yaml, lint_cedar_block_on_advisory, parse_grdr_agent_toml,
-        reconcile_inventory_diff, sanitize_upstream_proposal, scan_workspace_building_blocks,
-        verify_hook_canary_exec,
+        AgentDeclaration, ModelEndpointRegistry, ObservedAgentState, OrgEntryAttributes,
+        PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState, PresenceState, QuarantineList,
+        TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
+        apply_triage_disposition, build_agent_bom, check_adapter_version_support,
+        evaluate_triage_reopen, export_cyclonedx_1_7, export_ocsf_5020,
+        generate_org_catalogue_entry, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
+        parse_grdr_agent_toml, reconcile_inventory_diff, sanitize_upstream_proposal,
+        scan_workspace_building_blocks, verify_hook_canary_exec,
     };
-    use grdr_core::discover::{BehaviorVerdict, IdentityHints, ProgramIdentity};
+    use grdr_discover::discover::{BehaviorVerdict, IdentityHints, ProgramIdentity};
     use std::collections::{BTreeMap, BTreeSet};
 
     // 1. Passive canary rejects pre-SessionStart, session rebind, HookPreTool-only self-verify,
@@ -1654,8 +1660,16 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
     ]
     .concat();
     assert!(ModelEndpointRegistry::new(&strong_salt[..5]).is_err());
+    #[cfg(feature = "content-scan")]
     assert!(
-        build_credential_inventory_record(&strong_salt[..5], "a", None, Some("val"), None).is_err()
+        grdr_agents::build_credential_inventory_record(
+            &strong_salt[..5],
+            "a",
+            None,
+            Some("val"),
+            None,
+        )
+        .is_err()
     );
     let mut reg = ModelEndpointRegistry::new(&strong_salt).unwrap();
     let rec = reg
@@ -1663,26 +1677,30 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
         .unwrap()
         .unwrap();
     assert_eq!(rec.origin, "llm.local");
-    let raw_secret = ["sk", "-", "ant", "-api03-leakunderkeychain123"].concat();
-    let leaked_in_keychain = build_credential_inventory_record(
-        &strong_salt,
-        "mcp.keychain.token",
-        None,
-        Some(&raw_secret),
-        None,
-    )
-    .unwrap();
-    assert_eq!(leaked_in_keychain.exposure, CredentialExposure::Plaintext);
-    assert!(leaked_in_keychain.policy_violation_finding);
-    let benign_disk = build_credential_inventory_record(
-        &strong_salt,
-        "notes.disk_label",
-        None,
-        Some("${DISK_USAGE_REF}"),
-        None,
-    )
-    .unwrap();
-    assert_eq!(benign_disk.exposure, CredentialExposure::SafeReference);
+    #[cfg(feature = "content-scan")]
+    {
+        use grdr_agents::{CredentialExposure, build_credential_inventory_record};
+        let raw_secret = ["sk", "-", "ant", "-api03-leakunderkeychain123"].concat();
+        let leaked_in_keychain = build_credential_inventory_record(
+            &strong_salt,
+            "mcp.keychain.token",
+            None,
+            Some(&raw_secret),
+            None,
+        )
+        .unwrap();
+        assert_eq!(leaked_in_keychain.exposure, CredentialExposure::Plaintext);
+        assert!(leaked_in_keychain.policy_violation_finding);
+        let benign_disk = build_credential_inventory_record(
+            &strong_salt,
+            "notes.disk_label",
+            None,
+            Some("${DISK_USAGE_REF}"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(benign_disk.exposure, CredentialExposure::SafeReference);
+    }
 
     // 3. Sanitize upstream proposal scrubs private fields; SignerChanged suppressed when expected_signer None.
     let pkg_id = ProgramIdentity::from_hints(&IdentityHints {
@@ -1906,10 +1924,10 @@ slug = "overwritten-if-buggy"
     assert!(san_mixed.image_repository.is_none());
 
     // BehaviorVerdict::AgentClassified creates triage findings and reopens Snooze/NotAi.
-    let classified_assessment = grdr_core::discover::BehavioralAssessment {
+    let classified_assessment = grdr_discover::discover::BehavioralAssessment {
         process_name: "agent".into(),
         verdict: BehaviorVerdict::AgentClassified,
-        disposition: grdr_core::discover::ClassifierDisposition::AdvisoryOnly,
+        disposition: grdr_discover::discover::ClassifierDisposition::AdvisoryOnly,
         cycle_count: 3,
         coincidence_ratio_bp: 9000,
         noisy_or_score_bp: 9000,

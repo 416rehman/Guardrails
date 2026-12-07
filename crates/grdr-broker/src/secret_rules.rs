@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use grdr_core::analyze::content::scan_deterministic_content;
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const EMBEDDED_LOCATORS_YAML: &str =
     include_str!("../../../packs/credential-locator/lists/locators.yaml");

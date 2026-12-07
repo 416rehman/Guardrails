@@ -30,7 +30,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
 | `grdr-core` | `experimental` | `Pure evaluation, session state, fastpath compilation, and audit chain verification; Cedar types tracked.` |
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
+| `grdr-discover` | `experimental` | `Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser.` |
 | `grdr-fastpath` | `experimental` | `no_std floor evaluator and bounded field scanner.` |
 | `grdr-fastpath-ffi` | `experimental` | `C ABI fastpath entrypoints.` |
 | `grdr-ffi` | `experimental` | `C ABI JSON engine facade.` |

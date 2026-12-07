@@ -5,15 +5,20 @@
 
 use std::sync::OnceLock;
 
+#[cfg(feature = "content-scan")]
 use grdr_core::analyze::content::scan_deterministic_content;
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+#[cfg(feature = "content-scan")]
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "content-scan")]
 use crate::endpoints_pack::load_model_endpoints_pack;
 
+#[cfg(feature = "content-scan")]
 const CRED_ID_HMAC_DOMAIN: &str = "grdr.inventory.credential.v1";
+#[cfg(feature = "content-scan")]
 const MIN_SALT_BYTES: usize = 32;
 const EMBEDDED_LOCATORS_YAML: &str =
     include_str!("../../../packs/credential-locator/lists/locators.yaml");
@@ -74,6 +79,7 @@ pub fn load_embedded_credential_locators() -> Result<&'static [CredentialLocator
         })
 }
 
+#[cfg(feature = "content-scan")]
 pub fn build_credential_inventory_record(
     org_salt: &[u8],
     field_path: &str,
@@ -148,6 +154,7 @@ pub fn build_credential_inventory_record(
     })
 }
 
+#[cfg(feature = "content-scan")]
 fn classify_store_and_plaintext(
     field_path: &str,
     value: &str,
@@ -177,6 +184,7 @@ fn classify_store_and_plaintext(
     (store, has_plaintext)
 }
 
+#[cfg(feature = "content-scan")]
 fn matches_credential_prefix(val: &str, prefix: &str) -> bool {
     if prefix.is_empty() || val.len() < prefix.len() {
         return false;

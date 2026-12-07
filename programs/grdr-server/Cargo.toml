@@ -29,6 +29,7 @@ grdr-compat = { workspace = true }
 grdr-comply = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-discover = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-export = { workspace = true }
 grdr-identity = { workspace = true }

@@ -9,9 +9,11 @@ use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "content-scan")]
+pub use crate::cred_inventory::build_credential_inventory_record;
 pub use crate::cred_inventory::{
     CredentialExposure, CredentialInventoryRecord, CredentialLocatorSpec, CredentialStoreKind,
-    build_credential_inventory_record, load_embedded_credential_locators,
+    load_embedded_credential_locators,
 };
 use crate::endpoints_pack::{classify_api_shape, load_model_endpoints_pack};
 

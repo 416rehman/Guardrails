@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use grdr_core::discover::DiscoveryVisibilityTier as Visibility;
+use grdr_discover::discover::DiscoveryVisibilityTier as Visibility;
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 

@@ -69,10 +69,12 @@ pub use discover::{
     discover_local_agents,
 };
 pub use discover_routes::{ContainmentTier, evaluate_hook_assurance};
+#[cfg(feature = "content-scan")]
+pub use endpoints_creds::build_credential_inventory_record;
 pub use endpoints_creds::{
     CredentialExposure, CredentialInventoryRecord, CredentialLocatorSpec, CredentialStoreKind,
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
-    build_credential_inventory_record, load_embedded_credential_locators,
+    load_embedded_credential_locators,
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{

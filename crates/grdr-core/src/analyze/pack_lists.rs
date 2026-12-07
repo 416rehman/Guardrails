@@ -20,7 +20,7 @@ use crate::analyze::pack_lists_data::{
 pub use crate::analyze::pack_lists_data::{
     NetEndpointCatalog, ProtectedPathCatalog, SignalPatternCatalog,
 };
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const CONTENT_REGEX_SIZE_LIMIT: usize = 256 * 1024;
 const CONTENT_REGEX_DFA_SIZE_LIMIT: usize = 256 * 1024;

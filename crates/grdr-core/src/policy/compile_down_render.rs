@@ -11,7 +11,7 @@ use super::compile_down_targets::{CompileTargetProfile, TargetRenderFormat, Targ
 use super::compiler::CompiledRuleMeta;
 use super::lint_scan::{cedar_body_slice, scope_header_slice, strip_comments_and_strings};
 use super::render::escape_cedar_string;
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const COMPILE_TARGETS_FORMAT: &str = "grdr.compile-targets.v1";
 

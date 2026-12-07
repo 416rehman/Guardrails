@@ -11,7 +11,7 @@ use grdr_core::detect::types::{
     DeploymentScope, DetectionEngine, HostProfile, ResponseExecutionMode, SigmaRule,
     VerifiedDetectionContent,
 };
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::Mode;
 
 use crate::ConformanceError;

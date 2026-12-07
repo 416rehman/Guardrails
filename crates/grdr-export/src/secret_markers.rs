@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use grdr_core::analyze::content::{FindingDetectorKind, scan_deterministic_content_with_catalog};
 use grdr_core::analyze::pack_lists::{ContentRecogniserCatalog, default_content_recognisers};
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 use crate::ExportError;
 use crate::secret_spans::{
