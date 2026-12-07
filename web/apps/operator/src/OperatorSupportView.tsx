@@ -117,7 +117,8 @@ function GrantRowActions({
   const isApprover = callerLower !== null && grant.approved_by.toLowerCase() === callerLower;
   const emergency = grant.kind === "break_glass";
   const canRead = mine && grant.state === "active";
-  const canOpen = passkey && onCall && !bootstrap && emergency && grant.state === "pending" && !mine;
+  const canOpen =
+    passkey && onCall && !bootstrap && emergency && grant.state === "pending" && callerLower !== null && !mine;
   const canEnd = mine && (grant.state === "pending" || grant.state === "active");
   const canRevoke = emergency && grant.state === "active" && !mine && (onCall || isApprover);
   return (
@@ -149,8 +150,8 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
   const query = useQuery({ queryKey: SUPPORT_KEY, queryFn: () => api.listSupportGrants() });
   const me = query.data?.caller_id || snapshot.session?.account.id || null;
   const bootstrap =
-    (snapshot.session?.account.id ?? query.data?.caller_id ?? "").toLowerCase() ===
-    BOOTSTRAP_PRINCIPAL_ID;
+    (me ?? "").toLowerCase() === BOOTSTRAP_PRINCIPAL_ID ||
+    (snapshot.session?.account.id ?? "").toLowerCase() === BOOTSTRAP_PRINCIPAL_ID;
   const organisation = draft.org_id || query.data?.served_org_id || "";
   const defaultHours = query.data?.default_hours ?? 0;
   const durations = durationOptions(defaultHours, query.data?.max_hours ?? 0);

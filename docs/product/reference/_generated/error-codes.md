@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (614 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (625 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -69,6 +69,9 @@ Generated automatically from `contracts/codes/registry.toml` (614 registered cod
 | `GRDR-API-0011` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0012` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0015` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0020` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
@@ -216,6 +219,7 @@ Generated automatically from `contracts/codes/registry.toml` (614 registered cod
 | `GRDR-ENGINE-0004` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0005` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
+| `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_state.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -226,6 +230,7 @@ Generated automatically from `contracts/codes/registry.toml` (614 registered cod
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
@@ -418,6 +423,7 @@ Generated automatically from `contracts/codes/registry.toml` (614 registered cod
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
+| `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -543,6 +549,11 @@ Generated automatically from `contracts/codes/registry.toml` (614 registered cod
 | `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0004` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0005` | `grdr` | `programs/grdr/src/uninstall_plan.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0002` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0003` | `grdr-update` | `crates/grdr-update/src/lib.rs` |

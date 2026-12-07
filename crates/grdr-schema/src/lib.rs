@@ -21,6 +21,7 @@ mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;
 mod limits_rest;
+mod limits_rpc;
 mod limits_sections;
 mod limits_sections_server;
 mod limits_server;

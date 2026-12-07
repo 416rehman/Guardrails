@@ -7,7 +7,7 @@ use cedar_policy::{
     Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicySet,
     Request,
 };
-use grdr_proto::common::{AuditClass, MethodDescriptor, SUPPORT_ACCESS_METHODS, every_method};
+use grdr_proto::common::{AuditClass, MethodDescriptor, SUPPORT_ACCESS_METHODS, all_methods};
 use grdr_schema::cedar::{CedarPlane, validate_policy_source};
 use serde_json::json;
 
@@ -47,7 +47,7 @@ fn operator_method(path: &str) -> Option<&'static MethodDescriptor> {
         .iter()
         .find(|method| method.service == OPERATOR_SERVICE && method.path == path);
     support.or_else(|| {
-        every_method().find(|method| {
+        all_methods().find(|method| {
             method.service == OPERATOR_SERVICE
                 && method.path == path
                 && DEPLOYMENT_BROWSER_METHODS.contains(&method.method)
@@ -181,7 +181,7 @@ mod tests {
             assert!(allows_browser_route(method.path), "{}", method.method);
             assert!(!requires_passkey(method.path), "{}", method.method);
         }
-        for method in every_method().filter(|m| m.service == OPERATOR_SERVICE) {
+        for method in all_methods().filter(|m| m.service == OPERATOR_SERVICE) {
             assert_eq!(
                 requires_passkey(method.path),
                 allows_browser_route(method.path) && is_setting_write(method),

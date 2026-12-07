@@ -18,7 +18,7 @@ Each release carries the Linux kernel object for x86_64 and aarch64: `grdr-kerne
 
 ## Use it
 
-Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema and the files that refer to it, run `node scripts/verify-deploy-artifacts.mjs`.
+Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema, the files that refer to it and that every path in `dist.toml` exists, run `node scripts/verify-deploy-artifacts.mjs`.
 
 ## Root ceremony
 

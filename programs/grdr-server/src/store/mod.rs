@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
+#[cfg(any(test, feature = "demo-seed"))]
+pub(crate) mod browser_demo;
 mod connect;
+#[cfg(any(test, feature = "demo-seed"))]
+pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
@@ -17,6 +22,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
 mod overview;
@@ -118,6 +124,7 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
 pub(crate) mod users;
+mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
@@ -143,6 +150,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
 use crate::chat::ChatCallbacks;
+#[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
@@ -166,6 +174,14 @@ pub(crate) struct TenantLiveEvent {
     pub tenant: String,
     pub scope: &'static str,
     pub event: LiveEvent,
+}
+
+/// What a freshly opened store starts with. `Demo` exists only in development builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedMode {
+    Empty,
+    #[cfg(any(test, feature = "demo-seed"))]
+    Demo,
 }
 
 #[derive(Clone)]
@@ -204,6 +220,8 @@ pub struct AppState {
     /// Makes organisation support audit appends fail, to test narrowing resilience and rollbacks.
     #[cfg(test)]
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
 
 impl AppState {
@@ -218,13 +236,18 @@ impl AppState {
         backend: StorageBackend,
         demo_seed: bool,
     ) -> Result<Self, CodedError> {
-        Self::init_with_boot_trust(profile, backend, demo_seed, None, None)
+        let seed = if demo_seed {
+            SeedMode::Demo
+        } else {
+            SeedMode::Empty
+        };
+        Self::init_with_boot_trust(profile, backend, seed, None, None)
     }
 
     pub fn init_with_boot_trust(
         profile: ProfileKind,
         backend: StorageBackend,
-        demo_seed: bool,
+        seed: SeedMode,
         ca_pem: Option<&str>,
         bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
@@ -312,24 +335,10 @@ impl AppState {
         }
         data.respond.validate_on_restore()?;
 
-        if demo_seed && data.devices.is_empty() && data.attempts.is_empty() {
-            let seed = demo::build_demo_seed(now);
-            data.user_directory = seed.user_directory;
-            data.devices = seed.devices;
-            data.attempts = seed.attempts;
-            data.receipts = seed.receipts;
-            data.approvals = seed.approvals;
-            data.grants = seed.grants;
-            data.findings = seed.findings;
-            data.audit = seed.audit;
-        }
-        if demo_seed && data.integrations.is_empty() {
-            let demo_connect = connect_mdm::demo_connect_state(now);
-            data.integrations = demo_connect.integrations;
-            data.otlp_config = demo_connect.otlp_config;
-        }
-        if demo_seed && data.browser_policies.is_empty() {
-            data.browser_policies = browser::demo_browser_policies();
+        match seed {
+            SeedMode::Empty => {}
+            #[cfg(any(test, feature = "demo-seed"))]
+            SeedMode::Demo => demo::apply_demo_seed(&mut data, now),
         }
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
@@ -360,6 +369,9 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
@@ -373,6 +385,8 @@ impl AppState {
             fail_persist: Arc::default(),
             #[cfg(test)]
             fail_support_audit: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

@@ -120,7 +120,7 @@ pub async fn approve_support_access(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
         state,
         request,
-        |state, auth, req: ApproveSupportAccessRequest| async move {
+        move |state, auth, req: ApproveSupportAccessRequest| async move {
             let grant =
                 decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Approve).await?;
             Ok((ApproveSupportAccessResponse { grant: Some(grant) }, None))
@@ -138,7 +138,7 @@ pub async fn deny_support_access(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess",
         state,
         request,
-        |state, auth, req: DenySupportAccessRequest| async move {
+        move |state, auth, req: DenySupportAccessRequest| async move {
             let grant = decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Deny).await?;
             Ok((DenySupportAccessResponse { grant: Some(grant) }, None))
         },
@@ -155,7 +155,7 @@ pub async fn revoke_support_access(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess",
         state,
         request,
-        |state, auth, req: RevokeSupportAccessRequest| async move {
+        move |state, auth, req: RevokeSupportAccessRequest| async move {
             let grant = decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Revoke).await?;
             Ok((RevokeSupportAccessResponse { grant: Some(grant) }, None))
         },
@@ -172,7 +172,7 @@ pub async fn update_support_access_settings(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings",
         state,
         request,
-        |state, auth, req: UpdateSupportAccessSettingsRequest| async move {
+        move |state, auth, req: UpdateSupportAccessSettingsRequest| async move {
             require_tenant_console(&auth)?;
             let break_glass_allowed = state
                 .update_support_access_settings(&auth, caller, req.break_glass_allowed)
@@ -197,7 +197,7 @@ pub async fn request_support_access(
         "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
         state,
         request,
-        |state, auth, req: RequestSupportAccessRequest| async move {
+        move |state, auth, req: RequestSupportAccessRequest| async move {
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -218,7 +218,7 @@ pub async fn approve_break_glass(
         "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
         state,
         request,
-        |state, auth, req: ApproveBreakGlassRequest| async move {
+        move |state, auth, req: ApproveBreakGlassRequest| async move {
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -236,7 +236,7 @@ pub async fn end_support_access(State(state): State<AppState>, request: Request<
         "/grdr.operator.v1alpha1.OperatorService/EndSupportAccess",
         state,
         request,
-        |state, auth, req: EndSupportAccessRequest| async move {
+        move |state, auth, req: EndSupportAccessRequest| async move {
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -254,7 +254,7 @@ pub async fn revoke_break_glass(State(state): State<AppState>, request: Request<
         "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
         state,
         request,
-        |state, auth, req: RevokeBreakGlassRequest| async move {
+        move |state, auth, req: RevokeBreakGlassRequest| async move {
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -290,7 +290,7 @@ pub async fn get_organisation_overview(
         "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
         state,
         request,
-        |state, auth, req: GetOrganisationOverviewRequest| async move {
+        move |state, auth, req: GetOrganisationOverviewRequest| async move {
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -298,9 +298,12 @@ pub async fn get_organisation_overview(
             let org = state
                 .use_support_grant(call, &req.grant_id, "overview")
                 .await?;
-            let rev = state
-                .revisions
-                .meta_for(CollectionKind::Overview, &org, "overview");
+            let scoped = AuthContext {
+                tenant_id: org,
+                ..auth
+            };
+            let rev =
+                crate::rpc::revision_for_ctx(&state, &scoped, CollectionKind::Overview, "overview");
             let overview = state.overview().await;
             Ok((overview_to_proto(&overview, Some(rev.clone())), Some(rev)))
         },
@@ -317,7 +320,7 @@ pub async fn list_organisation_audit_events(
         "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
         state,
         request,
-        |state, auth, req: ListOrganisationAuditEventsRequest| async move {
+        move |state, auth, req: ListOrganisationAuditEventsRequest| async move {
             let call = OperatorCall {
                 auth: &auth,
                 caller,

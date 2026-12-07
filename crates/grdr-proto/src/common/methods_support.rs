@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
-use super::methods_surfaces::SURFACES_AND_OPERATOR_METHODS;
+use super::methods::{IdempotencyLevel, MethodDescriptor};
 use super::types::{AuditClass, ConfirmClass, RateClass};
 
 const SUPPORT_SVC: &str = "grdr.api.tenancy.v1alpha1.SupportAccessService";
@@ -158,15 +157,3 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         ConfirmClass::None
     ),
 ];
-
-/// Every served RPC, across the method tables.
-pub fn every_method() -> impl Iterator<Item = &'static MethodDescriptor> {
-    ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-        .chain(SUPPORT_ACCESS_METHODS.iter())
-}
-
-pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
-    every_method().find(|entry| entry.path == path)
-}

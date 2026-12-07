@@ -14,11 +14,11 @@ The routes come from [`contracts/interface/routes.toml`](../../../contracts/inte
 
 ```sh
 pnpm --dir web install --frozen-lockfile
-cargo run -p grdr-server -- --bind 127.0.0.1:8787 --demo-seed --data-dir ./grdr-data
+cargo run -p grdr-server --features demo-seed -- --bind 127.0.0.1:8787 --demo-seed --data-dir ./grdr-data
 pnpm --dir web run dev
 ```
 
-Open `http://localhost:5173`. The dev server forwards API calls to `127.0.0.1:8787`. `--demo-seed` fills the server with sample data for trying the screens; leave it out for real data. Tests: `pnpm --dir web run test`; build: `pnpm --dir web run build` (writes `web/dist`).
+Open `http://localhost:5173`. The dev server forwards API calls to `127.0.0.1:8787`. `--demo-seed` exists only in a development build (`--features demo-seed`) and fills the server with sample data for trying the screens; leave it out for real data. Tests: `pnpm --dir web run test`; build: `pnpm --dir web run build` (writes `web/dist`).
 
 ## What works today
 

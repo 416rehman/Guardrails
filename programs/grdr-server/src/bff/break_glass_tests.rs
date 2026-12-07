@@ -300,7 +300,7 @@ async fn break_glass_does_not_open_when_its_notice_cannot_be_stored() {
     op.app
         .fail_persist
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    assert!(!status.is_success(), "{status}");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{status}");
     let status = read(&op, &alice, &grant).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "the grant stayed closed");
     let log = op.app.audit_snapshot(&*op.app.inner.read().await).unwrap();

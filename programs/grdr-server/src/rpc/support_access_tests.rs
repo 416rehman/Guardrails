@@ -976,30 +976,70 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
     );
 
     let pending = grant_id(&planes, "alice", "support").await;
-    let (_status, viewer_active) = call(
+    let (status, viewer_active) = call(
         &planes.console,
         &format!("{CONSOLE}ListActiveSupportAccess"),
         "viewer-token",
         json!({}),
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_active}");
     assert_eq!(
         viewer_active["pendingSupportCount"].as_u64().unwrap_or(0),
         0,
         "viewer without support:read must not learn pending count: {viewer_active}"
     );
-    let (_status, owner_active) = call(
+    let (status, owner_active) = call(
         &planes.console,
         &format!("{CONSOLE}ListActiveSupportAccess"),
         "owner-token",
         json!({}),
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{owner_active}");
     assert_eq!(
         owner_active["pendingSupportCount"].as_u64(),
         Some(1),
         "owner with support:read sees pending support count in active banner: {owner_active}"
     );
+
+    let alice_browser = staff(&planes, "alice", "opr_alice", "operator:support").await;
+    let console_rpcs = [
+        ("ListSupportAccess", json!({})),
+        ("ListActiveSupportAccess", json!({})),
+        ("ApproveSupportAccess", json!({"grantId": pending})),
+        ("DenySupportAccess", json!({"grantId": pending})),
+        ("RevokeSupportAccess", json!({"grantId": pending})),
+        (
+            "UpdateSupportAccessSettings",
+            json!({"breakGlassAllowed": false}),
+        ),
+    ];
+    for (method, payload) in &console_rpcs {
+        let path = format!("{CONSOLE}{method}");
+        for token in ["alice-token", "oncall-token"] {
+            let (status, _) = call(&planes.console, &path, token, payload.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "Operator token {token} must be rejected on {method}"
+            );
+        }
+        let (cookie_status, _) = alice_browser
+            .post(&planes.console, &path, payload, false)
+            .await;
+        assert_eq!(
+            cookie_status,
+            StatusCode::UNAUTHORIZED,
+            "Operator BFF session cookie must be rejected on {method}"
+        );
+        let (route_status, _) = call(&planes.operator, &path, "alice-token", payload.clone()).await;
+        assert_eq!(
+            route_status,
+            StatusCode::NOT_FOUND,
+            "Console support RPC {method} must not be served on Operator router"
+        );
+    }
 
     let operator_rpcs = [
         (
@@ -1027,7 +1067,7 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
     ];
     for (method, payload) in &operator_rpcs {
         let path = format!("{OPERATOR}{method}");
-        for token in ["owner-token", "console-admin-token"] {
+        for token in ["owner-token", "console-admin-token", "viewer-token"] {
             let (status, _) = call(&planes.operator, &path, token, payload.clone()).await;
             assert_eq!(
                 status,

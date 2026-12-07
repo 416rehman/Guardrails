@@ -142,7 +142,11 @@ async fn a_chain_missing_its_newest_or_a_middle_record_refuses_every_support_cha
         assert!(planes.state.operator_audit_entries().is_err());
 
         let (status, _) = owner_decides(&planes, "Approve", &grant).await;
-        assert!(!status.is_success(), "record {index} gone: {status}");
+        assert_eq!(
+            status,
+            StatusCode::PRECONDITION_FAILED,
+            "record {index} gone: {status}"
+        );
         let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
         assert!(
             stored.record.is_pending(Timestamp::now()),
@@ -154,7 +158,11 @@ async fn a_chain_missing_its_newest_or_a_middle_record_refuses_every_support_cha
         );
         let (status, _) =
             super::support_access_tests::request(&planes, "carol", "support", 0).await;
-        assert!(!status.is_success(), "record {index} gone: {status}");
+        assert_eq!(
+            status,
+            StatusCode::PRECONDITION_FAILED,
+            "record {index} gone: {status}"
+        );
     }
 }
 
@@ -570,7 +578,7 @@ async fn fail_closed_commits_write_intent_first_and_abort_on_failure() {
         .operator_kv
         .fail_writes_in(Some(SUPPORT_GRANTS));
     let (status, _) = dave_opens(&planes, &bg).await;
-    assert!(!status.is_success());
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{status}");
     planes.state.operator_kv.fail_writes_in(None);
 
     let stored = find_grant(&planes.state.operator_kv, &bg).unwrap();
@@ -597,7 +605,7 @@ async fn fail_closed_commits_write_intent_first_and_abort_on_failure() {
         .fail_support_audit
         .store(true, Ordering::SeqCst);
     let (status, _) = dave_opens(&planes, &bg).await;
-    assert!(!status.is_success());
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{status}");
     planes
         .state
         .fail_support_audit
@@ -621,7 +629,7 @@ async fn fail_closed_commits_write_intent_first_and_abort_on_failure() {
         .operator_kv
         .fail_writes_in(Some(OPERATOR_AUDIT));
     let (status, _) = dave_opens(&planes, &bg).await;
-    assert!(!status.is_success());
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{status}");
     planes.state.operator_kv.fail_writes_in(None);
     assert!(
         find_grant(&planes.state.operator_kv, &bg)
@@ -658,7 +666,7 @@ async fn fail_closed_commits_write_intent_first_and_abort_on_failure() {
             true,
         )
         .await;
-    assert!(!status.is_success());
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{status}");
     planes
         .state
         .fail_support_audit

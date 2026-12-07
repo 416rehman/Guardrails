@@ -162,6 +162,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
+        rpc: crate::limits_rpc::parse_rpc(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,

@@ -224,7 +224,7 @@ function RespondRouteView() {
       incidents={snapshot.incidents}
       devices={snapshot.devices}
       killSwitch={snapshot.killSwitch}
-      defaultSessionId={snapshot.sessions[0]?.id ?? "sess-demo-refactor"}
+      defaultSessionId={snapshot.sessions[0]?.id ?? ""}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}
       onOpenEntity={onOpenEntity}

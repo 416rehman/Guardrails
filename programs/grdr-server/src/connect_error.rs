@@ -28,6 +28,9 @@ pub const CODE_API_INVALID_FILTER: &str = "GRDR-API-0010";
 pub const CODE_API_PAGE_TOKEN_INVALID: &str = "GRDR-API-0011";
 pub const CODE_API_INVALID_ORDER: &str = "GRDR-API-0012";
 pub const CODE_API_UNSUPPORTED_MEDIA: &str = "GRDR-API-0015";
+pub const CODE_API_RATE_LIMITED: &str = "GRDR-API-0020";
+pub const CODE_API_IDEMPOTENCY: &str = "GRDR-API-0021";
+pub const CODE_API_PRECONDITION_UNSUPPORTED: &str = "GRDR-API-0022";
 pub const CODE_API_INTERNAL: &str = "GRDR-API-0099";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,7 @@ pub enum ConnectCode {
     NotFound,
     FailedPrecondition,
     Aborted,
+    ResourceExhausted,
     Unimplemented,
     Internal,
     Unavailable,
@@ -109,6 +113,7 @@ impl ConnectCode {
             Self::NotFound => "not_found",
             Self::FailedPrecondition => "failed_precondition",
             Self::Aborted => "aborted",
+            Self::ResourceExhausted => "resource_exhausted",
             Self::Unimplemented => "unimplemented",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
@@ -123,6 +128,7 @@ impl ConnectCode {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
             Self::Aborted => StatusCode::CONFLICT,
+            Self::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
             Self::Unimplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -137,6 +143,14 @@ impl ApiError {
 
     pub fn reason(&self) -> &str {
         &self.0.reason
+    }
+
+    /// A failure on the server's side, which a retry may not repeat.
+    pub fn is_server_fault(&self) -> bool {
+        matches!(
+            self.0.code,
+            ConnectCode::Internal | ConnectCode::Unavailable
+        )
     }
 
     pub fn invalid_argument(

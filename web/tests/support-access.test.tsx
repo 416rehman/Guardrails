@@ -196,6 +196,22 @@ describe("support access client", () => {
     expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
     bootstrapView.unmount();
 
+    fetchMock.mockResolvedValueOnce(listPayload("opr_bootstrap_owner"));
+    const bootstrapFromServer = renderWithQuery(
+      <OperatorSupportView snapshot={makeOperatorSnapshot("", ["operator:*"])} />,
+    );
+    await screen.findByText(/SUP-PENDING/);
+    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    bootstrapFromServer.unmount();
+
+    fetchMock.mockResolvedValueOnce(listPayload(""));
+    const unknownCallerView = renderWithQuery(
+      <OperatorSupportView snapshot={makeOperatorSnapshot("", ["operator:break_glass"])} />,
+    );
+    await screen.findByText(/SUP-PENDING/);
+    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    unknownCallerView.unmount();
+
     fetchMock.mockResolvedValueOnce(listPayload("opr_Alice"));
     const requesterView = renderWithQuery(
       <OperatorSupportView snapshot={makeOperatorSnapshot("opr_Alice", ["operator:break_glass"])} />,

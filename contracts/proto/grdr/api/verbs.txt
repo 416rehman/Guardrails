@@ -56,3 +56,5 @@ DenySupportAccess
 RevokeSupportAccess
 UpdateSupportAccessSettings
 ApproveServerCertificateSwitch
+Cancel
+Wait
