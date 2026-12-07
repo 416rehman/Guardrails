@@ -13,15 +13,22 @@ import {
 async function navigateConsoleSection(
   page: Page,
   isMobile: boolean,
-  label: string,
+  area: string,
+  subPage?: string,
 ): Promise<void> {
   if (isMobile) {
     await page.getByRole("button", { name: "Toggle navigation menu" }).click();
   }
   await page
     .getByRole("navigation", { name: "Console sections" })
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("button", { name: area, exact: true })
     .click();
+  if (subPage) {
+    await page
+      .getByRole("navigation", { name: area })
+      .getByRole("button", { name: subPage, exact: true })
+      .click();
+  }
 }
 
 async function navigateOperatorSection(
@@ -65,7 +72,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await captureVerifiedScreenshot(page, testInfo.project.name, "04-why-card-drawer");
     await closeWhyCardDrawer(page);
 
-    await navigateConsoleSection(page, isMobile, "First run");
+    await page.goto("/setup");
     await expect(page.getByRole("heading", { name: "First run setup" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Onboarding checklist", exact: true })).toBeVisible();
     await waitRpcsSettled();
@@ -75,7 +82,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText(/Protection profile .* activated/)).toBeVisible();
     await waitRpcsSettled();
 
-    await navigateConsoleSection(page, isMobile, "Review queue");
+    await navigateConsoleSection(page, isMobile, "Respond", "Review queue");
     await expect(page.getByRole("heading", { name: "Review queue" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Review queue page");
@@ -84,7 +91,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText("What the agent was told (max 600 chars)")).toBeVisible();
     await closeWhyCardDrawer(page);
 
-    await navigateConsoleSection(page, isMobile, "Compliance");
+    await navigateConsoleSection(page, isMobile, "Settings", "Frameworks");
     await expect(page.getByRole("heading", { name: "Compliance & integrations" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Framework crosswalk readiness", exact: true }),
@@ -100,7 +107,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText(/Staged legal hold .* on sess-qa-seed-ask/)).toBeVisible();
     await waitRpcsSettled();
 
-    await navigateConsoleSection(page, isMobile, "Settings & privacy");
+    await navigateConsoleSection(page, isMobile, "Settings", "Privacy");
     await expect(page.getByRole("heading", { name: "Settings, privacy & disclosure" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Quarterly disclosure ledger", exact: true }),
@@ -112,7 +119,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText(/Applied .* privacy regime/)).toBeVisible();
     await waitRpcsSettled();
 
-    await navigateConsoleSection(page, isMobile, "Provider");
+    await navigateConsoleSection(page, isMobile, "Workbench");
     await expect(page.getByRole("heading", { name: "Provider workbench" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Managed organizations", exact: true }),

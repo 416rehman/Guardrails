@@ -1,0 +1,11 @@
+# expect: has no template: add template
+
+[[route]]
+id = "protect.untemplated"
+parent = "protect"
+kind = "page"
+segment = "untemplated"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
