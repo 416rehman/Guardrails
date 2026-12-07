@@ -308,6 +308,101 @@ mod tests {
     }
 
     #[test]
+    fn postgres_wire_v3_tenant_kv_cas_uses_canonical_jsonb_predicate() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut rest = vec![0u8; len.saturating_sub(4)];
+            sock.read_exact(&mut rest).unwrap();
+            send_auth_ok(&mut sock);
+
+            let mut cas_calls = 0usize;
+            loop {
+                let (tag, body) = read_pg_frame(&mut sock);
+                match tag {
+                    b'Q' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        if sql.contains("SET LOCAL app.org_id = 'org-wire-cas'") {
+                            send_cmd_complete(&mut sock, b"BEGIN\0");
+                        } else if sql.contains("SELECT 1") {
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("COMMIT") {
+                            send_cmd_complete(&mut sock, b"COMMIT\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'P' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        let (b_tag, b_body) = read_pg_frame(&mut sock);
+                        assert_eq!(b_tag, b'B');
+                        let (e_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(e_tag, b'E');
+                        let (s_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(s_tag, b'S');
+                        sock.write_all(&[b'1', 0, 0, 0, 4]).unwrap();
+                        sock.write_all(&[b'2', 0, 0, 0, 4]).unwrap();
+                        assert!(sql.contains("UPDATE tenant_kv SET value_json = $4::jsonb"));
+                        assert!(sql.contains("AND value_json = $5::jsonb"));
+                        assert!(!sql.contains("value_json::text"));
+                        let bind = String::from_utf8_lossy(&b_body);
+                        assert!(bind.contains("org-wire-cas"));
+                        assert!(bind.contains("{\"b\":2,\"a\":1}"));
+                        assert!(bind.contains("{\"a\":2,\"b\":2}"));
+                        cas_calls = cas_calls.saturating_add(1);
+                        if cas_calls == 1 {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"UPDATE 1\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"UPDATE 0\0");
+                        }
+                    }
+                    b'X' => break,
+                    other => panic!("unexpected frame tag {other}"),
+                }
+            }
+            assert_eq!(cas_calls, 2);
+        });
+
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr@{addr}/guardrails?sslmode=disable"
+        ))
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
+        let store = PostgresRelationalStore::connect(cfg).unwrap();
+        let ctx = SingleCtx::new(OrgId::new("org-wire-cas").unwrap());
+        assert!(
+            store
+                .put_kv_if_unchanged(
+                    &ctx,
+                    "ns",
+                    "k1",
+                    Some("{\"b\":2,\"a\":1}"),
+                    "{\"a\":2,\"b\":2}"
+                )
+                .unwrap()
+        );
+        assert!(
+            !store
+                .put_kv_if_unchanged(
+                    &ctx,
+                    "ns",
+                    "k1",
+                    Some("{\"b\":2,\"a\":1}"),
+                    "{\"a\":2,\"b\":2}"
+                )
+                .unwrap()
+        );
+        drop(store);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn postgres_wire_adversarial_tls_cleartext_auth_and_nul_smuggling() {
         // sslmode=require/verify-ca/verify-full must fail closed before TCP connect.
         for mode in [
