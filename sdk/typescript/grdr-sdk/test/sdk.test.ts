@@ -286,4 +286,15 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
       }
     }
   });
+
+  it("strips multiple trailing slashes from endpoint and rejects slash-only input", async () => {
+    const client = new GuardrailsClient({ endpoint: `${endpoint}///` });
+    const receipt = await client.decide({
+      agent_name: "a",
+      action_class: "exec",
+      target: "echo ok",
+    });
+    assert.equal(receipt.verdict, "allow");
+    assert.throws(() => new GuardrailsClient({ endpoint: "///" }), GuardrailsError);
+  });
 });

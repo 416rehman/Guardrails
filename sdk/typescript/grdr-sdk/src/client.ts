@@ -61,8 +61,16 @@ export class SessionHandle {
   }
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function requireEndpoint(raw: string | undefined): string {
-  const endpoint = raw?.trim().replace(/\/+$/, "");
+  const endpoint = raw ? stripTrailingSlashes(raw.trim()) : "";
   if (!endpoint) {
     throw new GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass `endpoint`");
   }
