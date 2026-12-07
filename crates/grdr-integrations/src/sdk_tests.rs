@@ -8,7 +8,7 @@ use axum::Router;
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
-use grdr_crypto::{SigningKeypair, hmac_sha256, sha256_hex};
+use grdr_crypto::{SigningKeypair, hmac_sha256};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, ControlPoint, FindingClass, Mode,
     OnFailure, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, Verdict,
@@ -445,44 +445,7 @@ fn vpa_stateless_hooks_and_restrict_only_callout_work() {
 }
 
 #[tokio::test]
-async fn wasm_runtime_extender_sdk_cassettes_and_fault_suite_pass() {
-    let valid_wasm = b"\x00asm\x01\x00\x00\x00";
-    let manifest = WasmComponentManifest {
-        world: "grdr:integration@0.1.0".to_owned(),
-        wasm_sha256: sha256_hex(valid_wasm),
-        grants: BTreeSet::from([WasmGrant::Egress, WasmGrant::State, WasmGrant::Emit]),
-        allowed_hosts: Vec::new(),
-        allowed_secret_refs: BTreeSet::from(["api_tok".to_owned()]),
-        exported_entry: WasmExportKind::Deliver,
-    };
-    assert!(
-        validate_wasm_component_bytes(valid_wasm, &manifest, &WasmComponentLimits::default())
-            .is_ok()
-    );
-    let bad_wasm = b"\x00asm\x01\x00\x00\x00wasi:filesystem";
-    let mut bad_manifest = manifest.clone();
-    bad_manifest.wasm_sha256 = sha256_hex(bad_wasm);
-    assert!(
-        validate_wasm_component_bytes(bad_wasm, &bad_manifest, &WasmComponentLimits::default())
-            .is_err()
-    );
-
-    let mut rt = WasmComponentRuntime::new(
-        manifest,
-        WasmComponentLimits::default(),
-        BTreeMap::from([("api_tok".to_owned(), "tok-secret".to_owned())]),
-        SigningKeypair::generate().expect("kp"),
-    );
-    assert_eq!(
-        rt.upgrade_grants(BTreeSet::from([WasmGrant::Egress, WasmGrant::Sign])),
-        ComponentLifecycle::PausedWideningGrant
-    );
-    assert!(!rt.manifest.grants.contains(&WasmGrant::Sign));
-    rt.lifecycle = ComponentLifecycle::Active;
-    rt.record_abort();
-    rt.record_abort();
-    assert_eq!(rt.record_abort(), ComponentLifecycle::FailingThreeAborts);
-
+async fn extender_sdk_cassettes_and_fault_suite_pass() {
     let hostile =
         "integration: bad\npublisher: com.example\nversion: 1.0.0\nkind: sink\ncommand: /bin/sh\n";
     assert!(parse_integration_yaml_manifest(hostile).is_err());

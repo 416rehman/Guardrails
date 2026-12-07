@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
+use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
@@ -23,6 +24,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
     (AIRGAP_SECTION, AIRGAP_KEYS),
     (UPDATER_SECTION, UPDATER_KEYS),
+    (CONNECTOR_WASM_SECTION, CONNECTOR_WASM_KEYS),
     (
         "endpoint.memory_mb",
         &[

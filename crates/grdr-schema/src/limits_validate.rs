@@ -101,6 +101,7 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
 
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_federation::validate_federation(&s.federation)?;
+    crate::limits_connector_wasm::validate(&s.connector_wasm)?;
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rpc::validate_rpc(&s.rpc)?;

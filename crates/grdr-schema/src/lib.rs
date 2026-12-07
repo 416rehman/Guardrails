@@ -12,6 +12,7 @@ pub mod limits;
 mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;
+mod limits_connector_wasm;
 mod limits_egress;
 mod limits_federation;
 mod limits_hook;

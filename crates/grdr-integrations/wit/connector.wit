@@ -1,0 +1,37 @@
+package grdr:integration@0.1.0;
+
+world connector-effects {
+    import send: func(request: list<u8>, secret-reference: option<string>) -> tuple<u16, list<u8>>;
+    import sign: func(secret-reference: string, algorithm: string, message: list<u8>) -> list<u8>;
+    import kv-get: func(key: string) -> option<list<u8>>;
+    import kv-put: func(key: string, value: list<u8>);
+    import emit: func(item: list<u8>);
+    import now: func() -> s64;
+    import random: func() -> u64;
+    import log: func(message: string);
+}
+
+world deliver-connector {
+    include connector-effects;
+    export deliver: func(batch: list<u8>) -> list<u8>;
+}
+
+world poll-connector {
+    include connector-effects;
+    export poll: func(cursor: list<u8>) -> list<u8>;
+}
+
+world transform-connector {
+    include connector-effects;
+    export transform: func(item: list<u8>) -> list<u8>;
+}
+
+world plan-connector {
+    include connector-effects;
+    export plan: func(desired: list<u8>) -> list<u8>;
+}
+
+world apply-connector {
+    include connector-effects;
+    export apply: func(plan: list<u8>) -> list<u8>;
+}

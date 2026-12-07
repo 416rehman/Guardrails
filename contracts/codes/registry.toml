@@ -329,6 +329,17 @@ GRDR-INT-0008 = { owner = "grdr-integrations", file = "crates/grdr-integrations/
 GRDR-INT-0009 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0010 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INTEG-0001 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0011 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0012 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0013 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0014 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0015 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0016 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0017 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0018 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0019 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0020 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
+GRDR-INT-0021 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-HOOK-0001 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0002 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0003 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }

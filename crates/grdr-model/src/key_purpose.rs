@@ -70,6 +70,8 @@ key_purposes! {
     /// Compliance evidence and privacy floors.
     Evidence => "evidence", DeviceLocal;
     ModelPack => "model-pack", DeviceLocal;
+    /// Connector components approved by the operator of an integration host.
+    ConnectorPlugin => "connector-plugin", DeviceLocal;
 }
 
 impl KeyPurpose {
@@ -286,6 +288,7 @@ mod tests {
             KeyPurpose::Envelope,
             KeyPurpose::Evidence,
             KeyPurpose::ModelPack,
+            KeyPurpose::ConnectorPlugin,
             KeyPurpose::KernelObject,
         ] {
             assert!(!delegable.contains(&refused), "{}", refused.name());
