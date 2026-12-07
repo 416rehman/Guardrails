@@ -110,6 +110,12 @@ stability = "experimental"
 publish = true
 notes = "ICU4X localization runtime and MessageFormat2 token formatting."
 
+[crates.grdr-mcp-relay]
+layer = 2
+stability = "experimental"
+publish = true
+notes = "Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation."
+
 [crates.grdr-messages]
 layer = 2
 stability = "internal"

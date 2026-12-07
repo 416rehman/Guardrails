@@ -572,6 +572,18 @@ stream_channel_frames = 8
 max_tunnels = 256
 max_tunnels_per_session = 32
 
+# Bounds for local stdio and Streamable HTTP MCP relays (grdr-mcp-proto, grdr-mcp-relay, grdr-mcp).
+[endpoint.mcp]
+stdio_line_max_bytes = 1048576
+http_body_max_bytes = 1048576
+max_frame_bytes = 33554432
+json_max_depth = 64
+tracked_tools_per_server = 4096
+sse_event_max_bytes = 1048576
+sse_stream_max_bytes = 16777216
+sse_chunk_idle_timeout_s = 30
+http_request_timeout_s = 30
+
 [cli]
 lineage_query_timeout_ms = 5000
 

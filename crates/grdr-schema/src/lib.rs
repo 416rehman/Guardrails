@@ -18,6 +18,7 @@ mod limits_hook;
 mod limits_ipc;
 mod limits_keys;
 mod limits_local_identity;
+mod limits_mcp;
 mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;

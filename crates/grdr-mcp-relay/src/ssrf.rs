@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+//! Upstream URL DNS resolution vetting and pinned IP HTTP client construction.
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -8,7 +10,8 @@ use reqwest::redirect::Policy;
 use tokio::net::lookup_host;
 use url::Url;
 
-use crate::McpBrokerError;
+use crate::McpRelayError;
+use crate::error::sanitize_diagnostic;
 
 const FORBIDDEN_HOSTNAMES: &[&str] = &[
     "metadata.google.internal",
@@ -33,17 +36,17 @@ pub struct VettedUpstream {
 pub async fn resolve_and_vet_upstream(
     raw_url: &str,
     policy: SsrfPolicy,
-) -> Result<VettedUpstream, McpBrokerError> {
+) -> Result<VettedUpstream, McpRelayError> {
     let parsed = Url::parse(raw_url.trim())
-        .map_err(|e| McpBrokerError::OAuthOrSsrf(format!("invalid upstream MCP URL: {e}")))?;
+        .map_err(|e| McpRelayError::InvalidUrlOrSsrf(format!("invalid upstream MCP URL: {e}")))?;
     let scheme = parsed.scheme();
     if scheme != "https" && !(policy == SsrfPolicy::AllowLoopbackTestOnly && scheme == "http") {
-        return Err(McpBrokerError::OAuthOrSsrf(
+        return Err(McpRelayError::InvalidUrlOrSsrf(
             "upstream MCP URL must use HTTPS".to_string(),
         ));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(McpBrokerError::OAuthOrSsrf(
+        return Err(McpRelayError::InvalidUrlOrSsrf(
             "upstream MCP URL must not contain userinfo".to_string(),
         ));
     }
@@ -51,46 +54,54 @@ pub async fn resolve_and_vet_upstream(
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| McpBrokerError::OAuthOrSsrf("upstream MCP URL missing host".to_string()))?;
+        .ok_or_else(|| {
+            McpRelayError::InvalidUrlOrSsrf("upstream MCP URL missing host".to_string())
+        })?;
     let host = strip_exact_ipv6_brackets(raw_host)?
         .trim_end_matches('.')
         .to_string();
     if host.is_empty() {
-        return Err(McpBrokerError::OAuthOrSsrf(
+        return Err(McpRelayError::InvalidUrlOrSsrf(
             "upstream MCP URL empty host".to_string(),
         ));
     }
-    let port = parsed
-        .port_or_known_default()
-        .ok_or_else(|| McpBrokerError::OAuthOrSsrf("upstream MCP URL missing port".to_string()))?;
+    let port = parsed.port_or_known_default().ok_or_else(|| {
+        McpRelayError::InvalidUrlOrSsrf("upstream MCP URL missing port".to_string())
+    })?;
 
     let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
         if is_forbidden_hostname(&host, policy) {
-            return Err(McpBrokerError::OAuthOrSsrf(format!(
-                "hostname `{host}` is restricted by SSRF guard"
+            return Err(McpRelayError::InvalidUrlOrSsrf(format!(
+                "hostname `{}` is restricted by SSRF guard",
+                sanitize_diagnostic(&host)
             )));
         }
         lookup_host((host.as_str(), port))
             .await
-            .map_err(|e| McpBrokerError::OAuthOrSsrf(format!("DNS resolution failed: {e}")))?
+            .map_err(|e| {
+                McpRelayError::InvalidUrlOrSsrf(format!(
+                    "DNS resolution failed: {}",
+                    sanitize_diagnostic(&e.to_string())
+                ))
+            })?
             .collect()
     };
     if addrs.is_empty() {
-        return Err(McpBrokerError::OAuthOrSsrf(
+        return Err(McpRelayError::InvalidUrlOrSsrf(
             "upstream DNS returned no addresses".to_string(),
         ));
     }
     for addr in &addrs {
         if !is_ip_allowed(addr.ip(), policy) {
-            return Err(McpBrokerError::OAuthOrSsrf(format!(
+            return Err(McpRelayError::InvalidUrlOrSsrf(format!(
                 "blocked disallowed upstream IP `{}`",
                 addr.ip()
             )));
         }
         if scheme == "http" && !is_loopback_canonical(addr.ip()) {
-            return Err(McpBrokerError::OAuthOrSsrf(
+            return Err(McpRelayError::InvalidUrlOrSsrf(
                 "plain HTTP upstream allowed only for loopback targets".to_string(),
             ));
         }
@@ -98,7 +109,7 @@ pub async fn resolve_and_vet_upstream(
     let pinned_addr = addrs
         .first()
         .copied()
-        .ok_or_else(|| McpBrokerError::OAuthOrSsrf("no pinned address".to_string()))?;
+        .ok_or_else(|| McpRelayError::InvalidUrlOrSsrf("no pinned address".to_string()))?;
     Ok(VettedUpstream {
         url: parsed,
         host,
@@ -109,23 +120,38 @@ pub async fn resolve_and_vet_upstream(
 pub fn build_pinned_http_client(
     vetted: &VettedUpstream,
     timeout: Duration,
-) -> Result<reqwest::Client, McpBrokerError> {
+) -> Result<reqwest::Client, McpRelayError> {
     reqwest::Client::builder()
         .resolve(&vetted.host, vetted.pinned_addr)
         .redirect(Policy::none())
         .no_proxy()
         .timeout(timeout)
         .build()
-        .map_err(|e| McpBrokerError::Transport(format!("failed building pinned HTTP client: {e}")))
+        .map_err(|e| McpRelayError::Transport(format!("failed building pinned HTTP client: {e}")))
 }
 
-fn strip_exact_ipv6_brackets(raw: &str) -> Result<&str, McpBrokerError> {
+pub fn verify_pinned_peer(
+    resp: &reqwest::Response,
+    vetted: &VettedUpstream,
+) -> Result<(), McpRelayError> {
+    if resp.remote_addr() != Some(vetted.pinned_addr) {
+        return Err(McpRelayError::InvalidUrlOrSsrf(format!(
+            "upstream remote_addr mismatch (expected {})",
+            vetted.pinned_addr
+        )));
+    }
+    Ok(())
+}
+
+fn strip_exact_ipv6_brackets(raw: &str) -> Result<&str, McpRelayError> {
     if raw.starts_with('[') || raw.ends_with(']') {
         let inner = raw
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
             .filter(|s| s.parse::<Ipv6Addr>().is_ok())
-            .ok_or_else(|| McpBrokerError::OAuthOrSsrf("malformed bracketed IPv6 host".into()))?;
+            .ok_or_else(|| {
+                McpRelayError::InvalidUrlOrSsrf("malformed bracketed IPv6 host".to_string())
+            })?;
         return Ok(inner);
     }
     Ok(raw)

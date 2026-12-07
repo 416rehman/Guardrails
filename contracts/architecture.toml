@@ -18,7 +18,7 @@ schema = "grdr.architecture.v1"
   "grdr-review",
   "grdr-wasm",
 ]
-2 = ["grdr-egress", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
+2 = ["grdr-egress", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
   "grdr-agents",
   "grdr-blob",
@@ -82,6 +82,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-intel" = ["grdr-crypto", "grdr-model"]
 "grdr-llm-proto" = ["grdr-model"]
 "grdr-mcp-proto" = ["grdr-model"]
+"grdr-mcp-relay" = ["grdr-strings"]
 "grdr-messages" = ["grdr-strings"]
 "grdr-model" = ["grdr-crypto"]
 "grdr-peer-os" = ["grdr-os-service"]

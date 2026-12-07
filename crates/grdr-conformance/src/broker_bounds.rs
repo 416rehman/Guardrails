@@ -339,8 +339,17 @@ fn verify_live_mcp_broker_block(now: Timestamp) -> Result<(), ConformanceError> 
         server_name: "fs".into(),
         timestamp: now,
     };
+    let mcp_limits = grdr_schema::limits::load_embedded_limits()
+        .map_err(|e| ConformanceError::ScenarioFailed {
+            scenario_id: "BRK-LIVE-DENY".into(),
+            detail: e.to_string(),
+        })?
+        .endpoint
+        .mcp;
     let read_req = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"README.md"}}}"#,
+        mcp_limits.max_frame_bytes,
+        mcp_limits.json_max_depth,
     )
     .map_err(|e| ConformanceError::ScenarioFailed {
         scenario_id: "BRK-LIVE-DENY".into(),
@@ -360,6 +369,8 @@ fn verify_live_mcp_broker_block(now: Timestamp) -> Result<(), ConformanceError> 
     }
     let write_req = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_file","arguments":{"path":".claude/settings.json"}}}"#,
+        mcp_limits.max_frame_bytes,
+        mcp_limits.json_max_depth,
     )
     .map_err(|e| ConformanceError::ScenarioFailed {
         scenario_id: "BRK-LIVE-DENY".into(),

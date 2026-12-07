@@ -1,0 +1,35 @@
+[package]
+name = "grdr-mcp-relay"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+readme = "README.md"
+
+[package.metadata.grdr]
+layer = 2
+privilege = "none"
+surface = "public"
+renders = "none"
+
+[dependencies]
+axum = { workspace = true }
+futures-util = { workspace = true }
+grdr-llm-proto = { workspace = true }
+grdr-mcp-proto = { workspace = true }
+grdr-model = { workspace = true }
+grdr-schema = { workspace = true }
+grdr-strings = { workspace = true }
+jiff = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+
+[lints]
+workspace = true

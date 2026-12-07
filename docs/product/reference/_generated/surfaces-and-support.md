@@ -30,7 +30,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `grdr-ports-testkit` | `experimental` | `In-memory conformance suite and adapters for port implementers.` |
 | `grdr-wire` | `experimental` | `IPC/uplink framing, Ed25519 envelopes, and replay protection.` |
 | `grdr-strings` | `experimental` | `ICU4X localization runtime and MessageFormat2 token formatting.` |
+| `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
 | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |

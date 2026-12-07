@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use axum::routing::{any, post};
 use grdr_core::policy::control_point_caps_without_hold;
 use grdr_model::ControlPoint;
-use grdr_schema::limits::load_embedded_limits;
+use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 use grdr_wire::peer_auth::Profile;
 use rustls_pki_types::CertificateDer;
 use tokio::sync::{Mutex, watch};
@@ -75,6 +75,7 @@ pub struct ProxyGatewayState<C> {
     pub swg_detection: Mutex<SwgDetectionResult>,
     pub trusted_a2a_keys: Mutex<BTreeMap<String, [u8; 32]>>,
     pub allowed_route_tools: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    pub mcp_limits: EndpointMcpLimits,
     pub mcp_relay: Mutex<McpRelayState>,
     pub controls: Mutex<ProxyRuntimeControls>,
     pub mitm_ca: Mutex<Option<Arc<EphemeralMitmCa>>>,
@@ -140,7 +141,8 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
             swg_detection: Mutex::new(swg_detection),
             trusted_a2a_keys: Mutex::new(BTreeMap::new()),
             allowed_route_tools: Mutex::new(BTreeMap::new()),
-            mcp_relay: Mutex::new(McpRelayState::new()),
+            mcp_limits: limits.endpoint.mcp.clone(),
+            mcp_relay: Mutex::new(McpRelayState::with_limits(limits.endpoint.mcp)),
             controls: Mutex::new(controls),
             mitm_ca: Mutex::new(None),
             pinning_cache: PinningFailureCache::default(),

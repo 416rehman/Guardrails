@@ -2826,11 +2826,13 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-mcp-relay",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
  "jiff 1.1.0",
@@ -2854,10 +2856,33 @@ name = "grdr-mcp-proto"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-schema",
  "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grdr-mcp-relay"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "grdr-llm-proto",
+ "grdr-mcp-proto",
+ "grdr-model",
+ "grdr-schema",
+ "grdr-strings",
+ "jiff 1.1.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
 ]
 
 [[package]]

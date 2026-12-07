@@ -18,6 +18,7 @@ use grdr_mcp_proto::{
     McpMethod, McpRequest, PinVerification, ToolDescriptor, ToolPin, canonical_tool_digest,
     detect_tool_poisoning, parse_strict_mcp_json, verify_tool_pin,
 };
+use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
 use crate::ProxyError;
 
@@ -43,6 +44,7 @@ pub struct McpRelayState {
     canonical_owners: BTreeMap<String, (String, String)>,
     descriptors: BTreeMap<(String, String), ToolDescriptor>,
     oauth_resource_pins: BTreeMap<String, String>,
+    mcp_limits: Result<EndpointMcpLimits, String>,
 }
 
 impl Default for McpRelayState {
@@ -54,6 +56,18 @@ impl Default for McpRelayState {
 impl McpRelayState {
     #[must_use]
     pub fn new() -> Self {
+        let mcp_limits = load_embedded_limits()
+            .map(|cfg| cfg.endpoint.mcp)
+            .map_err(|e| e.to_string());
+        Self::build(mcp_limits)
+    }
+
+    #[must_use]
+    pub fn with_limits(limits: EndpointMcpLimits) -> Self {
+        Self::build(Ok(limits))
+    }
+
+    fn build(mcp_limits: Result<EndpointMcpLimits, String>) -> Self {
         let mut key = Zeroizing::new([0_u8; 32]);
         let token_key = match fill_random(key.as_mut()) {
             Ok(()) => Ok(key),
@@ -68,6 +82,7 @@ impl McpRelayState {
             canonical_owners: BTreeMap::new(),
             descriptors: BTreeMap::new(),
             oauth_resource_pins: BTreeMap::new(),
+            mcp_limits,
         }
     }
 
@@ -188,7 +203,11 @@ impl McpRelayState {
         route_id: &str,
         raw: &str,
     ) -> Result<String, ProxyError> {
-        let mut val = parse_strict_mcp_json(raw)
+        let limits = self
+            .mcp_limits
+            .as_ref()
+            .map_err(|e| ProxyError::Transport(format!("MCP limits unavailable: {e}")))?;
+        let mut val = parse_strict_mcp_json(raw, limits.max_frame_bytes, limits.json_max_depth)
             .map_err(|e| ProxyError::Transport(format!("invalid upstream MCP JSON: {e}")))?;
         let changed = match &mut val {
             Value::Object(_) => self.filter_single_object(route_id, &mut val)?,

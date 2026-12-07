@@ -16,6 +16,7 @@ use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
 use grdr_mcp_proto::{McpAttemptContext, McpRequest, mcp_call_to_attempt, parse_mcp_request};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_schema::limits::EndpointMcpLimits;
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::egress_controls::ProxyRuntimeControls;
@@ -153,6 +154,7 @@ pub(crate) fn parse_mcp_sigv4(
 pub(crate) fn parse_mcp_post_req(
     method: &Method,
     body: &[u8],
+    limits: &EndpointMcpLimits,
 ) -> Result<Option<McpRequest>, ProxyError> {
     if method != Method::POST || body.is_empty() {
         return Ok(None);
@@ -160,7 +162,7 @@ pub(crate) fn parse_mcp_post_req(
     let body_str = std::str::from_utf8(body).map_err(|_| {
         ProxyError::Sr39Rejected("McpRelay POST payload must be UTF-8 JSON-RPC".into())
     })?;
-    parse_mcp_request(body_str)
+    parse_mcp_request(body_str, limits.max_frame_bytes, limits.json_max_depth)
         .map(Some)
         .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP JSON-RPC: {e}")))
 }

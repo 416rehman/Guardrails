@@ -5,6 +5,8 @@ use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
 use crate::limits_federation::parse_federation;
+pub use crate::limits_mcp::EndpointMcpLimits;
+use crate::limits_mcp::parse_mcp;
 use crate::limits_model::parse_model;
 pub use crate::limits_model::{ModelLimits, ModelRepeatedItemLimits};
 use crate::limits_parse::{
@@ -216,6 +218,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
+        mcp: parse_mcp(sections)?,
     })
 }
 
@@ -608,6 +611,40 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&missing),
             Err(LimitsError::MissingKey { .. })
+        ));
+    }
+
+    #[test]
+    fn mcp_section_loads_and_is_validated() {
+        let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let mcp = &cfg.endpoint.mcp;
+        assert_eq!(mcp.stdio_line_max_bytes, 1_048_576);
+        assert_eq!(mcp.http_body_max_bytes, 1_048_576);
+        assert_eq!(mcp.max_frame_bytes, 33_554_432);
+        assert_eq!(mcp.json_max_depth, 64);
+        assert_eq!(mcp.tracked_tools_per_server, 4_096);
+        assert_eq!(mcp.sse_event_max_bytes, 1_048_576);
+        assert_eq!(mcp.sse_stream_max_bytes, 16_777_216);
+        assert_eq!(mcp.sse_chunk_idle_timeout_s, 30);
+        assert_eq!(mcp.http_request_timeout_s, 30);
+
+        let zero_depth = EMBEDDED_LIMITS_TOML.replace("json_max_depth = 64", "json_max_depth = 0");
+        assert!(matches!(
+            parse_limits_toml(&zero_depth),
+            Err(LimitsError::InvalidBound { key, .. }) if key == "endpoint.mcp.json_max_depth"
+        ));
+        let body_past_frame = EMBEDDED_LIMITS_TOML.replace(
+            "http_body_max_bytes = 1048576",
+            "http_body_max_bytes = 33554433",
+        );
+        assert!(matches!(
+            parse_limits_toml(&body_past_frame),
+            Err(LimitsError::InvalidBound { key, .. }) if key == "endpoint.mcp.http_body_max_bytes"
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("tracked_tools_per_server = 4096\n", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { key }) if key == "endpoint.mcp.tracked_tools_per_server"
         ));
     }
 

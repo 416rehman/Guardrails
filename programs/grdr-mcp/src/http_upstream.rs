@@ -1,35 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::Arc;
-use std::time::Duration;
+//! Broker HTTP `/mcp` policy/revision/OAuth adapter delegating transport relay to `grdr-mcp-relay`.
 
-use axum::body::{Body, Bytes, to_bytes};
+use std::sync::Arc;
+
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use grdr_mcp_proto::{McpMethod, McpRequest, build_oauth_step_up_response};
+use grdr_mcp_proto::{
+    McpMethod, McpRequest, build_oauth_step_up_response, parse_mcp_request, parse_strict_mcp_json,
+};
+use grdr_mcp_relay::{
+    ClientRequestOutcome, HookFuture, HttpRelayConfig, McpRelayError, McpRelayHook,
+    McpServerIdentity, RelayChannel, ServerResponseOutcome, SsrfPolicy, UpstreamPostOutcome,
+    map_relay_error_response, read_limited_request_body, relay_delete_upstream,
+    relay_get_sse_upstream, relay_post_to_upstream, resolve_and_vet_upstream,
+};
+use grdr_schema::limits::EndpointMcpLimits;
 
 use crate::McpBrokerError;
 use crate::decision::AsyncDecisionSource;
 use crate::oauth::parse_www_authenticate_step_up;
 use crate::revisions::{
-    MAX_HTTP_MCP_BODY_BYTES, MCP_HEADER_PROTOCOL_VERSION, MCP_HEADER_SESSION_ID,
-    McpProtocolRevision, has_loopback_host_header, header_mismatch_rpc_error,
-    parse_http_mcp_request, verify_revision_consistency_headers,
+    MCP_HEADER_PROTOCOL_VERSION, MCP_HEADER_SESSION_ID, McpProtocolRevision,
+    has_loopback_host_header, header_mismatch_rpc_error, parse_http_mcp_request,
+    verify_revision_consistency_headers,
 };
-use crate::sse_filter::{reject_non_identity_encoding, stream_upstream_sse};
-use crate::ssrf::{SsrfPolicy, VettedUpstream, build_pinned_http_client, resolve_and_vet_upstream};
-use crate::transport::{McpBrokerService, filter_child_tools_list_response};
+use crate::sse_filter::mediate_sse_server_payload;
+use crate::transport::{McpBrokerService, filter_child_tools_list_response_if_changed};
+
+const BROKER_FORWARD_HEADERS: &[&str] = &["accept", MCP_HEADER_PROTOCOL_VERSION];
 
 #[derive(Debug, Clone)]
 pub struct HttpUpstreamConfig {
     pub upstream_url: String,
     pub ssrf_policy: SsrfPolicy,
-    pub request_timeout: Duration,
+}
+
+struct HttpBrokerHook<S> {
+    service: Arc<Mutex<McpBrokerService<S>>>,
+    revision: McpProtocolRevision,
 }
 
 impl HttpUpstreamConfig {
@@ -38,8 +53,70 @@ impl HttpUpstreamConfig {
         Self {
             upstream_url: upstream_url.into(),
             ssrf_policy,
-            request_timeout: Duration::from_secs(30),
         }
+    }
+
+    pub(crate) fn to_relay_config(
+        &self,
+        server_name: &str,
+        limits: EndpointMcpLimits,
+    ) -> HttpRelayConfig {
+        HttpRelayConfig::new(
+            server_name,
+            self.upstream_url.clone(),
+            self.ssrf_policy,
+            limits,
+        )
+    }
+}
+
+impl<S: AsyncDecisionSource> McpRelayHook for HttpBrokerHook<S> {
+    fn on_client_request<'a>(
+        &'a mut self,
+        _server: &'a McpServerIdentity,
+        raw_frame: &'a str,
+        limits: &'a EndpointMcpLimits,
+    ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
+        Box::pin(async move {
+            let req = parse_mcp_request(raw_frame, limits.max_frame_bytes, limits.json_max_depth)
+                .map_err(|e| McpRelayError::HookRejected(format!("GRDR-MCP-0007: {e}")))?;
+            let mut guard = self.service.lock().await;
+            match guard.handle_parsed_request(&req, self.revision).await {
+                Ok(Some(blocked)) => Ok(ClientRequestOutcome::Reply(Box::new(blocked))),
+                Ok(None) => Ok(ClientRequestOutcome::Forward),
+                Err(err) => Err(McpRelayError::HookRejected(err.to_string())),
+            }
+        })
+    }
+
+    fn on_server_response<'a>(
+        &'a mut self,
+        channel: RelayChannel,
+        _server: &'a McpServerIdentity,
+        raw_frame: &'a str,
+        limits: &'a EndpointMcpLimits,
+    ) -> HookFuture<'a, Result<ServerResponseOutcome, McpRelayError>> {
+        Box::pin(async move {
+            let mut guard = self.service.lock().await;
+            match channel {
+                RelayChannel::HttpSse => {
+                    mediate_sse_server_payload(&mut *guard, raw_frame, self.revision, limits).await
+                }
+                RelayChannel::HttpBody | RelayChannel::Stdio => {
+                    let _ = parse_strict_mcp_json(
+                        raw_frame,
+                        limits.max_frame_bytes,
+                        limits.json_max_depth,
+                    )
+                    .map_err(|e| McpRelayError::HookRejected(format!("GRDR-MCP-0007: {e}")))?;
+                    match filter_child_tools_list_response_if_changed(&mut *guard, raw_frame) {
+                        Ok(Some(filtered)) => Ok(ServerResponseOutcome::Replace(filtered)),
+                        Ok(None) => Ok(ServerResponseOutcome::Forward),
+                        Err(err) => Err(McpRelayError::HookRejected(err.to_string())),
+                    }
+                }
+            }
+        })
     }
 }
 
@@ -51,9 +128,10 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
     if let Some(err_resp) = check_local_origin_and_host(&service, &headers).await {
         return err_resp;
     }
-    let raw_bytes = match to_bytes(body, MAX_HTTP_MCP_BODY_BYTES).await {
-        Ok(b) if b.len() <= MAX_HTTP_MCP_BODY_BYTES => b,
-        _ => {
+    let mcp_limits = service.lock().await.mcp_limits.clone();
+    let raw_bytes = match read_limited_request_body(body, mcp_limits.http_body_max_bytes).await {
+        Ok(b) => b,
+        Err(_) => {
             return error_json(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "GRDR-MCP-0005: HTTP MCP request exceeds bounded body limit",
@@ -66,7 +144,7 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
             "GRDR-MCP-0001: request must be UTF-8",
         );
     };
-    let req: McpRequest = match parse_http_mcp_request(body_str) {
+    let req: McpRequest = match parse_http_mcp_request(body_str, &mcp_limits) {
         Ok(r) => r,
         Err(e) => return error_json(StatusCode::BAD_REQUEST, &e.to_string()),
     };
@@ -75,7 +153,7 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
     let sid_hdr = header_str(&headers, MCP_HEADER_SESSION_ID);
     let bearer_tok = extract_bearer(&headers);
 
-    let (bound_rev, local_session_id, upstream_cfg) = {
+    let (bound_rev, local_session_id, server_name, upstream_cfg) = {
         let mut guard = service.lock().await;
         if let Some(tok) = bearer_tok {
             let srv = guard.server_name.clone();
@@ -113,12 +191,24 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
             )
                 .into_response();
         }
-        match guard.handle_parsed_request(&req, bound_rev).await {
-            Ok(Some(blocked)) => return (StatusCode::OK, axum::Json(blocked)).into_response(),
-            Ok(None) => {}
-            Err(err) => return error_json(StatusCode::FORBIDDEN, &err.to_string()),
+        if guard.upstream.is_none() {
+            match guard.handle_parsed_request(&req, bound_rev).await {
+                Ok(Some(blocked)) => return (StatusCode::OK, axum::Json(blocked)).into_response(),
+                Ok(None) => {
+                    return error_json(
+                        StatusCode::BAD_GATEWAY,
+                        "GRDR-MCP-0007: no vetted upstream MCP endpoint configured",
+                    );
+                }
+                Err(err) => return error_json(StatusCode::FORBIDDEN, &err.to_string()),
+            }
         }
-        (bound_rev, sid_hdr, guard.upstream.clone())
+        (
+            bound_rev,
+            sid_hdr,
+            guard.server_name.clone(),
+            guard.upstream.clone(),
+        )
     };
 
     let Some(cfg) = upstream_cfg else {
@@ -127,16 +217,29 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
             "GRDR-MCP-0007: no vetted upstream MCP endpoint configured",
         );
     };
-    forward_post_to_upstream(
-        service,
-        cfg,
+    let relay_cfg = cfg.to_relay_config(&server_name, mcp_limits);
+    let hook = Arc::new(Mutex::new(HttpBrokerHook {
+        service: Arc::clone(&service),
+        revision: bound_rev,
+    }));
+    match relay_post_to_upstream(
+        hook,
+        &relay_cfg,
         &headers,
         raw_bytes,
-        &req,
-        bound_rev,
-        local_session_id,
+        BROKER_FORWARD_HEADERS,
+        &[(MCP_HEADER_PROTOCOL_VERSION, bound_rev.as_str())],
+        local_session_id.as_deref(),
+        true,
     )
     .await
+    {
+        Ok(UpstreamPostOutcome::HttpResponse(resp)) => resp,
+        Ok(UpstreamPostOutcome::Unauthorized { response, .. }) => {
+            handle_upstream_401(service, &cfg, &response, &req).await
+        }
+        Err(err) => map_relay_error_response(&err),
+    }
 }
 
 pub(crate) async fn handle_http_mcp_get<S: AsyncDecisionSource + 'static>(
@@ -149,7 +252,7 @@ pub(crate) async fn handle_http_mcp_get<S: AsyncDecisionSource + 'static>(
     let sid_hdr = header_str(&headers, MCP_HEADER_SESSION_ID);
     let ver_hdr = header_str(&headers, MCP_HEADER_PROTOCOL_VERSION);
     let bearer_tok = extract_bearer(&headers);
-    let cfg = {
+    let (relay_cfg, default_rev) = {
         let mut guard = service.lock().await;
         if let Some(tok) = bearer_tok {
             let srv = guard.server_name.clone();
@@ -163,47 +266,24 @@ pub(crate) async fn handle_http_mcp_get<S: AsyncDecisionSource + 'static>(
         {
             return error_json(StatusCode::FORBIDDEN, &err.to_string());
         }
-        guard.upstream.clone()
+        let Some(cfg) = guard.upstream.as_ref() else {
+            return error_json(
+                StatusCode::BAD_GATEWAY,
+                "GRDR-MCP-0007: no vetted upstream MCP endpoint configured",
+            );
+        };
+        (
+            cfg.to_relay_config(&guard.server_name, guard.mcp_limits.clone()),
+            guard.default_revision,
+        )
     };
-    let Some(cfg) = cfg else {
-        return error_json(
-            StatusCode::BAD_GATEWAY,
-            "GRDR-MCP-0007: no vetted upstream MCP endpoint configured",
-        );
-    };
-    let Ok(vetted) = resolve_and_vet_upstream(&cfg.upstream_url, cfg.ssrf_policy).await else {
-        return error_json(
-            StatusCode::FORBIDDEN,
-            "GRDR-MCP-0008: upstream SSE target failed SSRF validation",
-        );
-    };
-    let Ok(client) = build_pinned_http_client(&vetted, cfg.request_timeout) else {
-        return error_json(
-            StatusCode::BAD_GATEWAY,
-            "GRDR-MCP-0007: HTTP client build failed",
-        );
-    };
-    let mut outbound = collect_safe_mcp_headers(&headers);
-    outbound.insert("accept", HeaderValue::from_static("text/event-stream"));
-    match client
-        .get(vetted.url.clone())
-        .headers(outbound)
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            if let Err(err) = verify_pinned_peer(&resp, &vetted) {
-                return error_json(StatusCode::FORBIDDEN, &err);
-            }
-            if let Err(err) = reject_non_identity_encoding(resp.headers()) {
-                return error_json(StatusCode::FORBIDDEN, &err);
-            }
-            stream_upstream_sse(service, resp)
-        }
-        Err(err) => error_json(
-            StatusCode::BAD_GATEWAY,
-            &format!("GRDR-MCP-0007: upstream SSE connect failed: {err}"),
-        ),
+    let hook = Arc::new(Mutex::new(HttpBrokerHook {
+        service: Arc::clone(&service),
+        revision: default_rev,
+    }));
+    match relay_get_sse_upstream(hook, &relay_cfg, &headers, BROKER_FORWARD_HEADERS).await {
+        Ok(resp) => resp,
+        Err(err) => map_relay_error_response(&err),
     }
 }
 
@@ -217,7 +297,7 @@ pub(crate) async fn handle_http_mcp_delete<S: AsyncDecisionSource + 'static>(
     let sid_hdr = header_str(&headers, MCP_HEADER_SESSION_ID);
     let ver_hdr = header_str(&headers, MCP_HEADER_PROTOCOL_VERSION);
     let bearer_tok = extract_bearer(&headers);
-    let cfg = {
+    let relay_cfg = {
         let mut guard = service.lock().await;
         if let Some(tok) = bearer_tok {
             let srv = guard.server_name.clone();
@@ -234,126 +314,15 @@ pub(crate) async fn handle_http_mcp_delete<S: AsyncDecisionSource + 'static>(
         if let Some(sid) = sid_hdr.as_deref() {
             guard.sessions.close_session(sid);
         }
-        guard.upstream.clone()
+        let Some(cfg) = guard.upstream.as_ref() else {
+            return StatusCode::NO_CONTENT.into_response();
+        };
+        cfg.to_relay_config(&guard.server_name, guard.mcp_limits.clone())
     };
-    let Some(cfg) = cfg else {
-        return StatusCode::NO_CONTENT.into_response();
-    };
-    let Ok(vetted) = resolve_and_vet_upstream(&cfg.upstream_url, cfg.ssrf_policy).await else {
-        return error_json(
-            StatusCode::FORBIDDEN,
-            "GRDR-MCP-0008: upstream DELETE target failed SSRF validation",
-        );
-    };
-    let Ok(client) = build_pinned_http_client(&vetted, cfg.request_timeout) else {
-        return error_json(
-            StatusCode::BAD_GATEWAY,
-            "GRDR-MCP-0007: HTTP client build failed",
-        );
-    };
-    let outbound = collect_safe_mcp_headers(&headers);
-    match client
-        .delete(vetted.url.clone())
-        .headers(outbound)
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            if let Err(err) = verify_pinned_peer(&resp, &vetted) {
-                return error_json(StatusCode::FORBIDDEN, &err);
-            }
-            (resp.status(), Body::empty()).into_response()
-        }
-        Err(err) => error_json(
-            StatusCode::BAD_GATEWAY,
-            &format!("GRDR-MCP-0007: upstream DELETE failed: {err}"),
-        ),
+    match relay_delete_upstream(&relay_cfg, &headers, BROKER_FORWARD_HEADERS).await {
+        Ok(resp) => resp,
+        Err(err) => map_relay_error_response(&err),
     }
-}
-
-async fn forward_post_to_upstream<S: AsyncDecisionSource + 'static>(
-    service: Arc<Mutex<McpBrokerService<S>>>,
-    cfg: HttpUpstreamConfig,
-    headers: &HeaderMap,
-    raw_bytes: Bytes,
-    req: &McpRequest,
-    rev: McpProtocolRevision,
-    local_sid: Option<String>,
-) -> Response {
-    let vetted = match resolve_and_vet_upstream(&cfg.upstream_url, cfg.ssrf_policy).await {
-        Ok(v) => v,
-        Err(err) => return error_json(StatusCode::FORBIDDEN, &err.to_string()),
-    };
-    let client = match build_pinned_http_client(&vetted, cfg.request_timeout) {
-        Ok(c) => c,
-        Err(err) => return error_json(StatusCode::BAD_GATEWAY, &err.to_string()),
-    };
-    let mut outbound = collect_safe_mcp_headers(headers);
-    outbound.insert("content-type", HeaderValue::from_static("application/json"));
-    if let Ok(hv) = HeaderValue::from_str(rev.as_str()) {
-        outbound.insert(MCP_HEADER_PROTOCOL_VERSION, hv);
-    }
-    let upstream_resp = match client
-        .post(vetted.url.clone())
-        .headers(outbound)
-        .body(raw_bytes.to_vec())
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            return error_json(
-                StatusCode::BAD_GATEWAY,
-                &format!("GRDR-MCP-0007: upstream POST failed: {err}"),
-            );
-        }
-    };
-    if let Err(err) = verify_pinned_peer(&upstream_resp, &vetted) {
-        return error_json(StatusCode::FORBIDDEN, &err);
-    }
-    if let Err(err) = reject_non_identity_encoding(upstream_resp.headers()) {
-        return error_json(StatusCode::FORBIDDEN, &err);
-    }
-    if upstream_resp.status() == StatusCode::UNAUTHORIZED {
-        return handle_upstream_401(service, &cfg, &upstream_resp, req).await;
-    }
-    let ctype = upstream_resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/json")
-        .to_string();
-    if ctype.to_ascii_lowercase().contains("text/event-stream") {
-        return stream_upstream_sse(service, upstream_resp);
-    }
-    let status = upstream_resp.status();
-    let resp_bytes = match read_bounded_http_body(upstream_resp, MAX_HTTP_MCP_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(err) => return error_json(StatusCode::BAD_GATEWAY, &err),
-    };
-    let Ok(text) = std::str::from_utf8(&resp_bytes) else {
-        return error_json(
-            StatusCode::BAD_GATEWAY,
-            "GRDR-MCP-0007: upstream JSON response must be UTF-8",
-        );
-    };
-    let body_out = {
-        let mut guard = service.lock().await;
-        match filter_child_tools_list_response(&mut *guard, text) {
-            Ok(filtered) => filtered.into_bytes(),
-            Err(err) => return error_json(StatusCode::FORBIDDEN, &err.to_string()),
-        }
-    };
-    let mut out = (status, body_out).into_response();
-    if let Ok(hv) = HeaderValue::from_str(&ctype) {
-        out.headers_mut().insert("content-type", hv);
-    }
-    if let Some(sid) = local_sid
-        && let Ok(hv) = HeaderValue::from_str(&sid)
-    {
-        out.headers_mut().insert(MCP_HEADER_SESSION_ID, hv);
-    }
-    out
 }
 
 async fn handle_upstream_401<S: AsyncDecisionSource>(
@@ -396,34 +365,6 @@ async fn handle_upstream_401<S: AsyncDecisionSource>(
         "OAuth step-up required by MCP server",
     );
     (StatusCode::OK, axum::Json(step_up)).into_response()
-}
-
-async fn read_bounded_http_body(
-    mut resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("GRDR-MCP-0007: upstream body read failed: {e}"))?
-    {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("GRDR-MCP-0007: oversized upstream JSON".to_string());
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
-}
-
-fn verify_pinned_peer(resp: &reqwest::Response, vetted: &VettedUpstream) -> Result<(), String> {
-    if resp.remote_addr() != Some(vetted.pinned_addr) {
-        return Err(format!(
-            "GRDR-MCP-0008: upstream remote_addr mismatch (expected {})",
-            vetted.pinned_addr
-        ));
-    }
-    Ok(())
 }
 
 fn handle_initialize_http<S: AsyncDecisionSource>(
@@ -482,23 +423,6 @@ async fn check_local_origin_and_host<S: AsyncDecisionSource>(
         ));
     }
     None
-}
-
-fn collect_safe_mcp_headers(src: &HeaderMap) -> reqwest::header::HeaderMap {
-    let mut dst = reqwest::header::HeaderMap::new();
-    dst.insert(
-        reqwest::header::ACCEPT_ENCODING,
-        reqwest::header::HeaderValue::from_static("identity"),
-    );
-    for name in ["accept", MCP_HEADER_PROTOCOL_VERSION] {
-        if let Some(raw_val) = src.get(name).and_then(|v| v.to_str().ok())
-            && let Ok(hn) = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-            && let Ok(hv) = reqwest::header::HeaderValue::from_str(raw_val)
-        {
-            dst.insert(hn, hv);
-        }
-    }
-    dst
 }
 
 fn extract_bearer(headers: &HeaderMap) -> Option<&str> {

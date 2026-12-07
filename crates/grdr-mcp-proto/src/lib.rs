@@ -11,7 +11,7 @@ pub mod strict_json;
 
 pub use pinning::*;
 pub use progressive::*;
-pub use strict_json::{MAX_MCP_DEPTH, MAX_MCP_FRAME_BYTES, parse_strict_mcp_json};
+pub use strict_json::parse_strict_mcp_json;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -135,8 +135,12 @@ impl McpMethod {
     }
 }
 
-pub fn parse_mcp_request(raw: &str) -> Result<McpRequest, McpProtoError> {
-    let value = parse_strict_mcp_json(raw)?;
+pub fn parse_mcp_request(
+    raw: &str,
+    max_frame_bytes: usize,
+    max_depth: usize,
+) -> Result<McpRequest, McpProtoError> {
+    let value = parse_strict_mcp_json(raw, max_frame_bytes, max_depth)?;
     let obj = value
         .as_object()
         .ok_or_else(|| McpProtoError::InvalidFrame("frame must be a JSON object".into()))?;

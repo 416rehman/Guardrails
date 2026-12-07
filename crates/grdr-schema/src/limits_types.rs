@@ -77,6 +77,7 @@ pub struct EndpointLimits {
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
+    pub mcp: crate::limits_mcp::EndpointMcpLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

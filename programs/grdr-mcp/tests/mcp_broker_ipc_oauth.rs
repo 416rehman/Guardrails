@@ -25,9 +25,9 @@ use grdr_mcp::oauth::{
 use grdr_mcp::revisions::{
     MCP_HEADER_PROTOCOL_VERSION, MCP_HEADER_SESSION_ID, parse_http_mcp_request,
 };
-use grdr_mcp::ssrf::{SsrfPolicy, resolve_and_vet_upstream};
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
 use grdr_mcp_proto::{JSONRPC_ERR_STEP_UP_OAUTH, McpMethod};
+use grdr_mcp_relay::{SsrfPolicy, resolve_and_vet_upstream};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, SigningKeypairExt as _, Verdict};
 use grdr_wire::floor_bin::{
     FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
@@ -53,8 +53,12 @@ impl AsyncDecisionSource for StaticAllowSource {
 
 #[test]
 fn parse_http_mcp_request_preserves_evaluated_arguments() {
+    let mcp_limits = grdr_schema::limits::load_embedded_limits()
+        .expect("embedded limits.toml")
+        .endpoint
+        .mcp;
     let raw = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"query_sql","arguments":{"sql":"SELECT 1","limit":10,"nested":{"flag":true}}}}"#;
-    let parsed = parse_http_mcp_request(raw).unwrap();
+    let parsed = parse_http_mcp_request(raw, &mcp_limits).unwrap();
     assert_eq!(parsed.method, McpMethod::ToolsCall);
     assert_eq!(parsed.tool_name.as_deref(), Some("query_sql"));
     assert_eq!(parsed.target_hint.as_deref(), Some("SELECT 1"));

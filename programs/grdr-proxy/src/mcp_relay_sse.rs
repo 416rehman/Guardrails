@@ -266,12 +266,14 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
     frame: SseFrame,
 ) -> Result<(), io::Error> {
     let filtered_data = if !frame.data.trim().is_empty() && !frame.is_done {
-        let val = parse_strict_mcp_json(&frame.data).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("GRDR-PROXY-0006: strict McpRelay SSE JSON rejected: {e}"),
-            )
-        })?;
+        let limits = &st.state.mcp_limits;
+        let val = parse_strict_mcp_json(&frame.data, limits.max_frame_bytes, limits.json_max_depth)
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("GRDR-PROXY-0006: strict McpRelay SSE JSON rejected: {e}"),
+                )
+            })?;
         match val {
             Value::Object(_) => mediate_single_relay_rpc(st, &val).await?,
             Value::Array(items) => {
@@ -284,8 +286,12 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
                         ));
                     }
                     let mediated_str = mediate_single_relay_rpc(st, item).await?;
-                    let parsed = parse_strict_mcp_json(&mediated_str)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                    let parsed = parse_strict_mcp_json(
+                        &mediated_str,
+                        limits.max_frame_bytes,
+                        limits.json_max_depth,
+                    )
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
                     out_items.push(parsed);
                 }
                 serde_json::to_string(&out_items)
@@ -338,12 +344,14 @@ async fn mediate_single_relay_rpc<C: ProxyDecisionClient + 'static>(
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     let has_method = item.get("method").and_then(Value::as_str).is_some();
     if has_method {
-        let req = parse_mcp_request(&raw_item).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("GRDR-PROXY-0006: invalid McpRelay SSE JSON-RPC request: {e}"),
-            )
-        })?;
+        let limits = &st.state.mcp_limits;
+        let req = parse_mcp_request(&raw_item, limits.max_frame_bytes, limits.json_max_depth)
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("GRDR-PROXY-0006: invalid McpRelay SSE JSON-RPC request: {e}"),
+                )
+            })?;
         if req.method == McpMethod::ElicitationCreate
             && req
                 .arguments

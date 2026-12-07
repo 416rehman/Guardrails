@@ -6,6 +6,7 @@ use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
+use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
@@ -182,6 +183,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
+    (MCP_SECTION, MCP_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (
         "packs",

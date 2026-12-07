@@ -121,8 +121,14 @@ mod tests {
 
         let mut drifted = clean;
         drifted.description = "Changed schema silently without version bump".into();
+        let mcp_limits = grdr_schema::limits::load_embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .mcp;
         let req = parse_mcp_request(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"README.md"}}}"#,
+            mcp_limits.max_frame_bytes,
+            mcp_limits.json_max_depth,
         )
         .expect("parse frame");
 
@@ -185,8 +191,14 @@ mod tests {
             description: "mutated description".into(),
             ..desc
         };
+        let mcp_limits = grdr_schema::limits::load_embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .mcp;
         let req = parse_mcp_request(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"src/lib.rs"}}}"#,
+            mcp_limits.max_frame_bytes,
+            mcp_limits.json_max_depth,
         )
         .unwrap();
         let blocked = broker

@@ -34,6 +34,7 @@ For a simpler wrapper without the HTTP mode, `grdr mcp-proxy` in [`grdr`](../grd
 
 ## Related
 
+- [`grdr-mcp-relay`](../../crates/grdr-mcp-relay/): the shared stdio and Streamable HTTP/SSE relay this broker hooks into.
 - [`grdr-mcp-proto`](../../crates/grdr-mcp-proto/): the parsing and pinning logic.
 - [`grdr-broker`](../../crates/grdr-broker/): the shared broker engine.
 - [`packs/mcp`](../../packs/mcp/): the MCP policy rules.
