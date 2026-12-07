@@ -55,7 +55,7 @@ pub const OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Propose,
         false,
-        None
+        Some(CollectionKind::OperatorState)
     ),
     ext_rpc!(
         OPERATOR_SVC,
@@ -67,7 +67,7 @@ pub const OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::OperatorState)
     ),
     ext_rpc!(
         OPERATOR_SVC,
@@ -79,7 +79,7 @@ pub const OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::OperatorState)
     ),
     ext_rpc!(
         OPERATOR_SVC,

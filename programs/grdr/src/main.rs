@@ -47,6 +47,7 @@ mod uninstall_auth;
 mod uninstall_host;
 mod uninstall_plan;
 mod uninstall_restore;
+mod version;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -62,7 +63,7 @@ pub(crate) enum ProfileArg {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "grdr", about = "Guardrails ADR endpoint CLI")]
+#[command(name = "grdr", version, about = "Guardrails ADR endpoint CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -166,7 +167,7 @@ pub(crate) enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_LOCAL_ENDPOINT")]
         endpoint: Option<String>,
     },
     /// Evaluate an action attempt via local daemon OS IPC or offline Essentials policy.
@@ -187,7 +188,7 @@ pub(crate) enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
     },
     /// Inspect, install, or uninstall agent hooks.
@@ -230,7 +231,7 @@ pub(crate) enum Command {
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
 
         #[arg(trailing_var_arg = true, required = true)]
@@ -250,7 +251,7 @@ pub(crate) enum Command {
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,
 
-        #[arg(long)]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT")]
         endpoint: Option<String>,
 
         #[arg(long = "allow-env")]
@@ -269,17 +270,10 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: ExceptionsCommand,
     },
-    /// Inspect local endpoint readiness, agent discovery, and Windows telemetry exposure (read-only).
-    Doctor {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-
-        #[arg(long, value_enum, default_value_t = ProfileArg::User)]
-        profile: ProfileArg,
-
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-    },
+    /// Inspect local endpoint readiness, service, daemon IPC, enrolment, hooks, updates, and network (read-only).
+    Doctor(doctor::DoctorCliArgs),
+    /// Print installed Guardrails ADR CLI and component versions.
+    Version(version::VersionCliArgs),
     /// Inspect effective outbound endpoint destinations (empty in isolated mode unless allow-listed).
     Egress(egress::EgressCliArgs),
     /// Build, preview, or inspect an on-device redacted support bundle.
@@ -370,7 +364,7 @@ fn effective_effect(command: &Command, contract: &Contract) -> Effect {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if !matches!(cli.command, Command::Doctor { .. })
+    if !matches!(cli.command, Command::Doctor(_))
         && let Err(err) = grdr_crypto::startup_crypto_self_test_from_env()
     {
         eprintln!("{err}");
@@ -450,5 +444,30 @@ mod tests {
             Effect::Mutate
         );
         assert_eq!(gate(Effect::Mutate, &Caller::Agent), Gate::Refuse);
+    }
+
+    #[test]
+    fn endpoint_flags_bind_expected_environment_variables() {
+        let cmd = Cli::command();
+        let expected = [
+            ("status", "GRDR_LOCAL_ENDPOINT"),
+            ("check", "GRDR_DECIDE_ENDPOINT"),
+            ("mcp-proxy", "GRDR_DECIDE_ENDPOINT"),
+            ("run", "GRDR_DECIDE_ENDPOINT"),
+        ];
+        for (subcommand, env_name) in expected {
+            let sub = cmd
+                .find_subcommand(subcommand)
+                .expect("subcommand must exist");
+            let arg = sub
+                .get_arguments()
+                .find(|a| a.get_id() == "endpoint")
+                .expect("endpoint argument must exist");
+            assert_eq!(
+                arg.get_env().and_then(|s| s.to_str()),
+                Some(env_name),
+                "unexpected env binding for `{subcommand} --endpoint`"
+            );
+        }
     }
 }

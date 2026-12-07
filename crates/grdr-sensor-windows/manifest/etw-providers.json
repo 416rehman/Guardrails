@@ -1,0 +1,87 @@
+{
+  "providers": [
+    {
+      "kind": "kernel_process",
+      "provider_name": "Microsoft-Windows-Kernel-Process",
+      "provider_guid": "22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716",
+      "grade": "observed_kernel",
+      "agent_lineage_only": false,
+      "carries_claimed_pid": true,
+      "keywords": {
+        "WINEVENT_KEYWORD_PROCESS": "0x10"
+      }
+    },
+    {
+      "kind": "kernel_network",
+      "provider_name": "Microsoft-Windows-Kernel-Network",
+      "provider_guid": "7dd42a49-5329-4832-8dfd-43d979153a88",
+      "grade": "observed_kernel",
+      "agent_lineage_only": true,
+      "carries_claimed_pid": false,
+      "keywords": {
+        "KERNEL_NETWORK_KEYWORD_IPV4": "0x10",
+        "KERNEL_NETWORK_KEYWORD_IPV6": "0x20"
+      }
+    },
+    {
+      "kind": "kernel_file",
+      "provider_name": "Microsoft-Windows-Kernel-File",
+      "provider_guid": "edd08927-9cc4-4e65-b970-c2560fb5c289",
+      "grade": "observed_kernel",
+      "agent_lineage_only": true,
+      "carries_claimed_pid": false,
+      "keywords": {
+        "KERNEL_FILE_KEYWORD_DELETE_PATH": "0x400",
+        "KERNEL_FILE_KEYWORD_RENAME_SETLINK_PATH": "0x800",
+        "KERNEL_FILE_KEYWORD_CREATE_NEW_FILE": "0x1000"
+      }
+    },
+    {
+      "kind": "kernel_registry",
+      "provider_name": "Microsoft-Windows-Kernel-Registry",
+      "provider_guid": "70eb4f03-c1de-4f73-a051-33d13d5413bd",
+      "grade": "observed_kernel",
+      "agent_lineage_only": false,
+      "carries_claimed_pid": false,
+      "keywords": {
+        "SetValueKey": "0x100",
+        "DeleteValueKey": "0x200",
+        "CreateKey": "0x1000",
+        "DeleteKey": "0x4000"
+      }
+    },
+    {
+      "kind": "dns_client",
+      "provider_name": "Microsoft-Windows-DNS-Client",
+      "provider_guid": "1c95126e-7eea-49a9-a3fe-a378b03ddb4d",
+      "grade": "observed_user",
+      "agent_lineage_only": true,
+      "carries_claimed_pid": false,
+      "keywords": {
+        "Microsoft-Windows-DNS-Client/Operational": "0x8000000000000000"
+      }
+    },
+    {
+      "kind": "power_shell_script_block",
+      "provider_name": "Microsoft-Windows-PowerShell",
+      "provider_guid": "a0c1853b-5c40-4b15-8766-3cf1c58f985a",
+      "grade": "observed_user",
+      "agent_lineage_only": true,
+      "carries_claimed_pid": false,
+      "keywords": {
+        "Microsoft-Windows-PowerShell/Operational": "0x8000000000000000"
+      }
+    },
+    {
+      "kind": "wfp_drop",
+      "provider_name": "Microsoft-Windows-WFP",
+      "provider_guid": "0c478c5b-0351-41b1-8c58-4a6737da3203",
+      "grade": "observed_kernel",
+      "agent_lineage_only": true,
+      "carries_claimed_pid": false,
+      "keywords": {
+        "ut:Dropped": "0x10000000000"
+      }
+    }
+  ]
+}

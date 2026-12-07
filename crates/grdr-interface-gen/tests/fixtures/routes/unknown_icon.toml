@@ -1,0 +1,12 @@
+# expect: names icon 'nav.nowhere'
+
+[[route]]
+id = "protect.iconless"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.nowhere"

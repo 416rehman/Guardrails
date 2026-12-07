@@ -17,7 +17,7 @@ use grdr_proto::canonical::{
 };
 use grdr_proto::common::{
     AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo, RateClass,
-    RevisionMeta, every_method,
+    RevisionMeta, all_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
@@ -131,7 +131,7 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
         resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
-    for entry in every_method() {
+    for entry in all_methods() {
         let prev = rust_methods.insert((entry.service, entry.method), entry);
         ensure(
             prev.is_none(),

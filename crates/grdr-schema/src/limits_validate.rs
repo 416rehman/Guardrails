@@ -121,6 +121,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     }
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
+    crate::limits_rpc::validate_rpc(&s.rpc)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
     crate::limits_tls::validate_tls(&s.tls)?;
     crate::limits_keys::validate_keys(&s.keys)?;

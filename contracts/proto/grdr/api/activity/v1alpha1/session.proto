@@ -150,7 +150,7 @@ message ListSessionsResponse {
 // Request for GetSession.
 message GetSessionRequest {
   // Session identifier.
-  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 

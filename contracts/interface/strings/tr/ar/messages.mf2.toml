@@ -69,75 +69,6 @@ msg = "طلب خطاف"
 ["assurance.control.observe"]
 msg = "رصد فقط"
 
-["console.nav.home"]
-msg = "الرئيسية"
-
-["console.nav.first_run"]
-msg = "البدء الأول"
-
-["console.nav.users"]
-msg = "المستخدمون"
-
-["console.nav.inventory"]
-msg = "الجرد"
-
-["console.nav.inventory.endpoints"]
-msg = "الأجهزة"
-
-["console.nav.inventory.agents"]
-msg = "الوكلاء"
-
-["console.nav.inventory.mcps"]
-msg = "خوادم MCP"
-
-["console.nav.inventory.skills"]
-msg = "المهارات والقواعد"
-
-["console.nav.inventory.connect"]
-msg = "الربط وMDM"
-
-["console.nav.sessions"]
-msg = "الجلسات"
-
-["console.nav.protect"]
-msg = "الحماية"
-
-["console.nav.review"]
-msg = "قائمة المراجعة"
-
-["console.nav.respond"]
-msg = "الاستجابة"
-
-["console.nav.why"]
-msg = "تفسير القرار"
-
-["console.nav.compliance"]
-msg = "الامتثال"
-
-["console.nav.settings"]
-msg = "الإعدادات والخصوصية"
-
-["console.nav.provider"]
-msg = "المزود"
-
-["console.nav.coverage"]
-msg = "التغطية"
-
-["console.nav.tester"]
-msg = "الاختبار الحي"
-
-["console.nav.integrations"]
-msg = "التكاملات"
-
-["console.nav.group.overview"]
-msg = "نظرة عامة"
-
-["console.nav.group.fleet"]
-msg = "الأسطول والنشاط"
-
-["console.nav.group.protection"]
-msg = "الحماية والاستجابة"
-
 ["console.verdict.allow"]
 msg = "سماح"
 
@@ -164,30 +95,6 @@ msg = "التغطية"
 
 ["console.coverage.subtitle"]
 msg = "قوة الحماية عبر الوكلاء وأنظمة التشغيل."
-
-["operator.nav.overview"]
-msg = "نظرة عامة"
-
-["operator.nav.health"]
-msg = "الصحة"
-
-["operator.nav.settings"]
-msg = "الإعدادات"
-
-["operator.nav.upgrades"]
-msg = "الترقيات"
-
-["operator.nav.orgs"]
-msg = "المؤسسات"
-
-["operator.nav.keys"]
-msg = "المفاتيح"
-
-["operator.nav.backups"]
-msg = "النسخ الاحتياطي"
-
-["operator.nav.audit"]
-msg = "سجل التدقيق"
 
 ["common.count.sandboxed_devices"]
 msg = '''
@@ -434,3 +341,57 @@ msg = "موافقة المسؤول"
 
 ["approval.grade.g3"]
 msg = "موافقة ثنائية"
+
+["route.home"]
+msg = "الرئيسية"
+
+["route.inventory.users"]
+msg = "المستخدمون"
+
+["route.inventory"]
+msg = "الجرد"
+
+["route.tab.agents"]
+msg = "الوكلاء"
+
+["route.inventory.mcp_servers"]
+msg = "خوادم MCP"
+
+["route.tab.sessions"]
+msg = "الجلسات"
+
+["route.protect"]
+msg = "الحماية"
+
+["route.respond.review_queue"]
+msg = "قائمة المراجعة"
+
+["route.respond"]
+msg = "الاستجابة"
+
+["route.coverage"]
+msg = "التغطية"
+
+["route.integrations"]
+msg = "التكاملات"
+
+["operator.route.overview"]
+msg = "نظرة عامة"
+
+["operator.route.health"]
+msg = "الصحة"
+
+["operator.route.settings"]
+msg = "الإعدادات"
+
+["operator.route.upgrades"]
+msg = "الترقيات"
+
+["operator.route.organisations"]
+msg = "المؤسسات"
+
+["operator.route.keys"]
+msg = "المفاتيح"
+
+["operator.route.backups"]
+msg = "النسخ الاحتياطي"

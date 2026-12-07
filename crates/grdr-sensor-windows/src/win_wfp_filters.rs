@@ -6,12 +6,13 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_BLOB, FWP_CONDITION_FLAG_IS_LOOPBACK,
-    FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ALL_SET,
-    FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_VALUE0,
-    FWP_VALUE0_0, FWPM_ACTION0, FWPM_CONDITION_ALE_PACKAGE_ID, FWPM_CONDITION_ALE_USER_ID,
-    FWPM_CONDITION_FLAGS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
-    FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0,
+    FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB,
+    FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL,
+    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_TYPE, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT8,
+    FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0,
+    FWPM_CONDITION_ALE_PACKAGE_ID, FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_FLAGS,
+    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
+    FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FwpmFilterAdd0,
 };
@@ -21,7 +22,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, PSID, SID};
 use windows_sys::core::GUID;
 
-use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey};
+use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalMatch};
+use crate::wfp_conditions::{WfpConditionSpec, rule_conditions};
 use crate::win_wfp_sys::WfpCallError;
 
 const SDDL_REVISION_1: u32 = 1;
@@ -170,36 +172,126 @@ pub(crate) fn encode_utf16_nul(value: &str) -> Result<Vec<u16>, WfpCallError> {
     Ok(out)
 }
 
-fn with_principal_condition<R>(
-    principal: &WfpPrincipalKey,
-    use_condition: impl FnOnce(GUID, FWP_CONDITION_VALUE0) -> Result<R, WfpCallError>,
-) -> Result<R, WfpCallError> {
-    match principal {
-        WfpPrincipalKey::AppContainerPackageSid { package_sid } => {
-            let sid_guard = LocalAllocSid::parse(package_sid)?;
-            let val = FWP_CONDITION_VALUE0 {
-                r#type: FWP_SID,
-                Anonymous: FWP_CONDITION_VALUE0_0 {
-                    sid: sid_guard.sid.cast::<SID>(),
-                },
-            };
-            use_condition(FWPM_CONDITION_ALE_PACKAGE_ID, val)
-        }
-        WfpPrincipalKey::SandboxSid { sid } | WfpPrincipalKey::ServiceSid { service_sid: sid } => {
-            let sd_guard = LocalAllocSd::for_user_match_sid(sid)?;
-            let mut blob = FWP_BYTE_BLOB {
-                size: sd_guard.size,
-                data: sd_guard.ptr.cast::<u8>(),
-            };
-            let val = FWP_CONDITION_VALUE0 {
-                r#type: FWP_SECURITY_DESCRIPTOR_TYPE,
-                Anonymous: FWP_CONDITION_VALUE0_0 {
-                    sd: std::ptr::addr_of_mut!(blob),
-                },
-            };
-            use_condition(FWPM_CONDITION_ALE_USER_ID, val)
-        }
+/// Native buffers the conditions of one filter point into; they live until the filter is
+/// added.
+#[derive(Default)]
+#[allow(
+    clippy::vec_box,
+    reason = "Conditions point into each box, so the values must not move when the Vec grows."
+)]
+struct ConditionBuffers {
+    sids: Vec<LocalAllocSid>,
+    sds: Vec<LocalAllocSd>,
+    blobs: Vec<Box<FWP_BYTE_BLOB>>,
+    v6_addresses: Vec<Box<FWP_BYTE_ARRAY16>>,
+}
+
+fn condition(
+    field: GUID,
+    match_type: FWP_MATCH_TYPE,
+    value: FWP_CONDITION_VALUE0,
+) -> FWPM_FILTER_CONDITION0 {
+    FWPM_FILTER_CONDITION0 {
+        fieldKey: field,
+        matchType: match_type,
+        conditionValue: value,
     }
+}
+
+fn encode_conditions(
+    specs: &[WfpConditionSpec],
+    bufs: &mut ConditionBuffers,
+) -> Result<Vec<FWPM_FILTER_CONDITION0>, WfpCallError> {
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        out.push(match spec {
+            WfpConditionSpec::Principal(WfpPrincipalMatch::PackageId { package_sid }) => {
+                let guard = LocalAllocSid::parse(package_sid)?;
+                let sid = guard.sid.cast::<SID>();
+                bufs.sids.push(guard);
+                condition(
+                    FWPM_CONDITION_ALE_PACKAGE_ID,
+                    FWP_MATCH_EQUAL,
+                    FWP_CONDITION_VALUE0 {
+                        r#type: FWP_SID,
+                        Anonymous: FWP_CONDITION_VALUE0_0 { sid },
+                    },
+                )
+            }
+            WfpConditionSpec::Principal(WfpPrincipalMatch::TokenUser { sid }) => {
+                let guard = LocalAllocSd::for_user_match_sid(sid)?;
+                let mut blob = Box::new(FWP_BYTE_BLOB {
+                    size: guard.size,
+                    data: guard.ptr.cast::<u8>(),
+                });
+                let sd = std::ptr::addr_of_mut!(*blob);
+                bufs.sds.push(guard);
+                bufs.blobs.push(blob);
+                condition(
+                    FWPM_CONDITION_ALE_USER_ID,
+                    FWP_MATCH_EQUAL,
+                    FWP_CONDITION_VALUE0 {
+                        r#type: FWP_SECURITY_DESCRIPTOR_TYPE,
+                        Anonymous: FWP_CONDITION_VALUE0_0 { sd },
+                    },
+                )
+            }
+            WfpConditionSpec::RemotePort { port } => condition(
+                FWPM_CONDITION_IP_REMOTE_PORT,
+                FWP_MATCH_EQUAL,
+                FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT16,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { uint16: *port },
+                },
+            ),
+            WfpConditionSpec::LoopbackOnly => condition(
+                FWPM_CONDITION_FLAGS,
+                FWP_MATCH_FLAGS_ALL_SET,
+                FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT32,
+                    Anonymous: FWP_CONDITION_VALUE0_0 {
+                        uint32: FWP_CONDITION_FLAG_IS_LOOPBACK,
+                    },
+                },
+            ),
+            WfpConditionSpec::IpProtocol { protocol } => condition(
+                FWPM_CONDITION_IP_PROTOCOL,
+                FWP_MATCH_EQUAL,
+                FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT8,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { uint8: *protocol },
+                },
+            ),
+            WfpConditionSpec::RemoteAddressV4 { host_order } => condition(
+                FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                FWP_MATCH_EQUAL,
+                FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT32,
+                    Anonymous: FWP_CONDITION_VALUE0_0 {
+                        uint32: *host_order,
+                    },
+                },
+            ),
+            WfpConditionSpec::RemoteAddressV6 { bytes } => {
+                let mut address = Box::new(FWP_BYTE_ARRAY16 {
+                    byteArray16: *bytes,
+                });
+                let byte_array16 = std::ptr::addr_of_mut!(*address);
+                bufs.v6_addresses.push(address);
+                condition(
+                    FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                    FWP_MATCH_EQUAL,
+                    FWP_CONDITION_VALUE0 {
+                        r#type: FWP_BYTE_ARRAY16_TYPE,
+                        Anonymous: FWP_CONDITION_VALUE0_0 {
+                            byteArray16: byte_array16,
+                        },
+                    },
+                )
+            }
+        });
+    }
+    Ok(out)
 }
 
 pub(crate) fn install_single_filter(
@@ -219,84 +311,53 @@ pub(crate) fn install_single_filter(
         WfpFilterAction::HardBlock => FWP_ACTION_BLOCK,
         WfpFilterAction::AllowLoopbackProxyOnly => FWP_ACTION_PERMIT,
     };
+    let specs = rule_conditions(rule).map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
+    let mut bufs = ConditionBuffers::default();
+    let mut conditions = encode_conditions(&specs, &mut bufs)?;
+    let condition_count = u32::try_from(conditions.len()).map_err(|_| {
+        WfpCallError::InvalidInput(format!(
+            "WFP filter `{}` condition count {} exceeds u32",
+            rule.rule_name,
+            conditions.len()
+        ))
+    })?;
 
-    let (filter_id, rc) = with_principal_condition(
-        &rule.principal,
-        |principal_field_key, principal_val| {
-            let mut conditions = vec![FWPM_FILTER_CONDITION0 {
-                fieldKey: principal_field_key,
-                matchType: FWP_MATCH_EQUAL,
-                conditionValue: principal_val,
-            }];
-            if let Some(port) = rule.remote_port {
-                conditions.push(FWPM_FILTER_CONDITION0 {
-                    fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
-                    matchType: FWP_MATCH_EQUAL,
-                    conditionValue: FWP_CONDITION_VALUE0 {
-                        r#type: FWP_UINT16,
-                        Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
-                    },
-                });
-            }
-            if rule.loopback_only {
-                conditions.push(FWPM_FILTER_CONDITION0 {
-                    fieldKey: FWPM_CONDITION_FLAGS,
-                    matchType: FWP_MATCH_FLAGS_ALL_SET,
-                    conditionValue: FWP_CONDITION_VALUE0 {
-                        r#type: FWP_UINT32,
-                        Anonymous: FWP_CONDITION_VALUE0_0 {
-                            uint32: FWP_CONDITION_FLAG_IS_LOOPBACK,
-                        },
-                    },
-                });
-            }
-
-            let condition_count = u32::try_from(conditions.len()).map_err(|_| {
-                WfpCallError::InvalidInput(format!(
-                    "WFP filter `{}` condition count {} exceeds u32",
-                    rule.rule_name,
-                    conditions.len()
-                ))
-            })?;
-
-            let mut filter_id: u64 = 0;
-            #[allow(
-                unsafe_code,
-                reason = "Install ALE WFP filter keyed on principal user security descriptor or package SID."
-            )]
-            // SAFETY: All pointers in FWPM_FILTER0, conditions, and with_principal_condition stack locals remain valid and unaliased across FwpmFilterAdd0.
-            let rc = unsafe {
-                let mut filter: FWPM_FILTER0 = std::mem::zeroed();
-                filter.displayData = FWPM_DISPLAY_DATA0 {
-                    name: name.as_mut_ptr(),
-                    description: desc.as_mut_ptr(),
-                };
-                filter.flags = if rule.persistent {
-                    FWPM_FILTER_FLAG_PERSISTENT
-                } else {
-                    0
-                };
-                filter.providerKey = &mut prov_key;
-                filter.layerKey = map_layer_guid(rule.layer);
-                filter.subLayerKey = sublayer_guid;
-                filter.weight = FWP_VALUE0 {
-                    r#type: FWP_UINT64,
-                    Anonymous: FWP_VALUE0_0 {
-                        uint64: &mut weight_val,
-                    },
-                };
-                filter.numFilterConditions = condition_count;
-                filter.filterCondition = conditions.as_mut_ptr();
-                filter.action = FWPM_ACTION0 {
-                    r#type: action_type,
-                    Anonymous: std::mem::zeroed(),
-                };
-                FwpmFilterAdd0(engine, &filter, null_mut(), &mut filter_id)
-            };
-            Ok((filter_id, rc))
-        },
-    )?;
-
+    let mut filter_id: u64 = 0;
+    #[allow(
+        unsafe_code,
+        reason = "Install ALE WFP filter keyed on principal user security descriptor or package SID."
+    )]
+    // SAFETY: every pointer in FWPM_FILTER0 and conditions refers to name, desc, prov_key,
+    // weight_val, conditions or bufs, all alive and unaliased across FwpmFilterAdd0.
+    let rc = unsafe {
+        let mut filter: FWPM_FILTER0 = std::mem::zeroed();
+        filter.displayData = FWPM_DISPLAY_DATA0 {
+            name: name.as_mut_ptr(),
+            description: desc.as_mut_ptr(),
+        };
+        filter.flags = if rule.persistent {
+            FWPM_FILTER_FLAG_PERSISTENT
+        } else {
+            0
+        };
+        filter.providerKey = &mut prov_key;
+        filter.layerKey = map_layer_guid(rule.layer);
+        filter.subLayerKey = sublayer_guid;
+        filter.weight = FWP_VALUE0 {
+            r#type: FWP_UINT64,
+            Anonymous: FWP_VALUE0_0 {
+                uint64: &mut weight_val,
+            },
+        };
+        filter.numFilterConditions = condition_count;
+        filter.filterCondition = conditions.as_mut_ptr();
+        filter.action = FWPM_ACTION0 {
+            r#type: action_type,
+            Anonymous: std::mem::zeroed(),
+        };
+        FwpmFilterAdd0(engine, &filter, null_mut(), &mut filter_id)
+    };
+    drop(bufs);
     if rc != 0 {
         return Err(WfpCallError::from_status("FwpmFilterAdd0", rc));
     }
@@ -339,64 +400,78 @@ mod tests {
         assert!(!sd.ptr.is_null());
         assert!(sd.size > 0);
 
-        with_principal_condition(
-            &WfpPrincipalKey::AppContainerPackageSid {
-                package_sid: "S-1-15-2-1-2-3-4-5-6-7-8".into(),
-            },
-            |pkg_key, pkg_val| {
-                assert_eq!(
-                    guid_parts(pkg_key),
-                    guid_parts(FWPM_CONDITION_ALE_PACKAGE_ID)
-                );
-                assert_eq!(pkg_val.r#type, FWP_SID);
-                #[allow(unsafe_code, reason = "Verify package SID pointer non-null in test.")]
-                // SAFETY: pkg_val.Anonymous.sid came from LocalAllocSid::parse within live scope.
-                let sid_ptr = unsafe { pkg_val.Anonymous.sid };
-                assert!(!sid_ptr.is_null());
-                Ok(())
-            },
+        let mut bufs = ConditionBuffers::default();
+        let encoded = encode_conditions(
+            &[
+                WfpConditionSpec::Principal(WfpPrincipalMatch::PackageId {
+                    package_sid: "S-1-15-2-1-2-3-4-5-6-7-8".into(),
+                }),
+                WfpConditionSpec::Principal(WfpPrincipalMatch::TokenUser {
+                    sid: "S-1-5-80-1234567890-1-2-3-4".into(),
+                }),
+            ],
+            &mut bufs,
         )
-        .expect("AppContainer package SID condition must build");
+        .expect("principal conditions must build");
+        let [package, user] = encoded.as_slice() else {
+            panic!("two conditions expected");
+        };
+        assert_eq!(
+            guid_parts(package.fieldKey),
+            guid_parts(FWPM_CONDITION_ALE_PACKAGE_ID)
+        );
+        assert_eq!(package.conditionValue.r#type, FWP_SID);
+        assert_eq!(
+            guid_parts(user.fieldKey),
+            guid_parts(FWPM_CONDITION_ALE_USER_ID)
+        );
+        assert_eq!(user.conditionValue.r#type, FWP_SECURITY_DESCRIPTOR_TYPE);
+        #[allow(
+            unsafe_code,
+            reason = "Verify self-relative security descriptor blob inside live scope."
+        )]
+        // SAFETY: the sd pointer refers to a blob owned by bufs, alive for this scope.
+        let blob = unsafe { &*user.conditionValue.Anonymous.sd };
+        assert!(blob.size > 0);
+        assert!(!blob.data.is_null());
+    }
 
-        with_principal_condition(
-            &WfpPrincipalKey::SandboxSid {
-                sid: "S-1-5-21-1000-2000-3000-1001".into(),
-            },
-            |sbx_key, sbx_val| {
-                assert_eq!(guid_parts(sbx_key), guid_parts(FWPM_CONDITION_ALE_USER_ID));
-                assert_eq!(sbx_val.r#type, FWP_SECURITY_DESCRIPTOR_TYPE);
-                #[allow(
-                    unsafe_code,
-                    reason = "Verify self-relative security descriptor blob inside live scope."
-                )]
-                // SAFETY: sbx_val.Anonymous.sd points to pinned stack FWP_BYTE_BLOB within closure scope.
-                let blob = unsafe { &*sbx_val.Anonymous.sd };
-                assert!(blob.size > 0);
-                assert!(!blob.data.is_null());
-                Ok(())
-            },
+    #[test]
+    fn encodes_tcp_and_exact_loopback_address_conditions_per_family() {
+        let mut bufs = ConditionBuffers::default();
+        let encoded = encode_conditions(
+            &[
+                WfpConditionSpec::IpProtocol { protocol: 6 },
+                WfpConditionSpec::RemoteAddressV4 {
+                    host_order: 0x7F00_0001,
+                },
+                WfpConditionSpec::RemoteAddressV6 {
+                    bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                },
+                WfpConditionSpec::LoopbackOnly,
+            ],
+            &mut bufs,
         )
-        .expect("Sandbox SID user condition must build");
-
-        with_principal_condition(
-            &WfpPrincipalKey::ServiceSid {
-                service_sid: "S-1-5-80-1234567890-1-2-3-4".into(),
-            },
-            |svc_key, svc_val| {
-                assert_eq!(guid_parts(svc_key), guid_parts(FWPM_CONDITION_ALE_USER_ID));
-                assert_eq!(svc_val.r#type, FWP_SECURITY_DESCRIPTOR_TYPE);
-                #[allow(
-                    unsafe_code,
-                    reason = "Verify service SID self-relative security descriptor blob inside live scope."
-                )]
-                // SAFETY: svc_val.Anonymous.sd points to pinned stack FWP_BYTE_BLOB within closure scope.
-                let blob = unsafe { &*svc_val.Anonymous.sd };
-                assert!(blob.size > 0);
-                assert!(!blob.data.is_null());
-                Ok(())
-            },
-        )
-        .expect("Service SID user condition must build");
+        .expect("conditions");
+        let [protocol, v4, v6, loopback] = encoded.as_slice() else {
+            panic!("four conditions expected");
+        };
+        assert_eq!(
+            guid_parts(protocol.fieldKey),
+            guid_parts(FWPM_CONDITION_IP_PROTOCOL)
+        );
+        assert_eq!(protocol.conditionValue.r#type, FWP_UINT8);
+        assert_eq!(
+            guid_parts(v4.fieldKey),
+            guid_parts(FWPM_CONDITION_IP_REMOTE_ADDRESS)
+        );
+        assert_eq!(v4.conditionValue.r#type, FWP_UINT32);
+        assert_eq!(v6.conditionValue.r#type, FWP_BYTE_ARRAY16_TYPE);
+        #[allow(unsafe_code, reason = "Read the IPv6 address the condition points at.")]
+        // SAFETY: byteArray16 points into bufs, alive for this scope.
+        let v6_bytes = unsafe { (*v6.conditionValue.Anonymous.byteArray16).byteArray16 };
+        assert_eq!(v6_bytes.last(), Some(&1));
+        assert_eq!(loopback.matchType, FWP_MATCH_FLAGS_ALL_SET);
     }
 
     #[test]

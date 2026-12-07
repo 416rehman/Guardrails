@@ -135,6 +135,7 @@ pub struct DaemonData {
     pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
+    pub last_state_reset_id: Option<String>,
     pub last_refusal: Option<CheckinRefusal>,
     pub server_pins: crate::server_pins::ServerPinState,
     pub data_dir: PathBuf,

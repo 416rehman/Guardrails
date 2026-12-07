@@ -3,7 +3,7 @@
 
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
-    ContrastMode, InstallProfile, Intent, MotionMode, PauseState, ThemeChoice, say,
+    ContrastMode, InstallProfile, Intent, MotionMode, PauseState, RouteId, ThemeChoice, say,
 };
 use rune::{El, Tx, col, icon, row, spacer, text};
 use rune_kit::{SegmentedControl, State};
@@ -346,7 +346,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 t,
                 |s| {
                     s.dispatch(Intent::OpenWebConsole {
-                        route: "home".to_owned(),
+                        route: RouteId::Home,
                     });
                 },
             ))

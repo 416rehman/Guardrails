@@ -3674,9 +3674,37 @@
       "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/DeleteSavedView",
       "idempotency": "Unknown",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "GetOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "ListOperations",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/ListOperations",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "CancelOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/CancelOperation",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.operations.v1alpha1.OperationsService",
+      "method": "WaitOperation",
+      "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/WaitOperation",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 42,
+  "x-grdr-descriptor-files": 43,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

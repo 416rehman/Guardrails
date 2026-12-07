@@ -7,6 +7,7 @@ use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
@@ -68,6 +69,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "credential_file_max_bytes",
             "audit_scan_max_bytes",
             "verify_timeout_ms",
+            "state_reset_request_ttl_s",
+            "state_reset_request_max_future_s",
         ],
     ),
     (
@@ -180,6 +183,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "amsi_server_max_clients",
             "amsi_fault_trip_count",
             "amsi_fault_window_s",
+            "amsi_max_stream_bytes",
+            "amsi_stream_overlap_bytes",
+            "amsi_lineage_max_processes",
             "driver_reply_deadline_ms",
             "driver_reply_deadline_max_ms",
             "driver_clean_uptime_reset_s",
@@ -277,6 +283,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (MODEL_SECTION, MODEL_KEYS),
+    (RPC_SECTION, RPC_KEYS),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

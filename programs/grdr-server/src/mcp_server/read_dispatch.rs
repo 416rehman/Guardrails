@@ -7,13 +7,15 @@ use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, device_to_proto, integration_to_proto, mcp_to_proto,
     user_to_proto,
 };
-use grdr_proto::common::{ErrorClass, MethodDescriptor};
+use grdr_proto::common::{AuditClass, ErrorClass, MethodDescriptor};
 use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::rpc::access::record_sensitive_read;
 use crate::rpc::activity_reads::{audit_access, tenant_ctx};
 use crate::store::AppState;
+use crate::store::access_audit::AccessChannel;
 
 use super::secrecy::{
     filter_device_for_mcp, is_self_lineage, method_forbidden, sanitize_finding_for_mcp,
@@ -44,6 +46,19 @@ pub async fn execute_allowlisted_read_method(
         }));
     }
 
+    let value = read_method(state, auth, spec, args).await?;
+    if spec.audit == AuditClass::SensitiveRead {
+        record_sensitive_read(state, spec, auth, None, AccessChannel::Mcp, args, &value)?;
+    }
+    Ok(value)
+}
+
+async fn read_method(
+    state: &AppState,
+    auth: &AuthContext,
+    spec: &'static MethodDescriptor,
+    args: &Value,
+) -> Result<Value, ApiError> {
     match spec.path {
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth" => {
             Ok(json!({ "status": "SERVER_HEALTH_HEALTHY" }))

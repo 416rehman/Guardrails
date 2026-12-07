@@ -162,20 +162,25 @@ async fn serve<Req, Resp, F>(
     read: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Default,
-    Resp: Message + Serialize,
+    Req: Message + DeserializeOwned + Serialize + Default,
+    Resp: Message + Serialize + Default,
     Req: Send + 'static,
     Resp: Send + 'static,
     F: Fn(&ActivityContext<'_>, &Req) -> Result<Resp, ActivityError> + Send + 'static,
 {
-    run_rpc_ctx(method, state, request, |state, auth, req: Req| async move {
-        if method == TAIL_METHOD {
-            admit_tail(&state, &auth)?;
-        }
-        let resp = read_activity(&state, &auth, move |ctx| read(ctx, &req)).await?;
-        audit_access(&state, &auth, method).await?;
-        Ok((resp, None))
-    })
+    run_rpc_ctx(
+        method,
+        state,
+        request,
+        move |state, auth, req: Req| async move {
+            if method == TAIL_METHOD {
+                admit_tail(&state, &auth)?;
+            }
+            let resp = read_activity(&state, &auth, move |ctx| read(ctx, &req)).await?;
+            audit_access(&state, &auth, method).await?;
+            Ok((resp, None))
+        },
+    )
     .await
 }
 

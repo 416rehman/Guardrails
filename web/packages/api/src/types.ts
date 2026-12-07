@@ -50,15 +50,8 @@ export type ActionClass =
   | "ui.act"
   | "data.flow";
 
-export type NavRoute =
-  | "home"
-  | "users"
-  | "inventory"
-  | "sessions"
-  | "protect"
-  | "respond"
-  | "coverage"
-  | "tester";
+/** The console area a server tile or setup step links to, by route id. */
+export type NavRoute = "home" | "activity" | "respond" | "protect" | "inventory" | "coverage" | "settings";
 
 export interface AssuranceRecord {
   visibility: string;

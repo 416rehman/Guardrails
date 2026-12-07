@@ -42,6 +42,7 @@ const LOCAL_SCOPES: &[&str] = &[
     "integrations:read",
     "inventory:read",
     "keys:read",
+    "operations:read",
     "overview:read",
     "policy:read",
     crate::routes::gitops::PROPOSAL_SCOPE,
