@@ -6880,6 +6880,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.tenancy.v1alpha1.ListActiveSupportAccessResponse.pending_support_count",
+      "package": "grdr.api.tenancy.v1alpha1",
+      "message": "ListActiveSupportAccessResponse",
+      "field": "pending_support_count",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.tenancy.v1alpha1.ListSupportAccessResponse.break_glass_allowed",
       "package": "grdr.api.tenancy.v1alpha1",
       "message": "ListSupportAccessResponse",

@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+// grdr:allow-s4 proto wire contract support_access.proto encodes state as string from GrantLifecycle
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SupportGrant {
@@ -72,10 +73,13 @@ pub struct ListSupportAccessResponse {
 pub struct ListActiveSupportAccessRequest {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ListActiveSupportAccessResponse {
     #[prost(message, repeated, tag = "1")]
     pub grants: Vec<SupportGrant>,
+    #[prost(uint32, tag = "2")]
+    #[serde(alias = "pending_support_count")]
+    pub pending_support_count: u32,
 }
 
 macro_rules! grant_messages {

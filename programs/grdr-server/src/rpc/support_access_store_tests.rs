@@ -379,12 +379,17 @@ async fn narrowing_changes_always_land_and_reads_refuse_when_chain_or_org_log_br
     assert!(planes.state.operator_audit_entries().is_err());
 
     let overview_status = read_overview(&planes, "alice", &grant_revoke).await;
-    assert!(
-        !overview_status.is_success(),
+    assert_eq!(
+        overview_status,
+        StatusCode::PRECONDITION_FAILED,
         "subsequent already-recorded read must verify the chain too: {overview_status}"
     );
     let audit_status = read_audit(&planes, "alice", &grant_revoke).await;
-    assert!(!audit_status.is_success(), "{audit_status}");
+    assert_eq!(
+        audit_status,
+        StatusCode::PRECONDITION_FAILED,
+        "{audit_status}"
+    );
     assert_eq!(
         read_tally(&planes.state.operator_kv, &stored, "overview")
             .unwrap()
@@ -393,12 +398,15 @@ async fn narrowing_changes_always_land_and_reads_refuse_when_chain_or_org_log_br
         1,
         "refused reads must not bump the read count"
     );
-    assert!(
-        !owner_decides(&planes, "Approve", &grant_deny)
-            .await
-            .0
-            .is_success(),
-        "widening approval still fails closed on a broken chain"
+    let (approve_status, approve_body) = owner_decides(&planes, "Approve", &grant_deny).await;
+    assert_eq!(
+        approve_status,
+        StatusCode::PRECONDITION_FAILED,
+        "widening approval still fails closed on a broken chain: {approve_body}"
+    );
+    assert_eq!(
+        approve_body["code"], "failed_precondition",
+        "{approve_body}"
     );
 
     let (status, revoked) = owner_decides(&planes, "Revoke", &grant_revoke).await;
@@ -1100,4 +1108,54 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
     );
     let created = body["grant"]["grantId"].as_str().unwrap();
     assert!(find_grant(&planes.state.operator_kv, created).is_ok());
+}
+
+#[test]
+fn api_error_maps_audit_tamper_store_io_corrupt_and_unreachable_codes() {
+    use axum::body::to_bytes;
+    use grdr_model::CodedError;
+    use grdr_model::error::{
+        CODE_DAEMON_UNREACHABLE, CODE_POLICY_STEP_UP, CODE_STORE_CORRUPT, CODE_STORE_IO,
+    };
+
+    use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+    use crate::store::CODE_OPERATOR_AUDIT_TAMPERED;
+
+    let cases = [
+        (
+            CODE_OPERATOR_AUDIT_TAMPERED,
+            StatusCode::PRECONDITION_FAILED,
+            "failed_precondition",
+        ),
+        (CODE_STORE_IO, StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        (
+            CODE_STORE_CORRUPT,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+        ),
+        (
+            CODE_DAEMON_UNREACHABLE,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+        ),
+        (
+            CODE_POLICY_STEP_UP,
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+        ),
+    ];
+
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    rt.block_on(async {
+        for (grdr_code, want_status, want_connect_code) in cases {
+            let err = ApiError::from_coded(CodedError::new(grdr_code, "detail", "next step"));
+            let response = encode_connect_error(WireEncoding::Json, "req-test", &err);
+            assert_eq!(response.status(), want_status, "{grdr_code}");
+            let bytes = to_bytes(response.into_body(), 16 * 1024)
+                .await
+                .expect("body bytes");
+            let json: Value = serde_json::from_slice(&bytes).expect("json error");
+            assert_eq!(json["code"], want_connect_code, "{grdr_code}: {json}");
+        }
+    });
 }

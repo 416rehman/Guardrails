@@ -147,7 +147,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-pub(crate) use operator_realm::OperatorAuditRecord;
+pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,

@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 use crate::auth::{
     AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, ServerSecurityConfig,
 };
-use crate::bff::browser_test_support::BrowserPerson;
+use crate::bff::browser_support_tests::BrowserPerson;
 use crate::bff::{Account, Bff};
 use crate::principals::is_valid_plane_scope;
 use crate::routes;
@@ -974,6 +974,83 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
         StatusCode::UNAUTHORIZED,
         "operator credentials are not Console credentials"
     );
+
+    let pending = grant_id(&planes, "alice", "support").await;
+    let (_status, viewer_active) = call(
+        &planes.console,
+        &format!("{CONSOLE}ListActiveSupportAccess"),
+        "viewer-token",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        viewer_active["pendingSupportCount"].as_u64().unwrap_or(0),
+        0,
+        "viewer without support:read must not learn pending count: {viewer_active}"
+    );
+    let (_status, owner_active) = call(
+        &planes.console,
+        &format!("{CONSOLE}ListActiveSupportAccess"),
+        "owner-token",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        owner_active["pendingSupportCount"].as_u64(),
+        Some(1),
+        "owner with support:read sees pending support count in active banner: {owner_active}"
+    );
+
+    let operator_rpcs = [
+        (
+            "RequestSupportAccess",
+            json!({
+                "organisationId": DEFAULT_TENANT,
+                "kind": "support",
+                "ticketRef": "SUP-NEG-1",
+                "reason": "realm check",
+                "durationHours": 2,
+            }),
+        ),
+        ("ApproveBreakGlass", json!({"grantId": pending})),
+        ("EndSupportAccess", json!({"grantId": pending})),
+        ("RevokeBreakGlass", json!({"grantId": pending})),
+        ("ListSupportGrants", json!({})),
+        (
+            "GetOrganisationOverview",
+            json!({"organisationId": DEFAULT_TENANT, "grantId": pending}),
+        ),
+        (
+            "ListOrganisationAuditEvents",
+            json!({"organisationId": DEFAULT_TENANT, "grantId": pending}),
+        ),
+    ];
+    for (method, payload) in &operator_rpcs {
+        let path = format!("{OPERATOR}{method}");
+        for token in ["owner-token", "console-admin-token"] {
+            let (status, _) = call(&planes.operator, &path, token, payload.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "Console token {token} must be rejected on {method}"
+            );
+        }
+        let (cookie_status, _) = planes
+            .owner
+            .post(&planes.operator, &path, payload, false)
+            .await;
+        assert_eq!(
+            cookie_status,
+            StatusCode::UNAUTHORIZED,
+            "Console BFF session cookie must be rejected on {method}"
+        );
+        let (route_status, _) = call(&planes.console, &path, "owner-token", payload.clone()).await;
+        assert_eq!(
+            route_status,
+            StatusCode::NOT_FOUND,
+            "Operator support RPC {method} must not be served on Console router"
+        );
+    }
 }
 
 #[tokio::test]
@@ -984,8 +1061,9 @@ async fn a_change_whose_record_cannot_be_written_does_not_happen() {
         .state
         .operator_kv
         .fail_writes_in(Some(OPERATOR_AUDIT));
-    let (status, _) = owner_decides(&planes, "Approve", &grant).await;
-    assert!(!status.is_success(), "{status}");
+    let (status, body) = owner_decides(&planes, "Approve", &grant).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "internal", "{body}");
     planes.state.operator_kv.fail_writes_in(None);
     let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
     assert!(

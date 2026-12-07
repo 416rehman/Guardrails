@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type SupportAccess, type SupportGrant, type SupportGrantState } from "@grdr/api";
+import { api, type ActiveSupportAccess, type SupportAccess, type SupportGrant, type SupportGrantState } from "@grdr/api";
 import { formatTimestamp } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
@@ -57,9 +57,9 @@ export function useSupportAccess() {
   });
 }
 
-/** Active grants only, readable by everyone who can open the Console. */
+/** Active grants plus optional pending count when caller holds support:read. */
 export function useActiveSupportAccess() {
-  return useQuery<SupportGrant[]>({
+  return useQuery<ActiveSupportAccess>({
     queryKey: consoleQueryKeys.activeSupportAccess(),
     queryFn: () => api.listActiveSupportAccess(),
     retry: false,
@@ -68,12 +68,12 @@ export function useActiveSupportAccess() {
 
 /**
  * Shown on every Console page while an operator can see this organisation's account information.
- * Everyone sees active access. People who can decide also see waiting requests.
+ * Everyone sees active access. Pending count is included only when the caller holds support:read.
  */
 export function SupportAccessBanner({ onReview }: { onReview: () => void }) {
-  const { data: active = [] } = useActiveSupportAccess();
-  const { data } = useSupportAccess();
-  const pending = data?.grants.filter((grant) => grant.state === "pending" && grant.kind === "support") ?? [];
+  const { data } = useActiveSupportAccess();
+  const active = data?.grants ?? [];
+  const pendingCount = data?.pending_support_count ?? 0;
   const first = active[0];
   if (first) {
     return (
@@ -87,13 +87,13 @@ export function SupportAccessBanner({ onReview }: { onReview: () => void }) {
       />
     );
   }
-  if (pending.length > 0) {
+  if (pendingCount > 0) {
     return (
       <Banner
         status="info"
         role="status"
         collapsible={false}
-        title={`Operator support asked for access to this organisation (${pending.length}).`}
+        title={`Operator support asked for access to this organisation (${pendingCount}).`}
         endContent={<Button size="sm" label="Review" onClick={onReview} />}
       />
     );
@@ -144,7 +144,10 @@ export function SupportAccessSection() {
   const queryClient = useQueryClient();
   const query = useSupportAccess();
   const [error, setError] = useState<string>();
-  const refresh = () => queryClient.invalidateQueries({ queryKey: consoleQueryKeys.supportAccess() });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.supportAccess() });
+    void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.activeSupportAccess() });
+  };
 
   const act = useMutation({
     mutationFn: ({ grant, action }: { grant: SupportGrant; action: Action }) => {

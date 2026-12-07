@@ -6,7 +6,7 @@ mod bootstrap_delivery;
 #[cfg(test)]
 mod break_glass_tests;
 #[cfg(test)]
-pub(crate) mod browser_test_support;
+pub(crate) mod browser_support_tests;
 pub(crate) mod config;
 mod oidc;
 pub(crate) mod operator_policy;

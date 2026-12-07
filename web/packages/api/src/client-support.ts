@@ -42,6 +42,11 @@ export interface SupportAccess {
   break_glass_allowed: boolean;
 }
 
+export interface ActiveSupportAccess {
+  grants: SupportGrant[];
+  pending_support_count: number;
+}
+
 export interface OperatorSupportGrants {
   grants: SupportGrant[];
   activity: AuditEntry[];
@@ -99,9 +104,12 @@ export const supportApi = {
     };
   },
 
-  listActiveSupportAccess: async (): Promise<SupportGrant[]> => {
+  listActiveSupportAccess: async (): Promise<ActiveSupportAccess> => {
     const res = await connectGet<RawRecord>(CONNECT_PATHS.listActiveSupportAccess);
-    return recArr(res.grants).map(normGrant);
+    return {
+      grants: recArr(res.grants).map(normGrant),
+      pending_support_count: num(res.pendingSupportCount ?? res.pending_support_count),
+    };
   },
 
   /** Only an owner signed in to the Console approves, confirming with their passkey. */

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Server-side operational limits parser split out from `limits.rs`.
+
+use crate::limits_parse::{SectionMap, req_f64, req_str, req_u32, req_u64, req_usize};
+use crate::limits_types::{
+    LimitsError, ServerEnrolmentLimits, ServerFederationLimits, ServerIngestLimits,
+    ServerIntegrationsLimits, ServerLakeLimits, ServerLimits, ServerOperatorLimits,
+    ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
+};
+
+pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
+    let (i, l, r, t, p, e, o, ob, ig) = (
+        "server.ingest",
+        "server.lake",
+        "server.relational",
+        "server.tenancy",
+        "server.preflight",
+        "server.enrolment",
+        "server.operator",
+        "server.outbox",
+        "server.integrations",
+    );
+    let f = "server.federation";
+    Ok(ServerLimits {
+        federation: ServerFederationLimits {
+            allowed_oidc_scopes: req_str(sections, f, "allowed_oidc_scopes")?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            default_oidc_scopes: req_str(sections, f, "default_oidc_scopes")?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            ssf_events_requested: req_str(sections, f, "ssf_events_requested")?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            max_snapshot_bytes: req_usize(sections, f, "max_snapshot_bytes")?,
+            device_expires_secs: req_u32(sections, f, "device_expires_secs")?,
+            device_poll_interval_secs: req_u32(sections, f, "device_poll_interval_secs")?,
+            max_device_codes: req_usize(sections, f, "max_device_codes")?,
+            max_ssf_events: req_usize(sections, f, "max_ssf_events")?,
+            max_leases: req_usize(sections, f, "max_leases")?,
+            max_workload_issuers: req_usize(sections, f, "max_workload_issuers")?,
+            jwks_cache_secs: req_u32(sections, f, "jwks_cache_secs")?,
+        },
+        ingest: ServerIngestLimits {
+            max_body_bytes: req_usize(sections, i, "max_body_bytes")?,
+            max_skew_seconds: req_u64(sections, i, "max_skew_seconds")?,
+            ack_p99_ms: req_u32(sections, i, "ack_p99_ms")?,
+            detection_lag_p99_ms: req_u32(sections, i, "detection_lag_p99_ms")?,
+            freshness_p99_s: req_u32(sections, i, "freshness_p99_s")?,
+            ha_endpoint_ceiling_5k: req_u32(sections, i, "ha_endpoint_ceiling_5k")?,
+            ha_endpoint_ceiling_100k: req_u32(sections, i, "ha_endpoint_ceiling_100k")?,
+            distributed_tls_conn_per_sec_per_cell: req_u32(
+                sections,
+                i,
+                "distributed_tls_conn_per_sec_per_cell",
+            )?,
+        },
+        lake: ServerLakeLimits {
+            small_org_day_max_objects: req_u32(sections, l, "small_org_day_max_objects")?,
+            small_org_day_max_puts: req_u32(sections, l, "small_org_day_max_puts")?,
+            catalogue_commit_p99_ms: req_u32(sections, l, "catalogue_commit_p99_ms")?,
+            catalogue_max_rows_per_file: req_u32(sections, l, "catalogue_max_rows_per_file")?,
+            late_file_write_amp_max: req_f64(sections, l, "late_file_write_amp_max")?,
+            timeline_p95_s: req_u32(sections, l, "timeline_p95_s")?,
+            agg_30d_low_s: req_u32(sections, l, "agg_30d_low_s")?,
+            agg_30d_high_s: req_u32(sections, l, "agg_30d_high_s")?,
+            hunt_bg_threshold_gb: req_u32(sections, l, "hunt_bg_threshold_gb")?,
+            wal_bytes_per_event_max: req_u32(sections, l, "wal_bytes_per_event_max")?,
+            archive_lag_p99_s: req_u32(sections, l, "archive_lag_p99_s")?,
+            row_group_max_rows: req_u32(sections, l, "row_group_max_rows")?,
+            segment_max_bytes: req_u64(sections, l, "segment_max_bytes")?,
+        },
+        relational: ServerRelationalLimits {
+            transaction_life_ms: req_u64(sections, r, "transaction_life_ms")?,
+            set_transaction_life_ms: req_u64(sections, r, "set_transaction_life_ms")?,
+            migration_lock_wait_ms: req_u64(sections, r, "migration_lock_wait_ms")?,
+            migration_lock_poll_ms: req_u64(sections, r, "migration_lock_poll_ms")?,
+            sqlite_busy_timeout_ms: req_u64(sections, r, "sqlite_busy_timeout_ms")?,
+            schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
+            migration_copy_chunk_bytes: req_usize(sections, r, "migration_copy_chunk_bytes")?,
+            migration_bus_batch: req_usize(sections, r, "migration_bus_batch")?,
+            writer_lease_ttl_ms: req_u64(sections, r, "writer_lease_ttl_ms")?,
+            writer_lease_renew_ms: req_u64(sections, r, "writer_lease_renew_ms")?,
+        },
+        tenancy: ServerTenancyLimits {
+            confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
+            copy_life_days: req_u32(sections, t, "copy_life_days")?,
+            pitr_window_days: req_u32(sections, t, "pitr_window_days")?,
+            erasure_cancel_window_days: req_u32(sections, t, "erasure_cancel_window_days")?,
+            payment_retry_days: req_u32(sections, t, "payment_retry_days")?,
+            suspended_grace_days: req_u32(sections, t, "suspended_grace_days")?,
+            free_inactive_days: req_u32(sections, t, "free_inactive_days")?,
+            structural_default_retention_days: req_u32(
+                sections,
+                t,
+                "structural_default_retention_days",
+            )?,
+        },
+        preflight: ServerPreflightLimits {
+            backup_max_age_hours: req_u32(sections, p, "backup_max_age_hours")?,
+            wal_lag_max_minutes: req_u32(sections, p, "wal_lag_max_minutes")?,
+            sqlite_backup_max_age_minutes: req_u32(sections, p, "sqlite_backup_max_age_minutes")?,
+            restore_drill_warn_days: req_u32(sections, p, "restore_drill_warn_days")?,
+            restore_drill_fail_days: req_u32(sections, p, "restore_drill_fail_days")?,
+            cert_min_validity_days: req_u32(sections, p, "cert_min_validity_days")?,
+            clock_skew_pg_fail_s: req_u64(sections, p, "clock_skew_pg_fail_s")?,
+            clock_skew_http_warn_s: req_u64(sections, p, "clock_skew_http_warn_s")?,
+            clock_skew_http_fail_s: req_u64(sections, p, "clock_skew_http_fail_s")?,
+            disk_headroom_min_pct: req_u32(sections, p, "disk_headroom_min_pct")?,
+            synthetic_alarm_max_age_days: req_u32(sections, p, "synthetic_alarm_max_age_days")?,
+            tcp_probe_timeout_ms: req_u64(sections, p, "tcp_probe_timeout_ms")?,
+            pg_wire_timeout_ms: req_u64(sections, p, "pg_wire_timeout_ms")?,
+            probe_http_timeout_s: req_u64(sections, p, "probe_http_timeout_s")?,
+            s3_data_probe_timeout_s: req_u64(sections, p, "s3_data_probe_timeout_s")?,
+            max_pg_wire_frame_bytes: req_usize(sections, p, "max_pg_wire_frame_bytes")?,
+            max_pg_frames: req_usize(sections, p, "max_pg_frames")?,
+            max_pg_query_rows: req_usize(sections, p, "max_pg_query_rows")?,
+            max_ca_chain_depth: req_usize(sections, p, "max_ca_chain_depth")?,
+            max_s3_response_bytes: req_usize(sections, p, "max_s3_response_bytes")?,
+            max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
+            max_drill_marker_bytes: req_usize(sections, p, "max_drill_marker_bytes")?,
+        },
+        enrolment: ServerEnrolmentLimits {
+            default_rate_per_hour: req_u32(sections, e, "default_rate_per_hour")?,
+            vdi_pool_rate_per_hour: req_u32(sections, e, "vdi_pool_rate_per_hour")?,
+            max_devices_default: req_u32(sections, e, "max_devices_default")?,
+            token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
+            verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
+            device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
+        },
+        tls: crate::limits_tls::parse_tls(sections)?,
+        keys: crate::limits_keys::parse_keys(sections)?,
+        operator: ServerOperatorLimits {
+            settings_apply_timeout_s: req_u64(sections, o, "settings_apply_timeout_s")?,
+            rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,
+            rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
+            rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
+            boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
+            bootstrap_ttl_s: req_u64(sections, o, "bootstrap_ttl_s")?,
+            bootstrap_holder_lease_s: req_u64(sections, o, "bootstrap_holder_lease_s")?,
+            max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
+            max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
+            max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
+            support_grant_default_hours: req_u32(sections, o, "support_grant_default_hours")?,
+            support_grant_max_hours: req_u32(sections, o, "support_grant_max_hours")?,
+            break_glass_hours: req_u32(sections, o, "break_glass_hours")?,
+            support_text_max_chars: req_u32(sections, o, "support_text_max_chars")?,
+            support_requests_per_requester_day: req_u32(
+                sections,
+                o,
+                "support_requests_per_requester_day",
+            )?,
+            support_pending_hours: req_u32(sections, o, "support_pending_hours")?,
+            support_pending_per_requester: req_u32(sections, o, "support_pending_per_requester")?,
+            support_record_retention_days: req_u32(sections, o, "support_record_retention_days")?,
+        },
+        rest: crate::limits_rest::parse_rest(sections)?,
+        mcp: crate::limits_rest::parse_mcp(sections)?,
+        outbox: ServerOutboxLimits {
+            max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
+            secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
+            quiet_hours_recheck_secs: req_u64(sections, ob, "quiet_hours_recheck_secs")?,
+            breaker_failure_threshold: req_u32(sections, ob, "breaker_failure_threshold")?,
+            breaker_open_cooldown_secs: req_u64(sections, ob, "breaker_open_cooldown_secs")?,
+            breaker_half_open_success_threshold: req_u32(
+                sections,
+                ob,
+                "breaker_half_open_success_threshold",
+            )?,
+            dead_letter_retention_days: req_u32(sections, ob, "dead_letter_retention_days")?,
+            dedup_retention_secs: req_u64(sections, ob, "dedup_retention_secs")?,
+            splunk_ack_timeout_secs: req_u64(sections, ob, "splunk_ack_timeout_secs")?,
+            splunk_ack_poll_interval_ms: req_u64(sections, ob, "splunk_ack_poll_interval_ms")?,
+            worker_interval_ms: req_u64(sections, ob, "worker_interval_ms")?,
+            claim_lease_ms: req_u64(sections, ob, "claim_lease_ms")?,
+            store_busy_timeout_ms: req_u64(sections, ob, "store_busy_timeout_ms")?,
+            queue_max_items: req_u32(sections, ob, "queue_max_items")?,
+            queue_max_cursors: req_u32(sections, ob, "queue_max_cursors")?,
+        },
+        integrations: ServerIntegrationsLimits {
+            feed_batch_max_events: req_u32(sections, ig, "feed_batch_max_events")?,
+            feed_backlog_max_events: req_u32(sections, ig, "feed_backlog_max_events")?,
+            poller_tick_secs: req_u64(sections, ig, "poller_tick_secs")?,
+            poller_max_pages: req_u32(sections, ig, "poller_max_pages")?,
+            poller_sources_file_max_bytes: req_u64(sections, ig, "poller_sources_file_max_bytes")?,
+            poller_min_interval_secs: req_u64(sections, ig, "poller_min_interval_secs")?,
+            poller_max_interval_secs: req_u64(sections, ig, "poller_max_interval_secs")?,
+            poller_rate_per_minute: req_u32(sections, ig, "poller_rate_per_minute")?,
+            callout_max_timeout_ms: req_u64(sections, ig, "callout_max_timeout_ms")?,
+            callout_max_response_bytes: req_usize(sections, ig, "callout_max_response_bytes")?,
+            jwks_max_keys: req_usize(sections, ig, "jwks_max_keys")?,
+            deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
+            identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
+        },
+    })
+}

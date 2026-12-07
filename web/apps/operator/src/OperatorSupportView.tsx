@@ -53,6 +53,7 @@ const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral
 
 /** Scopes that let an operator end any break-glass access: the security on-call rota. */
 const ON_CALL_SCOPES = ["operator:break_glass", "operator:*"];
+const BOOTSTRAP_PRINCIPAL_ID = "opr_bootstrap_owner";
 
 interface RequestDraft {
   org_id: string;
@@ -99,6 +100,7 @@ function GrantRowActions({
   me,
   onCall,
   passkey,
+  bootstrap,
   busy,
   onAct,
 }: {
@@ -106,15 +108,18 @@ function GrantRowActions({
   me: string | null;
   onCall: boolean;
   passkey: boolean;
+  bootstrap: boolean;
   busy: boolean;
   onAct: (action: GrantAction) => void;
 }) {
-  const mine = me !== null && grant.requested_by === me;
+  const callerLower = me?.toLowerCase() ?? null;
+  const mine = callerLower !== null && grant.requested_by.toLowerCase() === callerLower;
+  const isApprover = callerLower !== null && grant.approved_by.toLowerCase() === callerLower;
   const emergency = grant.kind === "break_glass";
   const canRead = mine && grant.state === "active";
-  const canOpen = passkey && emergency && grant.state === "pending" && !mine;
+  const canOpen = passkey && onCall && !bootstrap && emergency && grant.state === "pending" && !mine;
   const canEnd = mine && (grant.state === "pending" || grant.state === "active");
-  const canRevoke = emergency && grant.state === "active" && !mine && (onCall || grant.approved_by === me);
+  const canRevoke = emergency && grant.state === "active" && !mine && (onCall || isApprover);
   return (
     <HStack gap={2} style={{ flexWrap: "wrap" }}>
       {canRead && (
@@ -142,7 +147,10 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
   const [reading, setReading] = useState<SupportGrant | null>(null);
 
   const query = useQuery({ queryKey: SUPPORT_KEY, queryFn: () => api.listSupportGrants() });
-  const me = query.data?.caller_id || null;
+  const me = query.data?.caller_id || snapshot.session?.account.id || null;
+  const bootstrap =
+    (snapshot.session?.account.id ?? query.data?.caller_id ?? "").toLowerCase() ===
+    BOOTSTRAP_PRINCIPAL_ID;
   const organisation = draft.org_id || query.data?.served_org_id || "";
   const defaultHours = query.data?.default_hours ?? 0;
   const durations = durationOptions(defaultHours, query.data?.max_hours ?? 0);
@@ -161,7 +169,9 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
   const act = useMutation({
     mutationFn: ({ grant, action }: GrantAction) => {
       if (action === "open") return api.approveBreakGlass(grant.grant_id);
-      if (action === "revoke") return api.revokeBreakGlass(grant.grant_id);
+      if (action === "revoke") {
+        return onCall ? api.revokeBreakGlass(grant.grant_id) : api.endSupportAccess(grant.grant_id);
+      }
       return api.endSupportAccess(grant.grant_id);
     },
     onMutate: () => setError(undefined),
@@ -292,6 +302,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
                         me={me}
                         onCall={onCall}
                         passkey={passkey}
+                        bootstrap={bootstrap}
                         busy={busy}
                         onAct={(action) => (action.action === "read" ? setReading(action.grant) : act.mutate(action))}
                       />

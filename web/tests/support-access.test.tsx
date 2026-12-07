@@ -1,8 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import type { ReactElement } from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONNECT_PATHS, api, setApiToken } from "@grdr/api";
+import { GrdrThemeProvider } from "@grdr/ui";
+import { QueryClient, QueryClientProvider } from "../apps/console/src/queries";
+import { SupportAccessBanner } from "../apps/console/src/pages/SupportAccessSection";
+import { OperatorSupportView } from "../apps/operator/src/OperatorSupportView";
+import type { OperatorSnapshot } from "../apps/operator/src/queries";
+
+function renderWithQuery(node: ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <GrdrThemeProvider>
+      <QueryClientProvider client={client}>{node}</QueryClientProvider>
+    </GrdrThemeProvider>,
+  );
+}
+
+function makeOperatorSnapshot(
+  id: string,
+  scopes: string[],
+  signIn: OperatorSnapshot["signIn"] = "browser",
+): OperatorSnapshot {
+  return {
+    signIn,
+    session: {
+      account: { id, tenant: "operator", scopes },
+      sign_in_method: "passkey",
+      csrf_token: "csrf-test",
+      expires_at: 4_102_444_800,
+      idle_expires_at: 4_102_444_800,
+    },
+    passkeys: [],
+    health: {} as OperatorSnapshot["health"],
+    keys: [],
+    operatorState: {} as OperatorSnapshot["operatorState"],
+  };
+}
 
 function jsonResp(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -27,6 +66,7 @@ const grant = {
 
 describe("support access client", () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     setApiToken("");
   });
@@ -59,11 +99,116 @@ describe("support access client", () => {
   });
 
   it("reads the active grants every console user sees in the banner", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grants: [grant] }));
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResp({ grants: [grant], pendingSupportCount: 2 }));
     const active = await api.listActiveSupportAccess();
-    expect(active).toHaveLength(1);
-    expect(active[0]).toMatchObject({ requested_by: "opr_alice", state: "active" });
+    expect(active.grants).toHaveLength(1);
+    expect(active.grants[0]).toMatchObject({ requested_by: "opr_alice", state: "active" });
+    expect(active.pending_support_count).toBe(2);
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain(CONNECT_PATHS.listActiveSupportAccess);
+  });
+
+  it("Console SupportAccessBanner never calls ListSupportAccess and displays server-gated pending counts", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResp({ grants: [], pendingSupportCount: 0 }))
+      .mockResolvedValueOnce(jsonResp({ grants: [], pendingSupportCount: 2 }))
+      .mockResolvedValueOnce(jsonResp({ grants: [grant], pendingSupportCount: 0 }));
+
+    const viewerRender = renderWithQuery(<SupportAccessBanner onReview={() => {}} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(CONNECT_PATHS.listActiveSupportAccess);
+    viewerRender.unmount();
+
+    const ownerRender = renderWithQuery(<SupportAccessBanner onReview={() => {}} />);
+    expect(await screen.findByText(/Operator support asked for access to this organisation \(2\)\./)).toBeTruthy();
+    ownerRender.unmount();
+
+    renderWithQuery(<SupportAccessBanner onReview={() => {}} />);
+    expect(await screen.findByText(/Emergency access is on: opr_alice/)).toBeTruthy();
+    for (const [url] of fetchMock.mock.calls) {
+      expect(String(url)).not.toContain(CONNECT_PATHS.listSupportAccess);
+    }
+  });
+
+  it("OperatorSupportView gates emergency approval on on-call scope, bootstrap exclusion, and requester mismatch", async () => {
+    const pendingBg = {
+      ...grant,
+      grantId: "sgr_bg_pending",
+      kind: "break_glass",
+      state: "pending",
+      ticketRef: "SUP-PENDING",
+      requestedBy: "opr_alice",
+      approvedBy: "",
+    };
+    const activeApprovedByBob = {
+      ...grant,
+      grantId: "sgr_bg_active_bob",
+      kind: "break_glass",
+      state: "active",
+      ticketRef: "SUP-ACTIVE",
+      requestedBy: "opr_alice",
+      approvedBy: "opr_bob",
+    };
+
+    const listPayload = (callerId: string) =>
+      jsonResp({
+        grants: [pendingBg, activeApprovedByBob],
+        activity: [],
+        servedOrgId: "org-default",
+        defaultHours: 4,
+        maxHours: 24,
+        breakGlassHours: 4,
+        callerId,
+      });
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === CONNECT_PATHS.endSupportAccess) {
+          return jsonResp({ grant: { ...activeApprovedByBob, state: "withdrawn" } });
+        }
+        return jsonResp({ grants: [], activity: [] });
+      });
+
+    fetchMock.mockResolvedValueOnce(listPayload("opr_bob"));
+    const nonOnCall = renderWithQuery(
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_bob", ["operator:support"])} />,
+    );
+    await screen.findByText(/SUP-PENDING/);
+    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    const endButtons = screen.getAllByRole("button", { name: "End emergency access" });
+    fireEvent.click(endButtons[0]!);
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === CONNECT_PATHS.endSupportAccess)).toBe(true),
+    );
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === CONNECT_PATHS.revokeBreakGlass)).toBe(false);
+    nonOnCall.unmount();
+
+    fetchMock.mockResolvedValueOnce(listPayload("opr_bootstrap_owner"));
+    const bootstrapView = renderWithQuery(
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_bootstrap_owner", ["operator:*"])} />,
+    );
+    await screen.findByText(/SUP-PENDING/);
+    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    bootstrapView.unmount();
+
+    fetchMock.mockResolvedValueOnce(listPayload("opr_Alice"));
+    const requesterView = renderWithQuery(
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_Alice", ["operator:break_glass"])} />,
+    );
+    await screen.findByText(/SUP-PENDING/);
+    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    requesterView.unmount();
+
+    fetchMock.mockResolvedValueOnce(listPayload("opr_dave"));
+    renderWithQuery(
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_dave", ["operator:break_glass"])} />,
+    );
+    expect(await screen.findByRole("button", { name: "Approve emergency access" })).toBeTruthy();
   });
 
   it("reads the operator list with the server's served organisation and duration limits", async () => {

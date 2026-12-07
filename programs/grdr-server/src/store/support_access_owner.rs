@@ -6,7 +6,9 @@
 //! allowed (`console_support_base_v1alpha1.cedar`). Only people decide; agent sessions are
 //! refused.
 
-use grdr_proto::api::support_access::{ListSupportAccessResponse, SupportGrant};
+use grdr_proto::api::support_access::{
+    ListActiveSupportAccessResponse, ListSupportAccessResponse, SupportGrant,
+};
 use jiff::Timestamp;
 
 use crate::auth::AuthContext;
@@ -66,11 +68,12 @@ impl AppState {
     pub(crate) async fn list_active_support_access(
         &self,
         auth: &AuthContext,
-    ) -> Result<Vec<SupportGrant>, ApiError> {
+    ) -> Result<ListActiveSupportAccessResponse, ApiError> {
         self.prune_support_retention().await;
         let now = Timestamp::now();
         let (_, cfg) = settings(&self.operator_kv, &auth.tenant_id)?;
-        Ok(organisation_grants(&self.operator_kv, &auth.tenant_id)?
+        let all = organisation_grants(&self.operator_kv, &auth.tenant_id)?;
+        let grants = all
             .iter()
             .filter(|grant| {
                 grant.live_approval(now).is_some()
@@ -81,7 +84,21 @@ impl AppState {
                 reason: String::new(),
                 ..grant.to_proto(now)
             })
-            .collect())
+            .collect();
+        let pending_support_count = if auth.allows_scope("support:read") {
+            u32::try_from(
+                all.iter()
+                    .filter(|grant| grant.kind == GrantKind::Support && grant.is_pending(now))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        Ok(ListActiveSupportAccessResponse {
+            grants,
+            pending_support_count,
+        })
     }
 
     pub(crate) async fn decide_support_access(

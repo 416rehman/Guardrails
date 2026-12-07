@@ -11,7 +11,7 @@ use axum::Router;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 
-use super::browser_test_support::{BrowserPerson, browser, send};
+use super::browser_support_tests::{BrowserPerson, browser, send};
 use super::soft_passkey::SoftPasskey;
 use super::{Account, Bff, CSRF_HEADER, FETCH_SITE, OPERATOR_TENANT};
 use crate::auth::{

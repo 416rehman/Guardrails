@@ -6898,6 +6898,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         sealable: false,
     },
     RegistryFieldSpec {
+        path: "grdr.api.tenancy.v1alpha1.ListActiveSupportAccessResponse.pending_support_count",
+        package: "grdr.api.tenancy.v1alpha1",
+        message: "ListActiveSupportAccessResponse",
+        field: "pending_support_count",
+        number: 2,
+        data_class: DataClass::Structural,
+        content_kind: None,
+        commitment_class: CommitmentClass::Structural,
+        policy_readable: false,
+        sealable: false,
+    },
+    RegistryFieldSpec {
         path: "grdr.api.tenancy.v1alpha1.ListSupportAccessResponse.break_glass_allowed",
         package: "grdr.api.tenancy.v1alpha1",
         message: "ListSupportAccessResponse",

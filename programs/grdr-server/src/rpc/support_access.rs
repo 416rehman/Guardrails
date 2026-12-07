@@ -21,9 +21,9 @@ use grdr_proto::api::operator_support::{
 };
 use grdr_proto::api::support_access::{
     ApproveSupportAccessRequest, ApproveSupportAccessResponse, DenySupportAccessRequest,
-    DenySupportAccessResponse, ListActiveSupportAccessRequest, ListActiveSupportAccessResponse,
-    ListSupportAccessRequest, RevokeSupportAccessRequest, RevokeSupportAccessResponse,
-    SupportGrant, UpdateSupportAccessSettingsRequest, UpdateSupportAccessSettingsResponse,
+    DenySupportAccessResponse, ListActiveSupportAccessRequest, ListSupportAccessRequest,
+    RevokeSupportAccessRequest, RevokeSupportAccessResponse, SupportGrant,
+    UpdateSupportAccessSettingsRequest, UpdateSupportAccessSettingsResponse,
 };
 use grdr_proto::common::CollectionKind;
 
@@ -75,8 +75,8 @@ pub async fn list_active_support_access(
         request,
         |state, auth, _req: ListActiveSupportAccessRequest| async move {
             require_tenant_console(&auth)?;
-            let grants = state.list_active_support_access(&auth).await?;
-            Ok((ListActiveSupportAccessResponse { grants }, None))
+            let response = state.list_active_support_access(&auth).await?;
+            Ok((response, None))
         },
     )
     .await

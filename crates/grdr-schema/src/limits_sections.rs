@@ -3,8 +3,6 @@
 
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
-use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
-use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
@@ -259,235 +257,6 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("retry.ingest_flush", RETRY_KEYS),
     ("retry.kms_unwrap", RETRY_KEYS),
     ("retry.webhook_deliver", RETRY_KEYS),
-    (
-        "server.ingest",
-        &[
-            "max_body_bytes",
-            "max_skew_seconds",
-            "ack_p99_ms",
-            "detection_lag_p99_ms",
-            "freshness_p99_s",
-            "ha_endpoint_ceiling_5k",
-            "ha_endpoint_ceiling_100k",
-            "distributed_tls_conn_per_sec_per_cell",
-        ],
-    ),
-    (
-        "server.lake",
-        &[
-            "small_org_day_max_objects",
-            "small_org_day_max_puts",
-            "catalogue_commit_p99_ms",
-            "catalogue_max_rows_per_file",
-            "late_file_write_amp_max",
-            "timeline_p95_s",
-            "agg_30d_low_s",
-            "agg_30d_high_s",
-            "hunt_bg_threshold_gb",
-            "wal_bytes_per_event_max",
-            "archive_lag_p99_s",
-            "row_group_max_rows",
-            "segment_max_bytes",
-        ],
-    ),
-    (
-        "server.relational",
-        &[
-            "transaction_life_ms",
-            "set_transaction_life_ms",
-            "migration_lock_wait_ms",
-            "migration_lock_poll_ms",
-            "sqlite_busy_timeout_ms",
-            "schema_health_interval_ms",
-            "migration_copy_chunk_bytes",
-            "migration_bus_batch",
-            "writer_lease_ttl_ms",
-            "writer_lease_renew_ms",
-        ],
-    ),
-    (
-        "server.tenancy",
-        &[
-            "confirm_interval_s",
-            "copy_life_days",
-            "pitr_window_days",
-            "erasure_cancel_window_days",
-            "payment_retry_days",
-            "suspended_grace_days",
-            "free_inactive_days",
-            "structural_default_retention_days",
-        ],
-    ),
-    (
-        "server.preflight",
-        &[
-            "backup_max_age_hours",
-            "wal_lag_max_minutes",
-            "sqlite_backup_max_age_minutes",
-            "restore_drill_warn_days",
-            "restore_drill_fail_days",
-            "cert_min_validity_days",
-            "clock_skew_pg_fail_s",
-            "clock_skew_http_warn_s",
-            "clock_skew_http_fail_s",
-            "disk_headroom_min_pct",
-            "synthetic_alarm_max_age_days",
-            "tcp_probe_timeout_ms",
-            "pg_wire_timeout_ms",
-            "probe_http_timeout_s",
-            "s3_data_probe_timeout_s",
-            "max_pg_wire_frame_bytes",
-            "max_pg_frames",
-            "max_pg_query_rows",
-            "max_ca_chain_depth",
-            "max_s3_response_bytes",
-            "max_cert_pem_bytes",
-            "max_drill_marker_bytes",
-        ],
-    ),
-    (
-        "server.federation",
-        &[
-            "allowed_oidc_scopes",
-            "default_oidc_scopes",
-            "ssf_events_requested",
-            "max_snapshot_bytes",
-            "device_expires_secs",
-            "device_poll_interval_secs",
-            "max_device_codes",
-            "max_ssf_events",
-            "max_leases",
-            "max_workload_issuers",
-            "jwks_cache_secs",
-        ],
-    ),
-    (
-        "server.enrolment",
-        &[
-            "default_rate_per_hour",
-            "vdi_pool_rate_per_hour",
-            "max_devices_default",
-            "token_ttl_hours",
-            "verify_rate_per_min_per_ip",
-            "device_request_nonces",
-        ],
-    ),
-    (crate::limits_tls::TLS_SECTION, crate::limits_tls::TLS_KEYS),
-    (LOCAL_IDENTITY_SECTION, LOCAL_IDENTITY_KEYS),
-    (KEYS_SECTION, KEYS_KEYS),
-    (
-        "server.operator",
-        &[
-            "settings_apply_timeout_s",
-            "rto_relational_minutes",
-            "rto_events_hours",
-            "rollback_circuit_breaker_pct",
-            "boot_file_max_bytes",
-            "bootstrap_ttl_s",
-            "bootstrap_holder_lease_s",
-            "max_config_revisions",
-            "max_backup_drills",
-            "max_operator_note_chars",
-            "max_audit_entries",
-            "support_grant_default_hours",
-            "support_grant_max_hours",
-            "break_glass_hours",
-            "support_text_max_chars",
-            "support_requests_per_requester_day",
-            "support_pending_hours",
-            "support_pending_per_requester",
-            "support_record_retention_days",
-        ],
-    ),
-    (
-        "server.rest",
-        &[
-            "rate_limit_default_per_min",
-            "rate_limit_window_secs",
-            "rate_limit_burst",
-            "rate_limit_buckets",
-            "page_size_default",
-            "page_size_max",
-            "shed_bulk_percent",
-            "shed_standard_percent",
-            "max_body_bytes",
-            "max_batch_events",
-            "webhook_timeout_ms",
-            "webhook_endpoints_per_tenant",
-            "change_feed_entries",
-            "change_feed_page_default",
-            "change_feed_page_max",
-            "mcp_error_body_max_bytes",
-            "json_max_depth",
-            "json_max_collection_items",
-            "replay_default_days",
-            "mcp_policy_ops_max",
-            "mcp_replace_packs_max",
-            "mcp_pack_rules_max",
-            "mcp_matcher_items_max",
-            "mcp_read_page_max",
-            "mcp_hunt_match_max",
-            "idempotency_ttl_secs",
-            "idempotency_in_flight_secs",
-            "edit_anyway_ttl_secs",
-            "step_up_challenge_secs",
-            "console_launch_secs",
-            "shutdown_drain_ms",
-            "console_session_secs",
-            "console_session_idle_secs",
-            "idempotency_entries_per_tenant",
-            "policy_changes_per_tenant",
-            "cancelled_operations_per_tenant",
-            "managed_resources_per_collection",
-            "mcp_proposals_per_tenant",
-        ],
-    ),
-    (
-        "server.mcp",
-        &[
-            "read_limit_per_min",
-            "propose_limit_per_hour",
-            "propose_window_secs",
-        ],
-    ),
-    (
-        "server.outbox",
-        &[
-            "max_destinations_file_bytes",
-            "secret_recheck_secs",
-            "quiet_hours_recheck_secs",
-            "breaker_failure_threshold",
-            "breaker_open_cooldown_secs",
-            "breaker_half_open_success_threshold",
-            "dead_letter_retention_days",
-            "dedup_retention_secs",
-            "splunk_ack_timeout_secs",
-            "splunk_ack_poll_interval_ms",
-            "worker_interval_ms",
-            "claim_lease_ms",
-            "store_busy_timeout_ms",
-            "queue_max_items",
-            "queue_max_cursors",
-        ],
-    ),
-    (
-        "server.integrations",
-        &[
-            "feed_batch_max_events",
-            "feed_backlog_max_events",
-            "poller_tick_secs",
-            "poller_max_pages",
-            "poller_sources_file_max_bytes",
-            "poller_min_interval_secs",
-            "poller_max_interval_secs",
-            "poller_rate_per_minute",
-            "callout_max_timeout_ms",
-            "callout_max_response_bytes",
-            "jwks_max_keys",
-            "deny_reason_max_chars",
-            "identifier_max_chars",
-        ],
-    ),
     ("cli", &["lineage_query_timeout_ms"]),
     ("broker", &["max_worker_threads"]),
     (
@@ -507,6 +276,31 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {
     ALLOWED_SECTIONS
         .iter()
+        .chain(crate::limits_sections_server::SERVER_SECTIONS.iter())
         .find(|(sec, _)| *sec == section)
         .map(|(_, keys)| *keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALLOWED_SECTIONS, allowed_keys_for_section};
+    use crate::limits_sections_server::SERVER_SECTIONS;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn allowed_sections_partition_has_no_duplicates_and_keeps_server_operator() {
+        let mut seen = BTreeSet::new();
+        for (section, keys) in ALLOWED_SECTIONS.iter().chain(SERVER_SECTIONS.iter()) {
+            assert!(
+                seen.insert(*section),
+                "duplicate section in allowlist: {section}"
+            );
+            assert!(
+                !keys.is_empty(),
+                "section should declare allowed keys: {section}"
+            );
+        }
+        let op_keys = allowed_keys_for_section("server.operator");
+        assert!(op_keys.is_some_and(|keys| keys.contains(&"support_record_retention_days")));
+    }
 }

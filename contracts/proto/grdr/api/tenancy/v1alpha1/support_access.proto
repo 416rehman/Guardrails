@@ -64,6 +64,8 @@ message ListActiveSupportAccessRequest {}
 message ListActiveSupportAccessResponse {
   // Active grants; the ticket reference and reason are left out.
   repeated SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pending standard support grants awaiting owner decision, populated only when caller holds support:read.
+  uint32 pending_support_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
