@@ -521,3 +521,38 @@ jobs:
           pnpm --dir web run build
           pnpm --dir web exec playwright install chromium --with-deps
           pnpm --dir web run test:e2e
+
+  container-sinks:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    name: container-backed egress sink tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run container-backed export and SMTP integration tests
+        env:
+          GRDR_IT_REQUIRE_CONTAINERS: "1"
+        run: |
+          cargo test --locked -p grdr-export --test container_http_sinks --test container_real_sinks -- --nocapture
+          cargo test --locked -p grdr-integrations --test container_smtp -- --nocapture
