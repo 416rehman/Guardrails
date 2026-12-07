@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod access_audit;
 pub mod authz;
 pub mod collections;
 pub mod collections_ops;
@@ -26,6 +27,8 @@ mod concurrency_tests;
 mod durability_tests;
 #[cfg(test)]
 mod endpoint_parity_tests;
+#[cfg(test)]
+mod sensitive_read_tests;
 #[cfg(test)]
 mod tests;
 
@@ -61,31 +64,38 @@ pub fn device_v1_router() -> Router<AppState> {
 }
 
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let protected = route_table::mount_plane(EndpointPlane::Console)
-        .layer(Extension(auth_state.clone()))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
-            if_match_middleware,
-        ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
-            idempotency_middleware,
-        ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
-            rate_limit_middleware,
-        ))
-        .route_layer(middleware::from_fn_with_state(
-            auth_state,
-            require_console_auth,
-        ));
+    let protected = attach_v1_layers(
+        route_table::mount_plane(EndpointPlane::Console),
+        &auth_state,
+    )
+    .route_layer(middleware::from_fn_with_state(
+        auth_state,
+        require_console_auth,
+    ));
 
     Router::new().nest("/v1", protected)
 }
 
 pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let protected = route_table::mount_plane(EndpointPlane::Operator)
+    let protected = attach_v1_layers(
+        route_table::mount_plane(EndpointPlane::Operator),
+        &auth_state,
+    )
+    .route_layer(middleware::from_fn_with_state(
+        auth_state,
+        require_dedicated_operator_auth,
+    ));
+
+    Router::new().nest("/v1", protected)
+}
+
+fn attach_v1_layers(router: Router<AppState>, auth_state: &AuthLayerState) -> Router<AppState> {
+    router
         .layer(Extension(auth_state.clone()))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            access_audit::sensitive_read_audit_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             auth_state.app.clone(),
             if_match_middleware,
@@ -98,12 +108,7 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
             auth_state.app.clone(),
             rate_limit_middleware,
         ))
-        .route_layer(middleware::from_fn_with_state(
-            auth_state,
-            require_dedicated_operator_auth,
-        ));
-
-    Router::new().nest("/v1", protected)
+        .layer(middleware::from_fn(access_audit::request_id_middleware))
 }
 
 /// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its
