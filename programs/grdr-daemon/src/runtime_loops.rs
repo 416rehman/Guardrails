@@ -25,6 +25,11 @@ use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_re
 use crate::uplink_transport::UplinkSession;
 
 mod hook_spool_ingest;
+mod worker_discovery;
+
+pub(crate) use self::worker_discovery::{
+    WorkerOverrides, discover_trusted_worker_for_state_dir, resolve_worker_bins,
+};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;

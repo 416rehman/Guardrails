@@ -268,6 +268,9 @@ GRDR-EXT-0908 = { owner = "browser-ext", file = "platform/browser-ext/scripts/lo
 GRDR-EXT-0909 = { owner = "browser-ext", file = "platform/browser-ext/scripts/load-check.mjs" }
 GRDR-EXT-0910 = { owner = "browser-ext", file = "platform/browser-ext/scripts/build.mjs" }
 GRDR-EXT-0911 = { owner = "browser-ext", file = "platform/browser-ext/scripts/build.mjs" }
+GRDR-EXT-0912 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
+GRDR-EXT-0913 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
+GRDR-EXT-0914 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
 GRDR-ENROL-0001 = { owner = "grdr", file = "programs/grdr/src/enrol.rs" }
 GRDR-ENROL-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_state.rs" }
 GRDR-ENROL-0003 = { owner = "grdr-wire", file = "crates/grdr-wire/src/device_request.rs" }

@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import * as esbuild from "esbuild";
 
-import { STATIC_MDM_OUTPUTS, renderBrowserMdmArtifact } from "../mdm/render-mdm.mjs";
+import { STATIC_MDM_OUTPUTS, renderBrowserMdmTemplate } from "../mdm/render-mdm.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = resolve(SCRIPT_DIR, "..");
@@ -301,7 +301,7 @@ export async function buildAll() {
   for (const [format, rel] of STATIC_MDM_OUTPUTS) {
     const outFile = resolve(mdmOutDir, rel);
     mkdirSync(dirname(outFile), { recursive: true });
-    writeFileSync(outFile, `${renderBrowserMdmArtifact(format)}\n`, "utf8");
+    writeFileSync(outFile, `${renderBrowserMdmTemplate(format)}\n`, "utf8");
   }
 
   console.log(`browser-ext build complete: ${targets.join(", ")} -> ${DIST_ROOT}`);

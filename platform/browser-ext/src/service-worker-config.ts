@@ -29,17 +29,6 @@ const VALID_ACTIONS = new Set<ActionClass>([
 ]);
 const ALLOWED_URL_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
 
-export const DEFAULT_MANAGED_CONFIG: ManagedExtensionConfig = {
-  organizationId: "org-corp-prod",
-  organizationDomain: "",
-  profileScope: "all",
-  serverOrigin: "https://guardrails.internal:8443",
-  failClosedOnDegraded: false,
-  blockAnonymousSessions: true,
-  tenantRestrictions: {},
-  appModes: {},
-};
-
 export const PROFILE_COVERAGE_KEY = "profileCoverage";
 
 export interface RuntimeSender {
@@ -154,21 +143,21 @@ export function sanitizeTenantRestrictions(raw: unknown): Record<string, string[
 }
 
 export function parseManagedConfig(raw: Record<string, unknown>): ManagedExtensionConfig {
+  const organizationId = typeof raw.organizationId === "string" ? raw.organizationId.trim() : "";
+  const serverOrigin = typeof raw.serverOrigin === "string" ? raw.serverOrigin.trim() : "";
+  const identity = organizationId && serverOrigin
+    ? { kind: "configured" as const, organizationId, serverOrigin }
+    : { kind: "unconfigured" as const };
   return {
+    ...identity,
     profileScope: raw.profileScope === undefined || raw.profileScope === "all" ? "all" : "work-only",
     organizationDomain: typeof raw.organizationDomain === "string"
       ? raw.organizationDomain.trim().toLowerCase()
       : "",
-    organizationId:
-      typeof raw.organizationId === "string" && raw.organizationId.trim()
-        ? raw.organizationId.trim()
-        : DEFAULT_MANAGED_CONFIG.organizationId,
-    serverOrigin:
-      typeof raw.serverOrigin === "string" && raw.serverOrigin.trim()
-        ? raw.serverOrigin.trim()
-        : DEFAULT_MANAGED_CONFIG.serverOrigin,
     failClosedOnDegraded: raw.failClosedOnDegraded === true,
-    blockAnonymousSessions: raw.blockAnonymousSessions !== false,
+    blockAnonymousSessions: typeof raw.blockAnonymousSessions === "boolean"
+      ? raw.blockAnonymousSessions
+      : identity.kind === "configured",
     tenantRestrictions: sanitizeTenantRestrictions(raw.tenantRestrictions),
     appModes: sanitizeModesRecord(raw.appModes),
   };

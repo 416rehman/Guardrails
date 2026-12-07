@@ -350,11 +350,12 @@ pub(crate) const fn engine_required(profile: InstallProfile) -> bool {
 pub(crate) fn resolve_engine_bin(
     cli_engine_bin: Option<PathBuf>,
     profile: InstallProfile,
+    state_dir: Option<&Path>,
 ) -> Result<Option<PathBuf>, DaemonError> {
     if !engine_required(profile) {
         return Ok(cli_engine_bin);
     }
-    crate::worker_discovery::discover_trusted_worker("grdr-engine", true)
+    crate::runtime_loops::discover_trusted_worker_for_state_dir("grdr-engine", true, state_dir)
         .map(Some)
         .map_err(DaemonError::EngineMissing)
 }
