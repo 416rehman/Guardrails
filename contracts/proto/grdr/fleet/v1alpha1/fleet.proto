@@ -177,6 +177,42 @@ message PendingCommandsResponse {
   reserved 900 to 999;
 }
 
+// Endpoint outcome report emitted after every update attempt (`D-22`).
+message UpdateReport {
+  reserved 900 to 999;
+  // Reporting device identifier.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // Unique report identifier.
+  string report_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Target channel updated or checked (`binary`, `content`, `intel`, etc.).
+  string channel = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Attempt outcome (`applied`, `failed`, `rolled_back`, `refused`).
+  string outcome = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active version prior to the attempt.
+  string from_version = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Candidate or target version evaluated or activated.
+  string target_version = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active A/B slot after handling the attempt (`slot_a`, `slot_b`, or `none`).
+  string active_slot = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Configured update authority (`self`, `managed`, `image`).
+  string authority = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Coded error or refusal identifier.
+  string reason_code = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Diagnostic summary for the update attempt.
+  string reason = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Timestamp when the endpoint recorded the outcome.
+  google.protobuf.Timestamp reported_at = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Acknowledgement returned after recording an endpoint UpdateReport.
+message ReportUpdateResponse {
+  reserved 900 to 999;
+  // True when the report was recorded by the server.
+  bool accepted = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Server wall-clock timestamp when recorded.
+  google.protobuf.Timestamp server_time = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
 // Device enrolment endpoint.
 service EnrolService {
   // Enrols a device and issues initial organisation binding and trust certificates.
@@ -191,4 +227,6 @@ service FleetService {
   rpc Wait(WaitRequest) returns (WaitResponse);
   // Fetches queued signed response commands.
   rpc PendingCommands(PendingCommandsRequest) returns (PendingCommandsResponse);
+  // Reports an endpoint update outcome (applied, failed, rolled back, or refused).
+  rpc ReportUpdate(UpdateReport) returns (ReportUpdateResponse);
 }

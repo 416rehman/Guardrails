@@ -225,4 +225,100 @@ impl AppState {
             tls_pins: self.tls_rotation.published_pins(),
         })
     }
+
+    pub async fn record_update_report(
+        &self,
+        endpoint: &EndpointRequest,
+        mut report: grdr_model::UpdateReport,
+        now: Timestamp,
+    ) -> Result<grdr_proto::canonical::fleet::ReportUpdateResponse, CodedError> {
+        let device_id = endpoint.proof.device_id.clone();
+        if report.device_id != device_id {
+            return Err(forbidden(
+                "UpdateReport device ID does not match the credential.",
+            ));
+        }
+        if report.report_id.trim().is_empty() || report.channel.trim().is_empty() {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "UpdateReport requires non-empty report_id and channel.",
+                "Supply a complete UpdateReport message.",
+            ));
+        }
+        let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
+        report.reported_at = report.reported_at.min(now);
+
+        let audit = AuditEntry {
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: now,
+            kind: "device.update_report".into(),
+            actor: device_id.clone(),
+            summary: format!(
+                "Update {} {}: {} -> {} (slot {})",
+                report.channel,
+                report.outcome,
+                report.from_version,
+                report.target_version,
+                report.active_slot
+            ),
+            target: device_id.clone(),
+        };
+
+        let mut guard = self.inner.write().await;
+        self.append_endpoint_audit(&mut guard, &[audit])?;
+        if !guard
+            .update_reports
+            .iter()
+            .any(|r| r.device_id == device_id && r.report_id == report.report_id)
+        {
+            guard.update_reports.push(report.clone());
+            if guard.update_reports.len() > super::MAX_RETAINED_EVENTS {
+                let overflow = guard
+                    .update_reports
+                    .len()
+                    .saturating_sub(super::MAX_RETAINED_EVENTS);
+                guard.update_reports.drain(..overflow);
+            }
+        }
+        if let Some(storage) = &self.storage {
+            storage.persist_update_reports(&guard.update_reports)?;
+        }
+        drop(guard);
+
+        self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "inventory:read",
+            "inventory.update_report",
+            format!(
+                "Endpoint {} update report ({}): {} -> {}",
+                device_id, report.outcome, report.from_version, report.target_version
+            ),
+            None,
+        );
+
+        Ok(grdr_proto::canonical::fleet::ReportUpdateResponse {
+            accepted: true,
+            server_time: Some(grdr_proto::canonical::common_types::ProtoTimestamp {
+                seconds: now.as_second(),
+                nanos: now.subsec_nanosecond(),
+            }),
+        })
+    }
+
+    pub async fn pending_commands_for_device(
+        &self,
+        endpoint: &EndpointRequest,
+        requested_device_id: &str,
+    ) -> Result<grdr_proto::canonical::fleet::PendingCommandsResponse, CodedError> {
+        let device_id = endpoint.proof.device_id.clone();
+        if !requested_device_id.trim().is_empty() && requested_device_id != device_id {
+            return Err(forbidden(
+                "PendingCommands device ID does not match the credential.",
+            ));
+        }
+        let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
+        Ok(grdr_proto::canonical::fleet::PendingCommandsResponse {
+            commands: Vec::new(),
+        })
+    }
 }

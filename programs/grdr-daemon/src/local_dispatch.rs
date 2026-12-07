@@ -12,7 +12,7 @@ use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
     DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, ErrorFrame,
     HandoverStage, HeartbeatFrame, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
-    UpdaterCommandFrame, WireVerdict,
+    WireVerdict,
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
@@ -233,6 +233,7 @@ pub(crate) fn dispatch_with_access(
     let accessible = match kind {
         LocalCommandKind::Ping
         | LocalCommandKind::Status
+        | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
         | LocalCommandKind::ListReceipts => true,
         LocalCommandKind::PrepareApproval
@@ -290,6 +291,15 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
+        LocalCommandKind::UpdateStatus
+        | LocalCommandKind::UpdateCheck
+        | LocalCommandKind::UpdateApply
+        | LocalCommandKind::UpdateRollback
+        | LocalCommandKind::UpdatePause
+        | LocalCommandKind::UpdateResume
+        | LocalCommandKind::UpdatePin => {
+            crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
+        }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
         }
@@ -302,17 +312,26 @@ fn handle_local_status(
     privileged_caller: bool,
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
-    if privileged_caller
-        && let Some(updater) = crate::child_loop::live_link(&state.updater_child)
-        && let Err(err) = updater.send_updater_command(UpdaterCommandFrame {
-            command_id: req.request_id.clone(),
-            action: "query_slots".to_string(),
-            security_floor: 0,
-            payload: Vec::new(),
-        })
-    {
-        tracing::warn!(error = %err, "updater slot query failed during status");
-    }
+    let mut update_status = if privileged_caller {
+        match crate::update_ops::refresh_updater_status(state, &req.request_id) {
+            Ok(snap) => Some(snap),
+            Err(_) => state
+                .inner
+                .lock()
+                .ok()
+                .and_then(|g| g.update_status.clone()),
+        }
+    } else {
+        let mut cached = state
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.update_status.clone());
+        if let Some(ref mut s) = cached {
+            s.active_binary_path = None;
+        }
+        cached
+    };
     let health = state.health_summary();
     let payload = state
         .inner
@@ -358,6 +377,11 @@ fn handle_local_status(
             let mut device_key = g.device_keystore.report();
             device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
             let key_custody_tier = device_key.custody_tier.as_str();
+            if let Some(ref mut s) = update_status
+                && s.missing_root_reason.is_none()
+            {
+                s.missing_root_reason = g.update_missing_root_reason.clone();
+            }
             serde_json::to_vec(&serde_json::json!({
                 "device_id": g.device_id,
                 "hostname": g.hostname,
@@ -378,6 +402,9 @@ fn handle_local_status(
                 "device_key": device_key,
                 "key_custody_tier": key_custody_tier,
                 "identity_signing_custody": "software-file",
+                "update_authority": g.update_authority.as_str(),
+                "update_status": update_status,
+                "update_missing_root_reason": g.update_missing_root_reason,
             }))
             .ok()
         })

@@ -65,6 +65,10 @@ mod supervisor;
 mod types;
 #[cfg(unix)]
 mod unix_endpoint;
+mod update_commands;
+mod update_handover;
+mod update_ops;
+mod update_stage;
 mod uplink;
 mod uplink_launch;
 mod uplink_transport;
@@ -94,9 +98,12 @@ use crate::child_loop::{
 };
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
+#[cfg(unix)]
+use crate::ipc_server::join_listeners_for_handover;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides, resolve_worker_bins,
+    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides,
+    discover_trusted_sibling, resolve_worker_bins,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::SensorThread;
@@ -173,6 +180,12 @@ struct Args {
     /// with the service stopped.
     #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
     reset_state: bool,
+    /// Seal a bounded single-use handover marker for the active update slot and exit.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver", "reset_state"])]
+    prepare_handover: bool,
+    /// Resume after an in-place binary swap, adopting preserved listeners and consuming the handover marker.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver", "reset_state", "prepare_handover"])]
+    handover: bool,
 }
 
 fn main() -> ExitCode {
@@ -190,6 +203,8 @@ fn main() -> ExitCode {
         run_self_test(&args)
     } else if args.reset_state {
         run_state_reset(&args)
+    } else if args.prepare_handover {
+        run_prepare_handover_cmd(&args)
     } else {
         launch_daemon(args)
     };
@@ -231,6 +246,24 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
         backup_dir.display()
     );
     Ok(())
+}
+
+fn run_prepare_handover_cmd(args: &Args) -> Result<(), DaemonError> {
+    grdr_crypto::startup_crypto_self_test_from_env()
+        .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
+    let (install_profile, profile) = profiles(args.profile);
+    let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let updater_bin = args
+        .updater_bin
+        .clone()
+        .or_else(|| discover_trusted_sibling("grdr-updater", profile == Profile::Protected, None));
+    update_handover::run_cli_prepare_handover(
+        updater_bin.as_deref(),
+        &state_dir,
+        &data_dir,
+        args.deployment_id.as_deref(),
+        install_profile,
+    )
 }
 
 const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
@@ -306,7 +339,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         crate::dir_guard::DirTrust::for_profile(install_profile),
     )
     .map_err(DaemonError::InitFailed)?;
-    let _data_dir_lock = data_dir_lock::lock_data_dir(
+    let data_dir_lock = data_dir_lock::lock_data_dir(
         &data_dir,
         crate::dir_guard::DirTrust::for_profile(install_profile),
     )
@@ -361,6 +394,21 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .inner
         .lock()
         .map_or_else(|_| brand.short_name.to_owned(), |g| g.hostname.clone());
+
+    let handover_updater = workers.updater.clone().or_else(|| {
+        args.handover
+            .then(|| discover_trusted_sibling("grdr-updater", is_protected, None))
+            .flatten()
+    });
+    if update_handover::consume_handover_if_requested(
+        args.handover,
+        handover_updater.as_deref(),
+        &state_dir,
+        install_profile,
+    )? && let Ok(mut guard) = state.inner.lock()
+    {
+        guard.handover_consumed = true;
+    }
 
     if let Some(ref engine_path) = workers.engine {
         let spec = RestartSpec {
@@ -422,6 +470,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let preserve_for_handover = Arc::new(AtomicBool::new(false));
     let listeners = start_listeners(
         profile,
         &[
@@ -434,6 +483,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         ],
         &state,
         &stop,
+        &preserve_for_handover,
     )?;
 
     let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
@@ -491,7 +541,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
         scheduler.tick(hb_seq, &state, &state_dir);
-        if scheduler.handover_requested {
+        let local_handover = state.pending_handover.lock().is_ok_and(|g| g.is_some());
+        if scheduler.handover_requested || local_handover {
+            preserve_for_handover.store(true, Ordering::SeqCst);
             if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
                 tracing::warn!(error = %err, "systemd STOPPING notify failed");
             }
@@ -500,6 +552,16 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         hb_seq = hb_seq.saturating_add(1);
         std::thread::sleep(Duration::from_secs(1));
     }
+
+    let handover_plan = if loop_err.is_none() && preserve_for_handover.load(Ordering::SeqCst) {
+        state
+            .pending_handover
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+    } else {
+        None
+    };
 
     stop.store(true, Ordering::SeqCst);
     let stopping = sensor.stop_after(|| {
@@ -512,6 +574,39 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     kill_slot(&state.uplink_child);
     scheduler.finish_checkin();
     kill_slot(&state.updater_child);
+    if let Some(plan) = handover_plan {
+        let handover_params = update_handover::HandoverChildParams {
+            profile,
+            data_dir: args.data_dir.clone(),
+            state_dir: args.state_dir.clone(),
+            decide_endpoint: args.decide_endpoint.clone(),
+            local_endpoint: args.local_endpoint.clone(),
+            sensor_ingest_endpoint: args.sensor_ingest_endpoint.clone(),
+            engine_bin: args.engine_bin.clone(),
+            uplink_bin: args.uplink_bin.clone(),
+            updater_bin: args.updater_bin.clone(),
+            proxy_bin: args.proxy_bin.clone(),
+            infer_bin: args.infer_bin.clone(),
+            server: args.server.clone(),
+            isolated: args.isolated,
+            deployment_id: args.deployment_id.clone(),
+            pinned_key: args.pinned_key.clone(),
+            spki_pin: args.spki_pin.clone(),
+        };
+        drop(data_dir_lock);
+        #[cfg(unix)]
+        {
+            let preserved = join_listeners_for_handover(listeners)?;
+            update_handover::execute_handover_swap(&plan, &handover_params, preserved)?;
+        }
+        #[cfg(windows)]
+        {
+            join_listeners(listeners)?;
+            update_handover::execute_handover_swap(&plan, &handover_params)?;
+        }
+        return stopping;
+    }
+    drop(data_dir_lock);
     let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {
         return Err(err);

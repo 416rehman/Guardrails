@@ -11,6 +11,7 @@ use axum::response::Response;
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
     device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
+    proto_to_update_report,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
@@ -23,9 +24,13 @@ use grdr_proto::api::inventory::{
     ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
     RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
-use grdr_proto::common::CollectionKind;
+use grdr_proto::common::{
+    AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
+};
 use grdr_wire::checkin_reply::checkin_reply_to_proto;
-use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
+use grdr_wire::device_request::{
+    CHECKIN_PATH, ENROL_DEVICE_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
+};
 use jiff::Timestamp;
 
 use crate::aip::collections::{
@@ -40,6 +45,7 @@ use crate::device_auth::{
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    run_rpc_descriptor,
 };
 use crate::store::AppState;
 
@@ -449,4 +455,96 @@ pub async fn check_integration_readiness(
         },
     )
     .await
+}
+
+static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
+    service: "grdr.fleet.v1alpha1.FleetService",
+    method: "ReportUpdate",
+    path: REPORT_UPDATE_PATH,
+    idempotency: IdempotencyLevel::Unknown,
+    scope: "inventory:write",
+    audit: AuditClass::Mutation,
+    rate_class: RateClass::Standard,
+    confirm: ConfirmClass::None,
+    mcp_exposed: false,
+    collection: Some(CollectionKind::Devices),
+};
+
+static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
+    service: "grdr.fleet.v1alpha1.FleetService",
+    method: "PendingCommands",
+    path: PENDING_COMMANDS_PATH,
+    idempotency: IdempotencyLevel::NoSideEffects,
+    scope: "inventory:read",
+    audit: AuditClass::Read,
+    rate_class: RateClass::Standard,
+    confirm: ConfirmClass::None,
+    mcp_exposed: false,
+    collection: Some(CollectionKind::Devices),
+};
+
+pub async fn report_update(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
+    let signing_state = state.clone();
+    let server_time = Timestamp::now();
+    let reply = run_rpc_descriptor(
+        &REPORT_UPDATE_DESC,
+        state,
+        request,
+        move |state, _auth, req: grdr_proto::canonical::fleet::UpdateReport| async move {
+            let model_report = proto_to_update_report(req).map_err(|detail| {
+                ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "INVALID_UPDATE_REPORT",
+                    detail,
+                    "Supply a valid UpdateReport message.",
+                )
+            })?;
+            let resp = audit_denial(
+                &state,
+                "device.update_report_denied",
+                &endpoint,
+                state
+                    .record_update_report(&endpoint, model_report, server_time)
+                    .await,
+            )
+            .await?;
+            Ok((resp, None))
+        },
+    )
+    .await;
+    sign_checkin_response(&signing_state, &binding, reply, server_time).await
+}
+
+pub async fn pending_commands(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
+    let signing_state = state.clone();
+    let server_time = Timestamp::now();
+    let reply = run_rpc_descriptor(
+        &PENDING_COMMANDS_DESC,
+        state,
+        request,
+        move |state, _auth, req: grdr_proto::canonical::fleet::PendingCommandsRequest| async move {
+            let resp = audit_denial(
+                &state,
+                "device.commands_denied",
+                &endpoint,
+                state
+                    .pending_commands_for_device(&endpoint, &req.device_id)
+                    .await,
+            )
+            .await?;
+            Ok((resp, None))
+        },
+    )
+    .await;
+    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }

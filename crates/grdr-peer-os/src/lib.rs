@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod binary_sig;
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
@@ -12,12 +13,13 @@ pub mod local_fs;
 mod macos_proc;
 #[cfg(target_os = "macos")]
 mod macos_tcp_peer;
+pub mod openpgp;
 mod parent_chain;
 pub mod path_check;
 pub mod process_name;
 mod scm_probe;
 pub mod tcp_peer;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod unix_adopt;
 #[cfg(unix)]
 mod unix_at_sys;
@@ -76,8 +78,9 @@ pub use path_check::{
     PathCheckOutcome, PathEntryType, PathNodeKind, PathWalkNode, inspect_filesystem_ancestors,
     verify_unix_path_nodes,
 };
-#[cfg(target_os = "linux")]
-pub use unix_adopt::adopt_unix_listener_fd;
+#[cfg(unix)]
+pub use unix_adopt::{adopt_unix_listener_fd, prepare_fd_for_exec, prepare_listeners_for_exec};
+pub mod win_registry;
 #[cfg(windows)]
 pub use win_peer::windows_handle_is_elevated_admin;
 pub use win_peer::windows_pid_is_elevated_admin;

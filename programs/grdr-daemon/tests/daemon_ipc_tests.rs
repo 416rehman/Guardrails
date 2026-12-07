@@ -2649,6 +2649,126 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[test]
+fn local_update_status_and_handover_flag_fail_closed() {
+    let res = run_local_update_status_and_handover_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
+    let root = RunRoot::create()?;
+    let data_dir = root.path.join("data");
+    let state_dir = root.path.join("state");
+    let handover_out = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+        .args(["--handover", "--profile", "user", "--data-dir"])
+        .arg(&data_dir)
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .env("GRDR_UPDATE_AUTHORITY", "self")
+        .output()?;
+    if handover_out.status.success() {
+        return Err("expected --handover without active marker to fail closed".into());
+    }
+
+    let (decide, local, ingest) = root.endpoints(1);
+    let _daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide, "--local-endpoint", &local])
+            .args(["--sensor-ingest-endpoint", &ingest])
+            .env("GRDR_UPDATE_AUTHORITY", "self")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+
+    let local_addr = endpoint_to_addr(&local);
+    let _link = connect_with_retry(&local_addr)?;
+    let (status_json, _) = query_status_json_and_health(&local, 1)?;
+    if status_json.get("update_authority").and_then(|v| v.as_str()) != Some("self") {
+        return Err(format!("expected self update_authority in Status: {status_json}").into());
+    }
+    if status_json
+        .get("update_missing_root_reason")
+        .and_then(|v| v.as_str())
+        .is_none_or(str::is_empty)
+    {
+        return Err(format!(
+            "expected non-empty update_missing_root_reason in Status: {status_json}"
+        )
+        .into());
+    }
+
+    let mut lchan = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+    lchan.send_frame(WireFrame::with_payload(
+        1,
+        2,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: "update-status-probe".to_string(),
+            kind: LocalCommandKind::UpdateStatus as i32,
+            argument: String::new(),
+            payload: Vec::new(),
+            limit: 0,
+        }),
+    ))?;
+    let Some(WirePayload::LocalResponse(resp)) = lchan.recv_frame()?.payload else {
+        return Err("expected LocalResponse for UpdateStatus".into());
+    };
+    if !resp.ok {
+        return Err(format!("UpdateStatus must remain readable: {resp:?}").into());
+    }
+    let action_res: grdr_wire::update_ipc::UpdateActionResult =
+        serde_json::from_slice(&resp.payload)?;
+    let snapshot = action_res.status;
+    if snapshot.authority != grdr_model::UpdateAuthority::SelfManaged {
+        return Err(format!("unexpected authority in UpdateStatus: {snapshot:?}").into());
+    }
+    if snapshot
+        .missing_root_reason
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Err(
+            format!("expected missing_root_reason in UpdateStatusSnapshot: {snapshot:?}").into(),
+        );
+    }
+    if let Ok(daemon_exe) = std::env::current_exe()
+        && let Some(grdr) = daemon_exe
+            .parent()
+            .and_then(|d| d.parent())
+            .map(|bin| bin.join(format!("grdr{}", std::env::consts::EXE_SUFFIX)))
+            .filter(|bin| bin.is_file())
+    {
+        let out = Command::new(&grdr)
+            .args(["update", "status", "--profile", "user", "--json"])
+            .env("GRDR_LOCAL_ENDPOINT", &local)
+            .env("GRDR_UPDATE_AUTHORITY", "self")
+            .output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "`grdr update status --json` failed ({}): stdout={}, stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        let env_json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        if env_json.get("type").and_then(serde_json::Value::as_str) != Some("update.status")
+            || env_json
+                .pointer("/data/missing_root_reason")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return Err(format!("`grdr update status --json` unexpected reply: {env_json}").into());
+        }
+    }
+    Ok(())
+}
+
 fn stage_trusted_test_bin(
     bin_dir: &std::path::Path,
     src: &std::path::Path,

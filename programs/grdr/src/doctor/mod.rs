@@ -408,8 +408,8 @@ mod tests {
     use crate::doctor::probes_env::sanitize_proxy_env_value;
     use crate::doctor::render::validate_doctor_report_json;
     use crate::version::{
-        ComponentInstallState, LocalInstallConfig, VersionReport, VersionSource,
-        build_version_report_from_parts,
+        ComponentInstallState, LocalInstallConfig, UpdateAuthorityKind, VersionReport,
+        VersionSource, build_version_report_from_parts,
     };
     use grdr_agents::{
         WindowsTelemetryRegistryReader, WindowsTelemetryRegistrySnapshot,
@@ -471,6 +471,8 @@ mod tests {
                 comp.version_source = VersionSource::ReleaseManifest;
             }
         }
+        rep.project_root_present = true;
+        rep.missing_project_root_reason = None;
         rep
     }
 
@@ -830,5 +832,85 @@ mod tests {
             windows: false,
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         });
+    }
+
+    #[test]
+    fn missing_project_root_fails_protected_updates_and_warns_user_profile() {
+        let mut versions = healthy_version_report(InstallProfile::Protected);
+        versions.update_authority = UpdateAuthorityKind::SelfManaged;
+        versions.project_root_present = false;
+        versions.missing_project_root_reason =
+            Some("pinned release project root `project-root.json` not found".to_owned());
+
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::NotInstalled {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+        };
+        let daemon = DaemonProbeResult::Unreachable {
+            detail: "stopped".into(),
+        };
+        let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
+            server_url: "https://server.airgap.test:8443".into(),
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: "org_local".into(),
+            server_org_id: "org_acme".into(),
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+            backfill_audit: false,
+            enrolled_user: None,
+            history_preserved_entries: 0,
+            joined_at: Timestamp::UNIX_EPOCH,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::default(),
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, false);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let non_win = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+        let ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &daemon,
+            enrolment_result: &enrolment,
+            discovery: &discovery,
+            version_report: &versions,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &non_win,
+            process_source: &processes,
+            now: Timestamp::UNIX_EPOCH,
+        };
+        let protected_sec = probes_env::probe_updates(&ctx);
+        assert_eq!(protected_sec.state, DoctorSectionState::Fail);
+
+        let user_ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::User,
+            detected_profile: InstallProfile::User,
+            ..ctx
+        };
+        let user_sec = probes_env::probe_updates(&user_ctx);
+        assert_eq!(user_sec.state, DoctorSectionState::Advisory);
+
+        let mut managed_versions = versions.clone();
+        managed_versions.update_authority = UpdateAuthorityKind::Managed;
+        let managed_ctx = DoctorProbeContext {
+            version_report: &managed_versions,
+            ..ctx
+        };
+        assert_eq!(
+            probes_env::probe_updates(&managed_ctx).state,
+            DoctorSectionState::Pass
+        );
     }
 }

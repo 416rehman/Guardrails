@@ -78,8 +78,17 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
 
     let cand_bin = root.join("candidate-slot-b.bin");
     std::fs::write(&cand_bin, b"untrusted-candidate")?;
-    let init_slot_a = root.join("slot_a.bin");
-    let init_sha = canonical_sha256(b"grdr-initial-slot-a");
+    let exe_bytes = std::fs::read(exe)?;
+    let init_slot_a = root
+        .join("slots")
+        .join("a")
+        .join(format!("v-{}", env!("CARGO_PKG_VERSION")))
+        .join(if cfg!(windows) {
+            "grdr-daemon.exe"
+        } else {
+            "grdr-daemon"
+        });
+    let init_sha = canonical_sha256(&exe_bytes);
 
     let mut child = ChildGuard(
         Command::new(exe)
@@ -246,6 +255,42 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     };
     if !q2_ev.handover_active {
         return Err("query_slots must be non-destructive to active handover marker".into());
+    }
+
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        6,
+        WirePayload::UpdaterCommand(UpdaterCommandFrame {
+            command_id: "upd-ho-consume-1".to_string(),
+            action: "consume_handover".to_string(),
+            security_floor: 1,
+            payload: Vec::new(),
+        }),
+    ))?;
+    let c1_reply = chan.recv_frame()?;
+    let Some(WirePayload::UpdaterEvent(c1_ev)) = c1_reply.payload else {
+        return Err("expected UpdaterEvent on first consume_handover".into());
+    };
+    if !c1_ev.ok || c1_ev.handover_active {
+        return Err(format!("expected valid consume_handover once: {c1_ev:?}").into());
+    }
+
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        7,
+        WirePayload::UpdaterCommand(UpdaterCommandFrame {
+            command_id: "upd-ho-consume-2".to_string(),
+            action: "consume_handover".to_string(),
+            security_floor: 1,
+            payload: Vec::new(),
+        }),
+    ))?;
+    let c2_reply = chan.recv_frame()?;
+    let Some(WirePayload::UpdaterEvent(c2_ev)) = c2_reply.payload else {
+        return Err("expected UpdaterEvent on replay consume_handover".into());
+    };
+    if c2_ev.ok {
+        return Err(format!("replay consume_handover must fail closed: {c2_ev:?}").into());
     }
 
     // Verify P7 pack purity enforcement rejects forbidden fields fail-closed.
@@ -535,15 +580,15 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         return Err("signed floor exceeding target generation must fail closed".into());
     }
 
-    // Unsigned cmd.security_floor = 99 must be ignored when DSSE statement does not sign it.
+    // Unsigned / improperly signed binary artifact must fail platform signature verification (GRDR-UPDATER-0017).
     let ok_dsse = sign_dsse_envelope(
         "application/vnd.grdr.binary-manifest+json",
         &stmt_bytes,
         &[&role_signer],
     )?;
-    let ok_ev = pinned.handle_command(
+    let unsigned_bin_ev = pinned.handle_command(
         &UpdaterCommandFrame {
-            command_id: "activate-v2".to_string(),
+            command_id: "unsigned-bin-v2".to_string(),
             action: "verify_and_activate".to_string(),
             security_floor: 99,
             payload: serde_json::to_vec(&serde_json::json!({
@@ -561,12 +606,117 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         },
         &clock,
     );
+    if unsigned_bin_ev.ok || unsigned_bin_ev.error_code != "GRDR-UPDATER-0017" {
+        return Err(format!(
+            "expected GRDR-UPDATER-0017 for unsigned binary, got {unsigned_bin_ev:?}"
+        )
+        .into());
+    }
+
+    // Signed detection pack activates cleanly at version=2 and persists TUF watermarks across restart.
+    let det_bytes = br#"{"rules":[]}"#;
+    let det_sha = canonical_sha256(det_bytes);
+    let mut det_targets_map = targets_map_clone_with_det(&det_sha, u64::try_from(det_bytes.len())?);
+    det_targets_map.insert(
+        "bin/grdrd".to_string(),
+        TargetDescriptor {
+            role: TufRole::Binaries,
+            pack_kind: PackKind::Binary,
+            signer_class: grdr_update::SignerClass::ProjectBinaries,
+            version: "0.2.0".to_string(),
+            generation: 2,
+            sha256: sha_v2.clone(),
+            length: u64::try_from(v2.len())?,
+        },
+    );
+    let det_targets = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Targets,
+            version: 2,
+            expires,
+            targets: det_targets_map,
+        },
+        &[&role_signer],
+    )?;
+    let det_tgt_bytes = serde_json::to_vec(&det_targets.signed)?;
+    let mut det_snap_map = std::collections::BTreeMap::new();
+    det_snap_map.insert(
+        TufRole::Targets,
+        SnapshotTargetRef {
+            version: 2,
+            sha256: canonical_sha256(&det_tgt_bytes),
+            length: u64::try_from(det_tgt_bytes.len())?,
+        },
+    );
+    det_snap_map.insert(
+        TufRole::Binaries,
+        SnapshotTargetRef {
+            version: 2,
+            sha256: canonical_sha256(&bin_bytes),
+            length: u64::try_from(bin_bytes.len())?,
+        },
+    );
+    let det_snapshot = sign_metadata(
+        SnapshotMetadata {
+            version: 2,
+            expires,
+            meta: det_snap_map,
+        },
+        &[&role_signer],
+    )?;
+    let det_snap_bytes = serde_json::to_vec(&det_snapshot.signed)?;
+    let det_timestamp = sign_metadata(
+        TimestampMetadata {
+            version: 2,
+            expires,
+            snapshot: SnapshotTargetRef {
+                version: 2,
+                sha256: canonical_sha256(&det_snap_bytes),
+                length: u64::try_from(det_snap_bytes.len())?,
+            },
+        },
+        &[&role_signer],
+    )?;
+    let det_stmt_bytes = serde_json::to_vec(&DsseTargetStatement {
+        target_path: "packs/det.json".to_string(),
+        sha256: det_sha.clone(),
+        length: u64::try_from(det_bytes.len())?,
+    })?;
+    let det_dsse = sign_dsse_envelope(
+        "application/vnd.grdr.pack-manifest+json",
+        &det_stmt_bytes,
+        &[&role_signer],
+    )?;
+    let ok_ev = pinned.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "activate-det-v2".to_string(),
+            action: "verify_and_activate".to_string(),
+            security_floor: 99,
+            payload: serde_json::to_vec(&serde_json::json!({
+                "pack_kind": "detection",
+                "channel": "detection",
+                "target_path": "packs/det.json",
+                "component_name": "grdr-daemon",
+                "snapshot_published_unix_s": now.as_second(),
+                "artifact_bytes": det_bytes.to_vec(),
+                "timestamp": det_timestamp,
+                "snapshot": det_snapshot,
+                "targets": det_targets,
+                "binaries_targets": bins,
+                "dsse_envelope": det_dsse
+            }))?,
+        },
+        &clock,
+    );
     if !ok_ev.ok
-        || ok_ev.active_slot != "slot_b"
+        || ok_ev.active_slot != "slot_a"
         || ok_ev.security_floor != 1
-        || !ok_ev.detail.contains(&sha_v2)
+        || !ok_ev.detail.contains(&det_sha)
     {
-        return Err(format!("expected SlotB activation preserving floor=1, got {ok_ev:?}").into());
+        return Err(format!(
+            "expected Detection pack activation preserving floor=1, got {ok_ev:?}"
+        )
+        .into());
     }
 
     // Drop and reopen worker on same state_root: persisted TUF watermarks survive restart and block v1 rollback.
@@ -597,16 +747,17 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             action: "verify_and_activate".to_string(),
             security_floor: 1,
             payload: serde_json::to_vec(&serde_json::json!({
-                "channel": "binary",
-                "target_path": "bin/grdrd",
+                "pack_kind": "detection",
+                "channel": "detection",
+                "target_path": "packs/det.json",
                 "component_name": "grdr-daemon",
                 "snapshot_published_unix_s": now.as_second(),
-                "artifact_bytes": v2.to_vec(),
-                "timestamp": timestamp,
-                "snapshot": snapshot,
+                "artifact_bytes": det_bytes.to_vec(),
+                "timestamp": det_timestamp,
+                "snapshot": det_snapshot,
                 "targets": old_targets,
                 "binaries_targets": bins,
-                "dsse_envelope": ok_dsse
+                "dsse_envelope": det_dsse
             }))?,
         },
         &clock,
@@ -614,10 +765,65 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
     if stale_replay.ok {
         return Err("reopened updater must reject TUF metadata version rollback".into());
     }
+    drop(reopened);
+
+    // Stage SlotB binary transition in SlotActivationManager and verify 3 worker crashes auto-rollback to SlotA.
+    let key_loc = grdr_updater::journal_key::resolve_journal_key_location(
+        grdr_model::InstallProfile::User,
+        &root.join("pinned"),
+    );
+    let signer = grdr_updater::journal_key::load_file_signer(
+        &key_loc,
+        grdr_updater::journal_key::JournalKeyCreation::ExistingOnly,
+    )?;
+    let boot_id = {
+        use grdr_os_clock::Clock as _;
+        clock.boot_id()?
+    };
+    let mut mgr = grdr_updater::slots::SlotActivationManager::open_existing(
+        root.join("pinned"),
+        UpdateAuthority::SelfManaged,
+        signer,
+    )?;
+    let bin_v2_verified =
+        grdr_updater::verify::DualRootVerifier::new(project_root.clone(), None, &clock)?
+            .verify_bundle(
+                &grdr_updater::verify::StagedUpdateBundle {
+                    root_kind: TufRootKind::Project,
+                    pack_kind: PackKind::Binary,
+                    channel: "binary",
+                    target_path: "bin/grdrd",
+                    component_name: "grdr-daemon",
+                    snapshot_published_unix_s: now.as_second(),
+                    artifact_bytes: v2,
+                    timestamp: &timestamp,
+                    snapshot: &snapshot,
+                    targets: &targets,
+                    binaries_targets: Some(&bins),
+                    freshness: None,
+                    dsse_envelope: &ok_dsse,
+                    compat_matrix: &grdr_compat::CompatMatrix::default_v1(),
+                },
+                now,
+            )?;
+    mgr.activate_verified_binary(&bin_v2_verified, None, now.as_second(), &boot_id, 10_000)?;
+    drop(mgr);
+
+    let mut crash_worker = UpdaterWorkerState::open_with_config(
+        root.join("pinned"),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: Some(project_root.clone()),
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )?;
 
     // 3 crashes within stabilization window auto-rollback cleanly to initial SlotA binary.
     for i in 1..=2 {
-        let ev = reopened.handle_command(
+        let ev = crash_worker.handle_command(
             &UpdaterCommandFrame {
                 command_id: format!("crash-{i}"),
                 action: "record_crash".to_string(),
@@ -630,7 +836,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             return Err(format!("should not rollback before 3 crashes: {ev:?}").into());
         }
     }
-    let crash3 = reopened.handle_command(
+    let crash3 = crash_worker.handle_command(
         &UpdaterCommandFrame {
             command_id: "crash-3".to_string(),
             action: "record_crash".to_string(),
@@ -643,11 +849,31 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         || crash3.active_slot != "slot_a"
         || !crash3.detail.contains("rolled-back-to:slot_a")
     {
-        return Err(format!("3rd crash must rollback to real slot_a.bin: {crash3:?}").into());
+        return Err(format!("3rd crash must rollback to real SlotA: {crash3:?}").into());
     }
     let _ = UpdateSlot::SlotA;
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+fn targets_map_clone_with_det(
+    sha: &str,
+    len: u64,
+) -> std::collections::BTreeMap<String, TargetDescriptor> {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(
+        "packs/det.json".to_string(),
+        TargetDescriptor {
+            role: TufRole::Targets,
+            pack_kind: PackKind::Detection,
+            signer_class: grdr_update::SignerClass::ProjectContent,
+            version: "0.2.0".to_string(),
+            generation: 2,
+            sha256: sha.to_string(),
+            length: len,
+        },
+    );
+    map
 }
 
 #[test]
@@ -1299,4 +1525,256 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback() {
+    use grdr_os_clock::Clock;
+    use grdr_update::grdrpack::{GrdrPackBuildSpec, build_grdrpack, encode_grdrpack_delta};
+    use grdr_updater::pack_stage::{
+        PreparedArtifact, prepare_binary_artifact, resolve_staged_payload_bytes,
+        verify_staged_slot_executable,
+    };
+
+    let now = jiff::Timestamp::from_second(1_760_000_000).unwrap();
+    let clock = ManualClock::new(now, std::time::Duration::from_secs(5));
+    let root = unique_test_dir("grdr-updater-pack-it");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 1. Build base + target .grdrpack and verify zstd --patch-from reconstruction + tar extraction.
+    let bin_name = if cfg!(windows) {
+        "grdr-daemon.exe"
+    } else {
+        "grdr-daemon"
+    };
+    let base_files = vec![(
+        bin_name.to_string(),
+        0o755u32,
+        b"MZ-base-daemon-image-v1".to_vec(),
+    )];
+    let base_spec = GrdrPackBuildSpec {
+        pack_id: "grdr-daemon".to_string(),
+        kind: PackKind::Binary,
+        version: "0.1.0".to_string(),
+        generation: 1,
+        target_platform: Some(if cfg!(windows) {
+            "windows-x86_64".to_string()
+        } else {
+            "linux-x86_64".to_string()
+        }),
+        entry_binary: Some(bin_name.to_string()),
+        binary_signature_path: None,
+        delta_base_sha256: None,
+    };
+    let base_pack = build_grdrpack(&base_spec, &base_files).unwrap();
+    let base_pack_path = root.join("base.grdrpack");
+    std::fs::write(&base_pack_path, &base_pack).unwrap();
+
+    let next_files = vec![
+        (
+            bin_name.to_string(),
+            0o755u32,
+            b"MZ-next-daemon-image-v2".to_vec(),
+        ),
+        ("helper.dat".to_string(), 0o644u32, b"helper-bytes".to_vec()),
+    ];
+    let next_spec = GrdrPackBuildSpec {
+        pack_id: "grdr-daemon".to_string(),
+        kind: PackKind::Binary,
+        version: "0.2.0".to_string(),
+        generation: 2,
+        target_platform: Some(if cfg!(windows) {
+            "windows-x86_64".to_string()
+        } else {
+            "linux-x86_64".to_string()
+        }),
+        entry_binary: Some(bin_name.to_string()),
+        binary_signature_path: None,
+        delta_base_sha256: Some(canonical_sha256(&base_pack)),
+    };
+    let next_pack = build_grdrpack(&next_spec, &next_files).unwrap();
+    let patch_bytes = encode_grdrpack_delta(&base_pack, &next_pack).unwrap();
+    let patch_path = root.join("next.patch");
+    std::fs::write(&patch_path, &patch_bytes).unwrap();
+
+    let (reconstructed, was_delta) = resolve_staged_payload_bytes(
+        &root,
+        None,
+        Some(std::path::Path::new("next.patch")),
+        Some(&base_pack_path),
+        None,
+    )
+    .unwrap();
+    assert!(was_delta);
+    assert_eq!(reconstructed, next_pack);
+    let PreparedArtifact::PackDirectory {
+        files,
+        entry_rel_path,
+        ..
+    } = prepare_binary_artifact(&reconstructed, "0.2.0", 2).unwrap()
+    else {
+        panic!("expected PackDirectory for .grdrpack payload");
+    };
+    assert_eq!(entry_rel_path, bin_name);
+    assert!(files.contains_key("pack.grdrpack"));
+    assert!(files.contains_key(bin_name));
+    assert!(files.contains_key("helper.dat"));
+
+    // 2. Verify staged slot executable failure refuses activation (both invalid sig & failing --self-test).
+    let slot_dir = root.join("bad-slot");
+    std::fs::create_dir_all(&slot_dir).unwrap();
+    let bad_bin = slot_dir.join(bin_name);
+    std::fs::write(&bad_bin, b"not-a-valid-binary").unwrap();
+    assert!(verify_staged_slot_executable(&slot_dir, &bad_bin, None, None, 2_000).is_err());
+
+    // 3. Verify pin, pause, last_report, rollback, and UpdateAuthority::{Managed, Image} worker actions.
+    let worker_dir = root.join("worker");
+    let _worker = UpdaterWorkerState::open_with_config(
+        worker_dir.clone(),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: None,
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let key_loc = grdr_updater::journal_key::resolve_journal_key_location(
+        grdr_model::InstallProfile::User,
+        &worker_dir,
+    );
+    let signer = grdr_updater::journal_key::load_file_signer(
+        &key_loc,
+        grdr_updater::journal_key::JournalKeyCreation::ExistingOnly,
+    )
+    .unwrap();
+    let mut mgr = grdr_updater::slots::SlotActivationManager::open_existing(
+        worker_dir.clone(),
+        UpdateAuthority::SelfManaged,
+        signer,
+    )
+    .unwrap();
+    mgr.set_pin(Some("0.1.0".to_string())).unwrap();
+    mgr.set_pause(Some("maintenance".to_string())).unwrap();
+    drop(mgr);
+
+    let mut reopened = UpdaterWorkerState::open_with_config(
+        worker_dir.clone(),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: None,
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let status_ev = reopened.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "q1".into(),
+            action: "query_slots".into(),
+            security_floor: 1,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    assert!(status_ev.ok, "{status_ev:?}");
+    let snap: grdr_wire::update_ipc::UpdateStatusSnapshot =
+        serde_json::from_str(&status_ev.detail).unwrap();
+    assert_eq!(snap.pinned_version.as_deref(), Some("0.1.0"));
+    assert!(snap.paused);
+    assert_eq!(snap.pause_reason.as_deref(), Some("maintenance"));
+
+    let pause_ev = reopened.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "resume-1".into(),
+            action: "set_pause".into(),
+            security_floor: 1,
+            payload: serde_json::to_vec(&serde_json::json!({ "reason": null })).unwrap(),
+        },
+        &clock,
+    );
+    assert!(pause_ev.ok && pause_ev.detail == "resumed", "{pause_ev:?}");
+
+    let rb_fail = reopened.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "rb-none".into(),
+            action: "rollback".into(),
+            security_floor: 1,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    assert!(!rb_fail.ok, "rollback without previous slot must fail");
+
+    let rep_ev = reopened.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "rep-1".into(),
+            action: "last_report".into(),
+            security_floor: 1,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    assert!(rep_ev.ok && rep_ev.detail != "null", "{rep_ev:?}");
+
+    let managed_dir = root.join("managed");
+    let mut managed = UpdaterWorkerState::open_with_config(
+        managed_dir,
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::Managed,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: None,
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let managed_q = managed.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "mq".into(),
+            action: "query_slots".into(),
+            security_floor: 1,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    let managed_snap: grdr_wire::update_ipc::UpdateStatusSnapshot =
+        serde_json::from_str(&managed_q.detail).unwrap();
+    assert_eq!(managed_snap.authority, UpdateAuthority::Managed);
+
+    let image_dir = root.join("image");
+    let mut image_worker = UpdaterWorkerState::open_with_config(
+        image_dir,
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::Image,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: None,
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let image_q = image_worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "iq".into(),
+            action: "query_slots".into(),
+            security_floor: 1,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    let image_snap: grdr_wire::update_ipc::UpdateStatusSnapshot =
+        serde_json::from_str(&image_q.detail).unwrap();
+    assert_eq!(image_snap.authority, UpdateAuthority::Image);
+
+    let _ = Clock::boot_id(&clock);
+    let _ = std::fs::remove_dir_all(&root);
 }

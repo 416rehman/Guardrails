@@ -10,10 +10,9 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
-use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
-use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
+use grdr_wire::messages::UplinkCommandFrame;
 use serde::Serialize;
 
 use crate::catalogue_guard::discover_installed_agents;
@@ -27,7 +26,9 @@ use crate::uplink_transport::UplinkSession;
 mod hook_spool_ingest;
 mod worker_discovery;
 
-pub(crate) use self::worker_discovery::{WorkerOverrides, resolve_worker_bins};
+pub(crate) use self::worker_discovery::{
+    WorkerOverrides, discover_trusted_sibling, resolve_worker_bins,
+};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
@@ -256,7 +257,7 @@ fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
 }
 
 /// Refreshes the uplink transport key outside the slot lock and returns the link to send on.
-fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
+pub(crate) fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
     let session = UplinkSession::from_slot(&state.uplink_child)?;
     session
         .ready_link(state)
@@ -383,33 +384,5 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
 }
 
 fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) -> bool {
-    let Some(link) = crate::child_loop::live_link(&state.updater_child) else {
-        return false;
-    };
-    let reply = link.send_updater_command(UpdaterCommandFrame {
-        command_id: format!("sched-updater-{seq}"),
-        action: "prepare_handover".to_owned(),
-        security_floor: 0,
-        payload: Vec::new(),
-    });
-    if let Ok(frame) = reply
-        && let Some(WirePayload::UpdaterEvent(ev)) = frame.payload
-        && ev.handover_active
-    {
-        let marker = format!(
-            "slot={};version={};floor={}\n",
-            ev.active_slot, ev.active_version, ev.security_floor
-        );
-        return match atomic_write_private_in_verified_dir(
-            &state_dir.join("handover.stage"),
-            marker.as_bytes(),
-        ) {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::warn!(error = %err, "handover stage marker write failed");
-                false
-            }
-        };
-    }
-    false
+    crate::update_ops::run_scheduled_updater_cycle(seq, state, state_dir)
 }

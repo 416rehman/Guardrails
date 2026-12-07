@@ -686,6 +686,14 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.fleet.v1alpha1.PendingCommandsResponse",
             fleet::PendingCommandsResponse::KNOWN_TAGS,
         ),
+        (
+            "grdr.fleet.v1alpha1.UpdateReport",
+            fleet::UpdateReport::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.ReportUpdateResponse",
+            fleet::ReportUpdateResponse::KNOWN_TAGS,
+        ),
         ("grdr.ingest.v1alpha1.LaneAck", ingest::LaneAck::KNOWN_TAGS),
         (
             "grdr.ingest.v1alpha1.FlowControl",

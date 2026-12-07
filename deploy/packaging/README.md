@@ -27,6 +27,8 @@ The package definitions take their inputs from environment variables, for exampl
 GRDR_VERSION=<version> GRDR_BIN_DIR=target/release NFPM_ARCH=amd64 nfpm package -f deploy/packaging/deb/nfpm.yaml -p deb
 ```
 
+All endpoint packages bundle or expect the release ceremony TUF root (`deploy/release/tuf/1.root.json`) installed as `project-root.json` (`/etc/grdr/project-root.json` on deb/rpm, `C:\ProgramData\<Brand>\project-root.json` on Windows MSI, and `/Library/Application Support/grdr/project-root.json` when staging the macOS `.pkg` root).
+
 This needs [`nfpm`](https://nfpm.goreleaser.com/) and built release binaries.
 
 ## Limits

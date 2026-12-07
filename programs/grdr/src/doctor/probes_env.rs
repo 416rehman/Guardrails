@@ -29,7 +29,7 @@ use crate::egress::{
 };
 use crate::enrol_tls::https_origin;
 use crate::server_preflight::{env_ssl_cert_file, probe_https_endpoint_tls};
-use crate::version::ComponentInstallState;
+use crate::version::{ComponentInstallState, UpdateAuthorityKind};
 use grdr_model::enrolment::DeviceLifecycleState;
 
 const PROXY_ENV_KEYS: &[&str] = &[
@@ -260,6 +260,30 @@ pub fn probe_updates(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
             ),
             Some(
                 "Reinstall Guardrails from a signed release package to restore binary trust."
+                    .to_owned(),
+            ),
+        )
+    } else if report.update_authority != UpdateAuthorityKind::Managed
+        && !report.project_root_present
+    {
+        let state = match ctx.requested_profile {
+            InstallProfile::Protected => DoctorSectionState::Fail,
+            InstallProfile::User => DoctorSectionState::Advisory,
+        };
+        let reason = report
+            .missing_project_root_reason
+            .as_deref()
+            .unwrap_or("pinned release project root `project-root.json` not found");
+        (
+            state,
+            CODE_DOC_UPDATES_ADVISORY,
+            format!(
+                "Pinned release TUF project root missing ({reason}); update authority: {}, CLI {}.",
+                report.update_authority.as_str(),
+                report.cli_version
+            ),
+            Some(
+                "Install signed `project-root.json` into the Guardrails data or system config directory so update verification can anchor trust."
                     .to_owned(),
             ),
         )

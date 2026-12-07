@@ -33,7 +33,8 @@ use grdr_hook::floor_fallback::evaluate_signed_floor_fallback;
 use grdr_hook::ipc_client::evaluate_against_daemon_or_floor;
 use grdr_hook::json_scan::scan_hook_json;
 use grdr_hook::offline_spool::{
-    active_handover_remaining_ms, enqueue_offline_metadata, hook_offline_spool_cap_bytes,
+    active_handover_remaining_ms_for_profile, enqueue_offline_metadata,
+    hook_offline_spool_cap_bytes,
 };
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -649,28 +650,70 @@ fn run_dialect_and_codec_checks() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_spool_rotation_and_handover_checks() -> Result<(), Box<dyn Error>> {
+    use grdr_crypto::SigningKeypair;
+    use grdr_os_clock::{Clock, SystemClock};
+
     let dir = temp_state_dir("spool-rot")?;
+    let kp = SigningKeypair::generate()?;
+    let boot_id = SystemClock::new().boot_id().unwrap_or_default();
+    let sha = grdr_crypto::sha256_hex(b"daemon-v2");
+    fs::write(
+        dir.join("handover.pub"),
+        format!("{}:{}\n", kp.key_id(), kp.public_key_b64()),
+    )?;
+
+    let sign_marker = |version: u32,
+                       status: &str,
+                       created: u64,
+                       expires: u64,
+                       b_id: &str,
+                       signer: &SigningKeypair,
+                       tamper_after: bool|
+     -> String {
+        let bin_path = if cfg!(windows) {
+            r"C:\ProgramData\grdr\slots\b\v-0.2.0\grdr-daemon.exe"
+        } else {
+            "/var/lib/grdr/slots/b/v-0.2.0/grdr-daemon"
+        };
+        let esc_bin = bin_path.replace('\\', "\\\\");
+        let canonical = format!(
+            "{{\"version\":1,\"marker_status\":\"active\",\"target_slot\":\"slot_b\",\"target_binary_path\":\"{esc_bin}\",\"target_sha256\":\"{sha}\",\"boot_id\":\"{b_id}\",\"created_mono_ms\":{created},\"expires_mono_ms\":{expires},\"issued_wall_unix_ms\":1760000000000,\"expires_wall_unix_ms\":1760000001800}}"
+        );
+        let sig = signer.sign_bytes("grdr-handover-marker-v1", canonical.as_bytes());
+        let final_sha = if tamper_after {
+            grdr_crypto::sha256_hex(b"tampered")
+        } else {
+            sha.clone()
+        };
+        format!(
+            "{{\"version\":{version},\"marker_status\":\"{status}\",\"target_slot\":\"slot_b\",\"target_binary_path\":\"{esc_bin}\",\"target_sha256\":\"{final_sha}\",\"boot_id\":\"{b_id}\",\"created_mono_ms\":{created},\"expires_mono_ms\":{expires},\"issued_wall_unix_ms\":1760000000000,\"expires_wall_unix_ms\":1760000001800,\"key_id\":\"{}\",\"signature_b64\":\"{sig}\"}}",
+            signer.key_id()
+        )
+    };
+    let foreign_kp = SigningKeypair::generate()?;
 
     for invalid in [
-        "99999999",
-        "{\"version\":2,\"marker_status\":\"active\",\"created_mono_ms\":100,\"expires_mono_ms\":500}",
-        "{\"version\":1,\"marker_status\":\"inactive\",\"created_mono_ms\":100,\"expires_mono_ms\":500}",
-        "{\"version\":1,\"marker_status\":\"active\",\"created_mono_ms\":1000,\"expires_mono_ms\":1500}",
-        "{\"version\":1,\"marker_status\":\"active\",\"created_mono_ms\":100,\"expires_mono_ms\":2500}",
+        "99999999".to_string(),
+        sign_marker(2, "active", 100, 500, &boot_id, &kp, false),
+        sign_marker(1, "inactive", 100, 500, &boot_id, &kp, false),
+        sign_marker(1, "active", 1000, 1500, &boot_id, &kp, false),
+        sign_marker(1, "active", 100, 2500, &boot_id, &kp, false),
+        sign_marker(1, "active", 200, 1500, "wrong-boot-id", &kp, false),
+        sign_marker(1, "active", 200, 1500, &boot_id, &foreign_kp, false),
+        sign_marker(1, "active", 200, 1500, &boot_id, &kp, true),
+        "{\"version\":1,\"marker_status\":\"active\",\"target_slot\":\"slot_b\",\"created_mono_ms\":200,\"expires_mono_ms\":1500}".to_string(),
     ] {
-        fs::write(dir.join("handover"), invalid)?;
-        if active_handover_remaining_ms(&dir, 300).is_some() {
-            return Err(format!("invalid handover marker accepted: {invalid}").into());
+        fs::write(dir.join("handover"), &invalid)?;
+        if active_handover_remaining_ms_for_profile(&dir, 300, false).is_some() {
+            return Err(format!("invalid/forged handover marker accepted: {invalid}").into());
         }
     }
-    fs::write(
-        dir.join("handover"),
-        "{\"version\":1,\"marker_status\":\"active\",\"created_mono_ms\":200,\"expires_mono_ms\":1500}",
-    )?;
+    let valid = sign_marker(1, "active", 200, 1500, &boot_id, &kp, false);
+    fs::write(dir.join("handover"), valid)?;
     check_eq(
-        &active_handover_remaining_ms(&dir, 300),
+        &active_handover_remaining_ms_for_profile(&dir, 300, false),
         &Some(1200),
-        "valid handover remaining ms",
+        "valid signed handover remaining ms",
     )?;
 
     let cap_bytes = hook_offline_spool_cap_bytes()?;

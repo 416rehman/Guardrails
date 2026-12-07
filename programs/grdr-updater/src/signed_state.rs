@@ -17,6 +17,7 @@ pub(crate) const SLOT_JOURNAL_FILE: &str = "slots.journal.json";
 pub(crate) const SLOT_A_BINARY_FILE: &str = "slot_a.bin";
 pub(crate) const SLOT_B_BINARY_FILE: &str = "slot_b.bin";
 pub(crate) const SLOT_BINARY_FILES: [&str; 2] = [SLOT_A_BINARY_FILE, SLOT_B_BINARY_FILE];
+pub(crate) const SLOTS_DIR_FILES: [&str; 3] = ["slots/a", "slots/b", "slots/active-slot.json"];
 
 /// A journal the updater signs with its journal key.
 pub(crate) struct SignedJournal {
@@ -64,9 +65,9 @@ pub(crate) fn present_journals(
     Ok(present)
 }
 
-/// Whether either slot binary exists in `state_root`.
+/// Whether either legacy or versioned slot artifacts exist in `state_root`.
 pub(crate) fn slot_binary_exists(state_root: &Path) -> Result<bool, UpdaterError> {
-    for file in SLOT_BINARY_FILES {
+    for file in SLOT_BINARY_FILES.iter().chain(SLOTS_DIR_FILES.iter()) {
         if path_exists_nofollow(&state_root.join(file))? {
             return Ok(true);
         }

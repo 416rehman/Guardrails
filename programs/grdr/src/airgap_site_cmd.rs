@@ -61,8 +61,38 @@ pub struct KeysInitArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum UpdateCommand {
+    /// Inspect daemon update authority, A/B slot state, and pending rollout status.
+    Status(crate::update_cli::UpdateControlArgs),
+    /// Check configured update sources for signed updates without applying.
+    Check(crate::update_cli::UpdateControlArgs),
+    /// Verify, stage, and apply a signed endpoint update (`--dry-run` plans without swapping).
+    Apply(crate::update_cli::UpdateApplyArgs),
+    /// Revert to the previous known-good A/B slot.
+    Rollback(crate::update_cli::UpdateReasonArgs),
+    /// Pause automatic endpoint updates.
+    Pause(crate::update_cli::UpdateReasonArgs),
+    /// Resume automatic endpoint updates.
+    Resume(crate::update_cli::UpdateControlArgs),
+    /// Pin endpoint updates to a specific release version or clear with `--clear`.
+    Pin(crate::update_cli::UpdatePinArgs),
     /// Verify a bundle, a mirror export or a directory offline and stage it as if downloaded.
     Import(Box<UpdateImportArgs>),
+}
+
+impl UpdateCommand {
+    #[must_use]
+    pub const fn contract_verb(&self) -> &'static str {
+        match self {
+            Self::Status(_) => "status",
+            Self::Check(_) => "check",
+            Self::Apply(_) => "apply",
+            Self::Rollback(_) => "rollback",
+            Self::Pause(_) => "pause",
+            Self::Resume(_) => "resume",
+            Self::Pin(_) => "pin",
+            Self::Import(_) => "import",
+        }
+    }
 }
 
 pub fn handle_site_server_command(cmd: SiteServerCommand) -> ExitCode {
@@ -75,6 +105,13 @@ pub fn handle_site_server_command(cmd: SiteServerCommand) -> ExitCode {
 
 pub fn handle_update_command(cmd: UpdateCommand) -> ExitCode {
     match cmd {
+        UpdateCommand::Status(ref args) => crate::update_cli::handle_update_status(args),
+        UpdateCommand::Check(ref args) => crate::update_cli::handle_update_check(args),
+        UpdateCommand::Apply(ref args) => crate::update_cli::handle_update_apply(args),
+        UpdateCommand::Rollback(ref args) => crate::update_cli::handle_update_rollback(args),
+        UpdateCommand::Pause(ref args) => crate::update_cli::handle_update_pause(args),
+        UpdateCommand::Resume(ref args) => crate::update_cli::handle_update_resume(args),
+        UpdateCommand::Pin(ref args) => crate::update_cli::handle_update_pin(args),
         UpdateCommand::Import(args) => handle_update_import(*args),
     }
 }

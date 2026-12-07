@@ -125,6 +125,10 @@ pub fn resolve_data_dirs(
     }
 }
 
+pub(crate) fn protected_data_dir_for(platform: PlatformKind, names: &BrandDataDirs) -> PathBuf {
+    protected_data_dir(platform, names)
+}
+
 fn protected_data_dir(platform: PlatformKind, names: &BrandDataDirs) -> PathBuf {
     match platform {
         PlatformKind::Linux => PathBuf::from(LINUX_PROTECTED_ROOT).join(&names.namespace),

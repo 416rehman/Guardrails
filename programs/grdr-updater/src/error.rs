@@ -78,6 +78,20 @@ pub enum UpdaterError {
         "[GRDR-UPDATER-0016] pre-GA updater state is not signed by its own journal key; reset the updater state to continue: {detail}"
     )]
     LegacyStateUnverified { detail: String },
+
+    #[error("[GRDR-UPDATER-0017] platform binary signature verification failed: {detail}")]
+    BinarySignatureRejected { detail: String },
+
+    #[error("[GRDR-UPDATER-0018] staged binary --self-test failed: {detail}")]
+    SelfTestFailed { detail: String },
+
+    #[error("[GRDR-UPDATER-0019] endpoint updates are paused: {reason}")]
+    UpdatePaused { reason: String },
+
+    #[error(
+        "[GRDR-UPDATER-0020] candidate version {candidate} ignored because version {pinned} is pinned"
+    )]
+    VersionPinned { pinned: String, candidate: String },
 }
 
 impl UpdaterError {
@@ -101,6 +115,10 @@ impl UpdaterError {
             Self::JournalKeyCustody { .. } => "GRDR-UPDATER-0014",
             Self::JournalUntrusted { .. } => "GRDR-UPDATER-0015",
             Self::LegacyStateUnverified { .. } => "GRDR-UPDATER-0016",
+            Self::BinarySignatureRejected { .. } => "GRDR-UPDATER-0017",
+            Self::SelfTestFailed { .. } => "GRDR-UPDATER-0018",
+            Self::UpdatePaused { .. } => "GRDR-UPDATER-0019",
+            Self::VersionPinned { .. } => "GRDR-UPDATER-0020",
         }
     }
 }

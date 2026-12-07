@@ -7,7 +7,7 @@ use std::path::Path;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroize;
 
@@ -202,6 +202,11 @@ pub fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
 #[must_use]
 pub fn sha256_digest(bytes: &[u8]) -> [u8; SHA256_DIGEST_LEN] {
     Sha256::digest(bytes).into()
+}
+
+#[must_use]
+pub fn sha512_digest(bytes: &[u8]) -> [u8; 64] {
+    Sha512::digest(bytes).into()
 }
 
 #[must_use]

@@ -126,6 +126,13 @@ pub enum LocalCommandKind {
     GetApproval = 15,
     AnswerApproval = 16,
     PrepareQueuedApproval = 17,
+    UpdateStatus = 18,
+    UpdateCheck = 19,
+    UpdateApply = 20,
+    UpdateRollback = 21,
+    UpdatePause = 22,
+    UpdateResume = 23,
+    UpdatePin = 24,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

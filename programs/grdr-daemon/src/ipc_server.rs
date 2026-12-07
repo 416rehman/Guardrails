@@ -26,7 +26,16 @@ const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 
 struct ActiveWorkerPermit(Arc<AtomicUsize>);
 
-type ListenerThread = JoinHandle<Result<(), IpcServerError>>;
+#[cfg(unix)]
+pub(crate) type PreservedUnixListeners =
+    Vec<(EndpointServiceKind, std::os::unix::net::UnixListener)>;
+
+#[cfg(unix)]
+type ListenerExit = Option<(EndpointServiceKind, std::os::unix::net::UnixListener)>;
+#[cfg(windows)]
+type ListenerExit = ();
+
+pub type ListenerThread = JoinHandle<Result<ListenerExit, IpcServerError>>;
 
 impl Drop for ActiveWorkerPermit {
     fn drop(&mut self) {
@@ -39,6 +48,7 @@ pub fn start_listeners(
     services: &[(EndpointServiceKind, Option<&str>)],
     state: &DaemonState,
     stop: &Arc<AtomicBool>,
+    preserve_for_handover: &Arc<AtomicBool>,
 ) -> Result<Vec<ListenerThread>, DaemonError> {
     let endpoints = services
         .iter()
@@ -51,17 +61,21 @@ pub fn start_listeners(
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
 
     let mut listeners = Vec::with_capacity(endpoints.len());
-    for mut bound in endpoints {
+    for bound in endpoints {
+        #[cfg(unix)]
+        let mut bound = bound;
         #[cfg(unix)]
         if let Some(gap) = bound.adoption_gap.take() {
             state.report_endpoint_gap(gap);
         }
         let state = state.clone();
         let listener_stop = Arc::clone(stop);
+        let preserve = Arc::clone(preserve_for_handover);
         let name = format!("ipc-{:?}", bound.auth.service);
         match std::thread::Builder::new().name(name).spawn(move || {
             let active_workers = Arc::new(AtomicUsize::new(0));
-            let result = serve_platform_loop(&mut bound, &state, &listener_stop, &active_workers);
+            let result =
+                serve_platform_loop(bound, &state, &listener_stop, &preserve, &active_workers);
             listener_stop.store(true, Ordering::SeqCst);
             result
         }) {
@@ -82,7 +96,9 @@ pub fn join_listeners(listeners: Vec<ListenerThread>) -> Result<(), DaemonError>
     let mut result = Ok(());
     for listener in listeners {
         let joined = match listener.join() {
-            Ok(res) => res.map_err(|err| DaemonError::RuntimeFailed(err.to_string())),
+            Ok(res) => res
+                .map(|_| ())
+                .map_err(|err| DaemonError::RuntimeFailed(err.to_string())),
             Err(_) => Err(DaemonError::RuntimeFailed(
                 "IPC listener panicked".to_string(),
             )),
@@ -90,6 +106,36 @@ pub fn join_listeners(listeners: Vec<ListenerThread>) -> Result<(), DaemonError>
         result = result.and(joined);
     }
     result
+}
+
+#[cfg(unix)]
+pub(crate) fn join_listeners_for_handover(
+    listeners: Vec<ListenerThread>,
+) -> Result<PreservedUnixListeners, DaemonError> {
+    let mut preserved = Vec::with_capacity(listeners.len());
+    let mut first_err: Option<DaemonError> = None;
+    for listener in listeners {
+        match listener.join() {
+            Ok(Ok(Some(pair))) => preserved.push(pair),
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                if first_err.is_none() {
+                    first_err = Some(DaemonError::RuntimeFailed(err.to_string()));
+                }
+            }
+            Err(_) => {
+                if first_err.is_none() {
+                    first_err = Some(DaemonError::RuntimeFailed(
+                        "IPC listener panicked".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(preserved)
 }
 
 fn resolve_service_endpoint(
@@ -151,13 +197,13 @@ fn resolve_service_endpoint(
 pub(crate) fn adopt_service_listener(
     service: EndpointServiceKind,
 ) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
-    let name = match service {
-        EndpointServiceKind::Decide => "decide",
-        EndpointServiceKind::Local => "local",
+    let (name, optional_if_absent) = match service {
+        EndpointServiceKind::Decide => ("decide", false),
+        EndpointServiceKind::Local => ("local", false),
+        EndpointServiceKind::SensorIngest => ("sensor_ingest", true),
         _ => return Ok(None),
     };
-    #[cfg(target_os = "linux")]
-    if let Some(listener) = try_adopt_systemd_listener(name)? {
+    if let Some(listener) = try_adopt_systemd_listener(name, optional_if_absent)? {
         return Ok(Some(listener));
     }
     let Some(fd) = grdr_os_service::unix_control::activate_macos_sockets(name)
@@ -169,9 +215,10 @@ pub(crate) fn adopt_service_listener(
     Ok(Some(std::os::unix::net::UnixListener::from(fd)))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn try_adopt_systemd_listener(
     expected_name: &str,
+    optional_if_absent: bool,
 ) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
     let raw_fds = std::env::var("LISTEN_FDS").ok();
     if raw_fds.as_deref().is_none_or(|v| v.trim().is_empty()) {
@@ -200,7 +247,7 @@ fn try_adopt_systemd_listener(
         })?;
         return Ok(Some(listener));
     }
-    if !adopted.is_empty() {
+    if !adopted.is_empty() && !optional_if_absent {
         return Err(IpcServerError::Failed(format!(
             "systemd LISTEN_FDNAMES missing expected socket `{expected_name}`"
         )));
@@ -210,9 +257,10 @@ fn try_adopt_systemd_listener(
 
 #[cfg(windows)]
 fn serve_platform_loop(
-    bound: &mut BoundEndpoint,
+    mut bound: BoundEndpoint,
     state: &DaemonState,
     stop: &Arc<AtomicBool>,
+    _preserve_for_handover: &Arc<AtomicBool>,
     active_workers: &Arc<AtomicUsize>,
 ) -> Result<(), IpcServerError> {
     let auth = Arc::new(bound.auth.clone());
@@ -260,11 +308,12 @@ fn serve_platform_loop(
 
 #[cfg(unix)]
 fn serve_platform_loop(
-    bound: &mut BoundEndpoint,
+    mut bound: BoundEndpoint,
     state: &DaemonState,
     stop: &Arc<AtomicBool>,
+    preserve_for_handover: &Arc<AtomicBool>,
     active_workers: &Arc<AtomicUsize>,
-) -> Result<(), IpcServerError> {
+) -> Result<ListenerExit, IpcServerError> {
     use grdr_ipc_os::transport::{FixedTimestampSource, IpcDeadline};
     use grdr_os_clock::{Clock, SystemClock};
     let clock = SystemClock::new();
@@ -317,7 +366,10 @@ fn serve_platform_loop(
     }
     bound.acceptor.stop();
     join_all_workers(workers);
-    Ok(())
+    if preserve_for_handover.load(Ordering::SeqCst) {
+        return Ok(Some(bound.disarm_unlink_and_take_listener()));
+    }
+    Ok(None)
 }
 
 fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>) {

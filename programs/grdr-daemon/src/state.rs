@@ -5,6 +5,7 @@
 //! Privileged daemon state, signing keypair, segmented hash-chained spool, zstd SQLite
 //! flight recorder (`recorder.db`), signed `audit.checkpoint`, and floor fallback evaluation.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,7 @@ pub struct DaemonState {
     pub engine: Arc<Mutex<ChildSlot>>,
     pub uplink_child: Arc<Mutex<ChildSlot>>,
     pub updater_child: Arc<Mutex<ChildSlot>>,
+    pub(crate) pending_handover: Arc<Mutex<Option<crate::update_handover::HandoverPlan>>>,
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
     /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
@@ -284,6 +286,21 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
+        #[cfg(windows)]
+        let registry_auth = grdr_peer_os::win_registry::read_windows_update_authority();
+        #[cfg(not(windows))]
+        let registry_auth = None;
+        let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
+        let update_env = grdr_wire::install_settings::resolve_update_environment(
+            profile,
+            &data_dir,
+            Some(&state_dir),
+            registry_auth,
+            env_auth.as_deref(),
+        );
+        if let Some(ref reason) = update_env.missing_project_root_reason {
+            tracing::warn!(%reason, "release TUF project-root.json absent");
+        }
         let mut data = DaemonData {
             device_id,
             hostname,
@@ -334,6 +351,12 @@ impl DaemonState {
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
             endpoint_gaps: Vec::new(),
+            update_authority: update_env.authority,
+            update_status: None,
+            update_missing_root_reason: update_env.missing_project_root_reason,
+            pending_update_reports: VecDeque::new(),
+            executed_command_ids: VecDeque::new(),
+            handover_consumed: false,
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants
@@ -345,6 +368,7 @@ impl DaemonState {
             engine: Arc::new(Mutex::new(ChildSlot::empty())),
             uplink_child: Arc::new(Mutex::new(ChildSlot::empty())),
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
+            pending_handover: Arc::new(Mutex::new(None)),
             ipc_drops: Arc::new(AtomicU64::new(0)),
             sensor_ingest_limiter: Arc::new(
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),

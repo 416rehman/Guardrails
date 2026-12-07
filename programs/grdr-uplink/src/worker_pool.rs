@@ -199,6 +199,60 @@ impl WorkerHttpPool {
             max_bytes,
         ))
     }
+
+    pub(crate) fn get_bounded_bytes(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let client = client.clone();
+            let url = url.to_owned();
+            return std::thread::spawn(move || {
+                let fallback_rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| UplinkError::Transport {
+                        detail: format!("create fallback uplink HTTP runtime: {e}"),
+                    })?;
+                fallback_rt.block_on(execute_bounded_get(&client, &url, max_bytes))
+            })
+            .join()
+            .map_err(|_| UplinkError::Transport {
+                detail: "uplink GET worker thread panicked".to_string(),
+            })?;
+        }
+        self.runtime
+            .block_on(execute_bounded_get(client, url, max_bytes))
+    }
+}
+
+pub(crate) async fn execute_bounded_get(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| UplinkError::Transport {
+            detail: format!("HTTPS GET failed: {e}"),
+        })?;
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    if let Some(len) = resp.content_length()
+        && len > u64::try_from(max_bytes).unwrap_or(u64::MAX)
+    {
+        return Err(UplinkError::AckUnverified {
+            reason: "HTTP response content-length exceeds limit".to_string(),
+        });
+    }
+    let raw_buf = read_bounded_chunks(&mut resp, max_bytes).await?;
+    let content_encoding = extract_single_content_encoding(&headers)?;
+    let decoded = decode_http_response_body(content_encoding.as_deref(), &raw_buf, max_bytes)?;
+    Ok((status, headers, decoded))
 }
 
 pub(crate) async fn execute_bounded_post(

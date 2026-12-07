@@ -203,6 +203,8 @@ impl_known_field_tags!(
     fleet::WaitResponse => [1, 2, 3],
     fleet::PendingCommandsRequest => [1],
     fleet::PendingCommandsResponse => [1],
+    fleet::UpdateReport => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    fleet::ReportUpdateResponse => [1, 2],
     ingest::LaneAck => [1, 2, 3, 4, 5],
     ingest::FlowControl => [1, 2, 3, 4],
     ingest::PushBatchRequest => [1, 2, 3, 4, 5, 6, 7, 8, 9],

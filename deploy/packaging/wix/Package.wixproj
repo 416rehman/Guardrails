@@ -9,7 +9,7 @@
     <BrandManifest>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\..\contracts\interface\brand\brand.toml'))</BrandManifest>
     <DaemonServiceName>$([System.Text.RegularExpressions.Regex]::Match('$(BrandManifest)', '(?m)^windows_daemon_service\s*=\s*"([^"]+)"').Groups[1].Value)</DaemonServiceName>
     <WindowsDataDir>$([System.Text.RegularExpressions.Regex]::Match('$(BrandManifest)', '(?m)^windows_data_dir\s*=\s*"([^"]+)"').Groups[1].Value)</WindowsDataDir>
-    <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);DaemonServiceName=$(DaemonServiceName);WindowsDataDir=$(WindowsDataDir)</DefineConstants>
+    <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);DaemonServiceName=$(DaemonServiceName);WindowsDataDir=$(WindowsDataDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
@@ -17,5 +17,6 @@
   <Target Name="ValidateWindowsIdentity" BeforeTargets="CoreCompile">
     <Error Condition="'$(WindowsDataDir)' == ''" Text="The brand manifest must define windows_data_dir." />
     <Error Condition="'$(DaemonServiceName)' == ''" Text="The brand manifest must define windows_daemon_service." />
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json')" Text="The release TUF root deploy\release\tuf\1.root.json is missing." />
   </Target>
 </Project>

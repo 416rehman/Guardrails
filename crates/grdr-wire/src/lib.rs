@@ -18,7 +18,15 @@ pub mod endpoint;
 pub mod enrolment_file;
 pub mod hook_spool;
 pub mod install_layout;
+pub mod install_settings;
 pub mod socket_units;
+pub mod tar_archive;
+#[cfg(feature = "json-envelope")]
+pub mod update_ipc;
+pub mod zstd_block;
+pub mod zstd_codec;
+pub mod zstd_fse;
+pub mod zstd_literals;
 pub use codes::{
     CODE_WIRE_CODEC, CODE_WIRE_CRYPTO, CODE_WIRE_EGRESS_BLOCKED, CODE_WIRE_EXPIRED_TIMESTAMP,
     CODE_WIRE_FLOOR_EMPTY_KEYS, CODE_WIRE_FLOOR_EXPIRED, CODE_WIRE_FLOOR_INVALID_HEADER,
