@@ -73,8 +73,13 @@ pub async fn deliver_syslog_rfc5425(
     }
     let tcp = connect_tcp(&target, timeout).await?;
     if use_tls {
-        let mut tls = connect_tls(&target, tcp, None, timeout).await?;
+        let tls_config = policy.tls_client_config()?;
+        let mut tls = connect_tls(&target, tcp, tls_config, timeout).await?;
         write_all_flushed(&mut tls, &payload, timeout).await?;
+        tokio::time::timeout(timeout, tls.shutdown())
+            .await
+            .map_err(|_| ExportError::Transient("syslog TLS shutdown timed out".to_owned()))?
+            .map_err(|e| ExportError::Transient(format!("syslog TLS shutdown failed: {e}")))?;
     } else {
         let mut plain = tcp;
         write_all_flushed(&mut plain, &payload, timeout).await?;
