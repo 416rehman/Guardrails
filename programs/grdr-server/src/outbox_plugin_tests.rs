@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -12,7 +14,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::{Sha256Hasher, SigningKeypair};
 use grdr_egress::{EgressPolicy, OrgEgressSettings};
-use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::{AdapterFuture, AdapterKind, IntegrationAdapter};
 use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
 use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRegistration};
@@ -21,6 +22,7 @@ use grdr_integrations::plugin_host::{
     GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginLifecycleState, PluginPlatform,
     PluginProcessHandle, SpawnedPluginProcess, detached_sig_path,
 };
+use grdr_integrations::{CODE_PLUGIN_BINARY_UNTRUSTED, IntegrationError};
 use grdr_model::IntegrationHealthState;
 use grdr_ports::OrgId;
 use grdr_proto::canonical::common_types::ProtoDuration;
@@ -292,7 +294,11 @@ fn server_os_platform_refuses_untrusted_digest_and_signing_identity_with_coded_e
     let bad_digest_err = platform
         .verify_binary(&bin_path, &"00".repeat(32), &good_id)
         .expect_err("bad digest refused");
-    assert!(bad_digest_err.to_string().contains("GRDR-INTEG-0002"));
+    assert!(
+        bad_digest_err
+            .to_string()
+            .contains(CODE_PLUGIN_BINARY_UNTRUSTED)
+    );
     assert!(bad_digest_err.to_string().contains("SHA-256"));
 
     let wrong_kp = SigningKeypair::generate().expect("wrong kp");
@@ -300,7 +306,11 @@ fn server_os_platform_refuses_untrusted_digest_and_signing_identity_with_coded_e
     let bad_sig_err = platform
         .verify_binary(&bin_path, &actual_hex, &wrong_id)
         .expect_err("wrong signing identity refused");
-    assert!(bad_sig_err.to_string().contains("GRDR-INTEG-0002"));
+    assert!(
+        bad_sig_err
+            .to_string()
+            .contains(CODE_PLUGIN_BINARY_UNTRUSTED)
+    );
     assert!(bad_sig_err.to_string().contains("signature"));
 
     drop(pinned);

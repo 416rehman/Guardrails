@@ -12,6 +12,9 @@ use grdr_core::analyze::pack_lists::{ContentRecogniserCatalog, default_content_r
 use grdr_core::detect::yaml::{YamlValue, parse_yaml};
 
 use crate::ExportError;
+use crate::secret_spans::{
+    append_auth_scheme_spans, append_key_separator_spans, merge_spans, url_userinfo_spans,
+};
 
 const EMBEDDED_SECRET_MARKERS_YAML: &str = include_str!("../../../packs/lists/secret-markers.yaml");
 
@@ -125,28 +128,15 @@ impl SecretMarkerPack {
             spans.push((start, end));
         }
         let lower = text.to_ascii_lowercase();
-        for scheme in &self.auth_schemes {
-            for start in word_starts(&lower, scheme) {
-                let after = start.saturating_add(scheme.len());
-                let cred_start = skip_spaces(text, after);
-                let cred_end = credential_end(text, cred_start);
-                if cred_start > after
-                    && text
-                        .get(cred_start..cred_end)
-                        .is_some_and(|c| c.chars().count() >= self.min_credential_chars)
-                {
-                    spans.push((start, cred_end));
-                }
-            }
-        }
+        append_auth_scheme_spans(
+            text,
+            &lower,
+            &self.auth_schemes,
+            self.min_credential_chars,
+            &mut spans,
+        );
         for sep in &self.key_separators {
-            for (start, _) in lower.match_indices(sep.as_str()) {
-                let value_start = skip_quote(text, start.saturating_add(sep.len()));
-                let value_end = value_end(text, value_start);
-                if value_end > value_start {
-                    spans.push((value_start, value_end));
-                }
-            }
+            append_key_separator_spans(text, &lower, sep, &self.replacement, &mut spans);
         }
         spans.extend(url_userinfo_spans(text));
         if spans.is_empty() {
@@ -266,71 +256,4 @@ fn marker_list(
         out.push(value);
     }
     Ok(out)
-}
-
-fn word_starts<'a>(lower: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
-    lower.match_indices(word).filter_map(move |(start, _)| {
-        let before_ok = lower
-            .get(..start)
-            .and_then(|s| s.chars().next_back())
-            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        before_ok.then_some(start)
-    })
-}
-
-fn url_userinfo_spans(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
-    text.match_indices("://").filter_map(move |(pos, sep)| {
-        let auth_start = pos.saturating_add(sep.len());
-        let rest = text.get(auth_start..)?;
-        let auth_len = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
-            .unwrap_or(rest.len());
-        let at = rest.get(..auth_len)?.rfind('@')?;
-        Some((auth_start, auth_start.saturating_add(at)))
-    })
-}
-
-fn skip_spaces(text: &str, from: usize) -> usize {
-    let tail = text.get(from..).unwrap_or("");
-    let skipped = tail
-        .len()
-        .saturating_sub(tail.trim_start_matches([' ', '\t']).len());
-    from.saturating_add(skipped)
-}
-
-fn credential_end(text: &str, from: usize) -> usize {
-    let tail = text.get(from..).unwrap_or("");
-    let len = tail
-        .find(|c: char| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '+' | '/' | '='))
-        })
-        .unwrap_or(tail.len());
-    from.saturating_add(len)
-}
-
-fn skip_quote(text: &str, from: usize) -> usize {
-    match text.get(from..).and_then(|t| t.chars().next()) {
-        Some('"' | '\'') => from.saturating_add(1),
-        _ => from,
-    }
-}
-
-fn value_end(text: &str, from: usize) -> usize {
-    let tail = text.get(from..).unwrap_or("");
-    let len = tail
-        .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ',' | ';' | '}' | ']'))
-        .unwrap_or(tail.len());
-    from.saturating_add(len)
-}
-
-fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    spans.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
-    for (start, end) in spans {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    merged
 }

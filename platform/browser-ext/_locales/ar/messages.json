@@ -1,5 +1,7 @@
 {
   "extTitle": { "message": "Guardrails ADR" },
+  "unconfiguredHeading": { "message": "لا تخضع هذه الإضافة لإدارة مؤسسة" },
+  "unconfiguredGuidance": { "message": "لتثبيت الإضافة بإدارة مؤسسية، اطلب من المسؤول ضبط معرّف المؤسسة وعنوان الخادم في سياسة المتصفح." },
   "extDescription": {
     "message": "يفحص عمليات التحميل واستدعاءات WebMCP ورؤوس تقييد المستأجر محليًا عبر نواة Wasm والمضيف الأصلي."
   },
