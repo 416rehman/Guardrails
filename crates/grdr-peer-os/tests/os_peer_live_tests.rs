@@ -424,3 +424,296 @@ fn os_local_fs_enforces_bounds_atomic_writes_and_symlink_guards() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_local_fs_missing_component_stops_check_and_refuses_symlinks() {
+    use grdr_peer_os::OsLocalFs;
+    use grdr_ports::LocalFsPort;
+    use std::os::unix::fs::symlink;
+
+    let fs = OsLocalFs;
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-localfs-missing-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let real_dir = root.join("real");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let sym_dir = root.join("symdir");
+    symlink(&outside, &sym_dir).unwrap();
+
+    fs.check_no_ancestor_symlinks(&real_dir.join("missing").join("leaf"))
+        .expect("missing intermediate component should stop traversal safely");
+    assert!(
+        fs.check_no_ancestor_symlinks(&sym_dir.join("missing").join("leaf"))
+            .is_err(),
+        "symlink intermediate before missing child must be refused"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_local_fs_refuses_symlinks_without_modifying_external_targets() {
+    use grdr_peer_os::OsLocalFs;
+    use grdr_peer_os::unix_local_fs::hand_back_to_owner;
+    use grdr_ports::{LocalFsPort, RegularEntryKind};
+    use std::os::unix::fs::symlink;
+
+    let fs = OsLocalFs;
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-localfs-nofollow-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let pinned = root.join("pinned");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&pinned).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let outside_file = outside.join("victim.txt");
+    std::fs::write(&outside_file, b"keep-me").unwrap();
+    let sym_leaf = pinned.join("sym-leaf.txt");
+    let sym_dir = pinned.join("sym-dir");
+    symlink(&outside_file, &sym_leaf).unwrap();
+    symlink(&outside, &sym_dir).unwrap();
+
+    let real_file = pinned.join("real.txt");
+    fs.atomic_write_nofollow(&real_file, b"owned-data", true)
+        .expect("pinned atomic write succeeds");
+    hand_back_to_owner(&pinned, &real_file).expect("pinned hand_back_to_owner succeeds");
+
+    assert_eq!(
+        fs.inspect_nofollow(&sym_leaf).unwrap(),
+        RegularEntryKind::UnsafeOrOther
+    );
+    assert!(fs.read_bounded_regular_bytes(&sym_leaf, 1024).is_err());
+    assert!(
+        fs.read_bounded_regular_bytes(&sym_dir.join("victim.txt"), 1024)
+            .is_err()
+    );
+    assert!(fs.read_dir_entries(&sym_dir).is_err());
+    assert!(
+        fs.ensure_dir_nofollow(&sym_dir.join("nested"), true)
+            .is_err()
+    );
+    assert!(!outside.join("nested").exists());
+
+    assert!(
+        fs.atomic_write_nofollow(&sym_leaf, b"overwrite", true)
+            .is_err()
+    );
+    assert!(
+        fs.atomic_write_nofollow(&sym_dir.join("victim.txt"), b"overwrite", true)
+            .is_err()
+    );
+    assert!(
+        fs.atomic_write_nofollow(&sym_dir.join("new.txt"), b"created", true)
+            .is_err()
+    );
+    assert!(!outside.join("new.txt").exists());
+
+    assert!(fs.remove_regular_file_nofollow(&sym_leaf).is_err());
+    assert!(
+        fs.remove_regular_file_nofollow(&sym_dir.join("victim.txt"))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep-me");
+
+    let sym_home = root.join("sym-home");
+    symlink(&pinned, &sym_home).unwrap();
+    assert!(hand_back_to_owner(&sym_home, &real_file).is_err());
+    assert!(hand_back_to_owner(&pinned, &sym_leaf).is_err());
+    assert!(hand_back_to_owner(&pinned, &sym_dir.join("victim.txt")).is_err());
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep-me");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_local_fs_checked_ops_dangling_and_unreadable_file_hand_back() {
+    use grdr_peer_os::unix_local_fs::{
+        DirPrivacy, FilePrivacy, UnixFsError, WriteParentPolicy, atomic_write_nofollow_checked,
+        ensure_dir_nofollow_checked, hand_back_to_owner, open_nofollow_read_checked,
+        remove_regular_file_nofollow_checked,
+    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = std::env::temp_dir().join(format!("grdr-unix-checked-ops-{}", uuid::Uuid::now_v7()));
+    let pinned = root.join("pinned");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&pinned).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let outside_target = outside.join("dangling-target.txt");
+    let dangling_leaf = pinned.join("dangling.txt");
+    symlink(&outside_target, &dangling_leaf).unwrap();
+
+    assert!(matches!(
+        atomic_write_nofollow_checked(
+            &dangling_leaf,
+            b"blocked",
+            FilePrivacy::Private,
+            WriteParentPolicy::VerifiedOnly
+        ),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(!outside_target.exists());
+    assert!(matches!(
+        remove_regular_file_nofollow_checked(&dangling_leaf),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(hand_back_to_owner(&pinned, &dangling_leaf).is_err());
+
+    let sym_dir = pinned.join("sym-dir");
+    symlink(&outside, &sym_dir).unwrap();
+    assert!(matches!(
+        ensure_dir_nofollow_checked(&sym_dir.join("nested"), DirPrivacy::Private),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(!outside.join("nested").exists());
+    assert!(matches!(
+        atomic_write_nofollow_checked(
+            &sym_dir.join("new.txt"),
+            b"blocked",
+            FilePrivacy::Private,
+            WriteParentPolicy::Harden
+        ),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(!outside.join("new.txt").exists());
+
+    let missing = pinned.join("does-not-exist.txt");
+    assert!(matches!(
+        open_nofollow_read_checked(&missing),
+        Err(UnixFsError::Io {
+            kind: std::io::ErrorKind::NotFound,
+            ..
+        })
+    ));
+
+    let protected_file = pinned.join(".claude").join("unreadable.json");
+    atomic_write_nofollow_checked(
+        &protected_file,
+        b"{\"ok\":true}",
+        FilePrivacy::Private,
+        WriteParentPolicy::Harden,
+    )
+    .unwrap();
+    std::fs::set_permissions(&protected_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let hand_back_res = hand_back_to_owner(&pinned, &protected_file);
+    std::fs::set_permissions(&protected_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    hand_back_res.expect("hand_back_to_owner handles mode 000 via fstatat_nofollow + fchownat");
+    assert_eq!(std::fs::read(&protected_file).unwrap(), b"{\"ok\":true}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_dir_tree_refuses_symlinks_without_removing_external_targets() {
+    use grdr_peer_os::unix_dir_tree::{
+        DirTreeError, WipePolicy, remove_dir_tree_nofollow, secure_delete_file_nofollow,
+    };
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-dirtree-nofollow-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let outside = root.join("outside");
+    let outside_nested = outside.join("nested");
+    std::fs::create_dir_all(&outside_nested).unwrap();
+    let outside_file = outside_nested.join("keep.txt");
+    std::fs::write(&outside_file, b"important-data").unwrap();
+
+    let sym_root = root.join("sym-root");
+    symlink(&outside, &sym_root).unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(&sym_root, WipePolicy::UnlinkOnly),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let tree_sym_child_dir = root.join("tree-sym-dir");
+    std::fs::create_dir_all(&tree_sym_child_dir).unwrap();
+    symlink(&outside, tree_sym_child_dir.join("child")).unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(
+            &tree_sym_child_dir,
+            WipePolicy::ZeroThenUnlink { max_bytes: 4096 }
+        ),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let tree_sym_child_file = root.join("tree-sym-file");
+    std::fs::create_dir_all(&tree_sym_child_file).unwrap();
+    let child_link = tree_sym_child_file.join("link.txt");
+    symlink(&outside_file, &child_link).unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(
+            &tree_sym_child_file,
+            WipePolicy::ZeroThenUnlink { max_bytes: 4096 }
+        ),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    assert!(matches!(
+        secure_delete_file_nofollow(&child_link, 4096),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert!(matches!(
+        secure_delete_file_nofollow(&sym_root.join("nested").join("keep.txt"), 4096),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let deep_tree = root.join("deep-tree");
+    std::fs::create_dir_all(deep_tree.join("a").join("b")).unwrap();
+    symlink(
+        &outside_file,
+        deep_tree.join("a").join("b").join("leaf-link"),
+    )
+    .unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(&deep_tree, WipePolicy::UnlinkOnly),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let deep_dir_link_tree = root.join("deep-dir-link-tree");
+    std::fs::create_dir_all(deep_dir_link_tree.join("a").join("b")).unwrap();
+    symlink(
+        &outside,
+        deep_dir_link_tree.join("a").join("b").join("dir-link"),
+    )
+    .unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(
+            &deep_dir_link_tree,
+            WipePolicy::ZeroThenUnlink { max_bytes: 4096 }
+        ),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let real_tree = root.join("real-tree");
+    std::fs::create_dir_all(real_tree.join("sub")).unwrap();
+    std::fs::write(real_tree.join("sub").join("temp.txt"), b"remove-me").unwrap();
+    assert!(
+        remove_dir_tree_nofollow(&real_tree, WipePolicy::ZeroThenUnlink { max_bytes: 4096 })
+            .unwrap()
+    );
+    assert!(!real_tree.exists());
+    assert!(
+        !remove_dir_tree_nofollow(&real_tree, WipePolicy::UnlinkOnly).unwrap(),
+        "missing directory should return Ok(false)"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

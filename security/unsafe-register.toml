@@ -437,6 +437,150 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "DirStream::drop"
+lines = "30-37"
+invariant = "Closes NonNull<libc::DIR> returned by fdopendir exactly once on drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "open_anchor_dir"
+lines = "97-110"
+invariant = "Opens static CStr root `/` or `.` with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC and wraps non-negative fd in OwnedFd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "clone_dir_fd"
+lines = "112-124"
+invariant = "Duplicates valid BorrowedFd with F_DUPFD_CLOEXEC and wraps non-negative result in OwnedFd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "openat_dir"
+lines = "126-142"
+invariant = "Calls POSIX openat on open BorrowedFd with NUL-terminated component CStr and O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "mkdirat_dir"
+lines = "144-154"
+invariant = "Calls POSIX mkdirat on open BorrowedFd with NUL-terminated child CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "openat_file"
+lines = "156-172"
+invariant = "Calls POSIX openat without O_CREAT on open BorrowedFd with NUL-terminated CStr and wraps non-negative fd in File."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "openat_file_create"
+lines = "174-192"
+invariant = "Calls POSIX openat(O_CREAT | O_EXCL | O_NOFOLLOW) passing c_uint mode variadic argument and wraps non-negative fd in File."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fstat_fd"
+lines = "194-203"
+invariant = "Writes fstat output solely into stack-allocated zero-initialized libc::stat."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fstatat_nofollow"
+lines = "205-225"
+invariant = "Calls fstatat with AT_SYMLINK_NOFOLLOW on open BorrowedFd and NUL-terminated CStr into stack libc::stat."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "unlinkat_entry"
+lines = "227-241"
+invariant = "Calls POSIX unlinkat on open BorrowedFd with NUL-terminated CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "renameat_entry"
+lines = "243-266"
+invariant = "Calls POSIX renameat across two open BorrowedFds and NUL-terminated CStrs."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fchown_fd"
+lines = "268-278"
+invariant = "Calls POSIX fchown on validated open non-symlink file descriptor."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "fchownat_nofollow"
+lines = "280-304"
+invariant = "Calls POSIX fchownat with AT_SYMLINK_NOFOLLOW on open parent BorrowedFd and NUL-terminated CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "readlinkat_entry"
+lines = "306-339"
+invariant = "Reads symlink target via POSIX readlinkat on open BorrowedFd into bounded PATH_MAX byte buffer and slices 0..used."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "clear_os_errno"
+lines = "341-366"
+invariant = "Zeros thread-local errno through OS-provided pointer accessor before readdir."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_at_sys.rs"
+symbol = "read_dir_names_at"
+lines = "368-404"
+invariant = "Transfers exclusive dup fd to fdopendir guarded by DirStream RAII, clears errno before each readdir, and copies NUL-terminated d_name CStr."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "verify_windows_access"
 lines = "68-143"
