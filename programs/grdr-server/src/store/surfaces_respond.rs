@@ -230,6 +230,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                &org,
                 "roster.updated",
                 &org,
                 &format!("Roster updated ({digest})"),
@@ -287,6 +288,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                org_id,
                 "provider_delegation.revoked",
                 org_id,
                 "Provider responder delegation revoked",
@@ -347,6 +349,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                &org_id,
                 "response.action",
                 &org_id,
                 &format!(
@@ -462,14 +465,15 @@ impl AppState {
     }
 }
 
-fn build_audit(kind: &str, target: &str, summary: &str) -> AuditEntry {
+fn build_audit(org_id: &str, kind: &str, target: &str, summary: &str) -> AuditEntry {
     AuditEntry {
+        policy_change: None,
         id: format!("aud_{}", Uuid::now_v7().simple()),
         timestamp: Timestamp::now(),
         kind: kind.to_owned(),
         actor: "respond-control".to_owned(),
         summary: summary.to_owned(),
         target: target.to_owned(),
-        org_id: None,
+        org_id: Some(org_id.to_owned()),
     }
 }

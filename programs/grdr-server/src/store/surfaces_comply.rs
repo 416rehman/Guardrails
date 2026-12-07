@@ -65,7 +65,7 @@ impl AppState {
                 .as_ref()
                 .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
             let audit_len_before = guard.audit.len();
-            if ops::activate_due_capture_and_audit(&mut guard, now)
+            if ops::activate_due_capture_and_audit(&mut guard, tenant_id, now)
                 && let Err(err) = self.persist_store(&guard)
             {
                 if let (Some((prev_cap, prev_pending)), Some(comp)) =
@@ -206,6 +206,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.capture.activated".to_owned(),
@@ -215,7 +216,9 @@ impl AppState {
                         pending.target_capture_level
                     ),
                     target: "compliance-capture".to_owned(),
-                    org_id: None,
+                    org_id: pending
+                        .organisation
+                        .or_else(|| Some(auth.tenant_id.clone())),
                 },
             );
         }
@@ -280,6 +283,7 @@ impl AppState {
         if let Some(ref mut comp) = guard.surfaces.compliance {
             notice_note = policy::apply_capture_schedule_update(
                 comp,
+                &auth.tenant_id,
                 profile,
                 requested_capture,
                 &actor,
@@ -312,6 +316,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
@@ -321,7 +326,7 @@ impl AppState {
                     summary.privacy_profile, summary.activity_days
                 ),
                 target: "compliance-retention".to_owned(),
-                org_id: None,
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
@@ -368,6 +373,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "onboarding.profile.updated".to_owned(),
@@ -377,7 +383,7 @@ impl AppState {
                     req.confirm_protection, req.step_up_enabled
                 ),
                 target: "first-run".to_owned(),
-                org_id: None,
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
@@ -404,7 +410,7 @@ impl AppState {
         {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
-            if ops::activate_due_capture_and_audit(&mut g, now) {
+            if ops::activate_due_capture_and_audit(&mut g, tenant_id, now) {
                 self.persist_store(&g)?;
             }
         }
@@ -429,7 +435,7 @@ impl AppState {
         {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
-            if ops::activate_due_capture_and_audit(&mut g, now) {
+            if ops::activate_due_capture_and_audit(&mut g, tenant_id, now) {
                 self.persist_store(&g)?;
             }
         }
@@ -487,6 +493,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: rec.audit_kind.clone(),
@@ -496,7 +503,7 @@ impl AppState {
                     sanitize_inert_text(&rec.purpose)
                 ),
                 target: sanitize_inert_text(&rec.target_ref),
-                org_id: None,
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;

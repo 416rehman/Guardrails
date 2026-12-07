@@ -7,6 +7,7 @@ use jiff::Timestamp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterFieldType {
     Text,
+    Identifier,
     Bool,
     U64,
     Timestamp,
@@ -21,6 +22,7 @@ pub struct FilterFieldSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterValue {
     Text(String),
+    Identifier(String),
     Bool(bool),
     U64(u64),
     Timestamp(Timestamp),
@@ -325,6 +327,15 @@ fn compare_values(actual: &FilterValue, op: CompareOp, expected: &FilterValue) -
                 CompareOp::Has => a_l.contains(&b_l),
             }
         }
+        (FilterValue::Identifier(a), FilterValue::Identifier(b)) => match op {
+            CompareOp::Eq => a == b,
+            CompareOp::Ne => a != b,
+            CompareOp::Lt => a < b,
+            CompareOp::Le => a <= b,
+            CompareOp::Gt => a > b,
+            CompareOp::Ge => a >= b,
+            CompareOp::Has => a.contains(b),
+        },
         (FilterValue::Bool(a), FilterValue::Bool(b)) => match op {
             CompareOp::Eq | CompareOp::Has => a == b,
             CompareOp::Ne => a != b,
@@ -358,6 +369,7 @@ fn parse_typed_value(
 ) -> Result<FilterValue, FilterError> {
     match ty {
         FilterFieldType::Text => Ok(FilterValue::Text(raw.to_string())),
+        FilterFieldType::Identifier => Ok(FilterValue::Identifier(raw.to_string())),
         FilterFieldType::Bool => {
             if !matches!(op, CompareOp::Eq | CompareOp::Ne | CompareOp::Has) {
                 return Err(FilterError::TypeMismatch {
@@ -537,7 +549,26 @@ mod tests {
                 name: "last_seen",
                 ty: FilterFieldType::Timestamp,
             },
+            FilterFieldSpec {
+                name: "target",
+                ty: FilterFieldType::Identifier,
+            },
         ]
+    }
+
+    #[test]
+    fn identifier_filters_match_case_sensitively() {
+        let exact = parse(r#"target = "RuleAlpha""#).unwrap().unwrap();
+        let lower = MapFilterRecord(BTreeMap::from([(
+            "target",
+            FilterValue::Identifier("rulealpha".into()),
+        )]));
+        let exact_rec = MapFilterRecord(BTreeMap::from([(
+            "target",
+            FilterValue::Identifier("RuleAlpha".into()),
+        )]));
+        assert!(!eval_filter(&exact, &lower));
+        assert!(eval_filter(&exact, &exact_rec));
     }
 
     #[test]
@@ -562,7 +593,7 @@ mod tests {
             Err(FilterError::BareLiteralDisallowed(_))
         ));
         assert!(matches!(
-            parse("target = '/etc/passwd'"),
+            parse("unknown_field = '/etc/passwd'"),
             Err(FilterError::UnknownField(_))
         ));
         assert!(matches!(

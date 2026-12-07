@@ -126,6 +126,7 @@ pub(super) fn audit(id: &str) -> AuditEntry {
         summary: "Updated a pack".to_owned(),
         target: "pack-1".to_owned(),
         org_id: None,
+        policy_change: None,
     }
 }
 

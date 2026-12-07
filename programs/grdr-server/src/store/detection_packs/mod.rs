@@ -179,6 +179,7 @@ impl AppState {
                 ),
                 target: content.pack_id.clone(),
                 org_id: Some(org_id.to_owned()),
+                policy_change: None,
             },
         );
         self.persist_store(&guard)?;
@@ -333,6 +334,7 @@ impl AppState {
                 ),
                 target: pack_id.to_owned(),
                 org_id: Some(org_id.to_owned()),
+                policy_change: None,
             },
         );
         self.persist_store(&guard)?;
@@ -419,6 +421,7 @@ impl AppState {
                 ),
                 target: rule_id.to_owned(),
                 org_id: Some(org_id.to_owned()),
+                policy_change: None,
             },
         );
         self.persist_store(&guard)?;

@@ -274,6 +274,7 @@ pub async fn post_device_authorize(
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         "identity.device_login.bound",
         auth_actor(auth.as_deref()),
         format!("Bound device login to pseudonymous IdP subject `{org_pseud}`"),

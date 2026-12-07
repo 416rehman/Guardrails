@@ -29,6 +29,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(crate) fn push_compliance_audit(
     guard: &mut super::StoreData,
+    org_id: &str,
     now: Timestamp,
     kind: &str,
     actor: String,
@@ -38,13 +39,14 @@ pub(crate) fn push_compliance_audit(
     guard.audit.insert(
         0,
         AuditEntry {
+            policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: kind.to_owned(),
             actor,
             summary,
             target,
-            org_id: None,
+            org_id: Some(org_id.to_owned()),
         },
     );
 }
@@ -96,6 +98,7 @@ impl AppState {
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.hold.proposed",
             actor,
@@ -248,6 +251,7 @@ impl AppState {
 
         push_compliance_audit(
             &mut guard,
+            &pending.organisation,
             now,
             "compliance.hold.created",
             auth.principal_id.clone(),
@@ -371,6 +375,7 @@ impl AppState {
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.hold.released",
             auth.principal_id.clone(),

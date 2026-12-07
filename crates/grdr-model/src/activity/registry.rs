@@ -4,7 +4,7 @@
 //! The Activity field registry, read once from the `ActivityEvent` descriptor: the proto
 //! options are the one source of which fields filter, sort, group, facet, rank and roll up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use grdr_proto::api::activity::{ActivityField, FieldValueType, GetActivitySchemaResponse};
@@ -26,19 +26,23 @@ const DATA_CLASS_IDENTIFIER: u64 = 1;
 const DATA_CLASS_CONTENT: u64 = 4;
 const TIME_SUFFIX: &str = "_time";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldCapability {
+    Filterable,
+    Sortable,
+    Bubbleup,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryField {
     pub name: String,
     pub value_type: FieldValueType,
     /// Enum number to wire name, for enum fields.
     pub enum_values: BTreeMap<i32, String>,
-    pub person: bool,
-    pub content: bool,
-    pub filterable: bool,
-    pub sortable: bool,
+    pub data_class: SchemaDataClass,
+    pub capabilities: BTreeSet<FieldCapability>,
     pub grouping: Grouping,
     pub facet: FacetVisibility,
-    pub bubbleup: bool,
     pub rollup: RollupGrain,
 }
 
@@ -48,6 +52,20 @@ pub struct Registry {
 }
 
 static REGISTRY: OnceLock<Result<Registry, String>> = OnceLock::new();
+
+impl RegistryField {
+    pub fn is_person(&self) -> bool {
+        self.data_class == SchemaDataClass::NamedIdentity
+    }
+
+    pub fn is_content(&self) -> bool {
+        self.data_class == SchemaDataClass::Content
+    }
+
+    pub fn supports(&self, cap: FieldCapability) -> bool {
+        self.capabilities.contains(&cap)
+    }
+}
 
 impl Registry {
     pub fn field(&self, name: &str) -> Option<&RegistryField> {
@@ -75,7 +93,7 @@ pub fn activity_schema(
     let fields = reg
         .fields
         .iter()
-        .filter(|f| !(f.person && identity_mode == IdentityMode::Pseudonymous))
+        .filter(|f| !(f.is_person() && identity_mode == IdentityMode::Pseudonymous))
         .map(field_to_proto)
         .collect();
     Ok(GetActivitySchemaResponse {
@@ -85,24 +103,17 @@ pub fn activity_schema(
 }
 
 fn field_to_proto(f: &RegistryField) -> ActivityField {
-    let data_class = if f.content {
-        SchemaDataClass::Content
-    } else if f.person {
-        SchemaDataClass::NamedIdentity
-    } else {
-        SchemaDataClass::Metadata
-    };
     ActivityField {
         name: f.name.clone(),
         value_type: f.value_type as i32,
         values: f.enum_values.values().cloned().collect(),
-        filterable: f.filterable,
-        sortable: f.sortable,
+        filterable: f.supports(FieldCapability::Filterable),
+        sortable: f.supports(FieldCapability::Sortable),
         groupable: f.grouping as i32,
         facet: f.facet as i32,
-        bubbleup: f.bubbleup,
+        bubbleup: f.supports(FieldCapability::Bubbleup),
         rollup: f.rollup as i32,
-        data_class: data_class as i32,
+        data_class: f.data_class as i32,
     }
 }
 
@@ -141,7 +152,11 @@ fn registry_field(
     ext: &ResolvedOptionsExtension,
     wire_tag: i32,
 ) -> Result<RegistryField, String> {
-    let data_class = flag(field, ext.field_data_class_tag)?;
+    let data_class = match flag(field, ext.field_data_class_tag)? {
+        DATA_CLASS_CONTENT => SchemaDataClass::Content,
+        DATA_CLASS_IDENTIFIER => SchemaDataClass::NamedIdentity,
+        _ => SchemaDataClass::Metadata,
+    };
     let as_i32 = |v: u64| i32::try_from(v).unwrap_or_default();
     let (value_type, enum_values) = match field.kind {
         FieldType::Enum => (
@@ -153,19 +168,26 @@ fn registry_field(
         _ if field.name.ends_with(TIME_SUFFIX) => (FieldValueType::Time, BTreeMap::new()),
         _ => (FieldValueType::Text, BTreeMap::new()),
     };
+    let mut capabilities = BTreeSet::new();
+    for (cap, tag) in [
+        (FieldCapability::Filterable, ext.field_filterable_tag),
+        (FieldCapability::Sortable, ext.field_sortable_tag),
+        (FieldCapability::Bubbleup, ext.field_bubbleup_tag),
+    ] {
+        if flag(field, tag)? != 0 {
+            capabilities.insert(cap);
+        }
+    }
     Ok(RegistryField {
         name: field.name.clone(),
         value_type,
         enum_values,
-        person: data_class == DATA_CLASS_IDENTIFIER,
-        content: data_class == DATA_CLASS_CONTENT,
-        filterable: flag(field, ext.field_filterable_tag)? != 0,
-        sortable: flag(field, ext.field_sortable_tag)? != 0,
+        data_class,
+        capabilities,
         grouping: Grouping::try_from(as_i32(flag(field, ext.field_groupable_tag)?))
             .unwrap_or(Grouping::Unspecified),
         facet: FacetVisibility::try_from(as_i32(flag(field, ext.field_facet_tag)?))
             .unwrap_or(FacetVisibility::Unspecified),
-        bubbleup: flag(field, ext.field_bubbleup_tag)? != 0,
         rollup: RollupGrain::try_from(as_i32(flag(field, ext.field_rollup_tag)?))
             .unwrap_or(RollupGrain::Unspecified),
     })
@@ -202,7 +224,7 @@ fn enum_wire_names(
 pub(super) fn filter_specs(reg: &'static Registry) -> Vec<FilterFieldSpec> {
     reg.fields
         .iter()
-        .filter(|f| f.filterable)
+        .filter(|f| f.supports(FieldCapability::Filterable))
         .map(|f| FilterFieldSpec {
             name: f.name.as_str(),
             ty: match f.value_type {

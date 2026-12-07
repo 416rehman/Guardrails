@@ -96,7 +96,7 @@ fn mentions(expr: &FilterExpr, field: &str) -> bool {
 fn pins_person(reg: &Registry, expr: &FilterExpr) -> bool {
     mentions_any(expr, &|f| {
         reg.field(f)
-            .is_some_and(|spec| spec.person || spec.grouping == Grouping::PersonLinked)
+            .is_some_and(|spec| spec.is_person() || spec.grouping == Grouping::PersonLinked)
     })
 }
 
@@ -184,7 +184,7 @@ fn filter_error(err: FilterError) -> ActivityError {
         && registry()
             .ok()
             .and_then(|reg| reg.field(field))
-            .is_some_and(|f| f.content)
+            .is_some_and(|f| f.is_content())
     {
         return ActivityError::invalid(
             CODE_ACTIVITY_CONTENT_REFUSED,
@@ -210,7 +210,7 @@ pub(super) fn parse_lens_filter(
     let filter = parse_filter(raw, &filter_specs(reg), ctx.filter_limits).map_err(filter_error)?;
     if ctx.pseudonymous()
         && let Some(expr) = &filter
-        && mentions_any(expr, &|f| reg.field(f).is_some_and(|spec| spec.person))
+        && mentions_any(expr, &|f| reg.field(f).is_some_and(|spec| spec.is_person()))
     {
         return Err(ActivityError::invalid(
             CODE_ACTIVITY_PERSON_REFUSED,

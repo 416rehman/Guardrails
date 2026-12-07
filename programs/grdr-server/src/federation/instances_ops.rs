@@ -131,6 +131,7 @@ pub async fn adopt_credential(
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         "identity.credential.adopted",
         auth_actor(auth.as_deref()),
         format!("Adopted credential metadata `{}`", meta.crd_id),
@@ -187,6 +188,7 @@ pub async fn revoke_lease(
     let count = revoked.len();
     let revoked_jtis: Vec<String> = revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
+        &ctx.tenant_id,
         "identity.lease.revoked",
         auth_actor(auth.as_deref()),
         format!("Revoked {count} server leases for `{}`", req.target_id),

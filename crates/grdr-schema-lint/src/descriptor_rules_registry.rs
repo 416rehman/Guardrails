@@ -3,6 +3,8 @@
 //! Field registry options (`SL14`): no person field is grouped, ranked or sorted in an
 //! analytics message, and no content field is filtered, sorted, grouped or faceted.
 
+use std::collections::BTreeSet;
+
 use grdr_proto::descriptor::{
     FieldDescriptor, MessageDescriptor, ResolvedOptionsExtension, read_varint_option,
 };
@@ -11,13 +13,14 @@ use crate::LintError;
 use crate::LintFinding;
 use crate::descriptor_env::lint_err;
 
-struct RegistryOptions {
-    filterable: bool,
-    sortable: bool,
-    groupable: bool,
-    facet: bool,
-    bubbleup: bool,
-    rollup: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RegistryOption {
+    Filterable,
+    Sortable,
+    Groupable,
+    Facet,
+    Bubbleup,
+    Rollup,
 }
 
 fn option_set(field: &FieldDescriptor, tag: i32, file: &str) -> Result<bool, LintError> {
@@ -33,15 +36,22 @@ fn registry_options(
     field: &FieldDescriptor,
     ext: &ResolvedOptionsExtension,
     file: &str,
-) -> Result<RegistryOptions, LintError> {
-    Ok(RegistryOptions {
-        filterable: option_set(field, ext.field_filterable_tag, file)?,
-        sortable: option_set(field, ext.field_sortable_tag, file)?,
-        groupable: option_set(field, ext.field_groupable_tag, file)?,
-        facet: option_set(field, ext.field_facet_tag, file)?,
-        bubbleup: option_set(field, ext.field_bubbleup_tag, file)?,
-        rollup: option_set(field, ext.field_rollup_tag, file)?,
-    })
+) -> Result<BTreeSet<RegistryOption>, LintError> {
+    let pairs = [
+        (RegistryOption::Filterable, ext.field_filterable_tag),
+        (RegistryOption::Sortable, ext.field_sortable_tag),
+        (RegistryOption::Groupable, ext.field_groupable_tag),
+        (RegistryOption::Facet, ext.field_facet_tag),
+        (RegistryOption::Bubbleup, ext.field_bubbleup_tag),
+        (RegistryOption::Rollup, ext.field_rollup_tag),
+    ];
+    let mut set = BTreeSet::new();
+    for (opt, tag) in pairs {
+        if option_set(field, tag, file)? {
+            set.insert(opt);
+        }
+    }
+    Ok(set)
 }
 
 /// An analytics message is one whose fields can be grouped: its rows are counted, so a
@@ -71,14 +81,22 @@ pub(crate) fn check_registry_options(
     let opts = registry_options(field, ext, file)?;
     match data_class {
         "identifier" => {
-            if opts.groupable || opts.bubbleup || opts.facet || opts.rollup {
+            if [
+                RegistryOption::Groupable,
+                RegistryOption::Bubbleup,
+                RegistryOption::Facet,
+                RegistryOption::Rollup,
+            ]
+            .iter()
+            .any(|opt| opts.contains(opt))
+            {
                 findings.push(lint_err(
                     "GRDR-LINT-0002",
                     field_path,
                     "SL14: person (identifier) fields cannot be groupable, bubbleup, facet or rollup keys",
                 ));
             }
-            if opts.sortable && is_analytics_message(msg, ext, file)? {
+            if opts.contains(&RegistryOption::Sortable) && is_analytics_message(msg, ext, file)? {
                 findings.push(lint_err(
                     "GRDR-LINT-0002",
                     field_path,
@@ -86,14 +104,7 @@ pub(crate) fn check_registry_options(
                 ));
             }
         }
-        "content"
-            if opts.filterable
-                || opts.sortable
-                || opts.groupable
-                || opts.facet
-                || opts.bubbleup
-                || opts.rollup =>
-        {
+        "content" if !opts.is_empty() => {
             findings.push(lint_err(
                 "GRDR-LINT-0002",
                 field_path,

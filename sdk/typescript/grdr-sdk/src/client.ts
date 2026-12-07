@@ -31,8 +31,6 @@ export interface ClientConfig {
   userAgent?: string;
 }
 
-export type LocalFloorEvaluator = (attempt: DecideInput) => DecisionReceipt | Promise<DecisionReceipt>;
-
 export class SessionHandle {
   private readonly client: GuardrailsClient;
   readonly agentName: string;
@@ -63,8 +61,16 @@ export class SessionHandle {
   }
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function requireEndpoint(raw: string | undefined): string {
-  const endpoint = raw?.trim().replace(/\/+$/, "");
+  const endpoint = raw ? stripTrailingSlashes(raw.trim()) : "";
   if (!endpoint) {
     throw new GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass `endpoint`");
   }
@@ -73,10 +79,9 @@ function requireEndpoint(raw: string | undefined): string {
 
 export class GuardrailsClient {
   private readonly config: Required<ClientConfig>;
-  private readonly localFloor?: LocalFloorEvaluator;
   private readonly declarations: AgentDeclaration[] = [];
 
-  constructor(config?: Partial<ClientConfig>, localFloor?: LocalFloorEvaluator) {
+  constructor(config?: Partial<ClientConfig>) {
     const envPolicy = parseFailurePolicy(process.env.GRDR_ON_UNREACHABLE);
     this.config = {
       endpoint: requireEndpoint(config?.endpoint ?? process.env.GRDR_ENDPOINT),
@@ -86,7 +91,6 @@ export class GuardrailsClient {
       declarationDir: config?.declarationDir ?? process.env.GRDR_DECLARATION_DIR ?? "",
       userAgent: config?.userAgent ?? "grdr-sdk-ts/0.1.0",
     };
-    this.localFloor = localFloor;
   }
 
   declare(declaration: AgentDeclaration): string {
@@ -286,16 +290,10 @@ export class GuardrailsClient {
         degraded: true,
       };
     }
-    if (this.config.onUnreachable === "local_floor" && this.localFloor) {
-      return await this.localFloor(attempt);
-    }
     return {
       id: `closed_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
       verdict: "block",
-      rule_id:
-        this.config.onUnreachable === "local_floor"
-          ? "sdk.local_floor.no_table"
-          : "sdk.fail_closed",
+      rule_id: "sdk.fail_closed",
       reason: `endpoint unreachable (${detail}); blocked`,
       session_id: attempt.session_id ?? "",
       mode: "Block",

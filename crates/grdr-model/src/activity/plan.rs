@@ -15,7 +15,7 @@ use super::error::{
     CODE_ACTIVITY_PERSON_REFUSED, CODE_ACTIVITY_TOO_LARGE,
 };
 use super::lens::{ResolvedLens, TimeWindow};
-use super::registry::{RegistryField, registry};
+use super::registry::{FieldCapability, RegistryField, registry};
 use super::source::{ActivityContext, ReadAudience};
 use crate::aip_filter::FilterExpr;
 
@@ -61,8 +61,8 @@ impl FieldUse {
         match self {
             Self::GroupBy | Self::Compare => f.grouping != Grouping::Unspecified,
             Self::Facet => f.facet != FacetVisibility::Unspecified,
-            Self::Sort => f.sortable,
-            Self::Suggest => f.filterable,
+            Self::Sort => f.supports(FieldCapability::Sortable),
+            Self::Suggest => f.supports(FieldCapability::Filterable),
         }
     }
 }
@@ -87,7 +87,7 @@ pub fn check_field_use(
             "Use a field GetActivitySchema lists.",
         ));
     };
-    if spec.person {
+    if spec.is_person() {
         return Err(ActivityError::invalid(
             CODE_ACTIVITY_PERSON_REFUSED,
             format!(
@@ -97,7 +97,7 @@ pub fn check_field_use(
             "Filter on the person instead, or group by device or agent.",
         ));
     }
-    if spec.content {
+    if spec.is_content() {
         return Err(ActivityError::invalid(
             CODE_ACTIVITY_CONTENT_REFUSED,
             format!(

@@ -278,7 +278,7 @@ pub(crate) fn build_server_oversight_doc(
             .unwrap_or(0),
             _ => 0,
         };
-        let cohort_size = count_oversight_reviewers(data, audit);
+        let cohort_size = count_oversight_reviewers(data, audit, tenant_id);
         events.push(OversightEventInput {
             rule_id: apr.rule_id.clone(),
             rule_class: rc,
@@ -299,7 +299,7 @@ pub(crate) fn build_server_oversight_doc(
         .map_err(comply_to_coded)
 }
 
-fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry]) -> usize {
+fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry], tenant_id: &str) -> usize {
     let mut reviewers = BTreeSet::new();
     if let Some(ref comp) = data.surfaces.compliance {
         for member in &comp.co_approver_group {
@@ -308,7 +308,11 @@ fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry]) -> usize {
                 reviewers.insert(norm);
             }
         }
-        for hold in &comp.legal_holds {
+        for hold in comp
+            .legal_holds
+            .iter()
+            .filter(|h| h.organisation == tenant_id)
+        {
             for a in &hold.approvers {
                 let norm = a.trim().to_ascii_lowercase();
                 if !norm.is_empty() {
@@ -316,7 +320,11 @@ fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry]) -> usize {
                 }
             }
         }
-        for reid in &comp.reid_requests {
+        for reid in comp
+            .reid_requests
+            .iter()
+            .filter(|r| r.organisation == tenant_id)
+        {
             for a in &reid.approvers {
                 let norm = a.trim().to_ascii_lowercase();
                 if !norm.is_empty() {
@@ -362,7 +370,11 @@ pub(crate) fn activate_due_capture_change(
     Some(activated)
 }
 
-pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timestamp) -> bool {
+pub(crate) fn activate_due_capture_and_audit(
+    guard: &mut StoreData,
+    tenant_id: &str,
+    now: Timestamp,
+) -> bool {
     let activated = guard
         .surfaces
         .compliance
@@ -374,6 +386,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
     guard.audit.insert(
         0,
         AuditEntry {
+            policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "compliance.capture.activated".to_owned(),
@@ -383,7 +396,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
                 pending.target_capture_level
             ),
             target: "compliance-capture".to_owned(),
-            org_id: None,
+            org_id: pending.organisation.or_else(|| Some(tenant_id.to_owned())),
         },
     );
     true

@@ -131,6 +131,7 @@ pub async fn create_scim_user(
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         "scim.user.provisioned",
         auth_actor(auth.as_deref()),
         format!("Provisioned SCIM sponsor `{}`", wire.user_name),
@@ -239,6 +240,7 @@ pub async fn patch_scim_user(
     let orphaned = outcome.orphaned_agis;
     let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
+        &ctx.tenant_id,
         if next_active {
             "scim.user.activated"
         } else {
@@ -332,6 +334,7 @@ pub async fn delete_scim_user(
     let orphaned = outcome.orphaned_agis;
     let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
+        &ctx.tenant_id,
         "scim.user.deleted",
         auth_actor(auth.as_deref()),
         format!(

@@ -600,12 +600,12 @@ fn facets_can_exclude_their_own_terms() {
 fn every_registry_field_but_content_has_a_row_value() {
     let row = seeded(1, 0, 0, 0).remove(0);
     for f in &registry().unwrap().fields {
-        assert_eq!(row.value(&f.name).is_some(), !f.content, "{}", f.name);
-        if f.person {
+        assert_eq!(row.value(&f.name).is_some(), !f.is_content(), "{}", f.name);
+        if f.is_person() {
             assert!(
                 f.grouping == grdr_proto::common::Grouping::Unspecified
-                    && !f.bubbleup
-                    && !f.sortable
+                    && !f.supports(FieldCapability::Bubbleup)
+                    && !f.supports(FieldCapability::Sortable)
             );
         }
     }

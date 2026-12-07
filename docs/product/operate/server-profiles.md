@@ -50,7 +50,7 @@ Run preflight checks before starting or upgrading a deployment profile:
 cargo run -p grdr -- server preflight --profile ha --strict --json
 ```
 
-Preflight checks disk headroom; logs in to PostgreSQL and confirms the supported server version; completes a verified TLS handshake with NATS and confirms JetStream is enabled for the account; refuses a NATS release or PostgreSQL major the support matrix in `contracts/support.toml` has not tested, and a NATS host that answers on the leafnode or MQTT port; refuses a database an embedded import has not finished; checks S3 signing, clock skew and bucket versioning; and checks sensor skew constraints (`-2` / `+1` minor versions per `contracts/support.toml`).
+Preflight checks disk headroom; logs in to PostgreSQL and confirms the supported server version; completes a verified TLS handshake with NATS and confirms JetStream is enabled for the account; refuses a NATS release or PostgreSQL major the support matrix in `contracts/support.toml` has not tested, and a NATS host that answers on the leafnode or MQTT port; refuses a database an embedded import has not finished; checks S3 signing, clock skew and bucket versioning; and when `--target <VERSION>` is passed, enforces `lifecycle.toml`, `contracts/upgrade-path.json` hop/rollback limits, and sensor skew constraints (`-2` / `+1` minor versions per `lifecycle.toml`).
 
 Add `--check-object-store-data` to also write, read back, list, range-read, overwrite, upload in parts and delete scratch objects in the lake bucket under `grdr-preflight/`. It needs object-store credentials, removes only the versions it wrote, and reports the store's support tier: Tier 1 when the store is one the support matrix names, Tier 2 (a warning) when it passes every probe but is untested.
 

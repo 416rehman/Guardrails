@@ -147,6 +147,7 @@ impl FederationState {
 
     pub async fn append_audit(
         &self,
+        org_id: &str,
         kind: &str,
         actor: &str,
         summary: String,
@@ -156,13 +157,14 @@ impl FederationState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: kind.to_owned(),
                 actor: actor.to_owned(),
                 summary,
                 target,
                 timestamp: Timestamp::now(),
-                org_id: None,
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.app.persist_store(&guard).map_err(|err| {

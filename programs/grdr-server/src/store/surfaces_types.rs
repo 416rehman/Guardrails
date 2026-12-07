@@ -123,6 +123,8 @@ pub struct PendingLegalHoldRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCaptureChange {
+    #[serde(default)]
+    pub organisation: Option<String>,
     pub target_capture_level: String,
     pub requested_at: String,
     pub effective_at: String,

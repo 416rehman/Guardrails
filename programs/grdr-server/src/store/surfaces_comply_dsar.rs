@@ -142,6 +142,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.exclusion_recorded".to_owned(),
@@ -151,7 +152,7 @@ impl AppState {
                         exec.exclusion_added.len()
                     ),
                     target: exec.record.id.clone(),
-                    org_id: None,
+                    org_id: Some(auth.tenant_id.clone()),
                 },
             );
         }
@@ -169,6 +170,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),
@@ -178,7 +180,7 @@ impl AppState {
                         cascade.destroyed_session_content_keys.len()
                     ),
                     target: exec.record.id.clone(),
-                    org_id: None,
+                    org_id: Some(auth.tenant_id.clone()),
                 },
             );
         }
@@ -285,6 +287,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),
@@ -294,7 +297,7 @@ impl AppState {
                         cascade.destroyed_session_content_keys.len()
                     ),
                     target: item.exec.record.id,
-                    org_id: None,
+                    org_id: Some(auth.tenant_id.clone()),
                 },
             );
             self.persist_store(guard)?;

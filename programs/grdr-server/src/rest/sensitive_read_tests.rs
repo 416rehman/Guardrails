@@ -127,6 +127,7 @@ async fn seed_user_and_session(state: &AppState) {
         summary: "Seeded admin audit event".into(),
         target: "pack-essentials-slice0".into(),
         org_id: None,
+        policy_change: None,
     });
 }
 

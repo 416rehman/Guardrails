@@ -89,6 +89,24 @@ pub struct PageBinding<'a> {
     pub etag: &'a str,
 }
 
+/// One call past authorisation and its quota.
+struct Call {
+    desc: &'static MethodDescriptor,
+    auth: AuthContext,
+    rpc_contract: RpcContract,
+    request_id: String,
+    encoding: WireEncoding,
+}
+
+/// A decoded call past its replay lookup.
+struct Execution {
+    call: Call,
+    state: AppState,
+    parts: Parts,
+    enc: WireEncoding,
+    replay: Replay,
+}
+
 pub async fn run_rpc<Req, Resp, F, Fut>(
     method_path: &'static str,
     state: AppState,
@@ -155,6 +173,12 @@ where
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
         ctx
+    } else if desc.scope == "policy:write" {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
     } else {
         return encode_connect_error(
             encoding,
@@ -165,6 +189,14 @@ where
             ),
         );
     };
+
+    if desc.scope == "policy:write" && auth.principal_id.trim().is_empty() {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
+    }
 
     if let Err(err) = authorize_descriptor(desc, &auth) {
         return encode_connect_error(encoding, &request_id, &err);
@@ -192,24 +224,6 @@ where
     };
     let response = call.serve(state, parts, body, handler).await;
     contract::with_quota(response, quota.as_ref(), &limits)
-}
-
-/// One call past authorisation and its quota.
-struct Call {
-    desc: &'static MethodDescriptor,
-    auth: AuthContext,
-    rpc_contract: RpcContract,
-    request_id: String,
-    encoding: WireEncoding,
-}
-
-/// A decoded call past its replay lookup.
-struct Execution {
-    call: Call,
-    state: AppState,
-    parts: Parts,
-    enc: WireEncoding,
-    replay: Replay,
 }
 
 impl Call {

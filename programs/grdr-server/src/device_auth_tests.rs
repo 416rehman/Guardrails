@@ -2062,6 +2062,7 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
             summary: "concurrent in-memory mutation".into(),
             target: "rule-1".into(),
             org_id: None,
+            policy_change: None,
         },
     );
     state

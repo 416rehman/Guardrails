@@ -82,7 +82,7 @@ fn org_bucket(entry: &AuditEntry) -> &str {
 /// Keeps the first entries of each budget per organisation in `audit`, which is ordered newest
 /// first, then bounds total size fairly across organisations so one noisy tenant cannot evict
 /// another tenant's entries.
-pub(super) fn keep_within_budgets(audit: &mut Vec<AuditEntry>) {
+pub(crate) fn keep_within_budgets(audit: &mut Vec<AuditEntry>) {
     keep_within_budgets_capped(audit, audit_total_cap());
 }
 
@@ -219,6 +219,7 @@ fn endpoint_entry(
         summary: summary.to_owned(),
         target: target.to_owned(),
         org_id,
+        policy_change: None,
     }
 }
 
@@ -351,6 +352,7 @@ mod tests {
             summary: id.to_owned(),
             target: kind.to_owned(),
             org_id: Some(org.to_owned()),
+            policy_change: None,
         }
     }
 

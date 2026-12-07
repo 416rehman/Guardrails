@@ -89,6 +89,7 @@ pub(crate) fn stage_or_complete_downgrade(
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: input.now,
                 kind: "compliance.retention.downgrade_proposed".to_owned(),
@@ -96,7 +97,7 @@ pub(crate) fn stage_or_complete_downgrade(
                 summary: "Proposed works-council privacy downgrade (1/2 co-approver quorum)"
                     .to_owned(),
                 target: "compliance-retention".to_owned(),
-                org_id: None,
+                org_id: Some(input.tenant_id.to_owned()),
             },
         );
     }
@@ -105,6 +106,7 @@ pub(crate) fn stage_or_complete_downgrade(
 
 pub(crate) fn apply_capture_schedule_update(
     comp: &mut ComplianceGovernanceState,
+    tenant_id: &str,
     profile: PrivacyCeilingProfile,
     requested_capture: Option<CaptureLevel>,
     actor: &str,
@@ -127,6 +129,7 @@ pub(crate) fn apply_capture_schedule_update(
                 effective_at,
             } => {
                 comp.pending_capture_change = Some(PendingCaptureChange {
+                    organisation: Some(tenant_id.to_owned()),
                     target_capture_level: capture_level_str(next_cap).to_owned(),
                     requested_at: now.to_string(),
                     effective_at: effective_at.to_string(),

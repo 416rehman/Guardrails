@@ -2515,3 +2515,83 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
+    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let boot = BootSettings::load(
+        None,
+        &|key| match key {
+            "GRDR_PUBLIC_URL" => Some(FederationState::TEST_PUBLIC_URL.into()),
+            "GRDR_SERVER_PROFILE" => Some("ha".into()),
+            _ => None,
+        },
+        &crate::boot_config::verify_boot_file_trust,
+    )
+    .expect("boot settings")
+    .resolve()
+    .expect("boot configuration");
+    let issuer = boot
+        .public_origin("0.0.0.0:8787".parse().expect("listener address"))
+        .expect("configured public URL");
+    let fed = FederationState::try_new(state.clone(), issuer, test_limits()).expect("federation");
+    let app = routes::build_console_router_with_federation(
+        state.clone(),
+        None,
+        test_security_config(),
+        fed.clone(),
+    );
+
+    let (st_scim, _) = send_json(
+        &app,
+        "POST",
+        "/scim/v2/Users",
+        Some("acme-admin"),
+        &[],
+        Some(serde_json::json!({
+            "externalId": "usr_acme_scim_1",
+            "userName": "alice@acme.test",
+            "displayName": "Alice Acme"
+        })),
+    )
+    .await;
+    assert_eq!(st_scim, StatusCode::OK);
+
+    fed.append_audit(
+        "org-acme",
+        "federation.cross_tenant.check",
+        "usr_acme",
+        "Scoped federation check".into(),
+        "tgt-acme".into(),
+    )
+    .await
+    .expect("append_audit");
+
+    let g = state.inner.read().await;
+    let acme_audit = state
+        .audit_snapshot_for(&g, "org-acme")
+        .expect("org-acme audit");
+    let default_audit = state
+        .audit_snapshot_for(&g, crate::auth::DEFAULT_TENANT)
+        .expect("default audit");
+    assert!(
+        acme_audit
+            .iter()
+            .all(|entry| entry.org_id.as_deref() == Some("org-acme"))
+    );
+    for kind in ["scim.user.provisioned", "federation.cross_tenant.check"] {
+        assert!(
+            acme_audit.iter().any(|entry| entry.kind == kind),
+            "missing `{kind}` in org-acme audit snapshot"
+        );
+        assert!(
+            !default_audit.iter().any(|entry| entry.kind == kind),
+            "unexpected `{kind}` leaked into DEFAULT_TENANT audit snapshot"
+        );
+    }
+    assert!(
+        !default_audit
+            .iter()
+            .any(|entry| entry.org_id.as_deref() == Some("org-acme"))
+    );
+}

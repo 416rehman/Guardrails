@@ -405,6 +405,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "privacy.config.updated".into(),
@@ -414,7 +415,7 @@ impl AppState {
                     updated.identity_mode, updated.user_risk_scoring
                 ),
                 target: "org-privacy".into(),
-                org_id: None,
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;

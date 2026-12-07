@@ -249,6 +249,7 @@ pub async fn post_ssf_event(
     };
     let revoked_jtis: Vec<String> = out.revoked.iter().map(|(jti, _)| jti.clone()).collect();
     st.append_audit(
+        &ctx.tenant_id,
         "ssf.caep.processed",
         auth_actor(auth.as_deref()),
         format!(

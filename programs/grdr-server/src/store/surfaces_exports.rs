@@ -327,6 +327,7 @@ impl AppState {
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.artifact.exported",
             actor_label,
@@ -460,6 +461,7 @@ impl AppState {
         let worker = OutboxWorker::for_app_state(self)?;
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.grc.requested",
             auth.principal_id.clone(),

@@ -116,6 +116,7 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        policy_change: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: if input.approve {
@@ -169,6 +170,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
@@ -234,6 +236,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),

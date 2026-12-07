@@ -291,6 +291,7 @@ pub struct LocalRequestFrame {
 pub struct SetRuleModeFrame {
     #[prost(string, tag = "1")]
     pub rule_id: String,
+    // grdr:allow-s4 prost wire payload carrying the requested Mode label string ("off", "watch", "ask", "block")
     #[prost(string, tag = "2")]
     pub mode: String,
 }

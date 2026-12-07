@@ -488,7 +488,7 @@ fn release_manifest_binding_accepts_schema_compliant_manifest_and_rejects_oidc_d
         "bundle_version": "0.1.0",
         "commit": "1".repeat(40),
         "released_at": "2026-12-03T00:00:00Z",
-        "channel": "broad",
+        "channel": "stable",
         "avoid": false,
         "platform_signed": false,
         "wire_major": 1,

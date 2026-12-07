@@ -61,6 +61,7 @@ impl AppState {
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "privacy.reidentification.requested",
             requester,
@@ -181,6 +182,7 @@ impl AppState {
 
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "privacy.reidentification.approved",
             approver,

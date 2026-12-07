@@ -125,6 +125,7 @@ impl AppState {
     /// trail and in every audit export.
     pub(crate) async fn record_feed_audit(
         &self,
+        org_id: &str,
         kind: &str,
         source_id: &str,
         summary: String,
@@ -132,6 +133,7 @@ impl AppState {
         let mut guard = self.inner.write().await;
         push_compliance_audit(
             &mut guard,
+            org_id,
             Timestamp::now(),
             kind,
             source_id.to_owned(),

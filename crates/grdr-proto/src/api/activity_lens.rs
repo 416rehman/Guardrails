@@ -213,6 +213,7 @@ pub struct EventCursor {
     pub event_id: String,
 }
 
+// grdr:allow-s4 prost protobuf wire representation of independent ActivityField capability bools
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ActivityField {

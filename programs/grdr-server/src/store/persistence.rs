@@ -11,7 +11,7 @@ use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::load_or_create_keypair;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{CodedError, Device, summarize_sessions};
+use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_sessions};
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
     TenantUserRecord,
@@ -499,6 +499,36 @@ impl EmbeddedStorage {
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         self.lake.manifest(&read_ctx)
+    }
+
+    pub(crate) fn persist_policy_audit(
+        &self,
+        packs: &[PolicyPack],
+        removed_pack_ids: &[&str],
+        audit: &[AuditEntry],
+        finding: Option<&Finding>,
+    ) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        let signed_packs: Vec<PolicyPack> = packs
+            .iter()
+            .filter(|pack| pack.signature.is_some())
+            .cloned()
+            .collect();
+        let audit_json = serde_json::to_string(audit).map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "The server could not serialize the policy audit history.",
+                "Retry the policy change.",
+            )
+        })?;
+        self.relational.write_policy_audit(
+            &self.org_ctx,
+            &signed_packs,
+            removed_pack_ids,
+            (KV_NAMESPACE_STATE, AUDIT_KEY),
+            &audit_json,
+            finding,
+        )
     }
 }
 

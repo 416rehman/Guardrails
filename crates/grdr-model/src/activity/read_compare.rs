@@ -15,7 +15,7 @@ use super::lens::{ResolvedLens, resolve_lens};
 use super::plan::{
     Cell, FieldUse, bounded, check_field_use, coverage, revision, sample_rate, suppress_cells,
 };
-use super::registry::{RegistryField, registry};
+use super::registry::{FieldCapability, RegistryField, registry};
 use super::row::{ActivityRow, wire_value};
 use super::source::{ActivityContext, Capability, ReadAudience, sample_weight};
 
@@ -160,7 +160,10 @@ fn dimensions(req: &CompareEventsRequest) -> Result<Vec<&'static RegistryField>,
             .fields
             .iter()
             .filter(|f| {
-                f.bubbleup && f.grouping != Grouping::Unspecified && !f.person && !f.content
+                f.supports(FieldCapability::Bubbleup)
+                    && f.grouping != Grouping::Unspecified
+                    && !f.is_person()
+                    && !f.is_content()
             })
             .collect());
     }

@@ -1138,3 +1138,301 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scoped() {
+    use grdr_egress::OrgEgressSettings;
+    use grdr_model::{Mode, UpdatePrivacyConfigInput};
+    use grdr_proto::api::surfaces::DecideReviewClusterRequest;
+
+    use super::super::surfaces_comply_seed::ensure_compliance_seeded;
+
+    let other_org = "org_other";
+    let dir = test_scratch_dir("grdr-multi-org-audit");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let now = Timestamp::now();
+    let cluster_id = {
+        let mut g = state.inner.write().await;
+        ensure_compliance_seeded(&mut g, now);
+        g.user_directory.push(DirectoryUserRecord {
+            id: "usr-other-target".into(),
+            display_name: "Other Target".into(),
+            email: "target@other.example".into(),
+            department: "Eng".into(),
+            idp_source: "scim".into(),
+            pseudonym_id: "prn_other_01".into(),
+        });
+        g.attempts.push(ActionAttempt {
+            id: "att-rev-other".into(),
+            session_id: "sess-rev-other".into(),
+            device_id: "dev-other".into(),
+            device_name: "host-other".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "cat .env".into(),
+            summary: "Watch hit".into(),
+            timestamp: now,
+            user_id: None,
+            user_display: None,
+            turn_index: 1,
+            span_id: None,
+            parent_span_id: None,
+            span_kind: SpanKind::ExecuteTool,
+            duration_ms: 5,
+            provenance: ProvenanceSource::Observed,
+            secondary_actions: vec![],
+            skill_used: None,
+            compaction: false,
+            ..Default::default()
+        });
+        g.receipts.push(DecisionReceipt {
+            receipt_id: "rcp-rev-other".into(),
+            attempt_id: "att-rev-other".into(),
+            session_id: "sess-rev-other".into(),
+            device_id: "dev-other".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "cat .env".into(),
+            verdict: Verdict::Allow,
+            would_be: Some(Verdict::Deny),
+            rule_id: Some("essentials.baseline-activity".into()),
+            pack_id: None,
+            mode_applied: Some(Mode::Watch),
+            grant_id: None,
+            reason: "Watch observation".into(),
+            next_step: "Inspect".into(),
+            receipt_digest: "dig-rev-other".into(),
+            decided_at: now,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        });
+        g.findings.push(Finding {
+            id: "fnd-other-open".into(),
+            session_id: "sess-rev-other".into(),
+            device_id: "dev-other".into(),
+            device_name: "host-other".into(),
+            agent_name: "claude-code".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "Open finding".into(),
+            summary: "Open".into(),
+            target: "cat .env".into(),
+            detected_at: now,
+        });
+        g.approvals.push(ApprovalRequest {
+            id: "apr-other-1".into(),
+            receipt_id: "rcp-rev-other".into(),
+            session_id: "sess-rev-other".into(),
+            device_id: "dev-other".into(),
+            device_name: "host-other".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            target: "cat .env".into(),
+            rule_id: "essentials.baseline-activity".into(),
+            rule_title: "Baseline".into(),
+            required_grade: ApprovalGrade::G1,
+            reason: "Review command".into(),
+            requested_at: now,
+            state: ApprovalState::Approved {
+                grant_id: "gr-other-1".into(),
+                scope: GrantScope::Once,
+                decided_at: now,
+                note: "Approved".into(),
+            },
+        });
+        drop(g);
+        let queue = state.list_review_queue(other_org, "all", "").await;
+        queue.clusters[0].id.clone()
+    };
+
+    let auth_1 = test_auth(other_org, "rev-1@other.example");
+    let auth_2 = test_auth(other_org, "rev-2@other.example");
+    let auth_3 = test_auth(other_org, "rev-3@other.example");
+    let auth_4 = test_auth(other_org, "rev-4@other.example");
+    let auth_5 = test_auth(other_org, "rev-5@other.example");
+
+    let hold = state
+        .create_legal_hold(
+            CreateLegalHoldRequest {
+                matter_ref: "MATTER-OTHER-1".into(),
+                reason: "Isolate audit entries".into(),
+                pseudonym_or_session: "prn_other_01".into(),
+            },
+            &auth_1,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: hold.hold_id,
+                note: Some("Co-signed".into()),
+            },
+            &auth_2,
+        )
+        .await
+        .unwrap();
+
+    let reid = state
+        .request_reidentification(
+            RequestReidentificationRequest {
+                pseudonym_id: "prn_other_01".into(),
+                reason: "Compliance review".into(),
+                legal_basis: "Art. 6(1)(f)".into(),
+            },
+            &auth_3,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_reidentification(
+            ApproveReidentificationRequest {
+                request_id: reid.request_id,
+                note: Some("First co-approval".into()),
+            },
+            &auth_4,
+        )
+        .await
+        .unwrap();
+
+    state
+        .execute_server_subject_request(SubjectRequestKind::Restriction, "prn_other_01", &auth_1)
+        .await
+        .unwrap();
+    state
+        .export_compliance_artifact("oscal-component", &auth_1)
+        .await
+        .unwrap();
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "works-council".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: None,
+                capture_level: Some("metadata-and-signals".into()),
+            },
+            &auth_1,
+        )
+        .await
+        .unwrap();
+    let drill = state
+        .validate_and_log_drill_down(
+            "prn_other_01",
+            None,
+            Some("fnd-other-open"),
+            "Investigate alert",
+            &auth_1,
+        )
+        .await
+        .unwrap();
+    state
+        .decide_review_cluster(
+            DecideReviewClusterRequest {
+                id: cluster_id,
+                decision: "dismiss".into(),
+                target_mode: None,
+                note: Some("Reviewed".into()),
+                actor: None,
+            },
+            &auth_5,
+        )
+        .await
+        .unwrap();
+    state
+        .update_privacy_config_with_auth(
+            UpdatePrivacyConfigInput {
+                identity_mode: Some(IdentityMode::Pseudonymous),
+                user_risk_scoring: Some(false),
+                actor: Some("rev-5@other.example".into()),
+            },
+            &auth_5,
+        )
+        .await
+        .unwrap();
+    state
+        .record_feed_audit(
+            other_org,
+            "feed.sync.test",
+            "src-other",
+            "Synced external feed".into(),
+        )
+        .await
+        .unwrap();
+    let changed_egress = state
+        .apply_egress_declaration(
+            vec![(
+                other_org,
+                OrgEgressSettings {
+                    allowed_internal_ranges: vec!["127.0.0.0/8".into()],
+                    ..OrgEgressSettings::default()
+                },
+            )],
+            "egress-ops@other.example",
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed_egress, 1);
+
+    let g = state.inner.read().await;
+    let other_audit = state.audit_snapshot_for(&g, other_org).unwrap();
+    let default_audit = state
+        .audit_snapshot_for(&g, crate::auth::DEFAULT_TENANT)
+        .unwrap();
+    assert!(!other_audit.is_empty());
+    assert!(
+        other_audit
+            .iter()
+            .all(|entry| entry.org_id.as_deref() == Some(other_org))
+    );
+    let expected_kinds = [
+        "compliance.hold.proposed",
+        "compliance.hold.created",
+        "privacy.reidentification.requested",
+        "privacy.reidentification.approved",
+        "compliance.dsar.exclusion_recorded",
+        "compliance.artifact.exported",
+        "compliance.retention.updated",
+        drill.audit_kind.as_str(),
+        "review.dismiss",
+        "privacy.config.updated",
+        "feed.sync.test",
+        "egress.settings.changed",
+    ];
+    for kind in expected_kinds {
+        assert!(
+            other_audit.iter().any(|entry| entry.kind == kind),
+            "missing `{kind}` in audit_snapshot_for({other_org})"
+        );
+        assert!(
+            !default_audit.iter().any(|entry| entry.kind == kind),
+            "unexpected `{kind}` leaked into DEFAULT_TENANT audit_snapshot_for"
+        );
+    }
+    assert!(
+        !default_audit
+            .iter()
+            .any(|entry| entry.org_id.as_deref() == Some(other_org))
+    );
+    drop(g);
+
+    let other_oversight = state
+        .build_server_oversight_report(other_org)
+        .await
+        .unwrap();
+    assert_eq!(other_oversight.organisation, other_org);
+    assert!(
+        state
+            .build_server_oversight_report(crate::auth::DEFAULT_TENANT)
+            .await
+            .is_err(),
+        "DEFAULT_TENANT must not inherit reviewers or audit entries from {other_org}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

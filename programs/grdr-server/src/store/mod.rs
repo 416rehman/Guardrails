@@ -17,7 +17,7 @@ mod decision_state;
 pub(crate) use decision_state::record_attempt_and_receipt;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
-mod device_audit;
+pub(crate) mod device_audit;
 pub(crate) use device_audit::AUDIT_ACCESS;
 pub(crate) mod device_credentials;
 mod device_inventory;
@@ -32,7 +32,8 @@ mod operator_ceiling;
 mod operator_realm;
 mod overview;
 mod persistence;
-mod policy_ops;
+mod policy_audit;
+pub(crate) mod policy_ops;
 pub mod profile;
 mod query_ir;
 mod receipt_audit;
@@ -453,7 +454,7 @@ impl AppState {
         Ok(())
     }
 
-    pub(in crate::store) fn observe_live_feed(&self, data: &StoreData) {
+    pub(crate) fn observe_live_feed(&self, data: &StoreData) {
         if self.outbox_mode().supports_live_feed() {
             self.feed.observe(self, data);
         }
