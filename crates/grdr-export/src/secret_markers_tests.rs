@@ -177,6 +177,110 @@ fn auth_scheme_credentials_and_key_values_are_scrubbed_whole() {
 }
 
 #[test]
+fn spaced_json_and_quoted_multi_word_values_are_scrubbed() {
+    let pack = default_secret_markers().expect("markers");
+
+    let multi_word = pack.scrub("cmd token=\"a b\" keep=1 and secret='c d' end");
+    assert_eq!(
+        multi_word,
+        format!(
+            "cmd token=\"{}\" keep=1 and secret='{}' end",
+            pack.replacement, pack.replacement
+        )
+    );
+
+    let escaped_inner = pack.scrub(r#"cmd token="a \"b\" c" end"#);
+    assert_eq!(
+        escaped_inner,
+        format!(r#"cmd token="{}" end"#, pack.replacement)
+    );
+
+    let spaced = pack.scrub("config password = secret-val value and api_key\t=\tapival");
+    assert_eq!(
+        spaced,
+        format!(
+            "config password = {} value and api_key\t=\t{}",
+            pack.replacement, pack.replacement
+        )
+    );
+
+    let spaced_quoted = pack.scrub("config password = \"secret value\" keep");
+    assert_eq!(
+        spaced_quoted,
+        format!("config password = \"{}\" keep", pack.replacement)
+    );
+
+    let json_compact = pack.scrub(r#"{"access_token":"opaque-json-secret","ok":true}"#);
+    assert_eq!(
+        json_compact,
+        format!(r#"{{"access_token":"{}","ok":true}}"#, pack.replacement)
+    );
+
+    let json_spaced =
+        pack.scrub(r#"{ "client_secret" : "two words", 'private_key': 'k1 k2', "count": 2 }"#);
+    assert_eq!(
+        json_spaced,
+        format!(
+            r#"{{ "client_secret" : "{}", 'private_key': '{}', "count": 2 }}"#,
+            pack.replacement, pack.replacement
+        )
+    );
+
+    let json_escaped = pack.scrub(r#"{"body":"{\"access_token\":\"nested val\"}"}"#);
+    assert_eq!(
+        json_escaped,
+        format!(
+            r#"{{"body":"{{\"access_token\":\"{}\"}}"}}"#,
+            pack.replacement
+        )
+    );
+
+    for secret_input in [
+        "token=\"a b\"",
+        "password = secret value",
+        r#"{"access_token":"secret"}"#,
+    ] {
+        assert_eq!(
+            redact_untrusted_text(secret_input, RedactionPolicy::StrictP8),
+            pack.replacement,
+            "{secret_input}"
+        );
+    }
+}
+
+#[test]
+fn empty_quoted_literals_nested_json_and_already_scrubbed_values_are_preserved() {
+    let pack = default_secret_markers().expect("markers");
+
+    for untouched in [
+        r#"{"access_token":"","ok":true}"#,
+        r#"["api_key=","token="]"#,
+        r#"{"token":{"ok":true}}"#,
+        r#"{"note":"missing token","count":5}"#,
+        r#"Error "missing token": please retry"#,
+        "token_count=5 and max_tokens=100",
+        "password=\nuser=alice",
+    ] {
+        assert_eq!(
+            pack.find_secret_spans(untouched),
+            SecretSpans::None,
+            "{untouched}"
+        );
+        assert_eq!(pack.scrub(untouched), untouched);
+    }
+
+    let first = pack.scrub("token=abc123");
+    assert_eq!(first, format!("token={}", pack.replacement));
+    assert_eq!(pack.scrub(&first), first);
+
+    let smuggled = format!("token={}extra", pack.replacement);
+    assert_eq!(pack.scrub(&smuggled), format!("token={}", pack.replacement));
+
+    let unclosed = pack.scrub("token=\"unclosed secret tail");
+    assert_eq!(unclosed, format!("token=\"{}", pack.replacement));
+}
+
+#[test]
 fn an_unavailable_marker_list_sends_no_field_content() {
     let failed = Err(ExportError::SecretMarkers("unreadable".to_owned()));
     let out = redact_with_loaded_markers(
