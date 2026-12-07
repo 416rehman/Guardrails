@@ -6,13 +6,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::null_mut;
 use std::time::Instant;
 
+use grdr_wire::windows_identity::DeclaredWindowsIdentities;
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
-use windows_sys::Win32::Security::{
-    IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, WinLocalSystemSid,
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
 };
+use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION,
     SECURITY_SQOS_PRESENT,
@@ -91,7 +92,7 @@ impl VerifiedPipeClient {
         #[allow(unsafe_code, reason = "Wrap the pipe HANDLE in an RAII OwnedHandle.")]
         // SAFETY: raw was verified valid immediately above.
         let pipe = unsafe { OwnedHandle::from_raw_handle(raw as RawHandle) };
-        if !server_is_system_daemon(pipe.as_raw_handle() as HANDLE, daemon_service) {
+        if !server_is_declared_daemon(pipe.as_raw_handle() as HANDLE, daemon_service) {
             return Err(PipeClientError::ServerNotTrusted);
         }
         let event = create_overlapped_event().map_err(|_| PipeClientError::Unavailable)?;
@@ -127,7 +128,10 @@ impl VerifiedPipeClient {
     }
 }
 
-fn server_is_system_daemon(pipe: HANDLE, daemon_service: &str) -> bool {
+fn server_is_declared_daemon(pipe: HANDLE, daemon_service: &str) -> bool {
+    let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
+        return false;
+    };
     let mut server_pid: u32 = 0;
     #[allow(unsafe_code, reason = "Read the process id of the pipe server.")]
     // SAFETY: pipe is a connected pipe handle and server_pid is a stack u32.
@@ -135,10 +139,22 @@ fn server_is_system_daemon(pipe: HANDLE, daemon_service: &str) -> bool {
     if got == 0 || server_pid == 0 {
         return false;
     }
-    pipe_owner_is_local_system(pipe) && service_runs_as_pid(daemon_service, server_pid)
+    pipe_owner_matches_declared_daemon(pipe, identities)
+        && service_runs_as_pid(daemon_service, server_pid)
 }
 
-fn pipe_owner_is_local_system(pipe: HANDLE) -> bool {
+fn pipe_owner_matches_declared_daemon(
+    pipe: HANDLE,
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    read_pipe_owner_sid(pipe).is_some_and(|sid| is_declared_daemon_pipe_owner(&sid, identities))
+}
+
+fn is_declared_daemon_pipe_owner(owner_sid: &str, identities: &DeclaredWindowsIdentities) -> bool {
+    identities.daemon_token_matches(owner_sid)
+}
+
+fn read_pipe_owner_sid(pipe: HANDLE) -> Option<String> {
     let mut owner: PSID = null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     #[allow(unsafe_code, reason = "Read the owner SID of the pipe object.")]
@@ -155,12 +171,10 @@ fn pipe_owner_is_local_system(pipe: HANDLE) -> bool {
             &mut sd,
         )
     };
-    let is_system = rc == 0 && !owner.is_null() && {
-        #[allow(unsafe_code, reason = "Compare the owner SID with LocalSystem.")]
-        // SAFETY: owner is a valid SID inside the live descriptor sd.
-        unsafe {
-            IsWellKnownSid(owner, WinLocalSystemSid) != 0
-        }
+    let sid_opt = if rc == 0 && !owner.is_null() {
+        psid_to_string(owner)
+    } else {
+        None
     };
     if !sd.is_null() {
         #[allow(
@@ -172,7 +186,40 @@ fn pipe_owner_is_local_system(pipe: HANDLE) -> bool {
             let _ = LocalFree(sd);
         }
     }
-    is_system
+    sid_opt
+}
+
+fn psid_to_string(psid: PSID) -> Option<String> {
+    const MAX_SID_UTF16: usize = 256;
+    let mut wide_ptr: *mut u16 = null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Format a validated Win32 PSID into an S-1-* string."
+    )]
+    // SAFETY: `psid` is a valid PSID obtained from `GetSecurityInfo`; `wide_ptr` is freed once.
+    let ok = unsafe { ConvertSidToStringSidW(psid, &mut wide_ptr) };
+    if ok == 0 || wide_ptr.is_null() {
+        return None;
+    }
+    let mut units = Vec::new();
+    for offset in 0..MAX_SID_UTF16 {
+        #[allow(unsafe_code, reason = "Read bounded NUL-terminated UTF-16 SID string.")]
+        // SAFETY: `ConvertSidToStringSidW` allocates a NUL-terminated buffer; bounded by MAX_SID_UTF16.
+        let ch = unsafe { *wide_ptr.add(offset) };
+        if ch == 0 {
+            break;
+        }
+        units.push(ch);
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Free buffer allocated by ConvertSidToStringSidW."
+    )]
+    // SAFETY: `wide_ptr` came from `ConvertSidToStringSidW` and is freed once.
+    unsafe {
+        let _ = LocalFree(wide_ptr.cast());
+    }
+    String::from_utf16(&units).ok()
 }
 
 /// True only when the named service is running and owns `pid`. An SCM that cannot be
@@ -272,5 +319,50 @@ mod tests {
             );
             assert!(matches!(result, Err(PipeClientError::ServerNotTrusted)));
         });
+    }
+
+    #[test]
+    fn declared_daemon_owner_check_refuses_undeclared_or_foreign_sids() {
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+        let daemon_svc_sid =
+            grdr_wire::windows_identity::derive_windows_service_sid("grdr-daemon").unwrap();
+        let engine_svc_sid =
+            grdr_wire::windows_identity::derive_windows_service_sid("grdr-engine").unwrap();
+        let spooler_sid =
+            grdr_wire::windows_identity::derive_windows_service_sid("Spooler").unwrap();
+
+        assert!(is_declared_daemon_pipe_owner("S-1-5-18", embedded));
+        for refused in [
+            "S-1-5-19",
+            "S-1-5-20",
+            daemon_svc_sid.as_str(),
+            engine_svc_sid.as_str(),
+            spooler_sid.as_str(),
+            "S-1-5-21-100-200-300-1001",
+        ] {
+            assert!(
+                !is_declared_daemon_pipe_owner(refused, embedded),
+                "unexpectedly accepted `{refused}` as declared daemon pipe owner"
+            );
+        }
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let virtual_daemon = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "virtual_service",
+              "start_type": "auto",
+              "sid_type": "restricted",
+              "network": "none",
+              "outbound_network": false
+            }
+          ]
+        }"#;
+        let ids = DeclaredWindowsIdentities::from_manifests(brand, virtual_daemon).unwrap();
+        assert!(is_declared_daemon_pipe_owner(&daemon_svc_sid, &ids));
+        assert!(!is_declared_daemon_pipe_owner("S-1-5-18", &ids));
     }
 }

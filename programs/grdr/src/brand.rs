@@ -320,11 +320,7 @@ pub(crate) fn resolve_service_address(
 pub(crate) fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, String> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?]
     };

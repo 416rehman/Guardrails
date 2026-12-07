@@ -456,10 +456,20 @@ fn sddl_ace_bodies(sddl: &str) -> Result<Vec<&str>, PeerError> {
 }
 
 fn is_privileged_windows_sid(sid: &str) -> bool {
+    let Ok(identities) = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded() else {
+        return false;
+    };
+    is_privileged_windows_sid_for(sid, identities)
+}
+
+fn is_privileged_windows_sid_for(
+    sid: &str,
+    identities: &grdr_wire::windows_identity::DeclaredWindowsIdentities,
+) -> bool {
     matches!(
         sid,
-        "S-1-5-18" | "S-1-5-19" | "S-1-5-20" | "S-1-5-32-544" | "SY" | "BA" | "LA" | "LS" | "NS"
-    ) || sid.starts_with("S-1-5-80-")
+        "S-1-5-32-544" | "BA" | "LA" | grdr_wire::windows_identity::SID_TRUSTED_INSTALLER
+    ) || identities.is_trusted_service_sid(sid)
 }
 
 fn is_broad_sddl_trustee(trustee: &str) -> bool {
@@ -829,5 +839,62 @@ mod tests {
             ),
             Err(PeerError::PathForeign)
         );
+    }
+
+    #[test]
+    fn foreign_service_sid_and_undeclared_builtin_services_are_refused_in_acls() {
+        let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler").unwrap();
+        let declared_engine =
+            grdr_wire::windows_identity::derive_windows_service_sid("grdr-engine").unwrap();
+        assert!(is_privileged_windows_sid(&declared_engine));
+        assert!(validate_owner_sid(&declared_engine, None, None, true).is_ok());
+        assert!(is_privileged_windows_sid(
+            grdr_wire::windows_identity::SID_TRUSTED_INSTALLER
+        ));
+
+        for denied in [spooler.as_str(), "S-1-5-19", "LS", "S-1-5-20", "NS"] {
+            assert!(!is_privileged_windows_sid(denied), "{denied}");
+            assert!(
+                validate_owner_sid(denied, Some(denied), None, true).is_err(),
+                "owner {denied} should fail closed"
+            );
+            let dacl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{denied})");
+            assert!(
+                validate_dacl_sddl(&dacl, "S-1-5-18", Some("SY"), None, true).is_err(),
+                "write ACE for {denied} should fail closed"
+            );
+        }
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_system",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            },
+            {
+              "role": "uplink",
+              "brand_key": "windows_uplink_service",
+              "account_kind": "local_service",
+              "start_type": "demand",
+              "sid_type": "restricted",
+              "network": "outbound_server_and_updates",
+              "outbound_network": true
+            }
+          ]
+        }"#;
+        let ids =
+            grdr_wire::windows_identity::DeclaredWindowsIdentities::from_manifests(brand, custom)
+                .unwrap();
+        assert!(is_privileged_windows_sid_for("S-1-5-19", &ids));
+        assert!(is_privileged_windows_sid_for("LS", &ids));
+        assert!(!is_privileged_windows_sid_for("S-1-5-20", &ids));
+        assert!(!is_privileged_windows_sid_for("NS", &ids));
     }
 }

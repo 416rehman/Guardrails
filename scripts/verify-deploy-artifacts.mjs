@@ -766,8 +766,8 @@ function checkPackagingUnits(errors) {
     errors.push("deploy/packaging/systemd/grdr-local.socket: must enforce SocketMode=0660 and SocketGroup=grdr");
   }
   const sysusers = readRel("deploy/packaging/systemd/sysusers.d/grdr.conf");
-  if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || sysusers.includes("grdr-server")) {
-    errors.push("deploy/packaging/systemd/sysusers.d/grdr.conf: must define grdr and grdr-engine only");
+  if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || !sysusers.includes("u grdr-uplink") || sysusers.includes("grdr-server")) {
+    errors.push("deploy/packaging/systemd/sysusers.d/grdr.conf: must define grdr, grdr-engine, and grdr-uplink only");
   }
   const sysusersServer = readRel("deploy/packaging/systemd/sysusers.d/grdr-server.conf");
   if (!sysusersServer.includes("u grdr-server") || sysusersServer.includes("grdr-engine")) {
@@ -795,6 +795,18 @@ function checkPackagingUnits(errors) {
   const wxs = readRel("deploy/packaging/wix/Package.wxs");
   if (!wxs.includes('Hidden="yes"') || wxs.includes("MsiHiddenProperties") || !wxs.includes("Administrators")) {
     errors.push("deploy/packaging/wix/Package.wxs: missing Hidden properties, no duplicate MsiHiddenProperties, or DataDir ACLs");
+  }
+  if (!/<Environment\b[^>]*Name="PATH"[^>]*Value="\[BinDir\]"[^>]*System="yes"/.test(wxs)) {
+    errors.push('deploy/packaging/wix/Package.wxs: missing machine PATH Environment element for [BinDir]');
+  }
+  const decl = JSON.parse(readRel("deploy/packaging/windows/grdr-services.json"));
+  const wxsServiceInstallCount = (wxs.match(/<ServiceInstall\b/g) || []).length;
+  const wxsServiceSidCount = (wxs.match(/<ServiceConfig\b[^>]*ServiceSid=/g) || []).length;
+  if (wxsServiceInstallCount !== decl.services.length || wxsServiceSidCount !== decl.services.length) {
+    errors.push("deploy/packaging/wix/Package.wxs: ServiceInstall and ServiceConfig ServiceSid count must match grdr-services.json");
+  }
+  if (/\b(?:Account|Name|User|ServiceSid)="(?:LocalSystem|NT SERVICE\\|grdr-daemon|grdr-engine|grdr-uplink|grdr-proxy|restricted|unrestricted)/.test(wxs)) {
+    errors.push("deploy/packaging/wix/Package.wxs: must derive service names, accounts, and SID types from generated .wxi");
   }
   if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
     errors.push('deploy/packaging/wix/Package.wxs: Feature Core must require Level="1" AllowAbsent="no"');

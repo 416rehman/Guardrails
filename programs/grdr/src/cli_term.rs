@@ -259,11 +259,7 @@ pub fn send_daemon_ipc(
 
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()
@@ -333,7 +329,11 @@ pub fn send_daemon_ipc(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let scm_names = crate::brand::brand_paths()?.scm_service_names;
+    #[cfg(windows)]
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| format!("daemon offline: {e}"))?;
@@ -354,7 +354,7 @@ pub fn send_daemon_ipc(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| format!("read Windows peer claims: {e}"))?;
@@ -439,11 +439,15 @@ pub fn send_daemon_ipc(
 pub fn detect_install_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
-            .into_iter()
-            .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
-        {
+        let scm_hit = crate::brand::brand_paths().is_ok_and(|paths| {
+            let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
+            grdr_peer_os::win_peer::probe_scm_services(&refs)
+                .into_iter()
+                .any(|p| p.is_some())
+        });
+        let data_hit = grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
+            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
+        if scm_hit || data_hit {
             return InstallProfile::Protected;
         }
     }

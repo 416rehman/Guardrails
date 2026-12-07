@@ -8,7 +8,7 @@ set -euo pipefail
 case "${1:-}" in
   purge)
     rm -rf /etc/grdr /var/lib/grdr /var/lib/grdr-engine /run/guardrails
-    for account in grdr grdr-engine; do
+    for account in grdr grdr-engine grdr-uplink; do
       if getent passwd "$account" >/dev/null 2>&1; then
         userdel "$account" || true
       fi

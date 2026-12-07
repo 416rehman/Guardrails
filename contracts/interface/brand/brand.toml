@@ -60,6 +60,7 @@ windows_msi_upgrade_code = "7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101"
 linux_systemd_unit_prefix = "grdr"
 linux_service_user = "grdr"
 linux_engine_user = "grdr-engine"
+linux_uplink_user = "grdr-uplink"
 unix_uid = 65532
 unix_gid = 65532
 

@@ -2938,7 +2938,9 @@ struct TestPreScm {
 fn probe_pre_scm() -> TestPreScm {
     #[cfg(windows)]
     {
-        grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+        let names = grdr_wire::windows_identity::declared_scm_probe_names().unwrap_or_default();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        grdr_peer_os::win_peer::probe_scm_services(&refs)
     }
     #[cfg(not(windows))]
     {
@@ -2969,10 +2971,12 @@ fn read_server_claims(
     #[cfg(windows)]
     {
         let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
+        let names = grdr_wire::windows_identity::declared_scm_probe_names()?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             Profile::User,
-            &["Guardrails", "GuardrailsHandover"],
+            &refs,
             pre,
         )?;
         Ok((OsPeerClaims::Windows(claims), connected_at, ()))

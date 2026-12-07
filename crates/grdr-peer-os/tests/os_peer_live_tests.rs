@@ -164,13 +164,64 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     let pipe_name = format!(r"\\.\pipe\grdr-peer-live-{}", std::process::id());
     let mut wide: Vec<u16> = pipe_name.encode_utf16().collect();
     wide.push(0);
+    // Explicit owner + DACL ensures the pipe owner matches TokenUser even under elevated Admin tokens.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
+    let mut sddl_wide: Vec<u16> = sddl.encode_utf16().collect();
+    sddl_wide.push(0);
+    let mut sec_desc: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Converts test pipe SDDL so pipe owner matches TokenUser"
+    )]
+    let sddl_ok = {
+        // SAFETY: `sddl_wide` is NUL-terminated UTF-16 and `sec_desc` is stack storage.
+        unsafe {
+            windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_wide.as_ptr(),
+                1,
+                &mut sec_desc,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+    if sddl_ok == 0 || sec_desc.is_null() {
+        return Err(format!(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+            std::io::Error::last_os_error()
+        )
+        .into());
+    }
+    struct LocalFreeGuard(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+    impl Drop for LocalFreeGuard {
+        #[allow(
+            unsafe_code,
+            reason = "Frees Win32 security descriptor from LocalAlloc"
+        )]
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was returned by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+                unsafe {
+                    windows_sys::Win32::Foundation::LocalFree(self.0);
+                }
+            }
+        }
+    }
+    let _sd_guard = LocalFreeGuard(sec_desc);
+    let sec_attrs = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<
+            windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
+        >())
+        .unwrap_or(24),
+        lpSecurityDescriptor: sec_desc,
+        bInheritHandle: 0,
+    };
 
     #[allow(
         unsafe_code,
         reason = "Live named pipe integration test handle creation"
     )]
     let raw = {
-        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name valid for `CreateNamedPipeW`.
+        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name and `sec_attrs` holds a live SD.
         unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
@@ -180,7 +231,7 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
                 4096,
                 4096,
                 0,
-                std::ptr::null(),
+                &sec_attrs,
             )
         }
     };
@@ -244,7 +295,10 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     let (pre_claims, proc_hold) = read_windows_pipe_client_pre(server_handle.as_handle())?;
     let mut server_file = std::fs::File::from(server_handle);
     let mut byte = [0u8; 1];
-    server_file.read_exact(&mut byte)?;
+    if let Err(err) = server_file.read_exact(&mut byte) {
+        let client_res = client_join.join().map_err(|_| "client thread panicked");
+        return Err(format!("pipe read_exact failed: {err}; client={client_res:?}").into());
+    }
     let post_claims = verify_windows_pipe_client_post_read(
         server_file.as_handle(),
         &proc_hold,
@@ -423,4 +477,61 @@ fn os_local_fs_enforces_bounds_atomic_writes_and_symlink_guards() {
         RegularEntryKind::Missing
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn foreign_service_local_service_and_network_service_pipe_owners_are_refused() {
+    use grdr_wire::peer_auth::{
+        ClientIdentityPolicy, OsPeerClaims, Profile, ScmServiceState, WindowsPeerClaims,
+    };
+    use grdr_wire::peer_policy::verify_server_peer;
+    use grdr_wire::windows_identity::{derive_windows_service_sid, protected_daemon_expected_sids};
+
+    let expected_windows_sids = protected_daemon_expected_sids().expect("declared daemon sids");
+    let spooler = derive_windows_service_sid("Spooler").expect("spooler sid");
+    let daemon_service_sid =
+        derive_windows_service_sid("grdr-daemon").expect("declared daemon service sid");
+
+    assert_eq!(expected_windows_sids, vec!["S-1-5-18".to_owned()]);
+
+    let policy = ClientIdentityPolicy {
+        profile: Profile::Protected,
+        allowed_server_uids: Vec::new(),
+        expected_windows_sids,
+        minimum_integrity_rid: 0x3000,
+        require_kernel_peer_token: true,
+        require_start_time_before_connect: false,
+    };
+
+    let valid = WindowsPeerClaims {
+        pid: 4200,
+        peer_sid: "S-1-5-18".to_owned(),
+        integrity_rid: 0x4000,
+        is_app_container: false,
+        logon_session: None,
+        thread_token_open_as_self: false,
+        peer_started_at_100ns: None,
+        server_pid_from_pipe: Some(4200),
+        pipe_owner_sid: Some("S-1-5-18".to_owned()),
+        scm_pre_pids: vec![4200],
+        scm_post_pids: vec![4200],
+        scm_state: ScmServiceState::Running,
+        scm_expected_sid: None,
+    };
+    assert!(verify_server_peer(&OsPeerClaims::Windows(valid.clone()), 10_000, &policy).is_ok());
+
+    for foreign in [
+        spooler.as_str(),
+        "S-1-5-19",
+        "S-1-5-20",
+        daemon_service_sid.as_str(),
+    ] {
+        let mut spoofed = valid.clone();
+        spoofed.peer_sid = foreign.to_owned();
+        spoofed.pipe_owner_sid = Some(foreign.to_owned());
+        assert!(
+            verify_server_peer(&OsPeerClaims::Windows(spoofed), 10_000, &policy).is_err(),
+            "undeclared pipe owner `{foreign}` must be refused"
+        );
+    }
 }

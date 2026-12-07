@@ -355,7 +355,7 @@ pub fn parse_brand_display_toml(raw: &str) -> Result<BrandDisplayStrings, String
 }
 
 /// Every `key = "value"` pair of the manifest with its section, in file order.
-fn quoted_values(raw: &str) -> Result<Vec<(String, String, String)>, String> {
+pub(crate) fn quoted_values(raw: &str) -> Result<Vec<(String, String, String)>, String> {
     let mut section = String::new();
     let mut values = Vec::new();
     for (idx, raw_line) in raw.lines().enumerate() {

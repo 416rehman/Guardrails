@@ -437,11 +437,8 @@ fn build_windows_control_security(
                 mandatory_label: PipeMandatoryLabel::High,
                 app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
             },
-            vec![
-                "S-1-5-18".to_string(),
-                "S-1-5-19".to_string(),
-                "S-1-5-20".to_string(),
-            ],
+            grdr_wire::windows_identity::protected_daemon_expected_sids()
+                .map_err(ProxyError::Transport)?,
         )
     } else {
         (

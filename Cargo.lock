@@ -2904,6 +2904,7 @@ name = "grdr-os-service"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-wire",
  "jiff 1.1.0",
  "libc",
  "serde",
@@ -3210,6 +3211,7 @@ dependencies = [
  "grdr-ports-testkit",
  "grdr-schema",
  "grdr-windows-wire",
+ "grdr-wire",
  "jiff 1.1.0",
  "serde",
  "serde_json",

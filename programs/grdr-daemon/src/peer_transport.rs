@@ -10,7 +10,7 @@ use std::time::Duration;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 #[cfg(unix)]
 use grdr_os_clock::{Clock, SystemClock};
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use grdr_os_service::pipe_dacl::{
     AppContainerClients, NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile,
     build_named_pipe_dacl,
@@ -193,6 +193,17 @@ fn build_windows_pipe_security(
     service: EndpointServiceKind,
     profile: Profile,
 ) -> Result<(String, Vec<String>), IpcServerError> {
+    let current_sid = grdr_peer_os::win_peer::current_process_sid().ok();
+    build_windows_pipe_security_for_token(pipe_name, service, profile, current_sid.as_deref())
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_pipe_security_for_token(
+    pipe_name: &str,
+    service: EndpointServiceKind,
+    profile: Profile,
+    current_sid: Option<&str>,
+) -> Result<(String, Vec<String>), IpcServerError> {
     let client_rights = [
         NamedPipeAccessRight::FileReadData,
         NamedPipeAccessRight::FileWriteData,
@@ -200,44 +211,65 @@ fn build_windows_pipe_security(
         NamedPipeAccessRight::ReadControl,
         NamedPipeAccessRight::Synchronize,
     ];
-    let current_sid = grdr_peer_os::win_peer::current_process_sid().ok();
-    let (dacl_profile, allowed_sids) = match (profile, current_sid) {
-        (Profile::Protected, cur_opt) => {
-            let service_sid = cur_opt.clone().unwrap_or_else(|| "S-1-5-18".to_string());
-            let mandatory_label = PipeMandatoryLabel::for_minimum_integrity(minimum_integrity_rid(
-                Profile::Protected,
-                service,
-            ));
-            let app_container_clients = if admits_contained_hooks(Profile::Protected, service) {
-                AppContainerClients::AllPackages
-            } else {
-                AppContainerClients::Refused
-            };
-            let mut sids = vec!["S-1-5-18".to_string()];
-            if let Some(cur) = cur_opt {
-                sids.push(cur);
-            }
-            (
-                PipeSecurityProfile::ProtectedService {
-                    service_sid,
-                    mandatory_label,
-                    app_container_clients,
-                },
-                sids,
-            )
-        }
-        (_, Some(user_sid)) => (
-            PipeSecurityProfile::UserSession {
-                user_sid: user_sid.clone(),
-            },
-            vec![user_sid],
-        ),
-        (_, None) => {
+    if profile == Profile::Protected {
+        let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+            .map_err(|err| {
+                IpcServerError::Failed(format!(
+                    "GRDR-DAEM-0018: declared Windows service identity manifest invalid: {err}"
+                ))
+            })?;
+        let Some(token_sid) = current_sid else {
             return Err(IpcServerError::Failed(
-                "unable to query current process user SID for named pipe DACL".to_string(),
+                "GRDR-DAEM-0018: unable to read daemon token SID for Protected pipe".to_string(),
             ));
+        };
+        if !identities.daemon_token_matches(token_sid) {
+            let expected = identities
+                .daemon()
+                .map(|d| d.account_sid.as_str())
+                .unwrap_or("<missing>");
+            return Err(IpcServerError::Failed(format!(
+                "GRDR-DAEM-0018: daemon process token `{token_sid}` does not match declared Protected identity `{expected}`"
+            )));
         }
+        let owner_sid = identities
+            .daemon()
+            .map(|d| d.account_sid.clone())
+            .ok_or_else(|| {
+                IpcServerError::Failed(
+                    "GRDR-DAEM-0018: declared Windows daemon identity missing".to_string(),
+                )
+            })?;
+        let mandatory_label = PipeMandatoryLabel::for_minimum_integrity(minimum_integrity_rid(
+            Profile::Protected,
+            service,
+        ));
+        let app_container_clients = if admits_contained_hooks(Profile::Protected, service) {
+            AppContainerClients::AllPackages
+        } else {
+            AppContainerClients::Refused
+        };
+        let spec = grdr_os_service::pipe_dacl::build_declared_protected_pipe_dacl(
+            pipe_name,
+            &owner_sid,
+            mandatory_label,
+            app_container_clients,
+            &client_rights,
+            identities,
+        )
+        .map_err(|err| IpcServerError::Failed(format!("pipe DACL failed: {err}")))?;
+        return Ok((spec.sddl, identities.daemon_pipe_and_service_sids()));
+    }
+
+    let Some(user_sid) = current_sid else {
+        return Err(IpcServerError::Failed(
+            "unable to query current process user SID for named pipe DACL".to_string(),
+        ));
     };
+    let dacl_profile = PipeSecurityProfile::UserSession {
+        user_sid: user_sid.to_string(),
+    };
+    let allowed_sids = vec![user_sid.to_string()];
 
     let spec = build_named_pipe_dacl(pipe_name, &dacl_profile, &client_rights)
         .map_err(|err| IpcServerError::Failed(format!("pipe DACL failed: {err}")))?;
@@ -448,16 +480,50 @@ mod tests {
             EndpointServiceKind::Local,
             EndpointServiceKind::SensorIngest,
         ] {
-            let (protected, _) =
-                build_windows_pipe_security(pipe, service, Profile::Protected).expect("sddl");
+            let (protected, allowed) = build_windows_pipe_security_for_token(
+                pipe,
+                service,
+                Profile::Protected,
+                Some("S-1-5-18"),
+            )
+            .expect("sddl");
+            assert!(allowed.contains(&"S-1-5-18".to_string()));
             assert_eq!(
                 protected.contains(";;;AC)"),
                 service == EndpointServiceKind::Decide,
                 "{service:?}: {protected}"
             );
-            let (user, _) =
-                build_windows_pipe_security(pipe, service, Profile::User).expect("sddl");
+            let (user, _) = build_windows_pipe_security_for_token(
+                pipe,
+                service,
+                Profile::User,
+                Some("S-1-5-21-7-8-9-1001"),
+            )
+            .expect("sddl");
             assert!(!user.contains(";;;AC)"), "{service:?}: {user}");
+        }
+    }
+
+    #[test]
+    fn protected_pipe_refuses_mismatched_and_missing_process_tokens() {
+        let pipe = r"\\.\pipe\grdr-test-guard";
+        let daemon_svc_sid =
+            grdr_wire::windows_identity::derive_windows_service_sid("grdr-daemon").unwrap();
+        for bad_sid in [
+            None,
+            Some("S-1-5-21-7-8-9-1001"),
+            Some("S-1-5-19"),
+            Some("S-1-5-20"),
+            Some(daemon_svc_sid.as_str()),
+        ] {
+            let err = build_windows_pipe_security_for_token(
+                pipe,
+                EndpointServiceKind::Local,
+                Profile::Protected,
+                bad_sid,
+            )
+            .expect_err("non-declared token must refuse Protected pipe setup");
+            assert!(err.to_string().contains("GRDR-DAEM-0018"), "{err}");
         }
     }
 

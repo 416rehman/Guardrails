@@ -169,7 +169,9 @@ pub(crate) fn verify_unix_server_path_post(
 
 #[cfg(windows)]
 pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
-    grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+    let names = grdr_wire::windows_identity::declared_scm_probe_names().unwrap_or_default();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    grdr_peer_os::win_peer::probe_scm_services(&refs)
 }
 
 #[cfg(not(windows))]
@@ -207,10 +209,12 @@ pub(crate) fn extract_server_claims(
     pre_scm: &ScmProbeResult,
 ) -> Result<(OsPeerClaims, u64, PeerHoldGuard), String> {
     let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
+    let names = grdr_wire::windows_identity::declared_scm_probe_names()?;
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
         link.borrowed_handle(),
         profile,
-        &["Guardrails", "GuardrailsHandover"],
+        &refs,
         pre_scm,
     )
     .map_err(|e| e.to_string())?;
@@ -220,11 +224,7 @@ pub(crate) fn extract_server_claims(
 pub(crate) fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, String> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_string(),
-            "S-1-5-19".to_string(),
-            "S-1-5-20".to_string(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?]
     };

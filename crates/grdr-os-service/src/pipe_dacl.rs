@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use grdr_wire::windows_identity::{DeclaredWindowsIdentities, SID_LOCAL_SYSTEM};
+
 use crate::ServiceError;
 
 pub const PIPE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
@@ -191,21 +193,16 @@ pub fn validate_windows_sid(raw_sid: &str) -> Result<&str, ServiceError> {
     Ok(sid)
 }
 
-pub fn build_named_pipe_dacl(
-    pipe_name: &str,
-    profile: &PipeSecurityProfile,
+fn resolve_client_rights(
     requested_client_rights: &[NamedPipeAccessRight],
-) -> Result<NamedPipeDaclSpec, ServiceError> {
-    validate_pipe_name(pipe_name)?;
+) -> Result<(Vec<NamedPipeAccessRight>, u32), ServiceError> {
     for right in requested_client_rights {
         if right.is_forbidden_for_clients() {
             return Err(ServiceError::DaclViolation(format!(
-                "client right {:?} is forbidden on endpoint pipes (RFC 0003)",
-                right
+                "client right {right:?} is forbidden on endpoint pipes (RFC 0003)"
             )));
         }
     }
-
     let rights = if requested_client_rights.is_empty() {
         vec![
             NamedPipeAccessRight::FileReadData,
@@ -217,8 +214,17 @@ pub fn build_named_pipe_dacl(
     } else {
         requested_client_rights.to_vec()
     };
-
     let access_mask: u32 = rights.iter().fold(0u32, |acc, r| acc | r.access_mask_bit());
+    Ok((rights, access_mask))
+}
+
+pub fn build_named_pipe_dacl(
+    pipe_name: &str,
+    profile: &PipeSecurityProfile,
+    requested_client_rights: &[NamedPipeAccessRight],
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    validate_pipe_name(pipe_name)?;
+    let (rights, access_mask) = resolve_client_rights(requested_client_rights)?;
 
     let raw_owner_sid = match profile {
         PipeSecurityProfile::ProtectedService { service_sid, .. } => service_sid,
@@ -267,6 +273,72 @@ pub fn build_named_pipe_dacl(
         client_rights: rights,
         sddl,
     })
+}
+
+/// Builds a Protected pipe DACL strictly restricted to `identities`.
+///
+/// Refuses any owner `service_sid` not declared in `identities`, and grants `SY`
+/// (`LocalSystem`) only when `identities` declares `LocalSystem`.
+pub fn build_declared_protected_pipe_dacl(
+    pipe_name: &str,
+    service_sid: &str,
+    mandatory_label: PipeMandatoryLabel,
+    app_container_clients: AppContainerClients,
+    requested_client_rights: &[NamedPipeAccessRight],
+    identities: &DeclaredWindowsIdentities,
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    validate_pipe_name(pipe_name)?;
+    let (rights, access_mask) = resolve_client_rights(requested_client_rights)?;
+    let owner_sid = validate_windows_sid(service_sid)?;
+    if !identities.is_trusted_service_sid(owner_sid) {
+        return Err(ServiceError::DaclViolation(format!(
+            "undeclared Protected pipe service SID `{owner_sid}`"
+        )));
+    }
+    let sy_ace =
+        if identities.is_trusted_service_sid(SID_LOCAL_SYSTEM) && owner_sid != SID_LOCAL_SYSTEM {
+            "(A;;GA;;;SY)"
+        } else {
+            ""
+        };
+    let app_ace = if app_container_clients == AppContainerClients::AllPackages {
+        format!("(A;;0x{access_mask:08x};;;{ALL_APP_PACKAGES_SDDL})")
+    } else {
+        String::new()
+    };
+    let sddl = format!(
+        "O:{owner_sid}D:P{sy_ace}(A;;GA;;;{owner_sid})(A;;0x{access_mask:08x};;;AU){app_ace}S:(ML;;NW;;;{})",
+        mandatory_label.sddl_code()
+    );
+    Ok(NamedPipeDaclSpec {
+        pipe_name: pipe_name.to_string(),
+        owner_sid: owner_sid.to_string(),
+        open_mode_flags: PIPE_ACCESS_DUPLEX | PIPE_FLAG_FIRST_PIPE_INSTANCE,
+        pipe_mode_flags: PIPE_REJECT_REMOTE_CLIENTS,
+        client_rights: rights,
+        sddl,
+    })
+}
+
+/// Convenience wrapper for `build_declared_protected_pipe_dacl` using embedded manifests.
+pub fn build_embedded_protected_pipe_dacl(
+    pipe_name: &str,
+    service_sid: &str,
+    mandatory_label: PipeMandatoryLabel,
+    app_container_clients: AppContainerClients,
+    requested_client_rights: &[NamedPipeAccessRight],
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(|err| {
+        ServiceError::DaclViolation(format!("declared Windows identity error: {err}"))
+    })?;
+    build_declared_protected_pipe_dacl(
+        pipe_name,
+        service_sid,
+        mandatory_label,
+        app_container_clients,
+        requested_client_rights,
+        identities,
+    )
 }
 
 fn validate_pipe_name(pipe_name: &str) -> Result<(), ServiceError> {
@@ -414,5 +486,56 @@ mod tests {
             PipeMandatoryLabel::for_minimum_integrity(0x2fff),
             PipeMandatoryLabel::Medium
         );
+    }
+
+    #[test]
+    fn declared_protected_pipe_dacl_grants_only_declared_sids_and_refuses_foreign_services() {
+        let identities = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+        let daemon_owner = identities
+            .daemon_pipe_owner_sids()
+            .into_iter()
+            .next()
+            .expect("daemon owner");
+        let rights = [
+            NamedPipeAccessRight::FileReadData,
+            NamedPipeAccessRight::FileWriteData,
+            NamedPipeAccessRight::FileReadAttributes,
+            NamedPipeAccessRight::ReadControl,
+            NamedPipeAccessRight::Synchronize,
+        ];
+
+        let spec = build_embedded_protected_pipe_dacl(
+            r"\\.\pipe\grdr-protected-local",
+            &daemon_owner,
+            PipeMandatoryLabel::Medium,
+            AppContainerClients::Refused,
+            &rights,
+        )
+        .expect("declared daemon DACL");
+        assert_eq!(spec.owner_sid, daemon_owner);
+        assert!(spec.sddl.contains(&format!("(A;;GA;;;{daemon_owner})")));
+        assert!(spec.sddl.contains(";;;AU)"));
+        assert!(!spec.sddl.contains(";;;SY)"));
+        assert!(!spec.sddl.contains(";;;AC)"));
+        assert!(!spec.sddl.contains(";;;LS)"));
+        assert!(!spec.sddl.contains(";;;NS)"));
+        assert!(!spec.sddl.contains(";;;WD)"));
+
+        let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler").unwrap();
+        for rejected in [spooler.as_str(), "S-1-5-19", "S-1-5-20", "S-1-5-80-12345"] {
+            assert!(
+                matches!(
+                    build_embedded_protected_pipe_dacl(
+                        r"\\.\pipe\grdr-protected-local",
+                        rejected,
+                        PipeMandatoryLabel::Medium,
+                        AppContainerClients::Refused,
+                        &rights,
+                    ),
+                    Err(ServiceError::DaclViolation(_))
+                ),
+                "expected undeclared SID `{rejected}` to be refused"
+            );
+        }
     }
 }

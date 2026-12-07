@@ -3,6 +3,7 @@
 <!-- SPDX-FileCopyrightText: The Guardrails ADR Authors -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <?include $(var.GeneratedWxiDir)\grdr-services.wxi ?>
   <Package
     Name="Guardrails ADR"
     Manufacturer="Loonaro"
@@ -55,9 +56,7 @@
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
+          <?include $(var.GeneratedWxiDir)\core-datadir-aces.wxi ?>
         </CreateFolder>
         <RegistryKey Root="HKLM" Key="SOFTWARE\GuardrailsADR">
           <RegistryValue Name="DataDir" Type="string" Value="[DataDir]" />
@@ -70,9 +69,7 @@
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
+          <?include $(var.GeneratedWxiDir)\core-statedir-aces.wxi ?>
         </CreateFolder>
       </Component>
 
@@ -81,18 +78,18 @@
         <ServiceInstall
           Id="GrdrDaemonSvc"
           Name="$(var.DaemonServiceName)"
-          DisplayName="Guardrails ADR Daemon"
-          Description="Core endpoint decision broker and sensor coordinator."
+          DisplayName="$(var.DaemonDisplayName)"
+          Description="$(var.DaemonDescription)"
           Type="ownProcess"
-          Start="auto"
-          Account="NT SERVICE\$(var.DaemonServiceName)"
-          Arguments="--service --profile protected --data-dir &quot;[DataDir].&quot;"
+          Start="$(var.DaemonStartType)"
+          Account="$(var.DaemonAccount)"
+          Arguments="$(var.DaemonMsiArgs)"
           ErrorControl="normal">
-          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)"
-            ServiceQueryConfig="yes" ServiceQueryStatus="yes" ServiceInterrogate="yes"
-            ServiceEnumerateDependents="yes" ReadPermission="yes" />
+          <?include $(var.GeneratedWxiDir)\daemon-service-aces.wxi ?>
+          <ServiceConfig
+            ServiceSid="$(var.DaemonSidType)"
+            OnInstall="yes"
+            OnReinstall="yes" />
           <util:ServiceConfig
             FirstFailureActionType="restart"
             SecondFailureActionType="restart"
@@ -113,21 +110,23 @@
         <File Id="GrdrEngineExe" Source="$(var.BinDir)\grdr-engine.exe" KeyPath="yes" />
         <ServiceInstall
           Id="GrdrEngineSvc"
-          Name="grdr-engine"
-          DisplayName="Guardrails ADR Rule Engine"
-          Description="Sandboxed endpoint detection and policy rule worker."
+          Name="$(var.EngineServiceName)"
+          DisplayName="$(var.EngineDisplayName)"
+          Description="$(var.EngineDescription)"
           Type="ownProcess"
-          Start="demand"
-          Account="NT SERVICE\grdr-engine"
-          Arguments="--device-id local-endpoint"
+          Start="$(var.EngineStartType)"
+          Account="$(var.EngineAccount)"
+          Arguments="$(var.EngineMsiArgs)"
           ErrorControl="normal">
-          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
+          <?include $(var.GeneratedWxiDir)\worker-service-aces.wxi ?>
+          <ServiceConfig
+            ServiceSid="$(var.EngineSidType)"
+            OnInstall="yes"
+            OnReinstall="yes" />
         </ServiceInstall>
         <ServiceControl
           Id="GrdrEngineCtrl"
-          Name="grdr-engine"
+          Name="$(var.EngineServiceName)"
           Stop="both"
           Remove="uninstall"
           Wait="yes" />
@@ -135,6 +134,28 @@
 
       <Component Id="CoreUplink" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475603">
         <File Id="GrdrUplinkExe" Source="$(var.BinDir)\grdr-uplink.exe" KeyPath="yes" />
+        <ServiceInstall
+          Id="GrdrUplinkSvc"
+          Name="$(var.UplinkServiceName)"
+          DisplayName="$(var.UplinkDisplayName)"
+          Description="$(var.UplinkDescription)"
+          Type="ownProcess"
+          Start="$(var.UplinkStartType)"
+          Account="$(var.UplinkAccount)"
+          Arguments="$(var.UplinkMsiArgs)"
+          ErrorControl="normal">
+          <?include $(var.GeneratedWxiDir)\worker-service-aces.wxi ?>
+          <ServiceConfig
+            ServiceSid="$(var.UplinkSidType)"
+            OnInstall="yes"
+            OnReinstall="yes" />
+        </ServiceInstall>
+        <ServiceControl
+          Id="GrdrUplinkCtrl"
+          Name="$(var.UplinkServiceName)"
+          Stop="both"
+          Remove="uninstall"
+          Wait="yes" />
       </Component>
 
       <Component Id="CoreCliAndHook" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475604">
@@ -147,6 +168,14 @@
         <File Id="GrdrApproveExe" Source="$(var.BinDir)\grdr-approve.exe" />
         <File Id="GrdrInferExe" Source="$(var.BinDir)\grdr-infer.exe" />
         <File Id="GrdrWslDll" Source="$(var.BinDir)\grdr-wsl.dll" />
+        <Environment
+          Id="GrdrMachinePath"
+          Name="PATH"
+          Value="[BinDir]"
+          Permanent="no"
+          Part="last"
+          Action="set"
+          System="yes" />
         <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins\GuardrailsADR">
           <RegistryValue Type="string" Value="[BinDir]grdr-wsl.dll" />
         </RegistryKey>
@@ -156,29 +185,30 @@
     <ComponentGroup Id="ProxyComponents" Directory="BinDir">
       <Component Id="ProxyDataDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560B" Directory="DataDir">
         <CreateFolder>
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-proxy"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
+          <?include $(var.GeneratedWxiDir)\proxy-datadir-aces.wxi ?>
         </CreateFolder>
       </Component>
       <Component Id="ProxyService" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475605">
         <File Id="GrdrProxyExe" Source="$(var.BinDir)\grdr-proxy.exe" KeyPath="yes" />
         <ServiceInstall
           Id="GrdrProxySvc"
-          Name="grdr-proxy"
-          DisplayName="Guardrails ADR Local Proxy"
-          Description="Explicit local LLM and MCP inspection proxy."
+          Name="$(var.ProxyServiceName)"
+          DisplayName="$(var.ProxyDisplayName)"
+          Description="$(var.ProxyDescription)"
           Type="ownProcess"
-          Start="demand"
-          Account="NT SERVICE\grdr-proxy"
-          Arguments="--protected"
+          Start="$(var.ProxyStartType)"
+          Account="$(var.ProxyAccount)"
+          Arguments="$(var.ProxyMsiArgs)"
           ErrorControl="normal">
-          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
+          <?include $(var.GeneratedWxiDir)\worker-service-aces.wxi ?>
+          <ServiceConfig
+            ServiceSid="$(var.ProxySidType)"
+            OnInstall="yes"
+            OnReinstall="yes" />
         </ServiceInstall>
         <ServiceControl
           Id="GrdrProxyCtrl"
-          Name="grdr-proxy"
+          Name="$(var.ProxyServiceName)"
           Stop="both"
           Remove="uninstall"
           Wait="yes" />
