@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::CodedError;
+use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_ports::operator_namespaces::OPERATOR_AUDIT;
 use jiff::{SignedDuration, Timestamp};
 
@@ -52,7 +53,7 @@ impl From<CodedError> for AppendError {
 pub(crate) fn load_ledger(
     kv: &DurableKv,
 ) -> Result<Option<Versioned<OperatorAuditLedger>>, CodedError> {
-    kv.get(OPERATOR_AUDIT, KEY_LEDGER).map_err(kv_io_error)
+    kv.get(OPERATOR_AUDIT, KEY_LEDGER).map_err(audit_kv_error)
 }
 
 /// Verifies the stored ledger row against its signature and the high-water mark kept beside it,
@@ -184,7 +185,7 @@ pub(crate) fn append_entry(
                 return Ok(entry);
             }
             Err(KvError::Mismatch { .. }) if retry => {}
-            Err(err) => return Err(kv_io_error(err).into()),
+            Err(err) => return Err(audit_kv_error(err).into()),
         }
     }
     Err(CodedError::new(
@@ -219,13 +220,33 @@ pub(super) fn tampered(detail: &str) -> CodedError {
     )
 }
 
+/// Operator audit, high-water mark and archive reads fail closed with
+/// `CODE_OPERATOR_AUDIT_TAMPERED` when stored JSON cannot be decoded.
+pub(super) fn audit_kv_error(err: KvError) -> CodedError {
+    if let KvError::Storage(coded) = &err
+        && coded.code == CODE_STORE_CORRUPT
+    {
+        tracing::error!(error = ?err, "operator audit record failed to decode");
+        return tampered("a stored operator audit record could not be decoded");
+    }
+    kv_io_error(err)
+}
+
 /// A storage failure as the caller sees it: internal detail stays in the log. A standby's refusal
 /// keeps its own code, so the client knows to retry against the writer.
 pub(crate) fn kv_io_error(err: KvError) -> CodedError {
-    if let KvError::Storage(coded) = &err
-        && coded.code == CODE_STORE_WRITER_STANDBY
-    {
-        return coded.clone();
+    if let KvError::Storage(coded) = &err {
+        if coded.code == CODE_STORE_WRITER_STANDBY {
+            return coded.clone();
+        }
+        if coded.code == CODE_STORE_CORRUPT {
+            tracing::error!(error = ?err, "operator realm record failed to decode");
+            return CodedError::new(
+                CODE_STORE_CORRUPT,
+                "Operator realm record could not be decoded.",
+                "Restore operator_kv from a verified backup.",
+            );
+        }
     }
     tracing::error!(error = ?err, "operator realm persistence operation failed");
     CodedError::new(

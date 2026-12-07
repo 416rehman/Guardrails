@@ -567,6 +567,11 @@ mod tests {
         assert!(runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
+        assert!(runtime_sql.contains("op_tbl.relname = 'operator_kv'"));
+        assert!(runtime_sql.contains("op_tbl.relrowsecurity"));
+        assert!(runtime_sql.contains("op_tbl.relforcerowsecurity"));
+        assert!(runtime_sql.contains("op_pol.polname = 'operator_kv_realm_rls'"));
+        assert!(runtime_sql.contains("extra_pol.polname <> 'operator_kv_realm_rls'"));
         assert!(runtime_sql.contains("pg_database AS db"));
         assert!(runtime_sql.contains("db.datdba"));
         assert!(runtime_sql.contains("has_database_privilege(reachable.oid, db.oid, 'CREATE')"));

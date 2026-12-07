@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::CODE_STORE_IO;
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
-use super::ledger_ops::{MAX_CAS_ATTEMPTS, kv_io_error};
+use super::ledger_ops::{MAX_CAS_ATTEMPTS, audit_kv_error};
 
 pub(super) const KEY_HWM: &str = "hwm";
 
@@ -21,7 +21,7 @@ pub(super) struct HighWaterMark {
 }
 
 pub(super) fn load_hwm(kv: &DurableKv) -> Result<Option<Versioned<HighWaterMark>>, CodedError> {
-    kv.get(OPERATOR_AUDIT_HWM, KEY_HWM).map_err(kv_io_error)
+    kv.get(OPERATOR_AUDIT_HWM, KEY_HWM).map_err(audit_kv_error)
 }
 
 /// Raises the high-water mark to `entry_count`. Failing here fails the append, so the caller
@@ -44,7 +44,7 @@ pub(super) fn raise_hwm(kv: &DurableKv, entry_count: u64) -> Result<(), CodedErr
         ) {
             Ok(_) => return Ok(()),
             Err(KvError::Mismatch { .. }) => {}
-            Err(err) => return Err(kv_io_error(err)),
+            Err(err) => return Err(audit_kv_error(err)),
         }
     }
     Err(CodedError::new(

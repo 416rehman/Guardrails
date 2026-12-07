@@ -742,3 +742,296 @@ fn a_skewed_writer_behind_a_trusted_relational_clock_never_prunes_recent_segment
         "nothing prunes while the relational clock is behind the ledger"
     );
 }
+
+#[test]
+fn corrupt_json_in_ledger_hwm_and_archive_fails_closed_as_tampered() {
+    assert_eq!(
+        audit_kv_error(KvError::Storage(CodedError::new(
+            CODE_STORE_CORRUPT,
+            "raw decode failure",
+            "none",
+        )))
+        .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    let preserve_corrupt = kv_io_error(KvError::Storage(CodedError::new(
+        CODE_STORE_CORRUPT,
+        "secret internal corrupt detail",
+        "none",
+    )));
+    assert_eq!(preserve_corrupt.code, CODE_STORE_CORRUPT);
+    assert!(!preserve_corrupt.message.contains("secret internal"));
+
+    let key = SigningKeypair::from_seed([21_u8; 32]);
+    let pk = key.public_key_b64();
+    let pol = policy(4, 2);
+
+    let kv_hwm = DurableKv::new_operator(None).unwrap();
+    append_n(&kv_hwm, &key, &pol, 2);
+    kv_hwm
+        .put(
+            OPERATOR_AUDIT_HWM,
+            KEY_HWM,
+            Expect::Any,
+            &serde_json::json!({"tampered": "hwm"}),
+        )
+        .unwrap();
+    assert_eq!(
+        load_hwm(&kv_hwm).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified(&kv_hwm, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        raise_hwm(&kv_hwm, 10).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        append(&kv_hwm, &key, &pol, &spec("after"))
+            .unwrap_err()
+            .error
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+
+    let kv_ledger = DurableKv::new_operator(None).unwrap();
+    append_n(&kv_ledger, &key, &pol, 2);
+    kv_ledger
+        .put(
+            OPERATOR_AUDIT,
+            KEY_LEDGER,
+            Expect::Any,
+            &serde_json::json!({"tampered": "ledger"}),
+        )
+        .unwrap();
+    assert_eq!(
+        load_ledger(&kv_ledger).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified(&kv_ledger, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified_history(&kv_ledger, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        append(&kv_ledger, &key, &pol, &spec("after"))
+            .unwrap_err()
+            .error
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+
+    let kv_seg = DurableKv::new_operator(None).unwrap();
+    append_n(&kv_seg, &key, &pol, 5);
+    let sample_seg = kv_seg
+        .get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "00000000000000000001")
+        .unwrap()
+        .unwrap()
+        .value;
+    kv_seg
+        .put(
+            OPERATOR_AUDIT_ARCHIVE,
+            "00000000000000000001",
+            Expect::Any,
+            &serde_json::json!({"tampered": "segment"}),
+        )
+        .unwrap();
+    assert_eq!(
+        verified(&kv_seg, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified_history(&kv_seg, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        append(&kv_seg, &key, &pol, &spec("after"))
+            .unwrap_err()
+            .error
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+
+    let kv_leftover = DurableKv::new_operator(None).unwrap();
+    append_n(&kv_leftover, &key, &pol, 2);
+    kv_leftover
+        .put(
+            OPERATOR_AUDIT_ARCHIVE,
+            "00000000000000000001",
+            Expect::Any,
+            &serde_json::json!({"tampered": "leftover"}),
+        )
+        .unwrap();
+    assert_eq!(
+        verified(&kv_leftover, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        archive::store_segment(&kv_leftover, &sample_seg)
+            .unwrap_err()
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        append(&kv_leftover, &key, &pol, &spec("after"))
+            .unwrap_err()
+            .error
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+}
+
+#[test]
+fn delete_pruned_skips_corrupt_and_non_segment_records_and_prunes_aged_segments() {
+    let key = SigningKeypair::from_seed([22_u8; 32]);
+    let pol = policy(4, 2);
+    let kv = DurableKv::new_operator(None).unwrap();
+    append_n(&kv, &key, &pol, 9);
+
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        "rogue",
+        Expect::Absent,
+        &"not a segment",
+    )
+    .unwrap();
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        "00000000000000000002",
+        Expect::Absent,
+        &serde_json::json!({"unexpected": "record"}),
+    )
+    .unwrap();
+
+    archive::delete_pruned(&kv, 4);
+
+    assert!(
+        kv.get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "00000000000000000001")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        kv.get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "00000000000000000003")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        kv.get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "00000000000000000005")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn archive_rejects_non_numeric_non_canonical_and_stray_interior_keys() {
+    let key = SigningKeypair::from_seed([23_u8; 32]);
+    let pk = key.public_key_b64();
+    let pol = policy(4, 2);
+    let kv = DurableKv::new_operator(None).unwrap();
+    append_n(&kv, &key, &pol, 7);
+
+    let seg1 = kv
+        .get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "00000000000000000001")
+        .unwrap()
+        .unwrap()
+        .value;
+
+    // Non-numeric key is rejected rather than silently skipped.
+    kv.put(OPERATOR_AUDIT_ARCHIVE, "rogue", Expect::Absent, &seg1)
+        .unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        append(&kv, &key, &pol, &spec("blocked"))
+            .unwrap_err()
+            .error
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    kv.delete(OPERATOR_AUDIT_ARCHIVE, "rogue").unwrap();
+    assert!(verified(&kv, &pk).is_ok());
+
+    // Non-canonical key alias alongside the canonical key is rejected.
+    kv.put(OPERATOR_AUDIT_ARCHIVE, "1", Expect::Absent, &seg1)
+        .unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    kv.delete(OPERATOR_AUDIT_ARCHIVE, "1").unwrap();
+
+    // Non-canonical key alias alone cannot stand in for the canonical key.
+    kv.delete(OPERATOR_AUDIT_ARCHIVE, "00000000000000000001")
+        .unwrap();
+    kv.put(OPERATOR_AUDIT_ARCHIVE, "1", Expect::Absent, &seg1)
+        .unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    kv.delete(OPERATOR_AUDIT_ARCHIVE, "1").unwrap();
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        "00000000000000000001",
+        Expect::Absent,
+        &seg1,
+    )
+    .unwrap();
+    assert!(verified(&kv, &pk).is_ok());
+
+    // Zero sequence key is invalid even when padded to 20 digits.
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        "00000000000000000000",
+        Expect::Absent,
+        &seg1,
+    )
+    .unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    kv.delete(OPERATOR_AUDIT_ARCHIVE, "00000000000000000000")
+        .unwrap();
+
+    // Extra interior key between pruned_count + 1 and rotated_count fails closed.
+    let mut stray = seg1;
+    stray.first_seq = 2;
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        "00000000000000000002",
+        Expect::Absent,
+        &stray,
+    )
+    .unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        append(&kv, &key, &pol, &spec("blocked"))
+            .unwrap_err()
+            .error
+            .code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+}

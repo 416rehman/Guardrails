@@ -6,7 +6,7 @@
 //! form one hash chain the signed ledger head commits to. A segment leaves the archive only when
 //! every entry in it is older than the audit retention of the applied operator configuration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use grdr_model::CodedError;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::kv::{DurableKv, Expect, KvError, RawRecord};
 
 use super::ledger::{OperatorAuditLedger, OperatorAuditRecord, verify_chain};
-use super::ledger_ops::{kv_io_error, load_ledger, tampered};
+use super::ledger_ops::{audit_kv_error, load_ledger, tampered};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ArchiveSegment {
@@ -75,9 +75,103 @@ impl ArchiveSegment {
     }
 }
 
+impl VerifiedArchive {
+    pub(crate) fn verify(
+        &self,
+        kv: &DurableKv,
+        ledger: &OperatorAuditLedger,
+    ) -> Result<Vec<Arc<VerifiedSegment>>, CodedError> {
+        let records = kv
+            .list_records(OPERATOR_AUDIT_ARCHIVE, "")
+            .map_err(audit_kv_error)?;
+        let mut stored = BTreeMap::new();
+        for record in records {
+            let first_seq = require_segment_key(&record.key)?;
+            if stored.insert(first_seq, record).is_some() {
+                tracing::error!(first_seq, "duplicate operator audit archive segment key");
+                return Err(tampered(
+                    "the operator audit archive contains duplicate segment keys",
+                ));
+            }
+        }
+        let next_key = ledger.rotated_count().saturating_add(1);
+        if let Some((&beyond, _)) = stored.last_key_value()
+            && beyond > next_key
+        {
+            return Err(tampered(&format!(
+                "operator audit archive segment {beyond} lies beyond the ledger's checkpoint"
+            )));
+        }
+        let mut visited = BTreeSet::new();
+        if let Some(leftover) = stored.get(&next_key) {
+            verify_leftover(leftover, ledger, next_key)?;
+            visited.insert(next_key);
+        }
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut seq = ledger.pruned_count();
+        let mut digest = ledger.floor_digest().to_owned();
+        let mut chain = BTreeMap::new();
+        while seq < ledger.rotated_count() {
+            let first_seq = seq.saturating_add(1);
+            let record = stored.get(&first_seq).ok_or_else(|| {
+                tampered(&format!(
+                    "operator audit archive segment {first_seq} is missing"
+                ))
+            })?;
+            let fingerprint = record.fingerprint();
+            let segment = match held.get(&first_seq) {
+                Some(known) if known.fingerprint == fingerprint && known.prev_digest == digest => {
+                    Arc::clone(known)
+                }
+                _ => Arc::new(verify_segment(record, fingerprint, first_seq, &digest)?),
+            };
+            visited.insert(first_seq);
+            (seq, digest) = (segment.last_seq, segment.last_digest.clone());
+            chain.insert(first_seq, segment);
+        }
+        let newest_matches = chain
+            .last_key_value()
+            .is_none_or(|(first_seq, _)| *first_seq == ledger.newest_segment());
+        if seq != ledger.rotated_count() || digest != ledger.checkpoint_digest() || !newest_matches
+        {
+            return Err(tampered(
+                "the operator audit archive does not end at the checkpoint",
+            ));
+        }
+        if let Some(&stray) = stored
+            .keys()
+            .find(|&&k| k > ledger.pruned_count() && !visited.contains(&k))
+        {
+            return Err(tampered(&format!(
+                "operator audit archive segment {stray} is not part of the verified chain"
+            )));
+        }
+        let segments = chain.values().cloned().collect();
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = chain;
+        Ok(segments)
+    }
+}
+
 /// Zero-padded so the stored keys sort in sequence order.
 fn segment_key(first_seq: u64) -> String {
     format!("{first_seq:020}")
+}
+
+fn parse_segment_key(key: &str) -> Option<u64> {
+    key.parse::<u64>()
+        .ok()
+        .filter(|seq| *seq > 0 && key == segment_key(*seq))
+}
+
+fn require_segment_key(key: &str) -> Result<u64, CodedError> {
+    parse_segment_key(key).ok_or_else(|| {
+        tracing::error!(key, "operator audit archive contains invalid segment key");
+        tampered("the operator audit archive contains an invalid segment key")
+    })
 }
 
 fn load_segment(
@@ -86,7 +180,7 @@ fn load_segment(
 ) -> Result<Option<(u64, ArchiveSegment)>, CodedError> {
     Ok(kv
         .get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, &segment_key(first_seq))
-        .map_err(kv_io_error)?
+        .map_err(audit_kv_error)?
         .map(|stored| (stored.version, stored.value)))
 }
 
@@ -105,7 +199,7 @@ pub(crate) fn store_segment(
     match kv.put(OPERATOR_AUDIT_ARCHIVE, &key, Expect::Absent, segment) {
         Ok(_) => return Ok(SegmentWrite::Stored),
         Err(KvError::Mismatch { .. }) => {}
-        Err(err) => return Err(kv_io_error(err)),
+        Err(err) => return Err(audit_kv_error(err)),
     }
     let Some((version, existing)) = load_segment(kv, segment.first_seq)? else {
         return Ok(SegmentWrite::Conflict);
@@ -132,7 +226,7 @@ pub(crate) fn store_segment(
     ) {
         Ok(_) => Ok(SegmentWrite::Stored),
         Err(KvError::Mismatch { .. }) => Ok(SegmentWrite::Conflict),
-        Err(err) => Err(kv_io_error(err)),
+        Err(err) => Err(audit_kv_error(err)),
     }
 }
 
@@ -153,69 +247,6 @@ fn is_leftover_of(row: &OperatorAuditLedger, first_seq: u64, segment: &ArchiveSe
             .eq(segment.entries.iter())
 }
 
-impl VerifiedArchive {
-    pub(crate) fn verify(
-        &self,
-        kv: &DurableKv,
-        ledger: &OperatorAuditLedger,
-    ) -> Result<Vec<Arc<VerifiedSegment>>, CodedError> {
-        let stored: BTreeMap<u64, RawRecord> = kv
-            .list_records(OPERATOR_AUDIT_ARCHIVE, "")
-            .map_err(kv_io_error)?
-            .into_iter()
-            .filter_map(|record| Some((record.key.parse().ok()?, record)))
-            .collect();
-        let next_key = ledger.rotated_count().saturating_add(1);
-        if let Some((&beyond, _)) = stored.last_key_value()
-            && beyond > next_key
-        {
-            return Err(tampered(&format!(
-                "operator audit archive segment {beyond} lies beyond the ledger's checkpoint"
-            )));
-        }
-        if let Some(leftover) = stored.get(&next_key) {
-            verify_leftover(leftover, ledger, next_key)?;
-        }
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let mut seq = ledger.pruned_count();
-        let mut digest = ledger.floor_digest().to_owned();
-        let mut chain = BTreeMap::new();
-        while seq < ledger.rotated_count() {
-            let first_seq = seq.saturating_add(1);
-            let record = stored.get(&first_seq).ok_or_else(|| {
-                tampered(&format!(
-                    "operator audit archive segment {first_seq} is missing"
-                ))
-            })?;
-            let fingerprint = record.fingerprint();
-            let segment = match held.get(&first_seq) {
-                Some(known) if known.fingerprint == fingerprint && known.prev_digest == digest => {
-                    Arc::clone(known)
-                }
-                _ => Arc::new(verify_segment(record, fingerprint, first_seq, &digest)?),
-            };
-            (seq, digest) = (segment.last_seq, segment.last_digest.clone());
-            chain.insert(first_seq, segment);
-        }
-        let newest_matches = chain
-            .last_key_value()
-            .is_none_or(|(first_seq, _)| *first_seq == ledger.newest_segment());
-        if seq != ledger.rotated_count() || digest != ledger.checkpoint_digest() || !newest_matches
-        {
-            return Err(tampered(
-                "the operator audit archive does not end at the checkpoint",
-            ));
-        }
-        let segments = chain.values().cloned().collect();
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = chain;
-        Ok(segments)
-    }
-}
-
 /// Checks a segment at `rotated_count + 1`: it is valid only as a leftover cut from `ledger`.
 fn verify_leftover(
     record: &RawRecord,
@@ -224,7 +255,7 @@ fn verify_leftover(
 ) -> Result<(), CodedError> {
     let segment = record
         .decode::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE)
-        .map_err(kv_io_error)?
+        .map_err(audit_kv_error)?
         .value;
     if !is_leftover_of(ledger, next_key, &segment) {
         return Err(tampered(&format!(
@@ -250,7 +281,7 @@ fn verify_segment(
 ) -> Result<VerifiedSegment, CodedError> {
     let segment = record
         .decode::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE)
-        .map_err(kv_io_error)?
+        .map_err(audit_kv_error)?
         .value;
     if segment.first_seq != first_seq
         || segment.prev_digest != prev_digest
@@ -297,21 +328,44 @@ pub(crate) fn aged_out(
     (oldest.newest_at < cutoff).then(|| (oldest.last_seq, oldest.last_digest.clone()))
 }
 
-/// Deletes segments that lie wholly below the pruned floor. A failed delete leaves a segment the
-/// chain no longer counts, and the next prune retries it.
+/// Deletes segments that lie wholly below the pruned floor. A failed delete or an unreadable
+/// record leaves that entry alone and continues pruning the rest.
 pub(crate) fn delete_pruned(kv: &DurableKv, pruned_count: u64) {
-    let stored = match kv.list::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "") {
+    let stored = match kv.list_records(OPERATOR_AUDIT_ARCHIVE, "") {
         Ok(stored) => stored,
         Err(err) => {
             tracing::warn!(error = ?err, "operator audit archive could not be listed for pruning");
             return;
         }
     };
-    for (key, segment) in stored {
-        if segment.value.last_seq() <= pruned_count
-            && let Err(err) = kv.delete(OPERATOR_AUDIT_ARCHIVE, &key)
+    for record in stored {
+        let Some(first_seq) = parse_segment_key(&record.key) else {
+            tracing::warn!(
+                key = %record.key,
+                "skipping non-segment key in operator audit archive during pruning"
+            );
+            continue;
+        };
+        let segment = match record.decode::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE) {
+            Ok(segment) => segment,
+            Err(err) => {
+                tracing::warn!(
+                    key = %record.key,
+                    error = ?err,
+                    "skipping unreadable operator audit archive record during pruning"
+                );
+                continue;
+            }
+        };
+        if segment.value.first_seq == first_seq
+            && segment.value.last_seq() <= pruned_count
+            && let Err(err) = kv.delete(OPERATOR_AUDIT_ARCHIVE, &record.key)
         {
-            tracing::warn!(error = ?err, "operator audit archive segment could not be deleted");
+            tracing::warn!(
+                key = %record.key,
+                error = ?err,
+                "operator audit archive segment could not be deleted"
+            );
         }
     }
 }

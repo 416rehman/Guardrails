@@ -147,6 +147,37 @@ fn live_postgres_start_upgrade_and_rollback() {
     owner
         .execute_simple("ALTER TABLE device FORCE ROW LEVEL SECURITY;", timeout)
         .unwrap();
+    for (break_sql, repair_sql) in [
+        (
+            "ALTER TABLE operator_kv NO FORCE ROW LEVEL SECURITY;",
+            "ALTER TABLE operator_kv FORCE ROW LEVEL SECURITY;",
+        ),
+        (
+            "ALTER TABLE operator_kv DISABLE ROW LEVEL SECURITY;",
+            "ALTER TABLE operator_kv ENABLE ROW LEVEL SECURITY;",
+        ),
+        (
+            "DROP POLICY operator_kv_realm_rls ON operator_kv;",
+            "CREATE POLICY operator_kv_realm_rls ON operator_kv FOR ALL
+             USING (current_setting('grdr.realm', true) = 'operator')
+             WITH CHECK (current_setting('grdr.realm', true) = 'operator');",
+        ),
+        (
+            "CREATE POLICY rogue_operator_kv_rls ON operator_kv FOR ALL USING (true) WITH CHECK (true);",
+            "DROP POLICY rogue_operator_kv_rls ON operator_kv;",
+        ),
+    ] {
+        owner.execute_simple(break_sql, timeout).unwrap();
+        assert_eq!(
+            runtime.check_runtime_schema().unwrap_err().code,
+            CODE_PG_RLS
+        );
+        assert_eq!(
+            runtime.check_runtime_schema_health().unwrap_err().code,
+            CODE_PG_RLS
+        );
+        owner.execute_simple(repair_sql, timeout).unwrap();
+    }
     owner
         .execute_simple(
             "GRANT UPDATE ON grdr_delivery_key TO grdr_runtime;",
