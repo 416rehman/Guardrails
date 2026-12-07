@@ -118,6 +118,12 @@ pub struct RequestBuildOptions {
     pub skill_meta: Option<SkillRequestMeta>,
     /// When set, the caller admits and consumes the grants after the final verdict.
     pub eligible_grant_ids: Option<BTreeSet<String>>,
+    /// Optional outbound payload bytes verified against `DigestDeclassificationGrant`.
+    pub egress_payload: Option<Vec<u8>>,
+    /// Optional content SHA-256 digest for written/read file label lookup and tracking.
+    pub content_sha256: Option<String>,
+    /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
+    pub extra_session_labels: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -170,6 +176,9 @@ impl Default for RequestBuildOptions {
             extra_pending: BTreeSet::new(),
             skill_meta: None,
             eligible_grant_ids: None,
+            egress_payload: None,
+            content_sha256: None,
+            extra_session_labels: BTreeSet::new(),
         }
     }
 }

@@ -68,11 +68,14 @@ pub(crate) fn session_labels_from_snapshot(snap: &EngineSnapshot, session_id: &s
         .iter()
         .find(|entry| entry.session_id == key)
         .map(|entry| {
-            entry
-                .labels
-                .iter()
-                .map(|lbl| lbl.as_str().to_owned())
-                .collect()
+            grdr_core::session::file_labels::collect_enforcing_labels_from_parts(
+                &entry.labels,
+                &entry.extra_labels,
+                &entry.taint,
+                entry.breaker_state,
+            )
+            .into_iter()
+            .collect()
         })
         .unwrap_or_default()
 }

@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_core::analyze::{classify_target, normalize_attempt_target};
-use grdr_core::policy::{
-    ActorKind, CryptoEntropy, EngineInput, EngineOutput, EngineSnapshot, RequestBuildOptions,
-};
-use grdr_core::session::SessionRuleState;
-use grdr_model::{ApprovalGrade, CommandParseStatus, IdentityMode, Mode, Verdict};
+use grdr_core::policy::{ActorKind, CryptoEntropy, EngineInput, EngineOutput, RequestBuildOptions};
+use grdr_model::{ApprovalGrade, IdentityMode, Verdict};
 use grdr_wire::messages::{EngineForwardFrame, EngineResultFrame};
 use jiff::Timestamp;
 
@@ -42,9 +38,6 @@ impl StatelessEngine {
         }
 
         let attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
-        let prev_session = session_view_from_snapshot(&self.latest_snapshot, &attempt.session_id);
-        let (_, command_status) = normalize_attempt_target(attempt.action_class, &attempt.target);
-        let target_analysis = classify_target(attempt.action_class, &attempt.target);
         let mut entropy = CryptoEntropy;
         let _ = self
             .policy
@@ -99,40 +92,14 @@ impl StatelessEngine {
             )));
         };
         let mut unsigned_receipt = *receipt;
-
         let mut min_grade = required_grade.unwrap_or(ApprovalGrade::G1);
-        if unsigned_receipt.verdict == Verdict::Allow {
-            if command_status == CommandParseStatus::Malformed {
-                unsigned_receipt.verdict = Verdict::Deny;
-                unsigned_receipt.rule_id = Some("session.malformed-command".to_owned());
-                unsigned_receipt.mode_applied = Some(Mode::Block);
-                unsigned_receipt.reason =
-                    "Malformed command syntax blocked by command normalizer.".to_owned();
-                unsigned_receipt.next_step =
-                    "Fix quoting or inspect the command before retrying.".to_owned();
-            } else if command_status == CommandParseStatus::Unresolved {
-                unsigned_receipt.verdict = Verdict::StepUp;
-                unsigned_receipt.rule_id = Some("session.opaque-command".to_owned());
-                unsigned_receipt.mode_applied = Some(Mode::Ask);
-                unsigned_receipt.reason = "Opaque shell construct requires approval.".to_owned();
-                unsigned_receipt.next_step =
-                    "Review the expanded command and approve before retrying.".to_owned();
-            } else if let Some(escalation) =
-                prev_session.pre_evaluate_escalation(&attempt, &target_analysis)
-            {
-                min_grade = min_grade.max(escalation.min_grade);
-                unsigned_receipt.verdict = escalation.verdict;
-                unsigned_receipt.rule_id = Some(escalation.rule_id.to_owned());
-                unsigned_receipt.mode_applied = Some(Mode::Ask);
-                unsigned_receipt.reason = escalation.reason.to_owned();
-                unsigned_receipt.next_step = escalation.next_step.to_owned();
-            }
-        }
 
         let det = self
             .detector
             .inspect_attempt(&attempt, fwd, unsigned_receipt.verdict, now_wall);
-        let policy_step_up = required_grade.is_some() && det.escalated_verdict.is_none();
+        let policy_step_up = unsigned_receipt.verdict == Verdict::StepUp
+            && required_grade.is_some()
+            && det.escalated_verdict.is_none();
         if let Some(escalated) = det.escalated_verdict {
             unsigned_receipt.verdict = escalated;
             min_grade = min_grade.max(ApprovalGrade::G1);
@@ -176,7 +143,8 @@ impl StatelessEngine {
             }
         }
 
-        let step_up = unsigned_receipt.verdict == Verdict::StepUp;
+        let show_grade = unsigned_receipt.verdict == Verdict::StepUp
+            || (unsigned_receipt.verdict == Verdict::Deny && required_grade.is_some());
 
         Ok(EngineResultFrame {
             request_id: fwd.request_id.clone(),
@@ -199,7 +167,7 @@ impl StatelessEngine {
             }),
             approval_context: (local_click_eligible && policy_step_up)
                 .then(|| self.policy.local_approval_context(&attempt.session_id)),
-            required_grade: step_up
+            required_grade: show_grade
                 .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
         })
     }
@@ -225,20 +193,4 @@ impl StatelessEngine {
         self.eval_counts.insert(key, next);
         next
     }
-}
-
-fn session_view_from_snapshot(snap: &EngineSnapshot, session_id: &str) -> SessionRuleState {
-    let key = if session_id.trim().is_empty() {
-        "default"
-    } else {
-        session_id
-    };
-    let mut view = SessionRuleState::new(key);
-    if let Some(entry) = snap.sessions.iter().find(|s| s.session_id == key) {
-        view.labels = entry.labels.clone();
-        view.denial_count = entry.denial_count;
-        view.step_up_count = entry.step_up_count;
-        view.event_seq = entry.event_seq;
-    }
-    view
 }

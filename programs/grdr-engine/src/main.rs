@@ -37,11 +37,12 @@ use grdr_wire::peer_auth::{
 
 use crate::pipeline::StatelessEngine;
 use crate::types::{
-    Args, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS, ERROR_CODE_INVALID_BUNDLE,
-    EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_SNAPSHOT_EXPORT,
-    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
-    SnapshotRestoreEnvelope, TrustKeysSyncEnvelope, parse_install_profile,
-    resolve_default_detect_mode,
+    Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
+    ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
+    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT,
+    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC,
+    RECORD_TYPE_COMPILED_DOWN, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
+    TrustKeysSyncEnvelope, parse_install_profile, resolve_default_detect_mode,
 };
 
 fn main() -> ExitCode {
@@ -329,6 +330,46 @@ fn handle_control_request(
             Ok((engine.sync_trust_keys(env), Vec::new()))
         }
         LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
+        LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
+            let env: SpawnQuarantinedChildEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control spawn_quarantined_child: {e}"
+                    ))
+                })?;
+            let child = engine.spawn_quarantined_child(env, now_wall)?;
+            let encoded = serde_json::to_vec(&child).map_err(|e| {
+                EngineError::ProtocolError(format!("encode quarantined child: {e}"))
+            })?;
+            Ok((
+                format!(
+                    "Spawned quarantined child session `{}`.",
+                    child.child_session_id
+                ),
+                encoded,
+            ))
+        }
+        LOCAL_CMD_BIND_BASELINE => {
+            let env: BindWorkspaceBaselineEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control bind_workspace_baseline: {e}"
+                    ))
+                })?;
+            Ok((engine.bind_workspace_baseline(env, now_wall)?, Vec::new()))
+        }
+        LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT => {
+            let grant: grdr_core::session::taint::DigestDeclassificationGrant =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control issue_declassification_grant: {e}"
+                    ))
+                })?;
+            Ok((
+                engine.issue_declassification_grant(grant, now_wall)?,
+                Vec::new(),
+            ))
+        }
         other => Err(EngineError::ProtocolError(format!(
             "unsupported engine control request `{other}`"
         ))),
