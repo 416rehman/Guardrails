@@ -7,7 +7,11 @@
 use std::sync::OnceLock;
 
 use axum::http::Method;
+use grdr_proto::common::{AuditClass, MethodDescriptor, find_method};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::connect_codec::percent_decode_segment;
 
 use super::rate_limit::TrafficClass;
 
@@ -111,6 +115,8 @@ pub struct EndpointSpec {
     pub terraform: Vec<TerraformBinding>,
     #[serde(default)]
     pub traffic_class: Option<TrafficClass>,
+    #[serde(default)]
+    pub rpc_method: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,6 +202,23 @@ impl EndpointSpec {
             .collect()
     }
 
+    pub fn method_descriptor(&self) -> Option<&'static MethodDescriptor> {
+        self.rpc_method.as_deref().and_then(find_method)
+    }
+
+    pub fn path_param_values(&self, request_path: &str) -> Map<String, Value> {
+        let stripped = request_path
+            .strip_prefix(API_PREFIX)
+            .unwrap_or(request_path);
+        let mut out = Map::new();
+        for (template, actual) in self.path.split('/').zip(stripped.split('/')) {
+            if let Some((name, raw)) = segment_param(template, actual) {
+                out.insert(name.to_owned(), Value::String(percent_decode_segment(raw)));
+            }
+        }
+        out
+    }
+
     pub fn route_path(&self) -> &str {
         self.route.as_deref().unwrap_or(&self.path)
     }
@@ -248,6 +271,33 @@ impl EndpointSpec {
         Ok(())
     }
 
+    fn validate_rpc_method(&self) -> Result<(), EndpointManifestError> {
+        let Some(rpc_path) = self.rpc_method.as_deref() else {
+            return Ok(());
+        };
+        let Some(desc) = find_method(rpc_path) else {
+            return Err(EndpointManifestError(format!(
+                "endpoint `{}` names unknown rpc_method `{rpc_path}`",
+                self.operation_id
+            )));
+        };
+        if desc.audit == AuditClass::SensitiveRead {
+            if self.idempotent {
+                return Err(EndpointManifestError(format!(
+                    "sensitive-read endpoint `{}` cannot enable idempotency replay",
+                    self.operation_id
+                )));
+            }
+            if self.has_plane(EndpointPlane::Public) {
+                return Err(EndpointManifestError(format!(
+                    "sensitive-read endpoint `{}` cannot be mounted on the public plane",
+                    self.operation_id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn literal_weight(&self) -> usize {
         self.path
             .split('/')
@@ -270,6 +320,7 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
             binding.validate(&endpoint.operation_id)?;
         }
         endpoint.validate_planes()?;
+        endpoint.validate_rpc_method()?;
     }
     Ok(manifest.endpoints)
 }
@@ -293,12 +344,17 @@ pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static End
 }
 
 /// Every mutating request needs a key unless its endpoint is a pure evaluation (guard, check,
-/// simulate, replay, send-test) or ingest, which the manifest marks as not idempotent-keyed.
+/// simulate, replay, send-test), ingest, or sensitive read, which never replays cached data.
 pub fn requires_idempotency_key(method: &Method, request_path: &str) -> bool {
     *method != Method::GET
         && *method != Method::HEAD
         && *method != Method::OPTIONS
-        && find_endpoint(method, request_path).is_none_or(|endpoint| endpoint.idempotent)
+        && find_endpoint(method, request_path).is_none_or(|endpoint| {
+            endpoint.idempotent
+                && endpoint
+                    .method_descriptor()
+                    .is_none_or(|desc| desc.audit != AuditClass::SensitiveRead)
+        })
 }
 
 pub fn traffic_class(method: &Method, request_path: &str) -> TrafficClass {
@@ -323,17 +379,21 @@ fn template_matches(template: &str, path: &str) -> bool {
     }
 }
 
-fn segment_matches(template: &str, segment: &str) -> bool {
-    let Some((prefix, rest)) = template.split_once('{') else {
-        return template == segment;
-    };
-    let Some((_, suffix)) = rest.split_once('}') else {
-        return false;
-    };
-    segment
+fn segment_param<'a>(template: &'a str, segment: &'a str) -> Option<(&'a str, &'a str)> {
+    let (prefix, rest) = template.split_once('{')?;
+    let (name, suffix) = rest.split_once('}')?;
+    let value = segment
         .strip_prefix(prefix)
         .and_then(|s| s.strip_suffix(suffix))
-        .is_some_and(|value| !value.is_empty())
+        .filter(|value| !value.is_empty())?;
+    Some((name, value))
+}
+
+fn segment_matches(template: &str, segment: &str) -> bool {
+    if !template.contains('{') {
+        return template == segment;
+    }
+    segment_param(template, segment).is_some()
 }
 
 #[cfg(test)]
@@ -466,5 +526,21 @@ mod tests {
         assert!(parse_manifest(&with(r#","planes":["operator","operator"]"#)).is_err());
         assert!(parse_manifest(&with(r#","planes":["public","console"]"#)).is_err());
         assert!(parse_manifest(&with(r#","plane":"operator""#)).is_err());
+    }
+
+    #[test]
+    fn rpc_method_validates_descriptor_links_and_extracts_path_params() {
+        let bad_rpc = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","rpc_method":"/grdr.api.nope.v1alpha1.NoService/NoMethod"}]}"#;
+        assert!(parse_manifest(bad_rpc).is_err());
+
+        let replay_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"post","path":"/a","summary":"s","idempotent":true,"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;
+        assert!(parse_manifest(replay_sensitive).is_err());
+
+        let public_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","planes":["public"],"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;
+        assert!(parse_manifest(public_sensitive).is_err());
+
+        let session = find_endpoint(&Method::GET, "/v1/sessions/sess%2042").unwrap();
+        let params = session.path_param_values("/sessions/sess%2042");
+        assert_eq!(params.get("id").and_then(Value::as_str), Some("sess 42"));
     }
 }
