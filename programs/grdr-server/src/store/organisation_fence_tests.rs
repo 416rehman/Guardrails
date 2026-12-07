@@ -14,7 +14,7 @@ use super::organisation::{
     OrganisationState, OwnerOfRecord,
 };
 use super::{AppState, StorageBackend};
-use crate::auth::{DEVICE_INGEST, check_device_admission, check_device_request_admission};
+use crate::auth::{DEVICE_INGEST, check_device_request_admission};
 use crate::connect_error::WireEncoding;
 
 fn open(record: Organisation) -> AppState {
@@ -83,10 +83,11 @@ async fn the_end_of_the_cancel_window_refuses_device_writes_and_cancellation() {
         "bulk and evidence ingest is deferred while deleting inside the cancel window"
     );
     assert!(
-        check_device_admission(
+        check_device_request_admission(
             &app,
             grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH,
-            false
+            false,
+            None,
         )
         .is_ok(),
         "device key rotation is admitted as Maintain while deleting inside the cancel window"
@@ -95,7 +96,7 @@ async fn the_end_of_the_cancel_window_refuses_device_writes_and_cancellation() {
     let fenced = tenant();
     schedule(&fenced, shifted(-1));
     assert!(
-        check_device_admission(&fenced, DEVICE_INGEST, false).is_err(),
+        check_device_request_admission(&fenced, DEVICE_INGEST, false, None).is_err(),
         "no write is admitted once the cancel window has ended"
     );
     assert!(

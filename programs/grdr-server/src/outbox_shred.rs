@@ -15,7 +15,7 @@ use grdr_ports::OrgId;
 use super::{OUTBOX_WORKERS, OutboxWorker, secrets};
 
 impl OutboxWorker {
-    async fn visit_registered_workers<'a, F, Fut>(mut visit: F) -> Result<(), CodedError>
+    async fn visit_registered_workers<F, Fut>(mut visit: F) -> Result<(), CodedError>
     where
         F: FnMut(Arc<Self>) -> Fut,
         Fut: std::future::Future<Output = Result<(), CodedError>>,

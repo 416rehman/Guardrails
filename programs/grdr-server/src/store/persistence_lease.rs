@@ -54,11 +54,13 @@ pub(crate) struct LeaseConfig {
     pub(crate) start: LeaseStart,
 }
 
+pub(super) type LeaseAcquiredCallback = Arc<dyn Fn(&str, FencingToken) + Send + Sync>;
+
 /// Which lease one organisation's store writes under, and the event stream it consumes.
 pub(super) struct LeaseScope {
     pub(super) name: String,
     pub(super) stream: String,
-    pub(super) on_acquired: Option<Arc<dyn Fn(&str, FencingToken) + Send + Sync>>,
+    pub(super) on_acquired: Option<LeaseAcquiredCallback>,
 }
 
 pub(super) struct WriterLease {

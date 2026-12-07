@@ -110,27 +110,6 @@ impl RpcState for AppState {
     }
 }
 
-impl RpcState for Arc<crate::store::organisation::OrganisationDirectory> {
-    fn organisation(&self) -> Option<&grdr_ports::OrgId> {
-        None
-    }
-
-    fn limits(&self) -> &Arc<LimitsConfig> {
-        unreachable!("OrganisationDirectory is not used directly as RPC state")
-    }
-
-    fn app_state(&self) -> Option<&AppState> {
-        None
-    }
-
-    fn record_access(
-        &self,
-        _read: crate::store::access_audit::AccessRead<'_>,
-    ) -> Result<(), grdr_model::CodedError> {
-        Ok(())
-    }
-}
-
 /// Runs one Connect RPC through its method descriptor's contract: realm, scope and confirmation,
 /// the rate-class quota, the listener's body limit, then for a mutation `If-Match`, dry run and
 /// `Idempotency-Key` replay, and for a sensitive read its `audit.access` record.

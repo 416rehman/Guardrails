@@ -12,9 +12,10 @@ use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, JobPort, KvSnapshotRepo, LakeBatch,
-    LakeObservable, LakeRecord, LeaseState, LegalHold, LegalHoldRequest, OrgId, RetentionClass,
-    SingleCtx, TenantCtx,
+    LakeObservable, LakeRecord, LeaseState, OrgId, RetentionClass, SingleCtx, TenantCtx,
 };
+#[cfg(test)]
+use grdr_ports::{LegalHold, LegalHoldRequest};
 
 use super::{EmbeddedStorage, STORE_CONSUMER_GROUP};
 use crate::store::adapters::ServerRelational;

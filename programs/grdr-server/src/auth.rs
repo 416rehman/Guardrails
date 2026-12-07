@@ -33,8 +33,8 @@ use crate::auth_principals::{
 #[path = "auth_tenant.rs"]
 mod tenant;
 pub(crate) use tenant::{
-    LifecycleAdmission, LifecycleClass, attempt_is_spine, check_device_admission,
-    check_device_request_admission, lifecycle_admission, with_lifecycle,
+    LifecycleAdmission, LifecycleClass, attempt_is_spine, check_device_request_admission,
+    lifecycle_admission, with_lifecycle,
 };
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";

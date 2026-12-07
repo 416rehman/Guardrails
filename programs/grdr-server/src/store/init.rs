@@ -68,6 +68,7 @@ impl AppState {
         Self::init_with_directory(backend, directory, seed, trust, organisation_name)
     }
 
+    #[cfg(test)]
     pub fn init_with_boot_trust(
         profile: ProfileKind,
         backend: StorageBackend,

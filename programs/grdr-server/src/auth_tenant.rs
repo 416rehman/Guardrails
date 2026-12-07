@@ -133,14 +133,6 @@ pub(crate) fn check_console_admission(app: &AppState, request: &Request) -> Resu
     }
 }
 
-pub(crate) fn check_device_admission(
-    app: &AppState,
-    path: &str,
-    has_enrol_token: bool,
-) -> Result<(), ApiError> {
-    check_device_request_admission(app, path, has_enrol_token, None)
-}
-
 pub(crate) fn check_device_request_admission(
     app: &AppState,
     path: &str,
