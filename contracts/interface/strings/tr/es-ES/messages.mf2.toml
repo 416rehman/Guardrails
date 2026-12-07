@@ -48,75 +48,6 @@ msg = "AL3 Contenido"
 ["assurance.al4"]
 msg = "AL4 Aplicado"
 
-["console.nav.home"]
-msg = "Inicio"
-
-["console.nav.first_run"]
-msg = "Primer inicio"
-
-["console.nav.users"]
-msg = "Usuarios"
-
-["console.nav.inventory"]
-msg = "Inventario"
-
-["console.nav.sessions"]
-msg = "Sesiones"
-
-["console.nav.protect"]
-msg = "Protección"
-
-["console.nav.review"]
-msg = "Cola de revisión"
-
-["console.nav.respond"]
-msg = "Respuesta"
-
-["console.nav.why"]
-msg = "Explicación"
-
-["console.nav.compliance"]
-msg = "Cumplimiento"
-
-["console.nav.settings"]
-msg = "Ajustes y privacidad"
-
-["console.nav.provider"]
-msg = "Proveedor"
-
-["console.nav.coverage"]
-msg = "Cobertura"
-
-["console.nav.tester"]
-msg = "Probador en vivo"
-
-["console.nav.integrations"]
-msg = "Integraciones"
-
-["operator.nav.overview"]
-msg = "Resumen"
-
-["operator.nav.health"]
-msg = "Salud"
-
-["operator.nav.settings"]
-msg = "Ajustes"
-
-["operator.nav.upgrades"]
-msg = "Actualizaciones"
-
-["operator.nav.orgs"]
-msg = "Organizaciones"
-
-["operator.nav.keys"]
-msg = "Claves"
-
-["operator.nav.backups"]
-msg = "Copias de seguridad"
-
-["operator.nav.audit"]
-msg = "Registro de auditoría"
-
 ["common.count.sandboxed_devices"]
 msg = '''
 .input {$count :number}
@@ -160,5 +91,50 @@ msg = "Cerrar"
 ["kit.drawer.close_named"]
 msg = "Cerrar {$title}"
 
-["kit.quoted.bidi_badge"]
-msg = "Bidi eliminado"
+["route.home"]
+msg = "Inicio"
+
+["route.inventory.users"]
+msg = "Usuarios"
+
+["route.inventory"]
+msg = "Inventario"
+
+["route.tab.sessions"]
+msg = "Sesiones"
+
+["route.protect"]
+msg = "Protección"
+
+["route.respond.review_queue"]
+msg = "Cola de revisión"
+
+["route.respond"]
+msg = "Respuesta"
+
+["route.coverage"]
+msg = "Cobertura"
+
+["route.integrations"]
+msg = "Integraciones"
+
+["operator.route.overview"]
+msg = "Resumen"
+
+["operator.route.health"]
+msg = "Salud"
+
+["operator.route.settings"]
+msg = "Ajustes"
+
+["operator.route.upgrades"]
+msg = "Actualizaciones"
+
+["operator.route.organisations"]
+msg = "Organizaciones"
+
+["operator.route.keys"]
+msg = "Claves"
+
+["operator.route.backups"]
+msg = "Copias de seguridad"

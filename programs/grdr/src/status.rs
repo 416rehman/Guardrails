@@ -24,11 +24,11 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, Profile, open};
 use serde::Serialize;
 use uuid::Uuid;
 
-pub(crate) use crate::brand::{IpcCallError, sanitize_endpoint_override};
+pub(crate) use crate::brand::IpcCallError;
 use crate::brand::{
     boot_mono_ms, brand_paths, cli_limits, client_identity_policy, extract_server_claims,
-    ipc_budget_ms, probe_guardrails_scm, remaining_dur, resolve_service_address,
-    verify_unix_server_path_post, verify_unix_server_path_pre,
+    ipc_budget_ms, probe_guardrails_scm, remaining_dur, resolve_endpoint_override,
+    resolve_service_address, verify_unix_server_path_post, verify_unix_server_path_pre,
 };
 use crate::mcp_proxy::{model_to_wire_action, verdict_to_receipt};
 
@@ -105,17 +105,15 @@ pub(crate) fn run_status(
     profile: Profile,
     endpoint_override: Option<&str>,
 ) -> ExitCode {
-    let sanitized = match sanitize_endpoint_override(endpoint_override) {
-        Ok(val) => val,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
-        }
-    };
-    if profile == Profile::Protected && sanitized.is_some() {
-        eprintln!("GRDR-CLI-0005: Protected profile prohibits daemon endpoint overrides.");
-        return ExitCode::from(4);
-    }
+    let sanitized =
+        match resolve_endpoint_override(EndpointServiceKind::Local, profile, endpoint_override) {
+            Ok(val) => val,
+            Err(err) => {
+                let code = err.exit_status().into_exit_code();
+                eprintln!("{}", err.into_message());
+                return code;
+            }
+        };
 
     let (_, timeout_ms) = match ipc_budget_ms() {
         Ok(b) => b,
@@ -146,13 +144,18 @@ pub(crate) fn run_status(
             );
             crate::check::daemon_refusal_exit_code(&resp)
         }
+        Err(err @ (IpcCallError::InvalidUsage(_) | IpcCallError::Refused(_))) => {
+            let code = err.exit_status().into_exit_code();
+            eprintln!("{}", err.into_message());
+            code
+        }
         Err(IpcCallError::Unreachable(err)) => {
             eprintln!("GRDR-CLI-0005: grdr-daemon unreachable over OS IPC: {err}");
-            ExitCode::FAILURE
+            crate::cli_term::ExitStatusCode::Unreachable.into_exit_code()
         }
         Err(IpcCallError::FailClosed(err)) => {
             eprintln!("GRDR-CLI-0005: daemon status IPC verification failed: {err}");
-            ExitCode::from(2)
+            crate::cli_term::ExitStatusCode::NegativeAnswer.into_exit_code()
         }
     }
 }
@@ -201,7 +204,7 @@ fn print_status_success(
             Ok(out) => println!("{out}"),
             Err(err) => {
                 eprintln!("GRDR-CLI-0004: failed serializing daemon status JSON: {err}");
-                return ExitCode::from(2);
+                return crate::cli_term::ExitStatusCode::NegativeAnswer.into_exit_code();
             }
         }
         return ExitCode::SUCCESS;
@@ -265,8 +268,7 @@ pub(crate) fn query_local_command(
     timeout_ms: u64,
 ) -> Result<LocalResponseFrame, IpcCallError> {
     let limits = cli_limits().map_err(IpcCallError::FailClosed)?;
-    let addr = resolve_service_address(EndpointServiceKind::Local, profile, endpoint_override)
-        .map_err(IpcCallError::FailClosed)?;
+    let addr = resolve_service_address(EndpointServiceKind::Local, profile, endpoint_override)?;
     let (ack_dl, verdict_dl) = compute_deadlines(timeout_ms)?;
     let mut chan = connect_and_open(
         EndpointServiceKind::Local,
@@ -438,8 +440,7 @@ pub(crate) fn call_decide_ipc(
     );
     encode_proto_payload(&frame, max_frame)
         .map_err(|err| IpcCallError::FailClosed(format!("request frame exceeds cap: {err}")))?;
-    let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)
-        .map_err(IpcCallError::FailClosed)?;
+    let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)?;
     let (ack_dl, verdict_dl) = compute_deadlines(budget_ms)?;
     let mut chan = connect_and_open(
         EndpointServiceKind::Decide,
@@ -501,6 +502,14 @@ mod tests {
         assert_eq!(
             run_status(true, Profile::Protected, Some("custom-pipe")),
             ExitCode::from(4)
+        );
+        assert_eq!(
+            run_status(true, Profile::Protected, Some("http://127.0.0.1:8788")),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run_status(true, Profile::Protected, None),
+            ExitCode::from(5)
         );
     }
 

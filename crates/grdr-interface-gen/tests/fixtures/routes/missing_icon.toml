@@ -1,0 +1,11 @@
+# expect: is a page without icon
+
+[[route]]
+id = "protect.iconless"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"

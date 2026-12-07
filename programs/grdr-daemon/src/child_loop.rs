@@ -4,24 +4,30 @@
 
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::create_private_dir_all;
-use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
+use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+use grdr_sandbox_engine::worker::engine_worker_spec;
 use grdr_store_local::fs_hardening::redact_path_label;
 use jiff::Timestamp;
 
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
+use crate::supervisor::bundle_delivery::ResendAction;
 use crate::supervisor::child_link::ChildLink;
+use crate::supervisor::link_fault::LinkFault;
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
 
+#[cfg(test)]
+mod containment_tests;
 pub(crate) mod pinned_binary;
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
@@ -50,6 +56,14 @@ pub(crate) struct UplinkArgSpec<'a> {
     pub tls_ca_file: Option<&'a Path>,
 }
 
+/// A child command ready to start, with the checked binary handle it must be started from and,
+/// for the engine, the containment that must be attached to it and outlive it.
+pub(crate) struct PreparedChild {
+    pub(crate) command: Command,
+    pub(crate) containment: Option<ContainedLaunch>,
+    pub(crate) binary: VerifiedBinary,
+}
+
 pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
     SAFE_ENV_ALLOWLIST
         .iter()
@@ -60,13 +74,6 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
                 .map(|val| (key.to_string(), val))
         })
         .collect()
-}
-
-/// A child command ready to start, with the checked binary handle it must be started from.
-pub(crate) struct PreparedChild {
-    pub(crate) command: Command,
-    pub(crate) sandbox_partial_reason: Option<String>,
-    pub(crate) binary: VerifiedBinary,
 }
 
 pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {
@@ -86,22 +93,17 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
             .map_err(SupervisorError::ChildError)?
             .to_string_lossy()
             .into_owned();
-        let sandbox = SandboxSpec {
-            session_id: "daemon-engine".to_string(),
-            agent_name: "grdr-daemon".to_string(),
-            mode: ContainmentMode::WorkspaceContained,
-            strip_secret_env: true,
-            extra_allow_env: vec!["RUST_LOG".to_string()],
-            workdir: Some(spec.work_dir.clone()),
-        };
-        let (mut command, report) =
-            prepare_contained_command(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
+        let install_dirs = install_dirs(spec);
+        let sandbox = engine_worker_spec(spec.work_dir.clone(), install_dirs)
+            .map_err(|err| SupervisorError::ChildError(format!("engine sandbox spec: {err}")))?;
+        let mut contained =
+            prepare_contained_spawn(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
                 |err| SupervisorError::ChildError(format!("sandbox prepare failed: {err}")),
             )?;
-        binary.name_process(&mut command);
+        binary.name_process(&mut contained.command);
         return Ok(PreparedChild {
-            command,
-            sandbox_partial_reason: report.partial_reason,
+            command: contained.command,
+            containment: Some(contained.launch),
             binary,
         });
     }
@@ -114,9 +116,22 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
     }
     Ok(PreparedChild {
         command,
-        sandbox_partial_reason: None,
+        containment: None,
         binary,
     })
+}
+
+/// The folders of the child's binary and of every helper it starts, each once.
+fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
+        if let Some(dir) = bin.parent()
+            && !dirs.iter().any(|known| known == dir)
+        {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    dirs
 }
 
 pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_seq: u64) {
@@ -152,36 +167,64 @@ fn supervise_engine_slot(
         return;
     };
     let mut respawn_needed = false;
+    let mut resend_action = ResendAction::None;
+    let mut owed_engine_epoch = None;
+    let mut failed_child = None;
     if let Some(child) = slot.child.as_mut() {
         if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
             let reason = child
                 .unhealthy_reason
                 .clone()
                 .unwrap_or_else(|| "child-unresponsive".to_string());
-            let transition = child.record_crash_event(now, active_digests);
-            let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
-            slot.last_ladder_rung = transition.to;
-            if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
-                slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+            failed_child = slot.child.take().map(|c| (reason, c));
+        } else {
+            resend_action = child.resend_action(epoch, Instant::now());
+            owed_engine_epoch = child.acked_epoch();
+            if resend_action == ResendAction::Escalate {
+                let fault = LinkFault::BundleSyncFailed;
+                let reason = fault.reason(child.role);
+                child.unhealthy_reason = Some(reason.clone());
+                child.link().close(fault);
+                child.kill_and_wait();
+                failed_child = slot.child.take().map(|c| (reason, c));
             }
-            if let Ok(mut data) = state.inner.lock() {
-                if !data.lifecycle.is_recovery() {
-                    data.degraded_reason = reason;
-                }
-                for rule_id in fail_closed_ids {
-                    data.forced_deny_rule_ids.insert(rule_id);
-                }
-            }
-            slot.child = None;
-            respawn_needed = !matches!(
-                transition.action,
-                LadderAction::StopServiceSuppressed { .. }
-            );
         }
     } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
         respawn_needed = true;
     }
 
+    if let Some((reason, mut child)) = failed_child {
+        let transition = child.record_crash_event(now, active_digests);
+        let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
+        slot.last_ladder_rung = transition.to;
+        if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
+            slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+        }
+        if let Ok(mut data) = state.inner.lock() {
+            if !data.lifecycle.is_recovery() {
+                data.degraded_reason = reason;
+            }
+            for rule_id in fail_closed_ids {
+                data.forced_deny_rule_ids.insert(rule_id);
+            }
+        }
+        respawn_needed = !matches!(
+            transition.action,
+            LadderAction::StopServiceSuppressed { .. }
+        );
+    }
+
+    if resend_action == ResendAction::SendNow {
+        drop(slot);
+        if state.resend_bundle_in_background() {
+            tracing::warn!(
+                engine_epoch = ?owed_engine_epoch,
+                daemon_epoch = epoch,
+                "engine missed a policy change; sending the bundle again"
+            );
+        }
+        return;
+    }
     if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
         return;
     }
@@ -423,6 +466,7 @@ pub(crate) fn build_updater_spec(
         work_dir: state_dir.to_path_buf(),
         ladder_path: data_dir.join("updater-ladder.bin"),
         protected_profile: is_protected,
+        helper_bins: Vec::new(),
     })
 }
 

@@ -7,14 +7,18 @@ use std::path::Path;
 
 use crate::loader_extra::{
     ensure_not_symlink, load_optional_cli, load_optional_notifications, load_optional_shortcuts,
-    load_routes, load_translations, opt_str, opt_str_array, opt_table_array, parse_toml_file,
-    req_str, req_table, req_table_array, sorted_mf2_files,
+    load_translations, opt_str, opt_str_array, opt_table_array, parse_toml_file, req_str,
+    req_table, req_table_array, sorted_mf2_files,
 };
 use crate::model::{
     BaseTokensFile, BrandSpec, ExtendedTokensFile, ForbiddenTerm, GenError, HarnessIconSpec,
-    IconCatalogSpec, IconSpec, InterfaceBundle, LocaleSpec, MessageSpec, OsIconSpec,
-    PresentationSpec, TokenBundle, VocabularySpec, VocabularyTerm,
+    IconCatalogSpec, IconSpec, InterfaceBundle, InterfaceLimits, LocaleSpec, MessageSpec,
+    OsIconSpec, PresentationSpec, TokenBundle, VocabularySpec, VocabularyTerm,
 };
+use crate::route_loader::parse_route_registry;
+use crate::route_model::RouteTree;
+use crate::route_tree::build_route_tree;
+use crate::route_validate::RouteRefs;
 use crate::toml_doc::TomlValue;
 use crate::validate::validate_bundle;
 
@@ -22,6 +26,7 @@ use crate::validate::validate_bundle;
 pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenError> {
     let iface = repo_root.join("contracts").join("interface");
     let brand = load_brand(&iface.join("brand").join("brand.toml"))?;
+    let limits = load_limits(&repo_root.join("contracts").join("limits.toml"))?;
     let tokens = load_tokens(&iface)?;
     let locales = load_locales(&iface.join("strings").join("locales.toml"))?;
     let messages = load_messages(&iface.join("strings").join("src"))?;
@@ -29,13 +34,14 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
     let vocabulary = load_vocabulary(&iface.join("vocabulary.toml"))?;
     let icon_catalog = load_icons(&iface.join("icons.toml"))?;
     let presentations = load_presentations(&iface.join("presentation.toml"))?;
-    let routes = load_routes(&iface.join("routes.toml"))?;
+    let routes = load_route_tree(&iface, &icon_catalog.icons, &messages)?;
     let cli = load_optional_cli(&iface.join("cli.toml"))?;
     let shortcuts = load_optional_shortcuts(&iface.join("shortcuts.toml"))?;
     let notifications = load_optional_notifications(&iface.join("notifications.toml"))?;
 
     let bundle = InterfaceBundle {
         brand,
+        limits,
         tokens,
         locales,
         messages,
@@ -52,6 +58,26 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
     };
     validate_bundle(&bundle, repo_root)?;
     Ok(bundle)
+}
+
+fn load_route_tree(
+    iface: &Path,
+    icons: &[IconSpec],
+    messages: &[MessageSpec],
+) -> Result<RouteTree, GenError> {
+    let registry = parse_route_registry(
+        &read_text(&iface.join("routes.toml"))?,
+        &read_text(&iface.join("permissions.toml"))?,
+    )?;
+    let icon_keys = icons.iter().map(|i| i.key.as_str()).collect();
+    let message_keys = messages.iter().map(|m| m.id.as_str()).collect();
+    build_route_tree(
+        registry,
+        &RouteRefs {
+            icons: &icon_keys,
+            messages: &message_keys,
+        },
+    )
 }
 
 fn read_text(path: &Path) -> Result<String, GenError> {
@@ -77,6 +103,29 @@ fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
         font_sans: req_str(tokens, "font_sans", &file)?,
         font_mono: req_str(tokens, "font_mono", &file)?,
     })
+}
+
+fn load_limits(path: &Path) -> Result<InterfaceLimits, GenError> {
+    let file = "contracts/limits.toml".to_owned();
+    let doc = parse_toml_file(path)?;
+    let ui = req_table(&doc, "endpoint.ui", &file)?;
+    let raw = ui
+        .get("console_quoted_max_chars")
+        .and_then(TomlValue::as_i64)
+        .ok_or_else(|| GenError::Validation {
+            file: file.clone(),
+            detail: "missing integer field 'endpoint.ui.console_quoted_max_chars'".to_owned(),
+        })?;
+    let quoted_max_chars =
+        u32::try_from(raw)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| GenError::Validation {
+                file,
+                detail: "'endpoint.ui.console_quoted_max_chars' must be a positive 32-bit integer"
+                    .to_owned(),
+            })?;
+    Ok(InterfaceLimits { quoted_max_chars })
 }
 
 fn load_tokens(iface: &Path) -> Result<TokenBundle, GenError> {

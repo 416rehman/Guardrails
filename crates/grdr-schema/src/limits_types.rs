@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_rpc::ServerRpcLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
     LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
@@ -146,6 +148,12 @@ pub struct EndpointWindowsSensorLimits {
     pub amsi_server_max_clients: u32,
     pub amsi_fault_trip_count: u32,
     pub amsi_fault_window_s: u64,
+    /// Largest AMSI content, in bytes, streamed to the daemon; the rest is reported truncated.
+    pub amsi_max_stream_bytes: usize,
+    /// Bytes each AMSI chunk repeats from the previous one so a match across a boundary is seen.
+    pub amsi_stream_overlap_bytes: usize,
+    /// Agent-lineage processes the shared AMSI lineage table holds at once.
+    pub amsi_lineage_max_processes: usize,
     pub driver_reply_deadline_ms: u32,
     pub driver_reply_deadline_max_ms: u32,
     pub driver_clean_uptime_reset_s: u64,
@@ -182,6 +190,7 @@ pub struct EndpointSandboxLimits {
     pub bridge_io_timeout_s: u32,
     pub bridge_accept_poll_ms: u32,
     pub bridge_connections_max: u32,
+    pub helper_exec_wait_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,22 +237,13 @@ pub struct EndpointLatencyMs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointIpcLimits {
-    pub max_frame_bytes: usize,
-    pub connect_timeout_ms: u64,
-    pub read_timeout_ms: u64,
-    pub command_hold_max_ms: u64,
-    pub child_queue_max: u32,
-    pub child_hang_factor: u32,
-    pub child_credit_skip_max: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointEnrolmentLimits {
     pub record_max_bytes: u64,
     pub credential_file_max_bytes: u64,
     pub audit_scan_max_bytes: u64,
     pub verify_timeout_ms: u64,
+    pub state_reset_request_ttl_s: u64,
+    pub state_reset_request_max_future_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,6 +283,7 @@ pub struct EndpointUiLimits {
     pub desktop_receipt_fetch_limit: u64,
     pub desktop_cluster_cap: u64,
     pub desktop_chip_max_chars: u64,
+    pub console_quoted_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +355,7 @@ pub struct ServerLimits {
     pub operator: ServerOperatorLimits,
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
+    pub rpc: ServerRpcLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
 }
@@ -385,6 +387,8 @@ pub struct ServerRestLimits {
     pub shed_bulk_percent: u32,
     pub shed_standard_percent: u32,
     pub max_body_bytes: usize,
+    /// The smallest request-body limit `--max-body-bytes` may set.
+    pub min_body_bytes: usize,
     pub max_batch_events: usize,
     pub webhook_timeout_ms: u64,
     pub webhook_endpoints_per_tenant: usize,
@@ -411,7 +415,6 @@ pub struct ServerRestLimits {
     pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
     pub policy_changes_per_tenant: usize,
-    pub cancelled_operations_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
 }

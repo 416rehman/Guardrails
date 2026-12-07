@@ -72,7 +72,7 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--demo-seed`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`.
+The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -94,7 +94,28 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
-- Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm.
+- Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm. The server checks listen addresses, credentials, TLS settings, browser sign-in, the console URL, the stored federation state, the stored Operator bootstrap record, the stored device credentials when `--enroll-token` is set, and the outbox destinations, vendor hook, chat callback and poller source files, draws the Console launch link, loads the vendor hooks and chat callbacks, and opens the outbox delivery store and loads its queue, before it opens any port, so a start refused for configuration never listens. An embedded delivery store serves one organisation, so destinations and poller sources that together name more than one, or one other than the organisation the store already serves, are refused there too. Opening the delivery store also checks that a shared replica's outbox key opens the cluster's signing seed; the first replica to start stores that seed. A browser sign-in origin set in the browser auth file must name a real port: an explicit port 0, such as `http://127.0.0.1:0`, is refused. A listen hostname must resolve to only loopback or only network addresses; the checks cover every one, and the server binds the first that accepts. The server binds the Operator and management listeners before the Console, so a start refused at bind never opens the Console port.
+- Opening the outbox delivery store before bind creates the embedded outbox database, and on a shared store saves the cluster signing seed when none is saved yet. Opening the store is the last step before bind except the organisation check that needs it, so a start refused by that check, at bind or later, leaves that database, or that seed, in place; the next start reuses it.
+- After the ports open, the server registers the `--enroll-token` enrolment key, saves the declared outbox destinations, writes audited egress settings and issues the Operator bootstrap token, in that order, and starts its delivery, certificate-pin and poller workers only once all of these have succeeded. A start refused after bind has sent no webhook and run no poll. It can be refused there only for these reasons:
+  - The operating system cannot report a bound listener's address, or, when the Console bound an address other than the one planned, the Console sign-in realm or the Console origin cannot be rebuilt for it. Nothing has been written.
+  - The Console launch link does not reach the bound address. The checks before bind rule this out for every address the listen resolves to. Nothing has been written.
+  - The enrolment key cannot be stored, or the device credentials record, readable before bind, can no longer be read. Nothing else has been written.
+  - The delivery worker cannot be built: an in-memory lock is poisoned, the embedded limits are unusable, or the outbox store cannot bind its existing organisation, remove finished jobs or expired dead letters past their retention, or save a declared destination. When a declared destination changes the stored one, the worker can also fail after saving it, while locking its queue or requeuing that destination's dead letters. The enrolment key, any local organisation binding, that cleanup and the destinations saved before the failure have been written, including a changed destination and any of its dead letters requeued before the failure.
+  - An egress setting or its audit entry cannot be saved. The writes above, any settings saved before the failure and, when saving the setting fails after auditing, the failing change's audit entry have been written; no event-feed entry or delivery job is queued.
+  - The pollers cannot be built because the embedded limits are unusable. The writes above have been written.
+  - The event feed cannot record its starting point because an in-memory lock is poisoned. The writes above have been written.
+  - The Operator bootstrap token cannot be drawn or stored, or its record, readable before bind, can no longer be read. The writes above have been written, and the next start issues the token.
+
+## Calling the API
+
+Every API method declares its rate class, idempotency, etag and audit class, and the server applies them the same way to every call:
+
+- **Rate limits.** Each signed-in principal of an organisation has its own budget per rate class (`interactive`, `standard`, `critical`, `bulk`), and the organisation has one budget for all its principals, for each `server.rest.rate_limit_window_secs` window, set in `[server.rpc]` of [`contracts/limits.toml`](../../contracts/limits.toml). Responses carry `RateLimit-Policy` and `RateLimit` headers naming the budget that applies; a call over budget gets `resource_exhausted` (HTTP 429, `GRDR-API-0020`) with `Retry-After`. One organisation never uses up another's budget. Health checks and device ingest are never throttled. Each server replica counts the calls it serves.
+- **Safe retries.** Send an `Idempotency-Key` header (a UUID) on a change. A retry with the same key and the same request within 24 hours returns the first response, marked `Idempotent-Replay: true`, and does nothing twice, even when the first attempt's connection dropped. The same key with a different request is refused with `IDEMPOTENCY_KEY_REUSED` (`GRDR-API-0021`). Reads of sensitive data are never kept for replay.
+- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas.
+- **Dry runs.** No method has a dry run yet: a change sent with `Grdr-Validate-Only: true` is refused with `VALIDATE_ONLY_UNSUPPORTED` and nothing is checked or written.
+- **Access history.** Reading sensitive data (users, sessions, audit exports and the like), through the API or an agent's MCP tool call, writes an `audit.access` record naming who read what, through which channel and in which request, before the data is returned; if the record cannot be written, the read is refused. These records never push administrative audit records out.
+- **Long-running work.** `OperationsService` lists the organisation's background operations newest first, returns one, waits for one to finish (`WaitOperation`, up to `server.rpc.operation_wait_max_ms`, with a few waits open at once per person and organisation), and cancels one that has not finished. Only the kinds in `server.rpc.cancellable_job_kinds` can be cancelled; audit and SIEM deliveries always run to the end. Each cancellation is recorded in the administrative audit trail.
 
 ## Device enrollment and reporting
 
@@ -114,7 +135,7 @@ Review device enrollment, credential changes, and refused reports in the organis
 
 ## Limits
 
-- `--demo-seed` is for trying the product; do not use it on a real deployment.
+- `--demo-seed` is not part of a release build. A development build with `--features demo-seed` accepts it to fill a local server with sample data; the feature cannot be enabled in a release build.
 - Run `grdr server preflight` before a production start (see [`grdr`](../grdr/)).
 
 ## Related

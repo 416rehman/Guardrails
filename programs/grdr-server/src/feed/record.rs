@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use grdr_export::redaction::{default_secret_markers, strip_control_and_bidi};
+use grdr_export::redaction::{export_field_max_chars, strip_control_and_bidi};
 use grdr_integrations::outbox::ExportStream;
 use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_model::{
@@ -59,7 +59,7 @@ impl FeedEvent {
     ) -> Self {
         Self {
             stream,
-            record_id: strip_control_and_bidi(raw_id, default_secret_markers().max_redacted_chars),
+            record_id: strip_control_and_bidi(raw_id, export_field_max_chars()),
             revision,
             occurred_at,
             record,
@@ -206,7 +206,7 @@ fn owner_of(data: &StoreData, device_id: &str) -> Option<String> {
 }
 
 fn strip_id(raw: &str) -> String {
-    strip_control_and_bidi(raw, default_secret_markers().max_redacted_chars)
+    strip_control_and_bidi(raw, export_field_max_chars())
 }
 
 /// A finding's revision rises with each lifecycle step, so a consumer keeps the highest.

@@ -7,6 +7,7 @@ use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
@@ -59,18 +60,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "proxy_first_byte_p99",
         ],
     ),
-    (
-        "endpoint.ipc",
-        &[
-            "max_frame_bytes",
-            "connect_timeout_ms",
-            "read_timeout_ms",
-            "command_hold_max_ms",
-            "child_queue_max",
-            "child_hang_factor",
-            "child_credit_skip_max",
-        ],
-    ),
+    crate::limits_ipc::IPC_ALLOWED_SECTION,
     (
         "endpoint.enrolment",
         &[
@@ -78,6 +68,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "credential_file_max_bytes",
             "audit_scan_max_bytes",
             "verify_timeout_ms",
+            "state_reset_request_ttl_s",
+            "state_reset_request_max_future_s",
         ],
     ),
     (
@@ -118,6 +110,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "desktop_receipt_fetch_limit",
             "desktop_cluster_cap",
             "desktop_chip_max_chars",
+            "console_quoted_max_chars",
         ],
     ),
     (
@@ -193,6 +186,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "amsi_server_max_clients",
             "amsi_fault_trip_count",
             "amsi_fault_window_s",
+            "amsi_max_stream_bytes",
+            "amsi_stream_overlap_bytes",
+            "amsi_lineage_max_processes",
             "driver_reply_deadline_ms",
             "driver_reply_deadline_max_ms",
             "driver_clean_uptime_reset_s",
@@ -230,6 +226,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "bridge_io_timeout_s",
             "bridge_accept_poll_ms",
             "bridge_connections_max",
+            "helper_exec_wait_ms",
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
@@ -397,6 +394,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rto_events_hours",
             "rollback_circuit_breaker_pct",
             "boot_file_max_bytes",
+            "bootstrap_ttl_s",
+            "bootstrap_holder_lease_s",
             "max_config_revisions",
             "max_backup_drills",
             "max_operator_note_chars",
@@ -415,6 +414,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "shed_bulk_percent",
             "shed_standard_percent",
             "max_body_bytes",
+            "min_body_bytes",
             "max_batch_events",
             "webhook_timeout_ms",
             "webhook_endpoints_per_tenant",
@@ -441,7 +441,6 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "console_session_idle_secs",
             "idempotency_entries_per_tenant",
             "policy_changes_per_tenant",
-            "cancelled_operations_per_tenant",
             "managed_resources_per_collection",
             "mcp_proposals_per_tenant",
         ],
@@ -506,6 +505,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (MODEL_SECTION, MODEL_KEYS),
+    (RPC_SECTION, RPC_KEYS),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

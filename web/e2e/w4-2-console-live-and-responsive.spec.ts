@@ -88,7 +88,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
 
     for (const inv of [
       { url: "/inventory/agents", name: "Inventory agents" },
-      { url: "/inventory/mcps", name: "Inventory MCPs" },
+      { url: "/inventory/mcp-servers", name: "Inventory MCPs" },
       { url: "/inventory/skills", name: "Inventory skills" },
     ]) {
       await page.goto(inv.url);
@@ -102,7 +102,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       }
     }
 
-    await page.goto("/sessions");
+    await page.goto("/activity/sessions");
     await expect(page.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible();
     await page.getByRole("radio", { name: "Stream" }).click();
     await expect(page.locator(".table-wrap table.responsive-table").first()).toBeVisible();
@@ -177,13 +177,13 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     await assertDesktopTabletMobileClean("Protect Cedar projection");
     await captureVerifiedScreenshot(page, testInfo.project.name, "w4-protect-cedar");
 
-    await page.goto("/tester");
+    await page.goto("/protect/test");
     await page.getByRole("button", { name: "Safe git status (Allow)" }).click();
     await expect(page.getByRole("heading", { name: "Decision receipt" })).toBeVisible();
     await assertDesktopTabletMobileClean("Live tester receipt");
     await captureVerifiedScreenshot(page, testInfo.project.name, "w4-tester");
 
-    await page.goto("/respond");
+    await page.goto("/respond/kill-switch");
     await waitSettled();
 
     const selectScope = async (optionName: "Device" | "Session") => {

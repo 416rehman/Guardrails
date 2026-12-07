@@ -14,7 +14,6 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tracing::instrument::WithSubscriber as _;
 
 use super::deliver::PendingAck;
 use super::dispatch::{
@@ -183,17 +182,15 @@ async fn memory_outbox_requires_acknowledgement_to_start() {
         .with_ansi(false)
         .with_writer(move || capture.clone())
         .finish();
-    state
-        .start_outbox_delivery()
-        .with_subscriber(subscriber)
-        .await
-        .unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        state.start_outbox_delivery(Some(&worker));
+    });
     assert!(!worker.loop_started.load(Ordering::SeqCst));
     let log = String::from_utf8_lossy(&messages.0.lock().unwrap()).into_owned();
     assert!(log.contains("memory storage"));
     assert!(log.contains("--ephemeral-outbox"));
     state.ephemeral_outbox = true;
-    state.start_outbox_delivery().await.unwrap();
+    state.start_outbox_delivery(Some(&worker));
     assert!(worker.loop_started.load(Ordering::SeqCst));
     assert_eq!(state.outbox_mode().status(), "ephemeral");
 }
@@ -353,7 +350,7 @@ async fn splunk_indexer_ack_is_persisted_polled_and_retried_on_expiry() {
 #[test]
 fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
     use clap::Parser as _;
-    use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresSslMode};
+    use grdr_rel_postgres::PostgresSslMode;
 
     let dir = crate::boot_config::private_test_base_dir()
         .join(format!("grdr-migrate-boot-test-{}", std::process::id()));
@@ -419,7 +416,7 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
         ),
     )
     .unwrap_err();
-    assert_eq!(err.code, CODE_PG_CONFIG);
+    assert_eq!(err.code, grdr_ports::transport::CODE_BACKEND_TLS);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -432,6 +429,21 @@ fn outbox_shared_key_reads_configured_boot_path() {
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&key_file, &[9_u8; 32]).unwrap();
     super::bootstrap::read_shared_key(Some(&key_file)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_shared_outbox_needs_both_postgres_and_its_key() {
+    use super::bootstrap::shared_parts;
+    assert_eq!(shared_parts(Some(1), Some(2)).unwrap(), Some((1, 2)));
+    assert_eq!(shared_parts::<u8, u8>(None, None).unwrap(), None);
+    let no_key = shared_parts(Some(1), None::<u8>).unwrap_err();
+    assert!(no_key.message.contains("outbox key"), "{}", no_key.message);
+    let no_postgres = shared_parts(None::<u8>, Some(2)).unwrap_err();
+    assert!(
+        no_postgres.message.contains("PostgreSQL"),
+        "{}",
+        no_postgres.message
+    );
 }
 
 #[test]

@@ -143,6 +143,7 @@
       "verbs": [],
       "desc": "Show current protection mode, daemon health, and assurance levels",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",
@@ -173,6 +174,7 @@
       "verbs": [],
       "desc": "Launch a wrapped coding agent inside the OS boundary",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",
@@ -186,7 +188,22 @@
       "name": "doctor",
       "kind": "top-level",
       "verbs": [],
-      "desc": "Diagnose hook health, script fonts, daemon connectivity, and canary",
+      "desc": "Diagnose local service, daemon IPC, profile, enrolment, hooks, updates, and network",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "version",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Print installed Guardrails ADR CLI and component versions",
       "flags": [
         "--json",
         "--plain",
@@ -416,6 +433,7 @@
       "verbs": [],
       "desc": "Evaluate one action attempt against local policy",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",
@@ -500,6 +518,7 @@
       "verbs": [],
       "desc": "Wrap a stdio MCP server and enforce policy on its tool calls",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",

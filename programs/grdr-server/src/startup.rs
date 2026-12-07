@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "startup_services.rs"]
+mod services;
+
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -8,7 +11,6 @@ use std::process::ExitCode;
 
 use axum::Router;
 use grdr_crypto::{FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy};
-#[cfg(test)]
 use grdr_model::CodedError;
 #[cfg(test)]
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig};
@@ -17,12 +19,38 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::{error, info};
 use zeroize::Zeroizing;
 
-use crate::CODE_BOOT_TRANSPORT;
+use crate::auth::{AuthPlane, ServerSecurityConfig};
+use crate::bff::Bff;
+use crate::bff::config::{Listeners, console_public_url};
+use crate::listeners::ListenAddress;
 use crate::store::AppState;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
+use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
+pub(crate) use services::{prepare_integrations, prepare_runtime_services};
 
-type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
+/// Which realms offer a browser sign-in.
+#[derive(Clone, Copy)]
+pub(crate) struct SignIn {
+    pub console: bool,
+    pub operator: bool,
+}
+
+/// The Console public origin, and whether it came from the listen address and so follows the
+/// address the listen binds. A configured origin never moves.
+pub(crate) struct ConsoleOrigin {
+    pub url: String,
+    pub follows_listen: bool,
+}
+
+impl SignIn {
+    pub(crate) fn of(browser: &Listeners) -> Self {
+        Self {
+            console: browser.console.as_deref().is_some_and(Bff::has_sign_in),
+            operator: browser.operator.as_deref().is_some_and(Bff::has_sign_in),
+        }
+    }
+}
 
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
@@ -76,8 +104,8 @@ pub(crate) fn prepare_postgres_migration_config(
             "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file.",
         )
     })?;
-    Ok(PostgresConfig::parse_verified_dsn(dsn.as_str())?
-        .with_default_ca_cert_pem(ca_pem.as_deref()))
+    let policy = grdr_ports::transport::BackendTransportPolicy::for_profile(boot.profile)?;
+    PostgresConfig::parse_dsn_for_policy(dsn.as_str(), policy, ca_pem.as_deref())
 }
 
 fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) {
@@ -88,6 +116,111 @@ fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) 
             key_file,
         } => (Some(cert_file.clone()), Some(key_file.clone())),
     }
+}
+
+/// Whether `plane` has a bearer token or a principal configured.
+pub(crate) fn has_credential(security: &ServerSecurityConfig, plane: AuthPlane) -> bool {
+    let token = match plane {
+        AuthPlane::Console => &security.api_token,
+        AuthPlane::Operator => &security.operator_token,
+        AuthPlane::Device => &security.enroll_token,
+    };
+    token.is_some()
+        || security
+            .principal_token_hashes
+            .values()
+            .any(|id| id.plane == plane)
+}
+
+/// Refuses a start whose listeners would accept callers with no way to authenticate. Runs
+/// before any port opens, so a refused start never listens.
+pub(crate) fn check_credentials(
+    security: &ServerSecurityConfig,
+    sign_in: SignIn,
+    allows_launch: bool,
+    operator_address: SocketAddr,
+) -> Result<(), ExitCode> {
+    let console_credential = has_credential(security, AuthPlane::Console);
+    let operator_credential = has_credential(security, AuthPlane::Operator);
+    if !console_credential && !sign_in.console && !allows_launch {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !operator_credential && !sign_in.operator && !operator_address.ip().is_loopback() {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !operator_credential && !sign_in.operator {
+        info!(
+            "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
+        );
+    }
+    if security.step_up_public_keys.is_empty() {
+        tracing::warn!(
+            code = crate::step_up::CODE_STEP_UP_KEY,
+            "Step-up approvals require step_up_public_key for each approver in --principals-file."
+        );
+    }
+    Ok(())
+}
+
+/// The Console public origin for the address `listen` is checked on, logging why it is
+/// refused. Every other address the listen may bind must give a valid origin too.
+pub(crate) fn console_origin(
+    browser: &Listeners,
+    boot: &BootConfig,
+    listen: &ListenAddress,
+) -> Result<ConsoleOrigin, ExitCode> {
+    let refuse = |err: CodedError| {
+        error!(code = %err.code, message = %err.message, "Invalid Console origin");
+        ExitCode::FAILURE
+    };
+    let url = console_public_url(browser, boot, listen.addr()).map_err(refuse)?;
+    for addr in listen.all().skip(1) {
+        console_public_url(browser, boot, addr).map_err(refuse)?;
+    }
+    Ok(ConsoleOrigin {
+        url,
+        follows_listen: boot.configured_public_url().is_none()
+            && !browser.has_configured_console_origin(),
+    })
+}
+
+/// Moves the Console launch realm to the address the listen bound, when that differs from the
+/// planned one, and returns the issuer to set when the origin follows the listen. Refuses
+/// rather than serve a launch link or issuer for an address the Console is not on.
+pub(crate) fn follow_bound_console(
+    browser: &mut Listeners,
+    boot: &BootConfig,
+    follows_listen: bool,
+    planned: SocketAddr,
+    bound: SocketAddr,
+) -> Result<Option<String>, ExitCode> {
+    if bound == planned {
+        return Ok(None);
+    }
+    if browser.move_local_console(bound).is_err() {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Failed moving the Console launch realm to the bound address"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !follows_listen {
+        return Ok(None);
+    }
+    console_public_url(browser, boot, bound)
+        .map(Some)
+        .map_err(|err| {
+            error!(code = %err.code, message = %err.message, "Invalid Console origin");
+            ExitCode::FAILURE
+        })
 }
 
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the
@@ -240,65 +373,65 @@ pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target:
     }
 }
 
-/// Registers startup enrollment bootstrap credentials and starts background feed,
-/// outbox, webhook, and poller workers once listeners are bound.
-pub(crate) async fn start_runtime_services(
+/// Refuses a start whose one-time Console launch link could not be redeemed: the Console
+/// realm must be plain HTTP on every address the Console listen may bind. Runs before any
+/// port opens.
+pub(crate) fn check_console_launch(
+    browser: &Listeners,
+    console: &ListenAddress,
+) -> Result<(), ExitCode> {
+    if console.all().all(|addr| browser.console_takes_launch(addr)) {
+        return Ok(());
+    }
+    error!(
+        code = CODE_STARTUP_AUTH,
+        "Configure Console OIDC or SAML sign-in or --api-token, or set the Console browser origin to plain HTTP on the Console listen address"
+    );
+    Err(ExitCode::FAILURE)
+}
+
+/// Checks and sets the console URL before any port opens.
+pub(crate) fn set_console_url(
     state: &AppState,
     console_base_url: Option<&str>,
-    enroll_token: Option<&str>,
 ) -> Result<(), ExitCode> {
-    if let Some(token) = enroll_token
-        && let Err(err) = state.register_bootstrap_deployment_key(token)
-    {
-        error!(code = %err.code, "Failed to register the server enrollment key");
-        return Err(ExitCode::FAILURE);
-    }
     if let Some(url) = console_base_url
         && let Err(err) = state.feed.set_console_base_url(url)
     {
         error!(code = %err.code, message = %err.message, "Invalid console URL");
         return Err(ExitCode::FAILURE);
     }
-    if let Err(err) = state.start_event_feed().await {
-        error!(code = %err.code, message = %err.message, "Failed starting the event feed");
-        return Err(ExitCode::FAILURE);
-    }
-    if let Err(err) = state.start_outbox_delivery().await {
-        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
-        return Err(ExitCode::FAILURE);
-    }
-    tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
-        state.clone(),
-    ));
-    start_ingest_workers(state)
-}
-
-fn start_ingest_workers(state: &AppState) -> Result<(), ExitCode> {
-    let workers: [(&str, StartWorkerFn, &str); 3] = [
-        (
-            "Vendor hook instances loaded",
-            AppState::start_vpa_hooks,
-            "Failed loading the vendor hook instances",
-        ),
-        (
-            "Chat callback instances loaded",
-            AppState::start_chat_callbacks,
-            "Failed loading the chat callback instances",
-        ),
-        (
-            "Poller sources started",
-            AppState::start_pollers,
-            "Failed starting the pollers",
-        ),
-    ];
-    for (ok_msg, start_fn, err_msg) in workers {
-        match start_fn(state) {
-            Ok(count) => info!(count, "{ok_msg}"),
-            Err(err) => {
-                error!(code = %err.code, message = %err.message, "{err_msg}");
-                return Err(ExitCode::FAILURE);
-            }
-        }
-    }
     Ok(())
 }
+
+pub(crate) fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
+    [
+        &security.api_token,
+        &security.operator_token,
+        &security.enroll_token,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|token| {
+        security
+            .principal_token_hashes
+            .contains_key(&grdr_crypto::sha256_hex(token.as_bytes()))
+    })
+}
+
+pub(crate) fn invalid_browser_sign_in() -> ExitCode {
+    error!(
+        code = CODE_STARTUP_AUTH,
+        "Invalid or unavailable browser sign-in configuration"
+    );
+    ExitCode::FAILURE
+}
+
+pub(crate) fn federation_failure(err: &CodedError) -> ExitCode {
+    error!(code = %err.code, message = %err.message, "Failed initializing federation state");
+    ExitCode::FAILURE
+}
+
+#[cfg(test)]
+#[path = "startup_tests.rs"]
+mod tests;

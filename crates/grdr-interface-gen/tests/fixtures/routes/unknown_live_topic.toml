@@ -1,0 +1,13 @@
+# expect: names live topic 'policy.exploded'
+
+[[route]]
+id = "protect.live"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+live_topics = ["policy.exploded"]

@@ -119,6 +119,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     }
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
+    crate::limits_rpc::validate_rpc(&s.rpc)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
     crate::limits_tls::validate_tls(&s.tls)?;
     crate::limits_keys::validate_keys(&s.keys)?;
@@ -366,6 +367,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.operator.boot_file_max_bytes,
         1,
         4_194_304,
+    )?;
+    ensure_range(
+        "server.operator.bootstrap_ttl_s",
+        s.operator.bootstrap_ttl_s,
+        60,
+        604_800,
+    )?;
+    ensure_range(
+        "server.operator.bootstrap_holder_lease_s",
+        s.operator.bootstrap_holder_lease_s,
+        15,
+        3_600,
     )?;
     for (k, v, min, max) in [
         (

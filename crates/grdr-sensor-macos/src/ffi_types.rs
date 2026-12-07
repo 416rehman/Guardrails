@@ -60,6 +60,52 @@ pub enum GrdrMacEsEventKind {
     NotifyRename = 26,
     NotifyUnlink = 27,
     NotifyBootstrapLookup = 28,
+    AuthSetMode = 29,
+    AuthExchangeData = 30,
+    NotifyCsInvalidated = 31,
+    NotifyMmap = 32,
+}
+
+impl TryFrom<u8> for GrdrMacEsEventKind {
+    type Error = GrdrMacFfiStatus;
+
+    fn try_from(raw: u8) -> Result<Self, Self::Error> {
+        Ok(match raw {
+            1 => Self::RegisterRoot,
+            2 => Self::NotifyFork,
+            3 => Self::AuthExec,
+            4 => Self::NotifyExec,
+            5 => Self::NotifyExit,
+            6 => Self::AuthOpen,
+            7 => Self::AuthUnlink,
+            8 => Self::AuthRename,
+            9 => Self::AuthSignal,
+            10 => Self::AuthGetTask,
+            11 => Self::AuthProcSuspendResume,
+            12 => Self::NotifyUipcConnect,
+            13 => Self::NotifyXpcConnect,
+            14 => Self::NotifySudo,
+            15 => Self::NotifySu,
+            16 => Self::NotifyAuthPetition,
+            17 => Self::NotifyAuthJudgement,
+            18 => Self::NotifyTccModify,
+            19 => Self::NotifyBtmLaunchItemAdd,
+            20 => Self::AuthCreate,
+            21 => Self::AuthTruncate,
+            22 => Self::AuthLink,
+            23 => Self::AuthClone,
+            24 => Self::AuthUipcConnect,
+            25 => Self::NotifyCreate,
+            26 => Self::NotifyRename,
+            27 => Self::NotifyUnlink,
+            28 => Self::NotifyBootstrapLookup,
+            29 => Self::AuthSetMode,
+            30 => Self::AuthExchangeData,
+            31 => Self::NotifyCsInvalidated,
+            32 => Self::NotifyMmap,
+            _ => return Err(GrdrMacFfiStatus::ErrInvalidArg),
+        })
+    }
 }
 
 #[repr(u8)]
@@ -427,6 +473,25 @@ impl Default for GrdrMacCapabilitiesC {
             own_extension_count: 0,
             foreign_extension_count: 0,
             vpn_proxy_count: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn es_event_kind_codes_round_trip_and_reject_unknown_codes() {
+        for code in 1u8..=32 {
+            let kind = GrdrMacEsEventKind::try_from(code).unwrap();
+            assert_eq!(kind as u8, code);
+        }
+        for code in [0u8, 33, u8::MAX] {
+            assert_eq!(
+                GrdrMacEsEventKind::try_from(code),
+                Err(GrdrMacFfiStatus::ErrInvalidArg)
+            );
         }
     }
 }

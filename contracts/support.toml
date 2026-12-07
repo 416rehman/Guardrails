@@ -31,7 +31,7 @@ optional_driver_status = "precondition-gated"
 [os.macos]
 tier = 1
 architectures = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
-versions = ["macos-15-sequoia", "macos-16-tahoe"]
+versions = ["macos-15", "macos-26", "macos-27"]
 notarisation_status = "precondition-gated"
 endpoint_security_status = "precondition-gated"
 
@@ -46,6 +46,8 @@ server_pod_security_standard = "restricted"
 [platform.databases]
 postgresql_major = 18
 postgresql_tier = 1
+# `grdr server migrate --schema` connects with owner credentials, whatever the boot profile.
+schema_migration_require_verified_tls = true
 sqlite_embedded_via = "rusqlite-0.41.1"
 cnpg_reference_version = "1.30.1"
 
@@ -66,6 +68,15 @@ distributed = false
 [platform.nats]
 # Leafnode and MQTT default ports; preflight refuses a NATS host that answers on either.
 unused_listener_ports = ["7422", "1883"]
+
+[profiles.embedded]
+require_verified_tls = false
+
+[profiles.ha]
+require_verified_tls = true
+
+[profiles.distributed]
+require_verified_tls = true
 
 [platform.object_stores]
 tier1 = ["aws-s3", "gcs", "azure-blob", "seaweedfs-4.53", "ceph-rgw"]

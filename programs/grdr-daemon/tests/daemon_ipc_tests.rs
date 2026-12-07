@@ -37,6 +37,7 @@ use prost::Message;
 const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+const DAEMON_LOG_TAIL_LINES: usize = 40;
 
 struct ChildGuard(Child);
 
@@ -44,6 +45,70 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            cleanup: true,
+        }
+    }
+
+    fn disarm(mut self) -> PathBuf {
+        self.cleanup = false;
+        self.path.clone()
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// A test directory and endpoint id unique to one run. Pids are reused quickly on
+/// Windows, so a pid-derived directory can inherit an earlier run's files.
+/// Removed when the test passes; kept with the daemon logs when it fails.
+struct RunRoot {
+    path: PathBuf,
+    id: u32,
+}
+
+impl RunRoot {
+    fn create() -> Result<Self, Box<dyn Error>> {
+        let mut nonce = [0u8; 4];
+        grdr_wire::fill_random_bytes(&mut nonce)?;
+        // Above every pid-plus-offset id the other tests in this file use.
+        let id = 2_000_000_000u32.saturating_add(u32::from_le_bytes(nonce) >> 3);
+        let path = test_root_dir(id);
+        if path.exists() {
+            return Err(format!("test root {} already exists", path.display()).into());
+        }
+        grdr_peer_os::fs_open::create_private_dir_all(&path)?;
+        Ok(Self { path, id })
+    }
+
+    fn endpoints(&self, step: u32) -> (String, String, String) {
+        test_endpoints(&self.path, self.id.saturating_add(step))
+    }
+}
+
+impl Drop for RunRoot {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("kept test root with daemon logs: {}", self.path.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 
@@ -82,7 +147,6 @@ fn open_daemon_sealed_snapshot_store(
             signing_key,
             hwm_path: data_dir.join("daemon-snapshot-hwm.sig"),
             read_only: false,
-            allow_unsealed_upgrade: false,
         },
     )?)
 }
@@ -114,6 +178,87 @@ fn query_status_json_and_health(
     Ok((json, health))
 }
 
+fn start_daemon_and_query_status(
+    daemon_exe: &std::path::Path,
+    data_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+    log_path: &std::path::Path,
+    (decide_ep, local_ep, ingest_ep): &(String, String, String),
+) -> Result<(serde_json::Value, grdr_wire::messages::DaemonHealthSummary), Box<dyn Error>> {
+    let daemon = ChildGuard(
+        Command::new(daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(data_dir)
+            .args(["--state-dir"])
+            .arg(state_dir)
+            .args(["--decide-endpoint", decide_ep])
+            .args(["--local-endpoint", local_ep])
+            .args(["--sensor-ingest-endpoint", ingest_ep])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(log_path)?)
+            .spawn()?,
+    );
+    let status = query_status_json_and_health(local_ep, 1);
+    drop(daemon);
+    status.map_err(|err| {
+        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().collect();
+        let tail = lines
+            .get(lines.len().saturating_sub(DAEMON_LOG_TAIL_LINES)..)
+            .unwrap_or_default();
+        format!(
+            "{err}; daemon stderr ({}):\n{}",
+            log_path.display(),
+            tail.join("\n")
+        )
+        .into()
+    })
+}
+
+fn assert_missing_seal_recovery(
+    status: &serde_json::Value,
+    health: &grdr_wire::messages::DaemonHealthSummary,
+) {
+    assert_eq!(
+        status.get("lifecycle").and_then(serde_json::Value::as_str),
+        Some("safe_recovery")
+    );
+    assert_eq!(
+        status
+            .get("recovery_snapshot_code")
+            .and_then(serde_json::Value::as_str),
+        Some("GRDR-LSTORE-0018")
+    );
+    assert!(health.degraded_reason.contains("GRDR-LSTORE-0018"));
+    assert_planted_trust(status, false);
+}
+
+/// Checks whether the grant, pack, device id and kill switch planted in the e2e snapshot are live.
+fn assert_planted_trust(status: &serde_json::Value, loaded: bool) {
+    let field = |name: &str| status.get(name).cloned().unwrap_or_default();
+    let (packs, grants, kill_state) = if loaded {
+        (2, 1, "killed")
+    } else {
+        (0, 0, "inactive")
+    };
+    assert_eq!(field("packs_count").as_u64(), Some(packs), "{status:?}");
+    assert_eq!(field("grants_count").as_u64(), Some(grants), "{status:?}");
+    assert_eq!(
+        field("kill_switch")
+            .get("state")
+            .and_then(serde_json::Value::as_str),
+        Some(kill_state),
+        "{status:?}"
+    );
+    assert_eq!(
+        field("device_id").as_str() == Some(E2E_PLANTED_DEVICE_ID),
+        loaded,
+        "{status:?}"
+    );
+}
+
+const E2E_PLANTED_DEVICE_ID: &str = "dev-e2e-sealed";
+
 #[test]
 fn daemon_self_test_non_destructive_and_cross_crate_dacl_contract() {
     let res = run_daemon_self_test_and_dacl_checks();
@@ -135,6 +280,8 @@ fn pending_approval_is_removed_after_a_live_deny() {
 fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
     let pid = std::process::id().saturating_add(557_000);
     let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let target = "/work/approval-review.txt";
@@ -186,6 +333,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         session_owners: Vec::new(),
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
+        last_state_reset_id: None,
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
@@ -333,6 +481,10 @@ fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
     let id = std::process::id().saturating_add(700_000);
     let root = test_root_dir(id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let bin_dir = staged_bin_dir(id);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let (decide, local, ingest) = test_endpoints(&root, id);
@@ -362,13 +514,13 @@ fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
         return Err(format!("expected ChannelMismatch on Decide hello, got {mismatch:?}").into());
     }
 
-    let agent = root.join(if cfg!(windows) {
+    let agent_name = if cfg!(windows) {
         "claude.exe"
     } else {
         "claude"
-    });
+    };
     let test_exe = std::env::current_exe()?;
-    std::fs::copy(&test_exe, &agent)?;
+    let agent = stage_trusted_test_bin_as(&bin_dir, &test_exe, agent_name)?;
     let refused = Command::new(&agent)
         .args(["--ignored", "--exact", "sensor_ingest_agent_parent"])
         .env("TEST_SENSOR_INGEST_ENDPOINT", &ingest)
@@ -579,6 +731,7 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
     let pid = std::process::id().saturating_add(300_000);
     let root = test_root_dir(pid);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let snap_dir = data_dir.join("snapshot-store");
@@ -616,9 +769,10 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
                 .and_then(serde_json::Value::as_str),
             Some("GRDR-DAEM-0012")
         );
+        // The planted file reads as sealed state, but this device never made a sealing key.
         assert!(
             health.degraded_reason.contains("GRDR-DAEM-0012")
-                && health.degraded_reason.contains("GRDR-LSTORE-0017"),
+                && health.degraded_reason.contains("GRDR-LSTORE-0003"),
             "unexpected recovery reason: {}",
             health.degraded_reason
         );
@@ -710,27 +864,54 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
 }
 
 #[test]
-fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
-    let base_id = std::process::id().saturating_add(940_000);
-    let root = test_root_dir(base_id);
-    let _ = std::fs::remove_dir_all(&root);
-    let data_dir = root.join("data");
-    let state_dir = root.join("state");
+fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
+    let run = RunRoot::create().expect("create a fresh test root");
+    let data_dir = run.path.join("data");
+    let state_dir = run.path.join("state");
     let snap_dir = data_dir.join("snapshot-store");
     let snap_path = snap_dir.join("state.json");
     let hwm_path = data_dir.join("daemon-snapshot-hwm.sig");
     grdr_peer_os::fs_open::create_private_dir_all(&snap_dir).unwrap();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let start = |step: u32| {
+        start_daemon_and_query_status(
+            &daemon_exe,
+            &data_dir,
+            &state_dir,
+            &run.path.join(format!("daemon-step-{step}.log")),
+            &run.endpoints(step),
+        )
+        .unwrap_or_else(|err| panic!("step {step}: {err}"))
+    };
 
-    let legacy_v2 = PersistedDaemonSnapshot {
+    let grant_key = SigningKeypair::generate().unwrap();
+    let now = Timestamp::now();
+    let mut planted_grant = Grant {
+        grant_id: "gr-e2e-planted".into(),
+        rule_id: "essentials.credential-read".into(),
+        session_id: "sess-e2e-planted".into(),
+        device_id: E2E_PLANTED_DEVICE_ID.into(),
+        action_class: ActionClass::FileRead,
+        target_pattern: "/home/user/.ssh/id_rsa".into(),
+        scope: GrantScope::Session,
+        grade: ApprovalGrade::G0,
+        granted_at: now,
+        expires_at: now.checked_add(jiff::SignedDuration::from_secs(3_600)).ok(),
+        remaining_uses: None,
+        note: String::new(),
+        key_id: None,
+        signature: None,
+    };
+    grant_key.sign_grant(&mut planted_grant).unwrap();
+    let unsealed_v2 = PersistedDaemonSnapshot {
         schema_version: 2,
-        device_id: "dev-e2e-upgrade".into(),
+        device_id: E2E_PLANTED_DEVICE_ID.into(),
         hostname: "local-workstation".into(),
         packs: vec![
             grdr_model::eval::essentials_pack(),
             PolicyPack {
-                id: "pack-legacy-e2e".into(),
-                name: "Legacy E2E Pack".into(),
+                id: "pack-e2e".into(),
+                name: "E2E Pack".into(),
                 description: String::new(),
                 version: "1".into(),
                 channel: "local".into(),
@@ -739,13 +920,20 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
                 signature: None,
             },
         ],
-        grants: Vec::new(),
+        grants: vec![planted_grant],
         approvals: Vec::new(),
         approval_streaks: Default::default(),
-        revoked_grant_ids: Vec::new(),
-        trusted_keys: Vec::new(),
-        operator_pins: Vec::new(),
-        kill_switch: KillSwitchState::Inactive,
+        revoked_grant_ids: vec!["gr-e2e-revoked".into()],
+        trusted_keys: vec![grant_key.public_info_for(&[grdr_model::KeyPurpose::Grant])],
+        operator_pins: vec![grdr_store_local::OperatorPin {
+            key_id: grant_key.key_id().to_owned(),
+        }],
+        kill_switch: KillSwitchState::Killed {
+            scope: grdr_model::KillScope::Device,
+            target_id: E2E_PLANTED_DEVICE_ID.into(),
+            reason: "planted".into(),
+            issued_at: now,
+        },
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
@@ -753,60 +941,45 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
         session_owners: Vec::new(),
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
+        last_state_reset_id: None,
     };
-    std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
+    let sealed_v3 = PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        ..unsealed_v2.clone()
+    };
+    open_daemon_sealed_snapshot_store(&data_dir)
+        .unwrap()
+        .save_snapshot(&sealed_v3)
+        .unwrap();
 
-    // 1. First start cleanly upgrades unsealed v2 once into sealed v3 + separate HWM.
-    let (d1, l1, s1) = test_endpoints(&root, base_id);
-    {
-        let _daemon = ChildGuard(
-            Command::new(&daemon_exe)
-                .args(["--profile", "user", "--data-dir"])
-                .arg(&data_dir)
-                .args(["--state-dir"])
-                .arg(&state_dir)
-                .args(["--decide-endpoint", &d1])
-                .args(["--local-endpoint", &l1])
-                .args(["--sensor-ingest-endpoint", &s1])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let (status, health) = query_status_json_and_health(&l1, 1).unwrap();
-        assert!(
-            matches!(
-                status.get("lifecycle").and_then(serde_json::Value::as_str),
-                Some("healthy" | "degraded")
-            ),
-            "clean upgrade must not enter safe recovery: {status:?} {health:?}"
-        );
-        assert_eq!(
-            status
-                .get("recovery_code")
-                .and_then(serde_json::Value::as_str),
-            None,
-            "{status:?}"
-        );
-        assert_eq!(
-            status
-                .get("recovery_snapshot_code")
-                .and_then(serde_json::Value::as_str),
-            None,
-            "{status:?}"
-        );
-        assert_eq!(
-            status
-                .get("packs_count")
-                .and_then(serde_json::Value::as_u64),
-            Some(2),
-            "legacy v2 pack must survive one-time clean upgrade"
-        );
-        assert!(
-            !health.degraded_reason.contains("GRDR-DAEM-0012"),
-            "{health:?}"
-        );
-    }
+    // 1. Starting over a sealed v3 snapshot and its separate HWM restores its packs.
+    let (status, health) = start(1);
+    assert!(
+        matches!(
+            status.get("lifecycle").and_then(serde_json::Value::as_str),
+            Some("healthy" | "degraded")
+        ),
+        "sealed snapshot must not enter safe recovery: {status:?} {health:?}"
+    );
+    assert_eq!(
+        status
+            .get("recovery_code")
+            .and_then(serde_json::Value::as_str),
+        None,
+        "{status:?}"
+    );
+    assert_eq!(
+        status
+            .get("recovery_snapshot_code")
+            .and_then(serde_json::Value::as_str),
+        None,
+        "{status:?}"
+    );
+    assert_planted_trust(&status, true);
+    assert!(
+        !health.degraded_reason.contains("GRDR-DAEM-0012"),
+        "{health:?}"
+    );
     assert!(
         hwm_path.is_file(),
         "HWM must be stored apart from snapshot-store"
@@ -833,7 +1006,8 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
         .unwrap();
     assert!(
         ro_ok.status.success(),
-        "self-test must pass on sealed v3 snapshot"
+        "self-test must pass on sealed v3 snapshot: {}",
+        String::from_utf8_lossy(&ro_ok.stderr)
     );
 
     // Save generation 2 sealed snapshot via the shared custody helper.
@@ -842,7 +1016,7 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
         let gen2 = PersistedDaemonSnapshot {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
             revoked_grant_ids: vec!["revoked-in-gen2".into()],
-            ..legacy_v2.clone()
+            ..sealed_v3.clone()
         };
         store.save_snapshot(&gen2).unwrap();
     }
@@ -851,113 +1025,56 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
 
     // 2. Rolling back to generation 1 enters SafeRecovery with GRDR-LSTORE-0019 without stale trust.
     std::fs::write(&snap_path, &sealed_gen1).unwrap();
-    let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(1));
-    {
-        let _daemon = ChildGuard(
-            Command::new(&daemon_exe)
-                .args(["--profile", "user", "--data-dir"])
-                .arg(&data_dir)
-                .args(["--state-dir"])
-                .arg(&state_dir)
-                .args(["--decide-endpoint", &d2])
-                .args(["--local-endpoint", &l2])
-                .args(["--sensor-ingest-endpoint", &s2])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let (status, health) = query_status_json_and_health(&l2, 1).unwrap();
-        assert_eq!(
-            status.get("lifecycle").and_then(serde_json::Value::as_str),
-            Some("safe_recovery")
-        );
-        assert_eq!(
-            status
-                .get("recovery_snapshot_code")
-                .and_then(serde_json::Value::as_str),
-            Some("GRDR-LSTORE-0019")
-        );
-        assert!(health.degraded_reason.contains("GRDR-LSTORE-0019"));
-        assert_eq!(
-            status
-                .get("packs_count")
-                .and_then(serde_json::Value::as_u64),
-            Some(0),
-            "safe recovery must not load packs from rolled-back snapshot"
-        );
-    }
+    let (status, health) = start(2);
+    assert_eq!(
+        status.get("lifecycle").and_then(serde_json::Value::as_str),
+        Some("safe_recovery")
+    );
+    assert_eq!(
+        status
+            .get("recovery_snapshot_code")
+            .and_then(serde_json::Value::as_str),
+        Some("GRDR-LSTORE-0019")
+    );
+    assert!(health.degraded_reason.contains("GRDR-LSTORE-0019"));
+    assert_eq!(
+        status
+            .get("packs_count")
+            .and_then(serde_json::Value::as_u64),
+        Some(0),
+        "safe recovery must not load packs from rolled-back snapshot"
+    );
     assert_eq!(std::fs::read(&hwm_path).unwrap(), hwm_gen2);
 
     // 3. Replacing state.json with unsealed v2 after sealing exists is refused with GRDR-LSTORE-0018.
-    std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
-    let (d3, l3, s3) = test_endpoints(&root, base_id.saturating_add(2));
-    {
-        let _daemon = ChildGuard(
-            Command::new(&daemon_exe)
-                .args(["--profile", "user", "--data-dir"])
-                .arg(&data_dir)
-                .args(["--state-dir"])
-                .arg(&state_dir)
-                .args(["--decide-endpoint", &d3])
-                .args(["--local-endpoint", &l3])
-                .args(["--sensor-ingest-endpoint", &s3])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let (status, health) = query_status_json_and_health(&l3, 1).unwrap();
-        assert_eq!(
-            status.get("lifecycle").and_then(serde_json::Value::as_str),
-            Some("safe_recovery")
-        );
-        assert_eq!(
-            status
-                .get("recovery_snapshot_code")
-                .and_then(serde_json::Value::as_str),
-            Some("GRDR-LSTORE-0018")
-        );
-        assert!(health.degraded_reason.contains("GRDR-LSTORE-0018"));
-        assert_eq!(
-            status
-                .get("packs_count")
-                .and_then(serde_json::Value::as_u64),
-            Some(0)
-        );
-    }
+    std::fs::write(&snap_path, serde_json::to_vec(&unsealed_v2).unwrap()).unwrap();
+    let (status, health) = start(3);
+    assert_missing_seal_recovery(&status, &health);
 
-    // 4. Tampering sealed gen 2 ciphertext is refused with GRDR-LSTORE-0017.
+    // 4. Without an HWM, an unsealed v2 snapshot is still refused with GRDR-LSTORE-0018.
+    let unsealed_bytes = std::fs::read(&snap_path).unwrap();
+    std::fs::remove_file(&hwm_path).unwrap();
+    let (status, health) = start(4);
+    assert_missing_seal_recovery(&status, &health);
+    assert!(
+        !hwm_path.exists(),
+        "refused plaintext must not create an HWM"
+    );
+    assert_eq!(std::fs::read(&snap_path).unwrap(), unsealed_bytes);
+    std::fs::write(&hwm_path, &hwm_gen2).unwrap();
+
+    // 5. Tampering sealed gen 2 ciphertext is refused with GRDR-LSTORE-0017.
     let mut tampered_env: serde_json::Value = serde_json::from_slice(&sealed_gen2).unwrap();
     tampered_env["sealed_payload"] = serde_json::Value::String("tampered".into());
     std::fs::write(&snap_path, serde_json::to_vec(&tampered_env).unwrap()).unwrap();
-    let (d4, l4, s4) = test_endpoints(&root, base_id.saturating_add(3));
-    {
-        let _daemon = ChildGuard(
-            Command::new(&daemon_exe)
-                .args(["--profile", "user", "--data-dir"])
-                .arg(&data_dir)
-                .args(["--state-dir"])
-                .arg(&state_dir)
-                .args(["--decide-endpoint", &d4])
-                .args(["--local-endpoint", &l4])
-                .args(["--sensor-ingest-endpoint", &s4])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let (status, health) = query_status_json_and_health(&l4, 1).unwrap();
-        assert_eq!(
-            status
-                .get("recovery_snapshot_code")
-                .and_then(serde_json::Value::as_str),
-            Some("GRDR-LSTORE-0017")
-        );
-        assert!(health.degraded_reason.contains("GRDR-LSTORE-0017"));
-    }
-
-    let _ = std::fs::remove_dir_all(&root);
+    let (status, health) = start(5);
+    assert_eq!(
+        status
+            .get("recovery_snapshot_code")
+            .and_then(serde_json::Value::as_str),
+        Some("GRDR-LSTORE-0017")
+    );
+    assert!(health.degraded_reason.contains("GRDR-LSTORE-0017"));
 }
 
 #[test]
@@ -997,6 +1114,7 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
 fn daemon_service_flag_requires_scm_before_initializing_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = test_root_dir(std::process::id().saturating_add(660_000));
+    let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let output = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
         .args(["--service", "--profile", "protected", "--data-dir"])
@@ -1005,9 +1123,12 @@ fn daemon_service_flag_requires_scm_before_initializing_state()
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success() || !stderr.contains("StartServiceCtrlDispatcherW failed") {
+        let _ = std::fs::remove_dir_all(&root);
         return Err(format!("expected the dispatcher to reject a console launch: {stderr}").into());
     }
-    if data_dir.exists() {
+    let exists = data_dir.exists();
+    let _ = std::fs::remove_dir_all(&root);
+    if exists {
         return Err("console launch created service state".into());
     }
     Ok(())
@@ -1019,6 +1140,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
     let base_id = std::process::id().saturating_add(650_000);
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
 
@@ -1147,9 +1269,13 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let base_id = std::process::id().saturating_add(720_000);
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let bin_dir = staged_bin_dir(base_id);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
-    let staged_engine = stage_trusted_test_bin(&root.join("bin"), &engine_exe)
+    let staged_engine = stage_trusted_test_bin(&bin_dir, &engine_exe)
         .expect("stage trusted grdr-engine test binary");
     let (d1, l1, s1) = test_endpoints(&root, base_id);
 
@@ -1463,6 +1589,7 @@ struct FleetStatus {
 
 struct EnrolmentFixture {
     root: PathBuf,
+    bin_root: PathBuf,
     uplink_exe: PathBuf,
     decide_ep: String,
     local_ep: String,
@@ -1475,11 +1602,16 @@ impl EnrolmentFixture {
         let base_id = std::process::id().saturating_add(base_offset);
         let root = test_root_dir(base_id);
         let _ = std::fs::remove_dir_all(&root);
-        let uplink_exe = stage_trusted_test_bin(&root.join("bin"), &uplink_src)?;
+        let root_guard = TempDirGuard::new(root.clone());
+        let bin_root = staged_bin_dir(base_id);
+        let _ = std::fs::remove_dir_all(&bin_root);
+        let bin_guard = TempDirGuard::new(bin_root.clone());
+        let uplink_exe = stage_trusted_test_bin(&bin_root, &uplink_src)?;
         std::fs::create_dir_all(root.join("state"))?;
         let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
         Ok(Self {
-            root,
+            root: root_guard.disarm(),
+            bin_root: bin_guard.disarm(),
             uplink_exe,
             decide_ep,
             local_ep,
@@ -1583,6 +1715,7 @@ fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
 impl Drop for EnrolmentFixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.bin_root);
     }
 }
 
@@ -1730,11 +1863,15 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .map(|p| p.join(format!("grdr-updater{}", std::env::consts::EXE_SUFFIX)))
         .filter(|p| p.is_file());
 
-    let root = test_root_dir(std::process::id());
+    let id = std::process::id();
+    let root = test_root_dir(id);
     let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
     let data_dir = root.join("data");
     let state_dir = root.join("state");
-    let test_bin_dir = root.join("bin");
+    let test_bin_dir = staged_bin_dir(id);
+    let _ = std::fs::remove_dir_all(&test_bin_dir);
+    let _bin_guard = TempDirGuard::new(test_bin_dir.clone());
 
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, std::process::id());
     let grant_signer = grdr_crypto::SigningKeypair::generate()?;
@@ -2505,7 +2642,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     drop(ov_chan);
     drop(_ov_daemon);
 
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -2513,14 +2649,26 @@ fn stage_trusted_test_bin(
     bin_dir: &std::path::Path,
     src: &std::path::Path,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(parent) = bin_dir.parent() {
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("missing binary filename")?;
+    stage_trusted_test_bin_as(bin_dir, src, name)
+}
+
+fn stage_trusted_test_bin_as(
+    bin_dir: &std::path::Path,
+    src: &std::path::Path,
+    target_name: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(parent) = bin_dir.parent()
+        && !parent.exists()
+    {
         let _ = grdr_peer_os::fs_open::create_private_dir_all(parent)?;
     }
     let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
-    let name = src.file_name().ok_or("missing binary filename")?;
-    let dst = bin_dir.join(name);
-    let bytes = std::fs::read(src)?;
-    std::fs::write(&dst, bytes)?;
+    let dst = bin_dir.join(target_name);
+    std::fs::copy(src, &dst)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -2602,32 +2750,86 @@ fn open_service_channel(
     Ok(res)
 }
 
+#[cfg(unix)]
+fn unix_platform_kind() -> grdr_wire::endpoint::PlatformKind {
+    if cfg!(target_os = "macos") {
+        grdr_wire::endpoint::PlatformKind::MacOs
+    } else {
+        grdr_wire::endpoint::PlatformKind::Linux
+    }
+}
+
+#[cfg(unix)]
+fn unix_base_candidates(keys: &[&str]) -> Vec<PathBuf> {
+    keys.iter()
+        .filter_map(|key| std::env::var_os(key).filter(|raw| !raw.is_empty()))
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(unix)]
+fn pick_trusted_unix_dir(
+    candidates: &[PathBuf],
+    dir_name: &str,
+    sample_sock_name: Option<&str>,
+    platform: grdr_wire::endpoint::PlatformKind,
+) -> Option<PathBuf> {
+    for candidate in candidates {
+        if !candidate.is_absolute() {
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(candidate) else {
+            continue;
+        };
+        if grdr_peer_os::fs_open::check_no_ancestor_symlinks(&canon).is_err() {
+            continue;
+        }
+        let Ok(handle) = grdr_peer_os::fs_open::open_nofollow_dir(&canon) else {
+            continue;
+        };
+        if grdr_peer_os::fs_open::verify_open_dir_trust(&handle, &canon, false).is_err() {
+            continue;
+        }
+        let dir = canon.join(dir_name);
+        if let Some(sock) = sample_sock_name
+            && grdr_wire::endpoint::validate_unix_endpoint_path(&dir.join(sock), platform).is_err()
+        {
+            continue;
+        }
+        return Some(dir);
+    }
+    None
+}
+
+fn staged_bin_dir(pid: u32) -> PathBuf {
+    #[cfg(unix)]
+    {
+        let candidates = unix_base_candidates(&["HOME", "XDG_RUNTIME_DIR"]);
+        if let Some(dir) = pick_trusted_unix_dir(
+            &candidates,
+            &format!(".grdr-it-bin-{pid}"),
+            None,
+            unix_platform_kind(),
+        ) {
+            return dir;
+        }
+    }
+    test_root_dir(pid).join("bin")
+}
+
 fn test_root_dir(pid: u32) -> PathBuf {
     #[cfg(unix)]
     {
-        let platform = if cfg!(target_os = "macos") {
-            grdr_wire::endpoint::PlatformKind::MacOs
-        } else {
-            grdr_wire::endpoint::PlatformKind::Linux
-        };
-        for key in ["XDG_RUNTIME_DIR", "HOME"] {
-            if let Some(raw) = std::env::var_os(key)
-                && !raw.is_empty()
-            {
-                let candidate = PathBuf::from(raw);
-                if candidate.is_absolute()
-                    && let Ok(canon) = std::fs::canonicalize(&candidate)
-                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&canon).is_ok()
-                {
-                    let dir = canon.join(format!(".grdr-it-{pid}"));
-                    let sample_sock = dir.join(format!("s-{pid}.sock"));
-                    if grdr_wire::endpoint::validate_unix_endpoint_path(&sample_sock, platform)
-                        .is_ok()
-                    {
-                        return dir;
-                    }
-                }
-            }
+        let candidates = unix_base_candidates(&["HOME", "XDG_RUNTIME_DIR"]);
+        let dir_name = format!(".grdr-it-{pid}");
+        let sample_sock = format!("s-{pid}.sock");
+        if let Some(dir) = pick_trusted_unix_dir(
+            &candidates,
+            &dir_name,
+            Some(&sample_sock),
+            unix_platform_kind(),
+        ) {
+            return dir;
         }
     }
     #[cfg(windows)]
@@ -2641,6 +2843,45 @@ fn test_root_dir(pid: u32) -> PathBuf {
         }
     }
     std::env::temp_dir().join(format!("grdr-daemon-live-{pid}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_test_dir_selection_skips_untrusted_and_sun_path_overflow_and_keeps_disk_for_bins() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base = test_root_dir(std::process::id().saturating_add(980_000));
+    let _ = std::fs::remove_dir_all(&base);
+    let _base_guard = TempDirGuard::new(base.clone());
+    grdr_peer_os::fs_open::create_private_dir_all(&base).expect("base trusted dir");
+
+    let untrusted = base.join("untrusted");
+    std::fs::create_dir_all(&untrusted).expect("create untrusted dir");
+    std::fs::set_permissions(&untrusted, std::fs::Permissions::from_mode(0o777))
+        .expect("set world-writable mode");
+
+    let short = base.join("a");
+    let long = base.join("long_directory_prefix_for_unix_domain_socket_limit_0123456789abcdef0123456789abcdef0123456789abcdef");
+    grdr_peer_os::fs_open::create_private_dir_all(&short).expect("short trusted dir");
+    grdr_peer_os::fs_open::create_private_dir_all(&long).expect("long trusted dir");
+
+    let platform = unix_platform_kind();
+    let rel = PathBuf::from("relative");
+    let picked_sock = pick_trusted_unix_dir(
+        &[rel.clone(), untrusted.clone(), long.clone(), short.clone()],
+        ".grdr-it-1",
+        Some("s-1.sock"),
+        platform,
+    );
+    assert_eq!(picked_sock, Some(short.join(".grdr-it-1")));
+
+    let picked_bin = pick_trusted_unix_dir(
+        &[rel, untrusted, long.clone(), short],
+        ".grdr-it-bin-1",
+        None,
+        platform,
+    );
+    assert_eq!(picked_bin, Some(long.join(".grdr-it-bin-1")));
 }
 
 fn test_endpoints(root: &std::path::Path, pid: u32) -> (String, String, String) {

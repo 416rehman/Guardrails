@@ -46,6 +46,7 @@ workspace = true
 
 [dev-dependencies]
 grdr-crypto = { workspace = true, features = ["test-keys"] }
+grdr-identity = { workspace = true, features = ["test-support"] }
 grdr-model = { workspace = true, features = ["testkit"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

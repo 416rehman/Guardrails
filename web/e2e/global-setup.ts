@@ -29,7 +29,7 @@ function resolveServerBinary(repoRoot: string): string {
     }
   }
   throw new Error(
-    `Compiled grdr-server binary not found under ${target}. Run "cargo build --locked --bin grdr-server" first.`,
+    `Compiled grdr-server binary not found under ${target}. Run "cargo build --locked --bin grdr-server --features demo-seed" first.`,
   );
 }
 
@@ -123,7 +123,7 @@ async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<vo
   const existingDevices = Array.isArray(listRes.devices) ? listRes.devices : [];
   if (existingDevices.length < 3) {
     throw new Error(
-      `Expected at least 3 seeded devices in globalSetup (found ${existingDevices.length}); start grdr-server with --demo-seed or enrol devices using device keys.`,
+      `Expected at least 3 seeded devices in globalSetup (found ${existingDevices.length}); start a grdr-server built with --features demo-seed and run with --demo-seed, or enrol devices using device keys.`,
     );
   }
 

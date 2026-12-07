@@ -2,16 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Antigravity (Gemini) PreToolUse hook enforcing deterministic branch/PR hygiene (docs-check.mjs),
 // Guardrails Studio UI rules (design-check.mjs), structure rules (structure-check.mjs),
-// and banning committed screenshots; judge reviews run asynchronously in batches via scripts/dev/batch-audit.mjs.
+// 3-round reconsider rules (review-check.mjs), unbounded wait loops (wait-loop-check.mjs), and banning committed screenshots.
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveCommandPlan } from "../../.claude/hooks/command-cwd.mjs";
 import { evaluateDesignToolPayload } from "../../.claude/hooks/design-check.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
+import { evaluateReviewCommand, evaluateReviewEditPayload } from "../../.claude/hooks/review-check.mjs";
 import { checkCommandPlanScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
 import { printableText } from "../../.claude/hooks/security-audit-git.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
+import { evaluateWaitLoop } from "../../.claude/hooks/wait-loop-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -54,6 +56,7 @@ export function handleHookPayload(rawText) {
       ...evaluateEngineeringPayload(payload, cwd),
       ...evaluateDesignToolPayload(payload, cwd),
       ...evaluateStructurePayload(payload, cwd),
+      ...evaluateReviewEditPayload(payload, cwd),
     ];
     if (findings.length > 0) {
       return { decision: "deny", reason: findings.join("\n") };
@@ -79,6 +82,8 @@ export function handleHookPayload(rawText) {
     ...evaluateDesignToolPayload(payload, cwd, { commandPlan }),
     ...checkCommandPlanScreenshots(commandPlan),
     ...evaluateStructurePayload(payload, cwd),
+    ...evaluateWaitLoop(command),
+    ...evaluateReviewCommand(command, cwd, { commandPlan }),
   ];
   if (found.length > 0) {
     return { decision: "deny", reason: found.join("\n") };
