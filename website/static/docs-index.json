@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "6d31e8121aad307d95a7d50778c575680fec4feda184e420ad885512a092e55f",
-      "bytes": 48002
+      "sha256": "201ffc525de51773ead52a139edb31ca66cb860c162cedb5ac6196c8b7dafad8",
+      "bytes": 48072
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

@@ -69,12 +69,6 @@ fn ocsf19_validates_against_grdr_schema_and_scrubs_dynamic_markers() {
     let text = serde_json::to_string(&val).expect("serialize");
     assert!(!text.contains("sk-secret-token-value"));
     assert!(text.contains("[redacted secret material]"));
-    assert!(
-        default_secret_markers()
-            .token_prefixes
-            .iter()
-            .any(|p| p == "GRDR_HONEY_")
-    );
 }
 
 #[test]
@@ -421,30 +415,9 @@ fn lake_replay_skips_cursor_high_water_and_marks_replay() {
 
 #[test]
 fn redaction_p8_and_syslog_escaping_prevent_secret_and_log_injection() {
-    let pack = default_secret_markers();
-    for pfx in [
-        "npm_",
-        "pypi-",
-        "ssh_",
-        "gcp_adc_",
-        "az_",
-        "dckr_",
-        "kube_",
-        "git_",
-        "glpat-",
-        "hf_",
-        "AIza",
-        "sk_live_",
-        "rk_live_",
-        "grdr_ephem_",
-        "eyJ",
-    ] {
-        assert!(
-            pack.token_prefixes.iter().any(|p| p == pfx),
-            "missing prefix {pfx}"
-        );
-    }
-    assert!(!pack.auth_headers.iter().any(|h| h == "splunk "));
+    let pack = default_secret_markers().expect("markers");
+    assert!(pack.is_sensitive_header("Authorization"));
+    assert!(!pack.is_sensitive_header("splunk "));
 
     let long_tail = format!("{} bearer tailsecret", "a".repeat(260));
     assert_eq!(

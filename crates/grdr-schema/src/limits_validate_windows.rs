@@ -59,6 +59,18 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
             ws.amsi_fault_window_s,
         ),
         (
+            "endpoint.windows_sensor.amsi_max_stream_bytes",
+            ws.amsi_max_stream_bytes as u64,
+        ),
+        (
+            "endpoint.windows_sensor.amsi_stream_overlap_bytes",
+            ws.amsi_stream_overlap_bytes as u64,
+        ),
+        (
+            "endpoint.windows_sensor.amsi_lineage_max_processes",
+            ws.amsi_lineage_max_processes as u64,
+        ),
+        (
             "endpoint.windows_sensor.driver_reply_deadline_ms",
             u64::from(ws.driver_reply_deadline_ms),
         ),
@@ -165,6 +177,11 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
         "endpoint.windows_sensor.etw_agent_keys_max (two handles per key: member and refused)",
         (ws.etw_agent_keys_max as u64).saturating_mul(2),
         ws.etw_member_handles_max as u64,
+    )?;
+    ensure_le(
+        "endpoint.windows_sensor.amsi_stream_overlap_bytes",
+        (ws.amsi_stream_overlap_bytes as u64).saturating_add(1),
+        ws.amsi_max_stream_bytes as u64,
     )?;
     ensure_le(
         "endpoint.windows_sensor.etw_min_buffers",
