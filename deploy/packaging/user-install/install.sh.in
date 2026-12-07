@@ -1,0 +1,476 @@
+#!/bin/sh
+set -eu
+
+DISPLAY_NAME='@DISPLAY_NAME@'
+NAMESPACE='@NAMESPACE@'
+CLI_BIN='@CLI_BIN@'
+HOOK_BIN='@HOOK_BIN@'
+DAEMON_BIN='@DAEMON_BIN@'
+SYSTEMD_UNIT_NAME='@SYSTEMD_UNIT_NAME@'
+BUNDLE_VERSION='@BUNDLE_VERSION@'
+TAG_PREFIX='@TAG_PREFIX@'
+SCRIPT_FILENAME='@SCRIPT_FILENAME@'
+RELEASE_ORIGIN='@RELEASE_ORIGIN@'
+
+TRIPLE_X86_64='@TRIPLE_X86_64@'
+ARCHIVE_X86_64='@ARCHIVE_X86_64@'
+SHA256_X86_64='@SHA256_X86_64@'
+SIG_BUNDLE_X86_64='@SIG_BUNDLE_X86_64@'
+
+TRIPLE_AARCH64='@TRIPLE_AARCH64@'
+ARCHIVE_AARCH64='@ARCHIVE_AARCH64@'
+SHA256_AARCH64='@SHA256_AARCH64@'
+SIG_BUNDLE_AARCH64='@SIG_BUNDLE_AARCH64@'
+
+COSIGN_OIDC_ISSUER='@COSIGN_OIDC_ISSUER@'
+COSIGN_IDENTITY_REGEXP='@COSIGN_IDENTITY_REGEXP@'
+EXPECTED_REPOSITORY='@EXPECTED_REPOSITORY@'
+EXPECTED_WORKFLOW='@EXPECTED_WORKFLOW@'
+EXPECTED_REF='@EXPECTED_REF@'
+TRUSTED_ROOT_SHA256='@TRUSTED_ROOT_SHA256@'
+
+TMP_WORK_DIR=''
+STAGE_DIR=''
+STAGE_CLEANUP_PENDING=0
+
+die() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+cleanup_on_exit() {
+  if [ "$STAGE_CLEANUP_PENDING" -eq 1 ] && [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
+    rm -rf "$STAGE_DIR"
+  fi
+  if [ -n "$TMP_WORK_DIR" ] && [ -d "$TMP_WORK_DIR" ]; then
+    rm -rf "$TMP_WORK_DIR"
+  fi
+}
+
+trap cleanup_on_exit EXIT HUP INT TERM
+
+usage() {
+  printf 'Usage: sh %s [--version <version>] [--uninstall [--keep-data]]\n' "$SCRIPT_FILENAME"
+}
+
+check_not_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    die "Refusing to run as root. For a system-wide installation, install the ${DISPLAY_NAME} system package (${NAMESPACE} .deb or .rpm)."
+  fi
+}
+
+write_trusted_root() {
+@WRITE_TRUSTED_ROOT_BODY@
+}
+
+write_user_unit() {
+@WRITE_USER_UNIT_BODY@
+}
+
+check_required_tools() {
+  _crt_missing=''
+  if ! command -v tar >/dev/null 2>&1; then
+    _crt_missing='tar'
+  fi
+  if ! command -v zstd >/dev/null 2>&1 && ! command -v unzstd >/dev/null 2>&1; then
+    _crt_missing="${_crt_missing:+${_crt_missing}, }zstd (or unzstd)"
+  fi
+  if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    _crt_missing="${_crt_missing:+${_crt_missing}, }curl (or wget)"
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    _crt_missing="${_crt_missing:+${_crt_missing}, }sha256sum (or shasum)"
+  fi
+  if [ -n "$_crt_missing" ]; then
+    die "Missing required tool(s): ${_crt_missing}"
+  fi
+}
+
+detect_machine_archive() {
+  _dma_arch=$(uname -m)
+  case "$_dma_arch" in
+    x86_64)
+      TARGET_TRIPLE="$TRIPLE_X86_64"
+      ARCHIVE_NAME="$ARCHIVE_X86_64"
+      EXPECTED_SHA256="$SHA256_X86_64"
+      BUNDLE_NAME="$SIG_BUNDLE_X86_64"
+      ;;
+    aarch64|arm64)
+      TARGET_TRIPLE="$TRIPLE_AARCH64"
+      ARCHIVE_NAME="$ARCHIVE_AARCH64"
+      EXPECTED_SHA256="$SHA256_AARCH64"
+      BUNDLE_NAME="$SIG_BUNDLE_AARCH64"
+      ;;
+    *)
+      die "Unsupported machine architecture '${_dma_arch}'. Supported architectures: x86_64, aarch64."
+      ;;
+  esac
+  if [ -z "$ARCHIVE_NAME" ] || [ -z "$EXPECTED_SHA256" ] || [ -z "$BUNDLE_NAME" ]; then
+    die "Release ${BUNDLE_VERSION} has no user archive entry for ${TARGET_TRIPLE}."
+  fi
+}
+
+download_file() {
+  _df_url="$1"
+  _df_out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    if ! curl -fsSL -o "$_df_out" "$_df_url"; then
+      die "Failed downloading ${_df_url}"
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    if ! wget -q -O "$_df_out" "$_df_url"; then
+      die "Failed downloading ${_df_url}"
+    fi
+  else
+    die "Missing required tool: curl (or wget)"
+  fi
+}
+
+compute_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    _cs_line=$(sha256sum "$1")
+  elif command -v shasum >/dev/null 2>&1; then
+    _cs_line=$(shasum -a 256 "$1")
+  else
+    die "Missing required tool: sha256sum (or shasum)"
+  fi
+  printf '%s\n' "${_cs_line%% *}"
+}
+
+decompress_zstd() {
+  _dz_src="$1"
+  _dz_dst="$2"
+  if command -v zstd >/dev/null 2>&1; then
+    if ! zstd -d -q -c "$_dz_src" > "$_dz_dst"; then
+      die "Failed decompressing archive ${_dz_src} with zstd"
+    fi
+  elif command -v unzstd >/dev/null 2>&1; then
+    if ! unzstd -q -c "$_dz_src" > "$_dz_dst"; then
+      die "Failed decompressing archive ${_dz_src} with unzstd"
+    fi
+  else
+    die "Missing required tool: zstd (or unzstd)"
+  fi
+}
+
+resolve_link_path() {
+  _rlp_link="$1"
+  _rlp_raw=$(readlink "$_rlp_link" 2>/dev/null || true)
+  if [ -z "$_rlp_raw" ]; then
+    return 1
+  fi
+  if _rlp_full=$(readlink -f "$_rlp_link" 2>/dev/null) && [ -n "$_rlp_full" ]; then
+    printf '%s\n' "$_rlp_full"
+    return 0
+  fi
+  case "$_rlp_raw" in
+    /*) printf '%s\n' "$_rlp_raw" ;;
+    *)
+      _rlp_dir=$(dirname "$_rlp_link")
+      printf '%s/%s\n' "$_rlp_dir" "$_rlp_raw"
+      ;;
+  esac
+}
+
+path_is_under() {
+  _piu_path="$1"
+  _piu_root="${2%/}"
+  if [ -z "$_piu_path" ] || [ -z "$_piu_root" ]; then
+    return 1
+  fi
+  case "$_piu_path" in
+    "${_piu_root}"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+remove_managed_link() {
+  _rml_link="$1"
+  _rml_root="${2%/}"
+  if [ ! -L "$_rml_link" ]; then
+    return 0
+  fi
+  _rml_raw=$(readlink "$_rml_link" 2>/dev/null || true)
+  _rml_abs=$(resolve_link_path "$_rml_link" || true)
+  if _rml_root_canon=$(cd "$_rml_root" 2>/dev/null && pwd -P); then
+    :
+  else
+    _rml_root_canon="$_rml_root"
+  fi
+  if path_is_under "$_rml_raw" "$_rml_root" || path_is_under "$_rml_abs" "$_rml_root" || path_is_under "$_rml_abs" "$_rml_root_canon"; then
+    rm -f "$_rml_link"
+  fi
+}
+
+print_path_hint() {
+  _pph_dir="$1"
+  case ":${PATH:-}:" in
+    *":${_pph_dir}:"*) return 0 ;;
+  esac
+  _pph_shell=$(basename "${SHELL:-sh}")
+  _pph_path_var="\$PATH"
+  printf '\nAdd %s to your PATH:\n' "$_pph_dir"
+  case "$_pph_shell" in
+    fish)
+      printf '  fish_add_path "%s"\n' "$_pph_dir"
+      ;;
+    zsh)
+      printf '  echo '\''export PATH="%s:%s"'\'' >> ~/.zshrc\n' "$_pph_dir" "$_pph_path_var"
+      ;;
+    bash)
+      printf '  echo '\''export PATH="%s:%s"'\'' >> ~/.bashrc\n' "$_pph_dir" "$_pph_path_var"
+      ;;
+    *)
+      printf '  export PATH="%s:%s"\n' "$_pph_dir" "$_pph_path_var"
+      ;;
+  esac
+}
+
+wait_for_user_daemon() {
+  _wfd_cli="$1"
+  _wfd_unit="$2"
+  _wfd_tries=0
+  while [ "$_wfd_tries" -lt 15 ]; do
+    if "$_wfd_cli" status --profile user --json >/dev/null 2>&1; then
+      return 0
+    fi
+    if systemctl --user is-failed --quiet "$_wfd_unit" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+    _wfd_tries=$((_wfd_tries + 1))
+  done
+  return 0
+}
+
+run_uninstall() {
+  _ru_keep_data="$1"
+  _ru_cli=''
+  if [ -x "${INSTALL_DIR}/bin/${CLI_BIN}" ]; then
+    _ru_cli="${INSTALL_DIR}/bin/${CLI_BIN}"
+  elif [ -L "${BIN_LINK_DIR}/${CLI_BIN}" ] && [ -x "${BIN_LINK_DIR}/${CLI_BIN}" ]; then
+    _ru_target=$(resolve_link_path "${BIN_LINK_DIR}/${CLI_BIN}" || true)
+    if path_is_under "$_ru_target" "$INSTALL_DIR"; then
+      _ru_cli="${BIN_LINK_DIR}/${CLI_BIN}"
+    fi
+  fi
+
+  if [ -n "$_ru_cli" ]; then
+    if [ "$_ru_keep_data" -eq 1 ]; then
+      if ! "$_ru_cli" uninstall --keep-data; then
+        die "${CLI_BIN} uninstall --keep-data failed; aborting removal"
+      fi
+    else
+      if ! "$_ru_cli" uninstall; then
+        die "${CLI_BIN} uninstall failed; aborting removal"
+      fi
+    fi
+  fi
+
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user disable --now "$SYSTEMD_UNIT_NAME" >/dev/null 2>&1 || true
+    rm -f "$UNIT_FILE"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  else
+    rm -f "$UNIT_FILE"
+    rm -f "${UNIT_DIR}/default.target.wants/${SYSTEMD_UNIT_NAME}"
+  fi
+
+  remove_managed_link "${BIN_LINK_DIR}/${CLI_BIN}" "$INSTALL_DIR"
+  remove_managed_link "${BIN_LINK_DIR}/${HOOK_BIN}" "$INSTALL_DIR"
+
+  if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
+    rm -rf "$INSTALL_DIR"
+  fi
+  printf 'Removed %s from %s\n' "$DISPLAY_NAME" "$INSTALL_DIR"
+}
+
+run_install() {
+  check_required_tools
+  detect_machine_archive
+
+  TMP_WORK_DIR=$(mktemp -d)
+  chmod 0700 "$TMP_WORK_DIR"
+
+  _ri_archive="${TMP_WORK_DIR}/${ARCHIVE_NAME}"
+  _ri_bundle="${TMP_WORK_DIR}/${BUNDLE_NAME}"
+  _ri_root="${TMP_WORK_DIR}/trusted_root.json"
+  _ri_tar="${TMP_WORK_DIR}/archive.tar"
+  _ri_unpack="${TMP_WORK_DIR}/unpack"
+
+  _ri_origin="${RELEASE_ORIGIN%/}/${TAG_PREFIX}${BUNDLE_VERSION}"
+  download_file "${_ri_origin}/${ARCHIVE_NAME}" "$_ri_archive"
+  download_file "${_ri_origin}/${BUNDLE_NAME}" "$_ri_bundle"
+
+  _ri_actual_sha=$(compute_sha256 "$_ri_archive")
+  if [ "$_ri_actual_sha" != "$EXPECTED_SHA256" ]; then
+    die "SHA-256 digest mismatch for ${ARCHIVE_NAME}: expected ${EXPECTED_SHA256}, got ${_ri_actual_sha}"
+  fi
+
+  write_trusted_root "$_ri_root"
+  _ri_root_sha=$(compute_sha256 "$_ri_root")
+  if [ "$_ri_root_sha" != "$TRUSTED_ROOT_SHA256" ]; then
+    die "Embedded trusted root SHA-256 mismatch: expected ${TRUSTED_ROOT_SHA256}, got ${_ri_root_sha}"
+  fi
+
+  if command -v cosign >/dev/null 2>&1; then
+    if ! cosign verify-blob \
+      --trusted-root "$_ri_root" \
+      --bundle "$_ri_bundle" \
+      --certificate-oidc-issuer "$COSIGN_OIDC_ISSUER" \
+      --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
+      "$_ri_archive" >/dev/null; then
+      die "cosign verify-blob signature check failed for ${ARCHIVE_NAME}"
+    fi
+  fi
+
+  mkdir -p "$DATA_HOME"
+  STAGE_DIR=$(mktemp -d "${DATA_HOME}/.${NAMESPACE}.stage.XXXXXX")
+  STAGE_CLEANUP_PENDING=1
+  chmod 0755 "$STAGE_DIR"
+
+  decompress_zstd "$_ri_archive" "$_ri_tar"
+  mkdir -p "$_ri_unpack"
+  tar -xf "$_ri_tar" -C "$_ri_unpack"
+
+  _ri_stem="${ARCHIVE_NAME%.tar.zst}"
+  if [ -f "${_ri_unpack}/${_ri_stem}/${CLI_BIN}" ]; then
+    _ri_src_dir="${_ri_unpack}/${_ri_stem}"
+  elif [ -f "${_ri_unpack}/${_ri_stem}/bin/${CLI_BIN}" ]; then
+    _ri_src_dir="${_ri_unpack}/${_ri_stem}/bin"
+  elif [ -f "${_ri_unpack}/bin/${CLI_BIN}" ]; then
+    _ri_src_dir="${_ri_unpack}/bin"
+  elif [ -f "${_ri_unpack}/${CLI_BIN}" ]; then
+    _ri_src_dir="${_ri_unpack}"
+  else
+    die "Archive ${ARCHIVE_NAME} does not contain ${CLI_BIN}"
+  fi
+
+  mkdir -p "${STAGE_DIR}/bin"
+  chmod 0755 "${STAGE_DIR}/bin"
+  for _ri_entry in "${_ri_src_dir}"/*; do
+    if [ -f "$_ri_entry" ] && [ ! -L "$_ri_entry" ]; then
+      _ri_leaf=$(basename "$_ri_entry")
+      cp "$_ri_entry" "${STAGE_DIR}/bin/${_ri_leaf}"
+      chmod 0755 "${STAGE_DIR}/bin/${_ri_leaf}"
+    fi
+  done
+
+  [ -x "${STAGE_DIR}/bin/${CLI_BIN}" ] || die "Staged archive missing executable ${CLI_BIN}"
+  [ -x "${STAGE_DIR}/bin/${HOOK_BIN}" ] || die "Staged archive missing executable ${HOOK_BIN}"
+  [ -x "${STAGE_DIR}/bin/${DAEMON_BIN}" ] || die "Staged archive missing executable ${DAEMON_BIN}"
+
+  if ! "${STAGE_DIR}/bin/${CLI_BIN}" verify-artefact \
+    --artefact "$_ri_archive" \
+    --bundle "$_ri_bundle" \
+    --trusted-root "$_ri_root" \
+    --trusted-root-sha256 "$TRUSTED_ROOT_SHA256" \
+    --expected-issuer "$COSIGN_OIDC_ISSUER" \
+    --expected-repository "$EXPECTED_REPOSITORY" \
+    --expected-workflow "$EXPECTED_WORKFLOW" \
+    --expected-ref "$EXPECTED_REF" >/dev/null; then
+    die "Offline bundle verification (verify-artefact) failed for ${ARCHIVE_NAME}"
+  fi
+
+  if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
+    _ri_backup=$(mktemp -u "${DATA_HOME}/.${NAMESPACE}.prev.XXXXXX")
+    mv "$INSTALL_DIR" "$_ri_backup"
+    if ! mv "$STAGE_DIR" "$INSTALL_DIR"; then
+      mv "$_ri_backup" "$INSTALL_DIR" >/dev/null 2>&1 || true
+      die "Failed moving staging directory into ${INSTALL_DIR}"
+    fi
+    STAGE_CLEANUP_PENDING=0
+    rm -rf "$_ri_backup"
+  else
+    mv "$STAGE_DIR" "$INSTALL_DIR"
+    STAGE_CLEANUP_PENDING=0
+  fi
+
+  mkdir -p "$BIN_LINK_DIR"
+  ln -sf "${INSTALL_DIR}/bin/${CLI_BIN}" "${BIN_LINK_DIR}/${CLI_BIN}"
+  ln -sf "${INSTALL_DIR}/bin/${HOOK_BIN}" "${BIN_LINK_DIR}/${HOOK_BIN}"
+
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    mkdir -p "$UNIT_DIR"
+    write_user_unit "$UNIT_FILE"
+    chmod 0644 "$UNIT_FILE"
+    systemctl --user daemon-reload
+    if systemctl --user is-active --quiet "$SYSTEMD_UNIT_NAME" >/dev/null 2>&1; then
+      systemctl --user enable "$SYSTEMD_UNIT_NAME"
+      systemctl --user restart "$SYSTEMD_UNIT_NAME"
+    else
+      systemctl --user enable --now "$SYSTEMD_UNIT_NAME"
+    fi
+    wait_for_user_daemon "${INSTALL_DIR}/bin/${CLI_BIN}" "$SYSTEMD_UNIT_NAME"
+  else
+    printf 'No active systemd --user session detected; skipping service unit activation.\n'
+    printf 'Start the daemon manually with:\n'
+    printf '  %s --profile user\n' "${INSTALL_DIR}/bin/${DAEMON_BIN}"
+  fi
+
+  print_path_hint "$BIN_LINK_DIR"
+
+  printf '\nRunning %s doctor...\n' "$CLI_BIN"
+  "${INSTALL_DIR}/bin/${CLI_BIN}" doctor || true
+  printf '\nInstalled %s %s to %s\n' "$DISPLAY_NAME" "$BUNDLE_VERSION" "$INSTALL_DIR"
+  printf 'Next step: run "%s init"\n' "$CLI_BIN"
+}
+
+main() {
+  MODE='install'
+  KEEP_DATA=0
+  REQUESTED_VERSION=''
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --uninstall)
+        MODE='uninstall'
+        shift
+        ;;
+      --keep-data)
+        KEEP_DATA=1
+        shift
+        ;;
+      --version)
+        [ "$#" -ge 2 ] || die "--version requires a value"
+        REQUESTED_VERSION="$2"
+        shift 2
+        ;;
+      --version=*)
+        REQUESTED_VERSION="${1#--version=}"
+        [ -n "$REQUESTED_VERSION" ] || die "--version requires a value"
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die "Unknown option: $1"
+        ;;
+    esac
+  done
+
+  check_not_root
+
+  [ -n "${HOME:-}" ] || die "HOME is not set"
+  DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+  CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+  INSTALL_DIR="${DATA_HOME%/}/${NAMESPACE}"
+  BIN_LINK_DIR="${HOME%/}/.local/bin"
+  UNIT_DIR="${CONFIG_HOME%/}/systemd/user"
+  UNIT_FILE="${UNIT_DIR}/${SYSTEMD_UNIT_NAME}"
+
+  if [ -n "$REQUESTED_VERSION" ] && [ "$REQUESTED_VERSION" != "$BUNDLE_VERSION" ]; then
+    _main_req_bare="${REQUESTED_VERSION#v}"
+    die "This script installs ${DISPLAY_NAME} ${BUNDLE_VERSION} (not ${REQUESTED_VERSION}). Get the signed installer for ${REQUESTED_VERSION} at: ${RELEASE_ORIGIN%/}/${TAG_PREFIX}${_main_req_bare}/${SCRIPT_FILENAME}"
+  fi
+
+  if [ "$MODE" = 'uninstall' ]; then
+    run_uninstall "$KEEP_DATA"
+  else
+    run_install
+  fi
+}
+
+main "$@"

@@ -1,3 +1,4 @@
+# Generated from the .in template by `cargo run -p grdr-wire --example render_socket_units -- --write`; edit the template.
 [Unit]
 Description=Guardrails ADR User-Profile Endpoint Daemon
 After=default.target

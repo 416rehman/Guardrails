@@ -10,7 +10,9 @@ use grdr_wire::install_layout::{
     BrandInstallNames, InstallLayout, UpdateAuthorityKind, install_layout_for,
 };
 
-use super::discover_trusted_worker_with_layout;
+use super::{WorkerOverrides, discover_trusted_worker_with_layout, resolve_worker_bins_for_exe};
+use crate::child_loop::build_child_command;
+use crate::supervisor::{ChildRole, RestartSpec};
 
 fn linux_layout() -> InstallLayout {
     install_layout_for(
@@ -189,4 +191,86 @@ fn symlinked_bin_candidate_fails_closed_without_libexec_fallback() {
     assert_eq!(resolved, None);
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn user_profile_discovers_and_starts_engine_from_user_layout() {
+    let root = fresh_root("user_layout_start");
+    let bin_dir = root.join(".local").join("share").join("grdr").join("bin");
+    let state_dir = root.join("state");
+    create_private_dir(&bin_dir);
+    create_private_dir(&state_dir);
+
+    let platform = grdr_wire::data_dirs::current_platform();
+    let daemon_exe = bin_dir.join(grdr_wire::install_layout::worker_binary_filename(
+        "grdr-daemon",
+        platform,
+    ));
+    let engine_exe = bin_dir.join(grdr_wire::install_layout::worker_binary_filename(
+        "grdr-engine",
+        platform,
+    ));
+    let current_exe = std::env::current_exe().expect("test binary path");
+    std::fs::copy(&current_exe, &daemon_exe).expect("copy stand-in daemon binary");
+    std::fs::copy(&current_exe, &engine_exe).expect("copy stand-in engine binary");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&daemon_exe, mode.clone()).expect("chmod daemon");
+        std::fs::set_permissions(&engine_exe, mode).expect("chmod engine");
+    }
+
+    let resolved = resolve_worker_bins_for_exe(
+        Some(&daemon_exe),
+        WorkerOverrides {
+            uplink: None,
+            infer: None,
+            engine: None,
+            updater: None,
+            proxy: None,
+        },
+        false,
+        &state_dir,
+    );
+    assert_eq!(resolved.engine.as_deref(), Some(engine_exe.as_path()));
+    assert_eq!(resolved.uplink, None);
+    assert_eq!(resolved.updater, None);
+
+    let spec = RestartSpec {
+        role: ChildRole::Engine,
+        bin_path: resolved.engine.expect("discovered engine path"),
+        extra_args: vec![
+            "--exact".into(),
+            "child_loop::containment_tests::contained_engine_idle_entry".into(),
+            "--ignored".into(),
+        ],
+        work_dir: state_dir.join("engine-work"),
+        ladder_path: state_dir.join("engine-ladder.bin"),
+        protected_profile: false,
+        helper_bins: Vec::new(),
+        uplink_origin: None,
+    };
+    let prepared = build_child_command(&spec).expect("build contained engine command");
+    let launch = prepared.containment.expect("engine containment plan");
+    let mut command = prepared.command;
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = prepared
+        .binary
+        .spawn(&mut command)
+        .expect("start discovered engine");
+    let attached = launch.attach(&child);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let running = child.try_wait().map(|status| status.is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&root);
+
+    attached.expect("attach containment to discovered engine");
+    assert!(
+        running.is_ok_and(|alive| alive),
+        "discovered user-profile engine failed to stay running"
+    );
 }

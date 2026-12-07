@@ -348,6 +348,13 @@ def check_release_bundle_completeness(
         raise ValueError(f"unlisted extra files present in release dist directory: {extras}")
 
     required_bundle_files = ["release-manifest.json", "upgrade-path.json", "support-matrix.json"]
+    if any(
+        isinstance(entry, dict)
+        and entry.get("kind") == "user-archive"
+        and entry.get("os") == "linux"
+        for entry in artefacts
+    ):
+        required_bundle_files.append("install.sh")
     if require_signatures:
         required_bundle_files.extend([f"{n}.sigstore.json" for n in list(required_bundle_files)])
     for bname in required_bundle_files:

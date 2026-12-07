@@ -11,7 +11,8 @@ Release engineers, and IT teams who want to see exactly what an installer puts o
 | Folder | What it holds |
 | --- | --- |
 | `deb`, `rpm` | `nfpm` package definitions and install and remove scripts for the endpoint (`nfpm.yaml`) and the server (`nfpm-server.yaml`) on Debian and RPM-based Linux |
-| `systemd` | Service and socket units (the `.socket` files are generated from the `.in` templates; paths come from the endpoint resolver): `grdr-daemon.service`, the `grdr-decide.socket` and `grdr-local.socket` sockets, and `grdr-server.service` |
+| `systemd` | Service and socket units (`.socket` units and `systemd/user/grdr-daemon.service` are generated from `.in` templates): `grdr-daemon.service`, the `grdr-decide.socket` and `grdr-local.socket` sockets, and `grdr-server.service` |
+| `user-install` | POSIX `sh` installer template (`install.sh.in`) rendered at release time from `brand.toml`, `dist.toml`, and `release-manifest.json` |
 | `launchd` | macOS launch daemons and agent (the daemon plist is generated from its `.in` template; socket paths come from the endpoint resolver): `com.guardrailshq.grdr.daemon`, `.agent` and `.server` |
 | `macos-pkg` | The macOS installer: distribution file, entitlements, install scripts and device-management profiles (`mobileconfig`) |
 | `wix` | The Windows installer (MSI) project |
@@ -28,6 +29,38 @@ GRDR_VERSION=<version> GRDR_BIN_DIR=target/release NFPM_ARCH=amd64 nfpm package 
 ```
 
 This needs [`nfpm`](https://nfpm.goreleaser.com/) and built release binaries.
+
+## Linux user install
+
+Verify the release installer before running it (no `root` required):
+
+```sh
+RELEASE_TAG=grdr-v<version>
+BASE_URL="https://github.com/416rehman/Guardrails/releases/download/${RELEASE_TAG}"
+
+curl -fsSLO "${BASE_URL}/install.sh"
+curl -fsSLO "${BASE_URL}/install.sh.sigstore.json"
+
+cosign verify-blob \
+  --bundle install.sh.sigstore.json \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^https://github\\.com/416rehman/Guardrails/\\.github/workflows/release\\.yml@refs/heads/main$" \
+  install.sh
+
+sh install.sh
+```
+
+One-line form for users who accept unverified fetch-and-run risk (the script still checks archive SHA-256 and `grdr verify-artefact` offline before unpacking into place):
+
+```sh
+curl -fsSL "https://github.com/416rehman/Guardrails/releases/download/grdr-v<version>/install.sh" | sh
+```
+
+To remove the user install and restore agent settings first:
+
+```sh
+sh install.sh --uninstall
+```
 
 ## Limits
 

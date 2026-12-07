@@ -1204,6 +1204,23 @@ class DeployManifestTests(unittest.TestCase):
                     f"{ent_path} must declare -systemextension NetworkExtension capabilities",
                 )
 
+    def test_user_install_templates_and_systemd_containers(self) -> None:
+        install_tpl = (ROOT / "deploy/packaging/user-install/install.sh.in").read_text("utf-8")
+        self.assertTrue(install_tpl.startswith("#!/bin/sh\n"))
+        self.assertIn("verify-artefact", install_tpl)
+        self.assertIn("uninstall", install_tpl)
+
+        unit_tpl = (ROOT / "deploy/packaging/systemd/user/grdr-daemon.service.in").read_text("utf-8")
+        self.assertIn("@PRODUCT_NAME@", unit_tpl)
+        self.assertIn("@DAEMON_BIN@", unit_tpl)
+
+        for distro in ("ubuntu-26.04", "debian-13", "fedora"):
+            cfile = ROOT / f"deploy/qa/containers/systemd-{distro}.Containerfile"
+            txt = cfile.read_text("utf-8")
+            self.assertIn("@sha256:", txt, f"{cfile} must pin base image by digest")
+            self.assertIn("/var/lib/systemd/linger/testuser", txt)
+            self.assertIn("zstd", txt)
+
 
 if __name__ == "__main__":
     unittest.main()

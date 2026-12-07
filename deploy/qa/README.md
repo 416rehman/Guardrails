@@ -12,6 +12,7 @@ Contributors and release engineers. The GitHub workflows `lab.yml` and `install-
 - `run-slice0-e2e.sh`, `Dockerfile`, `Dockerfile.dockerignore` and `docker-compose.yml`: the same check inside containers (a server container and an endpoint container; the `Dockerfile` also has a browser test stage).
 - `run-airgap-s31.sh`: runs the air-gap conformance test, checks that isolated mode refuses destinations outside its allow-list, then builds an air-gap bundle and verifies it offline.
 - `smoke_cell.py`: the build, install, choose and uninstall steps for the matrix in [`../smoke.toml`](../smoke.toml).
+- `linux_user_install.py` and `containers/systemd-*.Containerfile`: container verification of the signed Linux user install script (`ubuntu-26.04`, `debian-13`, `fedora`) covering install, `systemd --user` activation, `grdr status`, upgrade re-run, `--uninstall` restoration, tampered archive/bundle rejection, and root refusal.
 - `dast_start.py`: builds the web apps and the server and starts an embedded server for the security scan configured in [`../ci`](../ci/).
 - `test_deploy_manifests.py`: unit tests for the packaging, container and Helm files.
 - `vm/`: scripts for virtual machines: `vmware-e2e.ps1` (Windows 11, Ubuntu, Rocky and an EDR (endpoint detection and response) test machine, with a snapshot to roll back to), `wsl-e2e.ps1`, `linux-guest-e2e.sh` and `win-guest-e2e.ps1`.

@@ -1,0 +1,79 @@
+{
+  "schema_version": "grdr.release-manifest.v1",
+  "bundle_version": "0.4.0",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "released_at": "2026-12-07T00:00:00Z",
+  "channel": "broad",
+  "avoid": false,
+  "platform_signed": false,
+  "wire_major": 1,
+  "schema_rev": 1,
+  "fips_module": null,
+  "fips_status": "unvalidated-pending-sp-24-2",
+  "trusted_root": {
+    "tuf_root_version": 1,
+    "tuf_root_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sigstore_trusted_root_sha256": "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
+  },
+  "oidc": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "repository": "416rehman/Guardrails",
+    "workflow_path": ".github/workflows/release.yml",
+    "source_ref": "refs/heads/main"
+  },
+  "compat": {
+    "contracts": {
+      "wire": {
+        "min": "1.0.0",
+        "max": "1.0.0"
+      }
+    },
+    "min_upgrade_from": "0.2.0",
+    "required_stops": [],
+    "postgresql_major": 18,
+    "kubernetes_min": "1.32",
+    "helm_min": "3.18"
+  },
+  "components": {
+    "grdr-bundle": {
+      "version": "0.4.0",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "signed": true
+    }
+  },
+  "artefacts": [
+    {
+      "name": "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst",
+      "kind": "user-archive",
+      "os": "linux",
+      "arch": "x86_64",
+      "uri": "https://github.com/416rehman/Guardrails/releases/download/grdr-v0.4.0/grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": 1024,
+      "sigstore_bundle": "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst.sigstore.json",
+      "platform_signature_present": false
+    },
+    {
+      "name": "grdr-0.4.0-aarch64-unknown-linux-musl-user.tar.zst",
+      "kind": "user-archive",
+      "os": "linux",
+      "arch": "aarch64",
+      "uri": "https://github.com/416rehman/Guardrails/releases/download/grdr-v0.4.0/grdr-0.4.0-aarch64-unknown-linux-musl-user.tar.zst",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "size_bytes": 1024,
+      "sigstore_bundle": "grdr-0.4.0-aarch64-unknown-linux-musl-user.tar.zst.sigstore.json",
+      "platform_signature_present": false
+    }
+  ],
+  "upgrade_paths": [
+    {
+      "from_version": "0.2.0",
+      "to_version": "0.4.0",
+      "hops": [
+        "0.2.0",
+        "0.4.0"
+      ],
+      "rollback_supported": true
+    }
+  ]
+}
