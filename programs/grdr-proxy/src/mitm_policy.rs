@@ -12,8 +12,6 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_identity::{AgentLifecycle, ContainmentStatus};
-use grdr_llm_proto::a2a::{A2aMethodKind, parse_a2a_request};
-use grdr_llm_proto::a2a_grpc::{is_a2a_grpc_request, parse_a2a_grpc_request};
 use grdr_llm_proto::providers::{
     SigV4Metadata, ensure_sigv4_headers_unmodified, parse_sigv4_request, resolve_sigv4_verdict,
 };
@@ -27,7 +25,7 @@ use grdr_strings::sanitize_untrusted_text;
 use crate::cred_inject::PeerSocketProvenance;
 use crate::honeytoken::{DecoyScanInput, find_decoy_off_runtime};
 use crate::router::{MAX_PROXY_BODY_BYTES, ProxyGatewayState};
-use crate::router_http::{ProxyAttemptInput, build_proxy_attempt, copy_safe_outbound_headers};
+use crate::router_http::{ProxyAttemptInput, copy_safe_outbound_headers};
 use crate::sr39::{EgressState, SessionRegistration};
 use crate::tls_mitm::TlsRevocationStatus;
 use crate::{ProxyDecisionClient, ProxyError};
@@ -182,16 +180,28 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
     let target_url = format!("https://{connect_host}:{connect_port}{path_and_query}");
     let trusted_keys = state.trusted_a2a_keys.lock().await.clone();
     let provider_hint = matched_route.as_ref().map_or("", |r| r.provider.as_str());
-    let mut attempt = build_proxy_attempt(ProxyAttemptInput {
-        session_id: &live_reg.session_id,
-        agent_name: &live_reg.agent_name,
-        provider: provider_hint,
-        route_host: connect_host,
-        target_url: &target_url,
-        headers: inbound_headers,
-        body: &decoded_body,
-        trusted_a2a_keys: &trusted_keys,
-    })?;
+    let configured_tenant = matched_route.as_ref().map(|r| &r.tenant_headers);
+    let mut attempt = crate::router_http::build_proxy_attempt_with_tenant(
+        ProxyAttemptInput {
+            session_id: &live_reg.session_id,
+            agent_name: &live_reg.agent_name,
+            provider: provider_hint,
+            route_host: connect_host,
+            target_url: &target_url,
+            headers: inbound_headers,
+            body: &decoded_body,
+            trusted_a2a_keys: &trusted_keys,
+        },
+        configured_tenant,
+    )?;
+
+    crate::request_inspect::enforce_a2a_push_webhook_if_present(
+        state,
+        &live_reg.session_id,
+        &live_reg.agent_name,
+        &mut attempt,
+    )
+    .await?;
 
     let is_prod = state
         .controls
@@ -403,84 +413,7 @@ pub(crate) async fn run_content_and_taint_checks<C: ProxyDecisionClient + 'stati
     .await
 }
 
-pub(crate) async fn check_a2a_send_taint<C: ProxyDecisionClient + 'static>(
-    state: &Arc<ProxyGatewayState<C>>,
-    session_id: &str,
-    path: &str,
-    headers: &HeaderMap,
-    decoded_body: &[u8],
-) -> Result<(), ProxyError> {
-    let tainted = state
-        .controls
-        .lock()
-        .await
-        .session_has_secret_taint(session_id);
-    if !tainted {
-        return Ok(());
-    }
-    let ct = headers.get("content-type").and_then(|v| v.to_str().ok());
-    let path_lower = path.to_ascii_lowercase();
-    let is_send = if is_a2a_grpc_request(path, ct) {
-        let grpc_enc = headers.get("grpc-encoding").and_then(|v| v.to_str().ok());
-        match parse_a2a_grpc_request(path, ct, grpc_enc, decoded_body) {
-            Ok(insp) => matches!(
-                insp.parsed.method_kind,
-                A2aMethodKind::MessageSend | A2aMethodKind::MessageStream
-            ),
-            Err(err) => {
-                return Err(ProxyError::PolicyDenied(format!(
-                    "GRDR-PROXY-0003: malformed A2A gRPC request blocked fail-closed under session secret-read taint (a2a.secret-read-sink-blocked): {err}"
-                )));
-            }
-        }
-    } else if path.contains("/v1/message:") || path_lower.contains("a2a") {
-        match parse_a2a_request(path, decoded_body) {
-            Ok(p) => matches!(
-                p.method_kind,
-                A2aMethodKind::MessageSend | A2aMethodKind::MessageStream
-            ),
-            Err(err) => {
-                return Err(ProxyError::PolicyDenied(format!(
-                    "GRDR-PROXY-0003: malformed A2A JSON request blocked fail-closed under session secret-read taint (a2a.secret-read-sink-blocked): {err}"
-                )));
-            }
-        }
-    } else if matches!(decoded_body.trim_ascii_start().first(), Some(b'{' | b'[')) {
-        if let Ok(parsed) =
-            parse_strict_json_bytes(decoded_body, MAX_PROXY_BODY_BYTES, MAX_JSON_DEPTH)
-        {
-            match &parsed {
-                serde_json::Value::Object(_) => is_a2a_send_rpc_method(&parsed),
-                serde_json::Value::Array(items) => items.iter().any(is_a2a_send_rpc_method),
-                _ => false,
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    if is_send {
-        return Err(ProxyError::PolicyDenied(
-            "GRDR-PROXY-0003: A2A SendMessage blocked by session secret-read taint (a2a.secret-read-sink-blocked)"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
-fn is_a2a_send_rpc_method(value: &serde_json::Value) -> bool {
-    value
-        .get("method")
-        .and_then(|v| v.as_str())
-        .is_some_and(|method_name| {
-            matches!(
-                method_name.trim().to_ascii_lowercase().as_str(),
-                "message/send" | "message/stream" | "sendmessage" | "sendstreamingmessage"
-            )
-        })
-}
-
+pub(crate) use crate::request_inspect::check_a2a_send_taint;
 pub(crate) use crate::router::verify_host_consistency;
 
 fn format_host_header(host: &str, port: u16) -> String {

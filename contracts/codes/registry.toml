@@ -53,6 +53,7 @@ GRDR-API-0020 = { owner = "grdr-server", file = "programs/grdr-server/src/connec
 GRDR-API-0021 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0022 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0099 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
+GRDR-API-0429 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0401 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0404 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0409 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
@@ -175,6 +176,7 @@ GRDR-DETECT-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/ty
 GRDR-DETECT-0004 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0005 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0006 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
+GRDR-DETECT-0007 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DISC-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/discover.rs" }
 GRDR-DISC-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/discover.rs" }
 GRDR-DISC-0100 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/main.rs" }
@@ -262,6 +264,9 @@ GRDR-EXT-0908 = { owner = "browser-ext", file = "platform/browser-ext/scripts/lo
 GRDR-EXT-0909 = { owner = "browser-ext", file = "platform/browser-ext/scripts/load-check.mjs" }
 GRDR-EXT-0910 = { owner = "browser-ext", file = "platform/browser-ext/scripts/build.mjs" }
 GRDR-EXT-0911 = { owner = "browser-ext", file = "platform/browser-ext/scripts/build.mjs" }
+GRDR-EXT-0912 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
+GRDR-EXT-0913 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
+GRDR-EXT-0914 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
 GRDR-ENROL-0001 = { owner = "grdr", file = "programs/grdr/src/enrol.rs" }
 GRDR-ENROL-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_state.rs" }
 GRDR-ENROL-0003 = { owner = "grdr-wire", file = "crates/grdr-wire/src/device_request.rs" }
@@ -561,6 +566,7 @@ GRDR-TENANT-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.
 GRDR-TENANT-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TENANT-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TLS-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/tls_listener.rs" }
+GRDR-TOKEN-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/token_use.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
 GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
 GRDR-UNINSTALL-0001 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }

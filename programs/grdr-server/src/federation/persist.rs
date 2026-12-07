@@ -21,7 +21,7 @@ use super::types::{
     PersistedFederationSnapshot,
 };
 
-const SNAPSHOT_DOMAIN: &str = "grdr.fed.snapshot.v1";
+pub(super) const SNAPSHOT_DOMAIN: &str = "grdr.fed.snapshot.v1";
 
 pub fn load_limits(path: Option<&Path>) -> Result<FederationLimits, CodedError> {
     let read_error = || {
@@ -180,14 +180,8 @@ pub fn load_snapshot_strict(
 pub fn persist_snapshot_atomic(dir: &Path, rt: &FederationRuntime) -> Result<(), FedError> {
     fs::create_dir_all(dir)
         .map_err(|err| api_internal(&format!("failed to create federation dir: {err}")))?;
-    let now_sec = Timestamp::now().as_second();
     let snap = PersistedFederationSnapshot {
         tenants: rt.tenants.clone(),
-        active_jti_deny_list: rt.jti_deny_list.export_active(now_sec),
-        active_id_jag_replay: rt.id_jag_replay.export_active(now_sec),
-        active_ssf_jti_replay: rt.ssf_jti_replay.export_active(now_sec),
-        active_oidc_enrol_replay: rt.oidc_enrol_jti_replay.export_active(now_sec),
-        active_hw_nonce_replay: rt.hw_nonce_replay.export_active(now_sec),
     };
     let bytes = Zeroizing::new(
         serde_json::to_vec(&snap)
@@ -283,11 +277,6 @@ fn apply_snapshot(
             )]);
         for lease in &tenant.leases {
             if lease.revoked {
-                let _ = rt.jti_deny_list.revoke(
-                    lease.jti.clone(),
-                    lease.expires_at.max(now_sec.saturating_add(900)),
-                    now_sec,
-                );
                 status_list
                     .set_revoked(lease.status_index, true)
                     .map_err(|err| {
@@ -306,15 +295,5 @@ fn apply_snapshot(
         tenant.status_list = status_list;
     }
     rt.tenants = snap.tenants;
-    rt.jti_deny_list
-        .import_active(snap.active_jti_deny_list, now_sec);
-    rt.id_jag_replay
-        .import_active(snap.active_id_jag_replay, now_sec);
-    rt.ssf_jti_replay
-        .import_active(snap.active_ssf_jti_replay, now_sec);
-    rt.oidc_enrol_jti_replay
-        .import_active(snap.active_oidc_enrol_replay, now_sec);
-    rt.hw_nonce_replay
-        .import_active(snap.active_hw_nonce_replay, now_sec);
     Ok(())
 }

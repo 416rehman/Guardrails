@@ -98,6 +98,21 @@ impl EmbeddedStorage {
         }
     }
 
+    pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
+        match &self.relational {
+            ServerRelational::Sqlite(store) => {
+                Arc::clone(store) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+            ServerRelational::Postgres(store) => {
+                Arc::clone(store) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+        }
+    }
+
+    pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
+        Arc::clone(&self.jobs)
+    }
+
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,
@@ -323,6 +338,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "surfaces")? {
             data.surfaces = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "detections")? {
+            data.detections = v;
+        }
         Ok(data)
     }
 
@@ -404,6 +422,12 @@ impl EmbeddedStorage {
             .collect();
         put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "detections",
+            &data.detections,
+        )?;
         Ok(())
     }
 

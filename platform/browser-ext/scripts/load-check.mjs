@@ -69,6 +69,17 @@ async function main() {
       await page.locator(statusSelector).waitFor({ state: "visible" });
       const snapshot = await readSnapshot(page);
       assert.equal(snapshot.coverage, "active");
+      assert.equal(snapshot.managedConfig.kind, "unconfigured");
+      assert.ok(!Object.hasOwn(snapshot.managedConfig, "organizationId"));
+      assert.ok(!Object.hasOwn(snapshot.managedConfig, "serverOrigin"));
+      assert.equal(snapshot.dnrSummary.ruleCount, 0);
+      await page.getByRole("heading", { name: "Not managed by an organisation" }).waitFor({ state: "visible" });
+      await page
+        .getByText(
+          "For a managed installation, ask your administrator to set the organisation ID and server origin in browser policy.",
+          { exact: true },
+        )
+        .waitFor({ state: "visible" });
       if (path === "ui/options.html") {
         await page.getByText(`v${expectedVersion}`, { exact: true }).waitFor({ state: "visible" });
         assert.equal(await page.locator(".ext-table tbody tr").count(), snapshot.destinations.length);

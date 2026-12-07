@@ -2,12 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import type { BrowserMode, ExtensionSnapshot } from "./types.js";
-import { renderDisclosure } from "./ui-disclosure.js";
+import { renderDisclosure, renderUnconfiguredNotice } from "./ui-disclosure.js";
 import { isWatchedPage } from "./site-scope.js";
 import {
   applyBidiRoot,
   createBidiEl,
-  createPreviewSnapshot,
   getExtRuntime,
   localize,
   matchesDestinationHost,
@@ -21,21 +20,11 @@ import {
 
 async function loadSnapshot(): Promise<{ snapshot: ExtensionSnapshot; activeHost: string }> {
   const ext = getExtRuntime();
-  const params = new URLSearchParams(window.location.search);
-  const preview = params.get("preview");
-
-  if (!ext?.runtime?.sendMessage || preview) {
-    return {
-      snapshot: createPreviewSnapshot(preview),
-      activeHost: "chatgpt.com",
-    };
-  }
-
-  const snapshot = unwrapSnapshotResponse(await ext.runtime.sendMessage({ type: "ext:get_snapshot" }));
+  const snapshot = unwrapSnapshotResponse(await ext?.runtime?.sendMessage({ type: "ext:get_snapshot" }));
   let activeHost = "browser";
   if (snapshot.coverage !== "active") return { snapshot, activeHost };
   try {
-    const tabs = await ext.tabs?.query({ active: true, currentWindow: true });
+    const tabs = await ext?.tabs?.query({ active: true, currentWindow: true });
     const rawUrl = tabs?.[0]?.url;
     if (rawUrl && isWatchedPage(rawUrl)) {
       activeHost = new URL(rawUrl).hostname;
@@ -96,6 +85,9 @@ function renderPopup(
   header.appendChild(brand);
   header.appendChild(statusBadge);
   root.appendChild(header);
+  if (snapshot.managedConfig.kind === "unconfigured") {
+    root.appendChild(renderUnconfiguredNotice());
+  }
 
   if (snapshot.nativeStatus.kind === "degraded") {
     const notice = document.createElement("section");
@@ -230,8 +222,6 @@ function renderPopup(
     } else {
       const params = new URLSearchParams(window.location.search);
       const nextParams = new URLSearchParams();
-      const prev = params.get("preview");
-      if (prev) nextParams.set("preview", prev);
       const theme = params.get("theme");
       if (theme) nextParams.set("theme", theme);
       const suffix = nextParams.toString() ? `?${nextParams.toString()}` : "";
@@ -275,33 +265,17 @@ async function init(): Promise<void> {
     return;
   }
   const ext = getExtRuntime();
-  const isPreview = Boolean(new URLSearchParams(window.location.search).get("preview"));
 
   const onSetMode = async (appId: string, mode: BrowserMode) => {
-    if (ext?.runtime?.sendMessage && !isPreview) {
-      const raw = await ext.runtime.sendMessage({
-        type: "ext:set_app_mode",
-        appId,
-        mode,
-      });
-      state.snapshot = unwrapSnapshotResponse(raw);
-    } else if (state.snapshot.coverage === "active") {
-      state.snapshot = {
-        ...state.snapshot,
-        destinations: state.snapshot.destinations.map((d) =>
-          d.id === appId ? { ...d, defaultMode: mode } : d,
-        ),
-      };
-    }
+    const raw = await ext?.runtime?.sendMessage({ type: "ext:set_app_mode", appId, mode });
+    state.snapshot = unwrapSnapshotResponse(raw);
     renderPopup(root, state.snapshot, state.activeHost, onSetMode, onReconnect);
   };
 
   const onReconnect = async () => {
-    if (ext?.runtime?.sendMessage && !isPreview) {
-      const raw = await ext.runtime.sendMessage({ type: "ext:reconnect_host" });
-      state.snapshot = unwrapSnapshotResponse(raw);
-      renderPopup(root, state.snapshot, state.activeHost, onSetMode, onReconnect);
-    }
+    const raw = await ext?.runtime?.sendMessage({ type: "ext:reconnect_host" });
+    state.snapshot = unwrapSnapshotResponse(raw);
+    renderPopup(root, state.snapshot, state.activeHost, onSetMode, onReconnect);
   };
 
   renderPopup(root, state.snapshot, state.activeHost, onSetMode, onReconnect);
