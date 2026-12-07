@@ -16,10 +16,11 @@ use grdr_wire::peer_auth::Profile;
 
 use super::*;
 use crate::dir_guard::{
-    LocalCallerClaims, access_for_claims, default_principal, private_ephemeral_base_dir,
+    LocalCallerClaims, default_principal, local_caller_access_with_context,
+    private_ephemeral_base_dir,
 };
 use crate::enrol_settle::drive;
-use crate::local_dispatch::dispatch_local_command_as;
+use crate::local_dispatch::dispatch_with_access;
 use crate::types::LocalAccess;
 use crate::uplink_transport::UPLINK_CONFIG_FILE;
 
@@ -98,7 +99,7 @@ impl Fixture {
         payload: Vec<u8>,
         access: LocalAccess,
     ) -> LocalResponseFrame {
-        dispatch_local_command_as(
+        dispatch_with_access(
             &LocalRequestFrame {
                 request_id: "join-test".into(),
                 kind: kind as i32,
@@ -217,7 +218,7 @@ fn refused(response: &LocalResponseFrame) -> bool {
 #[test]
 fn only_a_privileged_caller_outside_an_agent_may_join_or_leave() {
     let fixture = Fixture::new("access");
-    let agent_started = access_for_claims(
+    let agent_started = local_caller_access_with_context(
         &LocalCallerClaims {
             profile: Profile::Protected,
             integrity_rid: Some(0x3000),

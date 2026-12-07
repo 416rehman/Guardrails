@@ -14,6 +14,7 @@ pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
 mod deployment_credentials;
+pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 mod device_audit;
 mod device_credential_lifecycle;

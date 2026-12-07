@@ -2858,7 +2858,7 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
         },
     })
     .expect("join payload");
-    let join_resp = crate::local_dispatch::dispatch_local_command_as(
+    let join_resp = crate::local_dispatch::dispatch_with_access(
         &LocalRequestFrame {
             request_id: "join-req".into(),
             kind: LocalCommandKind::Join as i32,
@@ -2973,7 +2973,7 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
     assert_eq!(parse_intent(&routine_cmds[2].1), CheckinIntent::Routine);
 
     // Cancelling an active join via Leave also clears the running uplink's enroll_token synchronously.
-    let join2_resp = crate::local_dispatch::dispatch_local_command_as(
+    let join2_resp = crate::local_dispatch::dispatch_with_access(
         &LocalRequestFrame {
             request_id: "join-req-2".into(),
             kind: LocalCommandKind::Join as i32,
@@ -3003,7 +3003,7 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
         Some("grdr_wk_test-enrolment-key")
     );
 
-    let leave_resp = crate::local_dispatch::dispatch_local_command_as(
+    let leave_resp = crate::local_dispatch::dispatch_with_access(
         &LocalRequestFrame {
             request_id: "leave-cancel".into(),
             kind: LocalCommandKind::Leave as i32,
@@ -3058,7 +3058,7 @@ fn uplink_launch_retires_joining_uplink_even_when_trust_sync_is_deferred() {
         },
     })
     .expect("join payload");
-    let join_resp = crate::local_dispatch::dispatch_local_command_as(
+    let join_resp = crate::local_dispatch::dispatch_with_access(
         &LocalRequestFrame {
             request_id: "join-def".into(),
             kind: LocalCommandKind::Join as i32,

@@ -217,23 +217,17 @@ pub fn dispatch_local_command(
     dispatch_with_access(req, state, access, caller)
 }
 
-#[cfg(test)]
-pub(crate) fn dispatch_local_command_as(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    access: LocalAccess,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    dispatch_with_access(req, state, access, caller)
-}
-
-fn dispatch_with_access(
+pub(crate) fn dispatch_with_access(
     req: &LocalRequestFrame,
     state: &DaemonState,
     access: LocalAccess,
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
+    let Some(ctx) = crate::dir_guard::dispatch_access_and_recovery(state, access, caller) else {
+        return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
+    };
+    let (access, recovery) = (ctx.access, ctx.recovery);
     let privileged_caller = access == LocalAccess::Privileged;
     let accessible = match kind {
         LocalCommandKind::Ping
@@ -271,14 +265,7 @@ fn dispatch_with_access(
             | LocalCommandKind::Join
             | LocalCommandKind::Leave
     );
-    if mutates_trust_or_policy
-        && let Ok(guard) = state.inner.lock()
-        && let Some(code) = guard.lifecycle.recovery_code()
-    {
-        let reason = guard
-            .lifecycle
-            .recovery_reason_string()
-            .unwrap_or_else(|| "daemon is running in safe recovery mode".to_owned());
+    if mutates_trust_or_policy && let Some((code, reason)) = recovery {
         return local_err(req, code, &scrub_p8_text(&reason));
     }
     match kind {
