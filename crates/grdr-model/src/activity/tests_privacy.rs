@@ -601,3 +601,92 @@ fn a_store_that_dropped_events_never_reports_the_window_complete() {
         Some(CoverageState::CouldNotLook(_))
     ));
 }
+
+#[test]
+fn window_straddling_retention_floor_reports_partial_coverage() {
+    let mut lim = limits();
+    lim.retention_secs = 3_600;
+    let src = MemSource::new(seeded(4, 0, 0, 0));
+    let ctx = org_ctx(&src, &lim);
+    let floor = ctx.retention_floor_ms();
+    let start = Timestamp::from_millisecond(floor - 60_000)
+        .unwrap()
+        .to_string();
+    let end = Timestamp::from_millisecond(floor + 600_000)
+        .unwrap()
+        .to_string();
+    let resp = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(Lens {
+                window: Some(LensWindow::TimeRange(TimeRange {
+                    start_time: start,
+                    end_time: end,
+                })),
+                ..Lens::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cov = resp.coverage.unwrap();
+    assert!(
+        matches!(cov.state, Some(CoverageState::Partial(_))),
+        "{cov:?}"
+    );
+    assert_eq!(cov.gaps.len(), 1, "{cov:?}");
+    assert_eq!(cov.gaps[0].reason, CouldNotLookReason::Retention as i32);
+}
+
+#[test]
+fn compare_suppresses_small_person_linked_totals() {
+    let src = MemSource::new(seeded(10, 0, 0, 0));
+    let lim = limits();
+    let req = CompareEventsRequest {
+        selection: Some(Lens {
+            filter: "device_id = dev_0".into(),
+            ..hour_lens()
+        }),
+        baseline: Some(hour_lens()),
+        dimensions: vec!["action_class".into()],
+        ..Default::default()
+    };
+    let org = compare_events(&org_ctx(&src, &lim), &req).unwrap();
+    assert_eq!(org.selection_total, 0);
+    assert_eq!(org.baseline_total, 10);
+    assert!(
+        org.dimensions[0]
+            .values
+            .iter()
+            .all(|v| v.suppressed && v.selection_count == 0 && v.baseline_count == 0)
+    );
+
+    let owner_ctx = ActivityContext {
+        privacy: ReadPrivacy {
+            audience: ReadAudience::Owner,
+            identity_mode: IdentityMode::Named,
+        },
+        ..org_ctx(&src, &lim)
+    };
+    let owner = compare_events(&owner_ctx, &req).unwrap();
+    assert_eq!(owner.selection_total, 3);
+    assert_eq!(owner.baseline_total, 10);
+}
+
+#[test]
+fn get_session_summary_before_retention_floor_reports_retention_coverage() {
+    let mut lim = limits();
+    lim.retention_secs = 60;
+    let src = MemSource::new(seeded(1, 0, 0, 0));
+    let ctx = org_ctx(&src, &lim);
+    let old_rows = seeded(1, 0, 0, 0);
+    let lens = super::read_sessions::session_lens(&ctx, &old_rows);
+    assert_eq!(lens.retention_floor_ms, ctx.retention_floor_ms());
+    let cov =
+        super::plan::coverage(&ctx, &lens, 1, grdr_proto::common::CoverageSource::Raw).unwrap();
+    assert!(
+        matches!(cov.state, Some(CoverageState::CouldNotLook(_))),
+        "{cov:?}"
+    );
+    assert_eq!(cov.gaps[0].reason, CouldNotLookReason::Retention as i32);
+}

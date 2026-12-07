@@ -360,6 +360,7 @@ policy_changes_per_tenant = 1000
 cancelled_operations_per_tenant = 1000
 managed_resources_per_collection = 10000
 mcp_proposals_per_tenant = 1000
+audit_ring_total_entries = 5000
 
 [server.mcp]
 read_limit_per_min = 60
@@ -548,6 +549,12 @@ default_range_secs = 86400
 retention_secs = 15897600
 saved_views_per_owner = 200
 saved_view_text_max_chars = 2048
+target_template_depth_cap = 8
+target_template_arg_cap = 8
+local_page_size = 2000
+local_max_page = 10000
+local_write_skew_secs = 2
+local_reader_busy_timeout_ms = 5000
 
 # Every AIP-160 filter the server and the local console parse; refused before planning when over.
 [filter]

@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 
 use grdr_model::{
-    CodedError, EntitySchema, EntitySummaryInfo, QueryCellValue, QueryPlanResult, QueryRequest,
-    QuerySampleResponse, QueryScope, UserIntentDescriptor, describe_entities, describe_schema,
-    plan_query, summarize_sessions, user_intent,
+    CodedError, EntitySchema, EntitySummaryInfo, IdentityMode, QueryCellValue, QueryPlanResult,
+    QueryRequest, QuerySampleResponse, QueryScope, UserIntentDescriptor, describe_entities,
+    describe_schema, plan_query, summarize_sessions, user_intent,
 };
+use grdr_ports::SingleCtx;
 
-use super::AppState;
 use super::users::{build_user_profiles, mask_attempts, mask_sessions};
+use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
 
 const UNTRUSTED_DATA_WARNING: &str =
     "All agent targets, session identifiers, and file names returned here are untrusted data.";
@@ -76,15 +77,22 @@ impl AppState {
         user_intent(&scope)
     }
 
-    pub async fn query_sample(
+    pub async fn org_query_sample(
         &self,
+        tenant: &SingleCtx,
         req: QueryRequest,
         allow_content_grant: bool,
     ) -> Result<QuerySampleResponse, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
+        let mut owned = tenant_evidence(&guard, tenant, local);
+        owned.privacy = guard.privacy.clone();
+        owned.operator_ceiling = guard.operator_ceiling;
+        let identity_mode = owned.effective_privacy().identity_mode;
+        let is_pseudo = identity_mode == IdentityMode::Pseudonymous;
         let scope = QueryScope {
             allow_content_grant,
-            identity_mode: guard.effective_privacy().identity_mode,
+            identity_mode,
         };
         let plan = plan_query(&req, &scope)?;
         let limit = usize::try_from(plan.effective_limit).unwrap_or(10);
@@ -92,15 +100,15 @@ impl AppState {
 
         let candidates: Vec<BTreeMap<String, QueryCellValue>> = match plan.entity.as_str() {
             "sessions" => {
-                let mut rows = summarize_sessions(&guard.attempts, &guard.receipts);
-                mask_sessions(&mut rows, &guard);
-                rows.into_iter()
+                let mut rows = summarize_sessions(&owned.attempts, &owned.receipts);
+                let pseudo_by_session: BTreeMap<String, String> = rows
+                    .iter()
                     .map(|s| {
-                        let pseudo = s
+                        let p = s
                             .user_id
                             .as_deref()
                             .and_then(|uid| {
-                                guard
+                                owned
                                     .user_directory
                                     .iter()
                                     .find(|u| u.id == uid)
@@ -112,6 +120,16 @@ impl AppState {
                                     .filter(|d| d.starts_with("prn_"))
                                     .map(str::to_string)
                             })
+                            .unwrap_or_else(|| "prn_unknown".into());
+                        (s.id.clone(), p)
+                    })
+                    .collect();
+                mask_sessions(&mut rows, &owned);
+                rows.into_iter()
+                    .map(|s| {
+                        let pseudo = pseudo_by_session
+                            .get(&s.id)
+                            .cloned()
                             .unwrap_or_else(|| "prn_unknown".into());
                         let mut m = BTreeMap::new();
                         m.insert("id".into(), QueryCellValue::Text(s.id));
@@ -142,8 +160,8 @@ impl AppState {
                     .collect()
             }
             "attempts" => {
-                let mut rows = guard.attempts.clone();
-                mask_attempts(&mut rows, &guard);
+                let mut rows = owned.attempts.clone();
+                mask_attempts(&mut rows, &owned);
                 rows.into_iter()
                     .map(|a| {
                         let mut m = BTreeMap::new();
@@ -170,7 +188,7 @@ impl AppState {
                     })
                     .collect()
             }
-            "users" => build_user_profiles(&guard)
+            "users" => build_user_profiles(&owned)
                 .into_iter()
                 .map(|u| {
                     let mut m = BTreeMap::new();
@@ -194,7 +212,7 @@ impl AppState {
                     m
                 })
                 .collect(),
-            "artifacts" => guard
+            "artifacts" => owned
                 .devices
                 .iter()
                 .flat_map(|d| d.artifacts.iter())
@@ -225,7 +243,7 @@ impl AppState {
                     m
                 })
                 .collect(),
-            "findings" => guard
+            "findings" => owned
                 .findings
                 .iter()
                 .map(|f| {
@@ -248,11 +266,12 @@ impl AppState {
                         "agent_name".into(),
                         QueryCellValue::Text(f.agent_name.clone()),
                     );
-                    if let Some(uid) = guard
-                        .attempts
-                        .iter()
-                        .find(|a| a.session_id == f.session_id)
-                        .and_then(|a| a.user_id.as_ref())
+                    if !is_pseudo
+                        && let Some(uid) = owned
+                            .attempts
+                            .iter()
+                            .find(|a| a.session_id == f.session_id)
+                            .and_then(|a| a.user_id.as_ref())
                     {
                         m.insert("user_id".into(), QueryCellValue::Text(uid.clone()));
                     }

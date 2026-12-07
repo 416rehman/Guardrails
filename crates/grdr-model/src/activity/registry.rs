@@ -47,13 +47,13 @@ pub struct Registry {
     pub fields: Vec<RegistryField>,
 }
 
+static REGISTRY: OnceLock<Result<Registry, String>> = OnceLock::new();
+
 impl Registry {
     pub fn field(&self, name: &str) -> Option<&RegistryField> {
         self.fields.iter().find(|f| f.name == name)
     }
 }
-
-static REGISTRY: OnceLock<Result<Registry, String>> = OnceLock::new();
 
 /// The registry, built from the embedded descriptor on first use.
 pub fn registry() -> Result<&'static Registry, ActivityError> {

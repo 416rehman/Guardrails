@@ -16,20 +16,34 @@ use grdr_model::activity::{
 use grdr_model::proto_conv::receipt_to_proto;
 use grdr_model::{DecisionReceipt, IdentityMode};
 use grdr_proto::common::{CouldNotLookReason, CoverageGap, RollupGrain, SessionSummary};
-use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
+use grdr_schema::limits::{ActivityLimits, load_embedded_limits};
 use jiff::Timestamp;
 
 use crate::recorder::{FlightRecorderDb, RecordOwner, RecordedEntry, RecorderError};
 
 /// Record kind the daemon writes each signed receipt under.
 pub const RECEIPT_KIND: &str = "receipt";
-const PAGE: usize = 2_000;
 const MS_PER_SEC: i64 = 1_000;
-/// The recorder indexes the second a record was written, which can trail the decision time it
-/// holds; reads widen the indexed range by this much and then filter on the decision time.
-const WRITE_SKEW_SECS: i64 = 2;
 
-static LIMITS: OnceLock<Result<LimitsConfig, String>> = OnceLock::new();
+static LIMITS: OnceLock<Result<ActivityLimits, String>> = OnceLock::new();
+
+/// An [`ActivitySource`] over the receipts one local account owns in `recorder.db`.
+pub struct LocalActivitySource<'a> {
+    db: &'a FlightRecorderDb,
+    owner: &'a str,
+    limits: &'static ActivityLimits,
+}
+
+fn activity_limits() -> Result<&'static ActivityLimits, ActivityError> {
+    LIMITS
+        .get_or_init(|| {
+            load_embedded_limits()
+                .map(|c| c.activity)
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))
+}
 
 /// Runs one `ActivityService` read (`method` is its short name, `request` the encoded request)
 /// over the receipts the local account `owner` owns, and returns the encoded response. The
@@ -41,15 +55,15 @@ pub fn read_for_account(
     request: &[u8],
     now_ms: i64,
 ) -> Result<Vec<u8>, ActivityError> {
-    let limits = LIMITS
-        .get_or_init(|| load_embedded_limits().map_err(|e| e.to_string()))
-        .as_ref()
-        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))?;
+    let limits = activity_limits()?;
     let source = LocalActivitySource::for_account(db, owner)?;
+    let filter_limits = load_embedded_limits()
+        .map(|c| c.filter)
+        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))?;
     let ctx = ActivityContext {
         source: &source,
-        limits: &limits.activity,
-        filter_limits: &limits.filter,
+        limits,
+        filter_limits: &filter_limits,
         privacy: ReadPrivacy {
             identity_mode: IdentityMode::Named,
             audience: ReadAudience::Owner,
@@ -81,27 +95,21 @@ pub fn record_receipt(
     )
 }
 
-/// An [`ActivitySource`] over the receipts one local account owns in `recorder.db`.
-pub struct LocalActivitySource<'a> {
-    db: &'a FlightRecorderDb,
-    owner: &'a str,
-}
-
 fn recorder_error(err: RecorderError) -> ActivityError {
     ActivityError::source(format!("The local event store could not be read: {err}"))
 }
 
 /// Indexed seconds covering a millisecond window, widened by the write skew.
-fn seconds(window: &TimeWindow) -> (i64, i64) {
+fn seconds(window: &TimeWindow, skew_secs: i64) -> (i64, i64) {
     let since = window
         .start_ms
         .div_euclid(MS_PER_SEC)
-        .saturating_sub(WRITE_SKEW_SECS);
+        .saturating_sub(skew_secs);
     let until = window
         .end_ms
         .saturating_sub(1)
         .div_euclid(MS_PER_SEC)
-        .saturating_add(WRITE_SKEW_SECS)
+        .saturating_add(skew_secs)
         .max(since);
     (since, until)
 }
@@ -121,7 +129,12 @@ impl<'a> LocalActivitySource<'a> {
                 "The local event store is read only for an identified account.",
             ));
         }
-        Ok(Self { db, owner })
+        let limits = activity_limits()?;
+        Ok(Self { db, owner, limits })
+    }
+
+    fn write_skew_secs(&self) -> i64 {
+        i64::try_from(self.limits.local_write_skew_secs).unwrap_or(i64::MAX)
     }
 
     /// Calls `visit` with every receipt the owner holds, in pages of `(ts, id)` order, from the
@@ -131,17 +144,18 @@ impl<'a> LocalActivitySource<'a> {
         (since, until): (i64, i64),
         mut visit: impl FnMut(DecisionReceipt) -> bool,
     ) -> Result<(), ActivityError> {
+        let page_size = usize::try_from(self.limits.local_page_size).unwrap_or(usize::MAX);
         let mut after = (i64::MIN, i64::MIN);
         loop {
             let page = self
                 .db
-                .query_owned_after(RECEIPT_KIND, self.owner, since, until, after, PAGE)
+                .query_owned_after(RECEIPT_KIND, self.owner, since, until, after, page_size)
                 .map_err(recorder_error)?;
             let Some(last) = page.last() else {
                 return Ok(());
             };
             after = (last.ts_unix_s, last.id);
-            let full = page.len() == PAGE;
+            let full = page.len() == page_size;
             for receipt in page.iter().filter_map(decode_receipt) {
                 if !visit(receipt) {
                     return Ok(());
@@ -167,7 +181,7 @@ fn row(receipt: &DecisionReceipt) -> ActivityRow {
 impl ActivitySource for LocalActivitySource<'_> {
     fn scan(&self, req: &ScanRequest) -> Result<Vec<ActivityRow>, ActivityError> {
         let mut rows = Vec::new();
-        self.each_receipt(seconds(&req.window), |receipt| {
+        self.each_receipt(seconds(&req.window, self.write_skew_secs()), |receipt| {
             let row = row(&receipt);
             let scoped = req.window.contains(row.observed_ms)
                 && req
@@ -190,7 +204,7 @@ impl ActivitySource for LocalActivitySource<'_> {
     }
 
     fn estimate(&self, req: &ScanRequest) -> Result<u64, ActivityError> {
-        let (since, until) = seconds(&req.window);
+        let (since, until) = seconds(&req.window, self.write_skew_secs());
         self.db
             .count_owned(RECEIPT_KIND, self.owner, since, until)
             .map_err(recorder_error)

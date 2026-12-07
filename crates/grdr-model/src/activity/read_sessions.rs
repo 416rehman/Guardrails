@@ -22,7 +22,7 @@ fn count<T>(items: impl Iterator<Item = T>) -> u64 {
     u64::try_from(items.count()).unwrap_or(u64::MAX)
 }
 
-fn session_lens(ctx: &ActivityContext<'_>, rows: &[ActivityRow]) -> ResolvedLens {
+pub(super) fn session_lens(ctx: &ActivityContext<'_>, rows: &[ActivityRow]) -> ResolvedLens {
     let start = rows.first().map_or(ctx.now_ms, |r| r.observed_ms);
     let end = rows
         .last()
@@ -35,7 +35,7 @@ fn session_lens(ctx: &ActivityContext<'_>, rows: &[ActivityRow]) -> ResolvedLens
         },
         device_id: None,
         filter: None,
-        retention_floor_ms: i64::MIN,
+        retention_floor_ms: ctx.retention_floor_ms(),
         pins_person: true,
     }
 }

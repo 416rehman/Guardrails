@@ -17,12 +17,35 @@ use super::plan::{
 };
 use super::registry::{RegistryField, registry};
 use super::row::{ActivityRow, wire_value};
-use super::source::{ActivityContext, Capability, sample_weight};
+use super::source::{ActivityContext, Capability, ReadAudience, sample_weight};
 
 const PPM: u64 = 1_000_000;
 
 /// One value with its weighted and raw event counts in the selection and the baseline.
 type ValueCounts<'a> = (&'a String, (u64, u64), (u64, u64));
+
+/// One pattern's weighted counts, each beside the events actually read.
+#[derive(Default)]
+struct PatternAcc {
+    count: u64,
+    raw: u64,
+    verdicts: BTreeMap<i32, (u64, u64)>,
+    watch_hits: (u64, u64),
+    first: Option<(i64, String)>,
+    last: Option<(i64, String)>,
+    sparkline: Vec<(u64, u64)>,
+}
+
+fn suppress_total(ctx: &ActivityContext<'_>, pins_person: bool, raw: u64, weighted: u64) -> u64 {
+    if pins_person
+        && ctx.privacy.audience != ReadAudience::Owner
+        && raw < u64::from(ctx.limits.small_group_min)
+    {
+        0
+    } else {
+        weighted
+    }
+}
 
 fn read(
     ctx: &ActivityContext<'_>,
@@ -160,6 +183,10 @@ pub fn compare_events(
     let baseline = resolve_lens(req.baseline.as_ref(), ctx)?;
     let (sel_rows, sel_rate) = read(ctx, &selection)?;
     let (base_rows, base_rate) = read(ctx, &baseline)?;
+    let (sel_raw, base_raw) = (
+        u64::try_from(sel_rows.len()).unwrap_or(u64::MAX),
+        u64::try_from(base_rows.len()).unwrap_or(u64::MAX),
+    );
     let (sel_total, base_total) = (total(&sel_rows), total(&base_rows));
     let top_k = bounded(req.top_k, ctx.limits.top_k_default, ctx.limits.top_k_max);
     let mut out = Vec::with_capacity(fields.len());
@@ -237,26 +264,14 @@ pub fn compare_events(
     });
     Ok(CompareEventsResponse {
         dimensions: out,
-        selection_total: sel_total,
-        baseline_total: base_total,
+        selection_total: suppress_total(ctx, pins_person, sel_raw, sel_total),
+        baseline_total: suppress_total(ctx, pins_person, base_raw, base_total),
         coverage: Some(least_exact(
             coverage(ctx, &selection, sel_rate, CoverageSource::Raw)?,
             coverage(ctx, &baseline, base_rate, CoverageSource::Raw)?,
         )),
         revision: Some(revision(ctx, "CompareEvents", &req.encode_to_vec())),
     })
-}
-
-/// One pattern's weighted counts, each beside the events actually read.
-#[derive(Default)]
-struct PatternAcc {
-    count: u64,
-    raw: u64,
-    verdicts: BTreeMap<i32, (u64, u64)>,
-    watch_hits: (u64, u64),
-    first: Option<(i64, String)>,
-    last: Option<(i64, String)>,
-    sparkline: Vec<(u64, u64)>,
 }
 
 fn add(slot: &mut (u64, u64), weight: u64) {

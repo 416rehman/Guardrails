@@ -64,6 +64,16 @@ pub struct CollectionPageSpec {
     pub default_order: OrderSpec,
 }
 
+/// Request state beyond the filter and order that a page depends on, such as a Lens.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageBinding<'a> {
+    /// Sealed into every page token, so a token minted under one request state is refused
+    /// under another.
+    pub token: &'a str,
+    /// Folded into the ETag, so a cached page is never revalidated once the answer changes.
+    pub etag: &'a str,
+}
+
 pub async fn run_rpc<Req, Resp, F, Fut>(
     method_path: &'static str,
     state: AppState,
@@ -256,16 +266,6 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
     spec: CollectionPageSpec,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     page_collection_bound(state, auth, items, params, spec, PageBinding::default())
-}
-
-/// Request state beyond the filter and order that a page depends on, such as a Lens.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PageBinding<'a> {
-    /// Sealed into every page token, so a token minted under one request state is refused
-    /// under another.
-    pub token: &'a str,
-    /// Folded into the ETag, so a cached page is never revalidated once the answer changes.
-    pub etag: &'a str,
 }
 
 /// Pages a collection whose items also depend on `binding`.

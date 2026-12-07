@@ -269,7 +269,8 @@ pub async fn get_activity_schema(
         "/grdr.api.activity.v1alpha1.ActivityService/GetActivitySchema",
         state,
         request,
-        |state, _auth, _req: grdr_proto::api::activity::GetActivitySchemaRequest| async move {
+        |state, auth, _req: grdr_proto::api::activity::GetActivitySchemaRequest| async move {
+            let _tenant = tenant_ctx(&auth)?;
             let identity_mode = state.inner.read().await.effective_privacy().identity_mode;
             let resp =
                 activity::activity_schema(state.limits.activity.retention_secs, identity_mode)

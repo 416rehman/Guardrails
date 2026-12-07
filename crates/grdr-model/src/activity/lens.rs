@@ -23,16 +23,6 @@ pub struct TimeWindow {
     pub end_ms: i64,
 }
 
-impl TimeWindow {
-    pub fn contains(&self, t_ms: i64) -> bool {
-        self.start_ms <= t_ms && t_ms < self.end_ms
-    }
-
-    pub fn length_ms(&self) -> i64 {
-        self.end_ms.saturating_sub(self.start_ms)
-    }
-}
-
 /// A Lens checked against the registry and the organisation's retention.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedLens {
@@ -44,6 +34,16 @@ pub struct ResolvedLens {
     /// True when the Lens narrows to one device, session or person, so every count it yields
     /// is person-linked and small ones are suppressed.
     pub pins_person: bool,
+}
+
+impl TimeWindow {
+    pub fn contains(&self, t_ms: i64) -> bool {
+        self.start_ms <= t_ms && t_ms < self.end_ms
+    }
+
+    pub fn length_ms(&self) -> i64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
 }
 
 impl ResolvedLens {

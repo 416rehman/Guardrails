@@ -12,8 +12,10 @@ use grdr_model::{
     ApprovalState, CodedError, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth,
     SetupStep, StorageMode, summarize_sessions,
 };
+use grdr_ports::SingleCtx;
 
-use super::AppState;
+use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
+use crate::exports::{OcsfEvent, build_audit_jsonl, build_ocsf_events};
 
 impl AppState {
     pub async fn storage_mode(&self) -> Result<StorageMode, CodedError> {
@@ -209,8 +211,8 @@ impl AppState {
                 id: "step-promote".into(),
                 label: "Replay and promote one Watch rule".into(),
                 done: self
-                    .audit_snapshot(&guard)
-                    .unwrap_or_else(|_| guard.audit.clone())
+                    .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+                    .unwrap_or_default()
                     .iter()
                     .any(|a| a.kind == "policy.rule.mode_updated"),
                 detail: "Simulate impact in Protect before enabling Ask or Block".into(),
@@ -231,5 +233,26 @@ impl AppState {
             tiles,
             setup_steps,
         }
+    }
+
+    pub(crate) async fn org_ocsf_events(&self, tenant: &SingleCtx) -> Vec<OcsfEvent> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        build_ocsf_events(&owned)
+    }
+
+    pub(crate) async fn org_audit_jsonl(
+        &self,
+        tenant: &SingleCtx,
+        tenant_id: &str,
+    ) -> Result<String, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        let states = session::replay_session_states(&owned.attempts, &owned.receipts);
+        let incidents = detect::correlate_incidents(&owned.findings, &states);
+        Ok(build_audit_jsonl(&owned, &incidents, &audit))
     }
 }

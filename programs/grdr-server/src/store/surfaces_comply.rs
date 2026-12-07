@@ -451,7 +451,7 @@ impl AppState {
     ) -> Result<OversightQualityReport, CodedError> {
         let now = Timestamp::now();
         let guard = self.inner.read().await;
-        let audit = self.audit_snapshot(&guard)?;
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
         ops::build_server_oversight_doc(&guard, &audit, tenant_id, now)
     }
 

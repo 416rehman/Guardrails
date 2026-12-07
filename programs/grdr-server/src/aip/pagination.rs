@@ -23,25 +23,6 @@ pub struct PageBounds {
     pub max: u32,
 }
 
-impl PageBounds {
-    pub fn from_limits(rest: &ServerRestLimits) -> Self {
-        Self {
-            default: rest.page_size_default,
-            max: rest.page_size_max,
-        }
-    }
-
-    /// The page size to use: `requested`, capped at the maximum; 0 asks for the default.
-    pub fn effective(self, requested: u32) -> usize {
-        let bounded = if requested == 0 {
-            self.default
-        } else {
-            requested.min(self.max)
-        };
-        usize::try_from(bounded).unwrap_or(usize::MAX)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrderSpec {
     pub field: &'static str,
@@ -104,6 +85,25 @@ pub enum PaginationError {
 pub trait KeysetItem: FilterRecord {
     fn item_id(&self) -> &str;
     fn sort_key(&self, field: &str) -> SortKeyValue;
+}
+
+impl PageBounds {
+    pub fn from_limits(rest: &ServerRestLimits) -> Self {
+        Self {
+            default: rest.page_size_default,
+            max: rest.page_size_max,
+        }
+    }
+
+    /// The page size to use: `requested`, capped at the maximum; 0 asks for the default.
+    pub fn effective(self, requested: u32) -> usize {
+        let bounded = if requested == 0 {
+            self.default
+        } else {
+            requested.min(self.max)
+        };
+        usize::try_from(bounded).unwrap_or(usize::MAX)
+    }
 }
 
 impl Ord for SortKeyValue {

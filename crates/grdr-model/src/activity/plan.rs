@@ -36,6 +36,16 @@ pub enum FieldUse {
     Suggest,
 }
 
+/// One count a read may return. `raw` is the events actually read, never the sampled weight,
+/// so a single sampled event can never pass the threshold by weight alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Cell {
+    pub raw: u64,
+    /// Not returned at all (beyond the top K), but recoverable as a remainder.
+    pub withheld: bool,
+    pub suppressed: bool,
+}
+
 impl FieldUse {
     fn verb(self) -> &'static str {
         match self {
@@ -54,6 +64,12 @@ impl FieldUse {
             Self::Sort => f.sortable,
             Self::Suggest => f.filterable,
         }
+    }
+}
+
+impl Cell {
+    pub(super) fn shown(&self) -> bool {
+        !self.withheld && !self.suppressed
     }
 }
 
@@ -252,7 +268,7 @@ pub(super) fn coverage(
         CoverageState::CouldNotLook(CoverageCouldNotLook {
             reason: source_gaps.first().map_or(0, |g| g.reason),
         })
-    } else if !source_gaps.is_empty() {
+    } else if !gaps.is_empty() || !source_gaps.is_empty() {
         CoverageState::Partial(CoveragePartial {
             answered: PARTIAL_ANSWERED,
             total: PARTIAL_TOTAL,
@@ -300,22 +316,6 @@ pub(super) fn bounded(requested: u32, default: u32, max: u32) -> usize {
         requested.min(max)
     };
     usize::try_from(n).unwrap_or(usize::MAX)
-}
-
-/// One count a read may return. `raw` is the events actually read, never the sampled weight,
-/// so a single sampled event can never pass the threshold by weight alone.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Cell {
-    pub raw: u64,
-    /// Not returned at all (beyond the top K), but recoverable as a remainder.
-    pub withheld: bool,
-    pub suppressed: bool,
-}
-
-impl Cell {
-    pub(super) fn shown(&self) -> bool {
-        !self.withheld && !self.suppressed
-    }
 }
 
 /// Hides person-linked cells smaller than the operator's threshold, then hides the smallest shown

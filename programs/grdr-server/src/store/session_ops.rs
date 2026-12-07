@@ -11,10 +11,12 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, BatchEventsInput, BatchEventsResponse,
-    CodedError, DecideInput, DecisionReceipt, Grant, GrantScope, Incident, SessionDetailResponse,
-    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict,
-    receipt_target_fingerprint, verify_grant, verify_receipt,
+    CodedError, DecideInput, DecisionReceipt, Grant, GrantScope, Incident, SignatureStatus,
+    SigningKeypairExt as _, TrustedKeyInfo, Verdict, receipt_target_fingerprint, verify_grant,
+    verify_receipt,
 };
+#[cfg(test)]
+use grdr_model::{SessionDetailResponse, SessionSummary};
 
 use super::AppState;
 use super::decision_state::{
@@ -328,6 +330,7 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
     pub async fn sessions(&self) -> Vec<SessionSummary> {
         let guard = self.inner.read().await;
         super::activity_reads::summarize_sessions_for(&guard, &guard)
@@ -348,6 +351,7 @@ impl AppState {
         guard.approvals.clone()
     }
 
+    #[cfg(test)]
     pub async fn session_detail(
         &self,
         session_id: &str,

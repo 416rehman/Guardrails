@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
 
 use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::common::CollectionKind;
+use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -18,6 +20,7 @@ pub(crate) const AUDIT_ACCESS: &str = "audit.access";
 const MAX_ACCESS_ENTRIES: usize = MAX_RETAINED_EVENTS / 4;
 const MAX_AUTHENTICATED_DENIALS: usize = MAX_RETAINED_EVENTS / 4;
 const MAX_UNAUTHENTICATED_DENIALS: usize = MAX_RETAINED_EVENTS / 8;
+static AUDIT_RING_TOTAL_CAP: OnceLock<Result<usize, String>> = OnceLock::new();
 
 /// The share of the log an entry counts against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,14 +54,87 @@ impl Budget {
     }
 }
 
-/// Keeps the first entries of each budget in `audit`, which is ordered newest first.
+fn audit_total_cap() -> usize {
+    match AUDIT_RING_TOTAL_CAP.get_or_init(|| {
+        load_embedded_limits()
+            .map(|c| c.server.rest.audit_ring_total_entries)
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(cap) => *cap,
+        Err(_) => MAX_RETAINED_EVENTS,
+    }
+}
+
+fn org_bucket(entry: &AuditEntry) -> &str {
+    entry
+        .org_id
+        .as_deref()
+        .unwrap_or(crate::auth::DEFAULT_TENANT)
+}
+
+/// Keeps the first entries of each budget per organisation in `audit`, which is ordered newest
+/// first, then bounds total size fairly across organisations so one noisy tenant cannot evict
+/// another tenant's entries.
 pub(super) fn keep_within_budgets(audit: &mut Vec<AuditEntry>) {
-    let mut kept: BTreeMap<Budget, usize> = BTreeMap::new();
+    keep_within_budgets_capped(audit, audit_total_cap());
+}
+
+pub(super) fn keep_within_budgets_capped(audit: &mut Vec<AuditEntry>, total_cap: usize) {
+    let mut kept: BTreeMap<(String, Budget), usize> = BTreeMap::new();
     audit.retain(|entry| {
-        let budget = Budget::of(entry);
-        let count = kept.entry(budget).or_default();
+        let key = (org_bucket(entry).to_owned(), Budget::of(entry));
+        let count = kept.entry(key).or_default();
         *count = count.saturating_add(1);
-        *count <= budget.max()
+        *count <= Budget::of(entry).max()
+    });
+    if audit.len() <= total_cap {
+        return;
+    }
+    let mut per_org: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in audit.iter() {
+        let count = per_org.entry(org_bucket(entry).to_owned()).or_default();
+        *count = count.saturating_add(1);
+    }
+    let mut excess = audit.len().saturating_sub(total_cap);
+    while excess > 0 {
+        let Some(max_count) = per_org.values().copied().max() else {
+            break;
+        };
+        if max_count == 0 {
+            break;
+        }
+        let second = per_org
+            .values()
+            .copied()
+            .filter(|&c| c < max_count)
+            .max()
+            .unwrap_or(0);
+        let top_orgs = per_org.values().filter(|&&c| c == max_count).count();
+        let step = max_count.saturating_sub(second);
+        let max_drop = step.saturating_mul(top_orgs);
+        if excess >= max_drop {
+            for count in per_org.values_mut().filter(|c| **c == max_count) {
+                *count = second;
+            }
+            excess = excess.saturating_sub(max_drop);
+        } else {
+            let base = excess.checked_div(top_orgs).unwrap_or(0);
+            let rem = excess.checked_rem(top_orgs).unwrap_or(0);
+            let mut idx = 0usize;
+            for count in per_org.values_mut().filter(|c| **c == max_count) {
+                let extra = usize::from(idx < rem);
+                *count = count.saturating_sub(base.saturating_add(extra));
+                idx = idx.saturating_add(1);
+            }
+            excess = 0;
+        }
+    }
+    audit.retain(|entry| match per_org.get_mut(org_bucket(entry)) {
+        Some(rem) if *rem > 0 => {
+            *rem = rem.saturating_sub(1);
+            true
+        }
+        _ => false,
     });
 }
 
@@ -133,13 +209,31 @@ impl EmbeddedStorage {
 }
 
 impl AppState {
-    pub(crate) fn audit_snapshot(&self, data: &StoreData) -> Result<Vec<AuditEntry>, CodedError> {
+    fn raw_audit_snapshot(&self, data: &StoreData) -> Result<Vec<AuditEntry>, CodedError> {
         match &self.storage {
             Some(storage) => {
                 decode_audit(storage.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?.as_deref())
             }
             None => Ok(data.audit.clone()),
         }
+    }
+
+    pub(crate) fn audit_snapshot_for(
+        &self,
+        data: &StoreData,
+        tenant_id: &str,
+    ) -> Result<Vec<AuditEntry>, CodedError> {
+        let mut entries = self.raw_audit_snapshot(data)?;
+        entries.retain(|entry| match entry.org_id.as_deref() {
+            Some(org) => org == tenant_id,
+            None => tenant_id == crate::auth::DEFAULT_TENANT,
+        });
+        Ok(entries)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn audit_snapshot(&self, data: &StoreData) -> Result<Vec<AuditEntry>, CodedError> {
+        self.raw_audit_snapshot(data)
     }
 
     pub(crate) async fn audit_endpoint(
@@ -202,5 +296,60 @@ impl AppState {
         }
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_entry(id: &str, org: &str, kind: &str, sec: i64) -> AuditEntry {
+        AuditEntry {
+            id: id.to_owned(),
+            timestamp: Timestamp::from_second(sec).unwrap_or_else(|_| Timestamp::UNIX_EPOCH),
+            kind: kind.to_owned(),
+            actor: "acc_test".to_owned(),
+            summary: id.to_owned(),
+            target: kind.to_owned(),
+            org_id: Some(org.to_owned()),
+        }
+    }
+
+    #[test]
+    fn keep_within_budgets_partitions_by_org_and_evicts_fairly() {
+        let mut entries = Vec::new();
+        for i in 0..8 {
+            entries.push(mk_entry(
+                &format!("noisy_{i:02}"),
+                "org_noisy",
+                AUDIT_ACCESS,
+                1000 + i64::from(i),
+            ));
+        }
+        for i in 0..3 {
+            entries.push(mk_entry(
+                &format!("quiet_{i:02}"),
+                "org_quiet",
+                AUDIT_ACCESS,
+                500 + i64::from(i),
+            ));
+        }
+        entries.sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
+        keep_within_budgets_capped(&mut entries, 6);
+        assert_eq!(entries.len(), 6);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.org_id.as_deref() == Some("org_quiet"))
+                .count(),
+            3
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.org_id.as_deref() == Some("org_noisy"))
+                .count(),
+            3
+        );
     }
 }

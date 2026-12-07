@@ -25,17 +25,54 @@ use grdr_proto::api::activity::{
 use grdr_proto::common::{CollectionKind, Coverage};
 
 use crate::aip::collections::{SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT};
+use crate::aip::filter::{FilterExpr, parse_filter};
+use crate::aip::pagination::PaginationError;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::rpc::activity_reads::{audit_access, read_activity_with_sessions, tenant_ctx};
 use crate::rpc::{
-    CollectionPageSpec, PageBinding, PageParams, page_collection_bound, revision_for_ctx, run_rpc,
+    CollectionPageSpec, PageBinding, PageParams, page_collection_bound, revision_for_ctx,
     run_rpc_ctx,
 };
 use crate::store::AppState;
 
 const LIST_SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
 const GET_SESSION: &str = "/grdr.api.activity.v1alpha1.SessionService/GetSession";
+const SAMPLE_QUERY: &str = "/grdr.api.activity.v1alpha1.SessionService/SampleQuery";
+
+fn filter_mentions_field(expr: &FilterExpr, target: &str) -> bool {
+    match expr {
+        FilterExpr::And(lhs, rhs) | FilterExpr::Or(lhs, rhs) => {
+            filter_mentions_field(lhs, target) || filter_mentions_field(rhs, target)
+        }
+        FilterExpr::Not(inner) => filter_mentions_field(inner, target),
+        FilterExpr::Compare { field, .. } => field == target,
+    }
+}
+
+pub(crate) fn check_session_filter_privacy(
+    identity_mode: grdr_model::IdentityMode,
+    filter_text: &str,
+    filter_limits: &grdr_schema::limits::FilterLimits,
+) -> Result<(), ApiError> {
+    if identity_mode != grdr_model::IdentityMode::Pseudonymous || filter_text.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(expr) = parse_filter(filter_text, SESSION_FILTERS, filter_limits)
+        .map_err(PaginationError::InvalidFilter)?
+    else {
+        return Ok(());
+    };
+    if filter_mentions_field(&expr, "user_id") {
+        return Err(ApiError::invalid_argument(
+            grdr_model::activity::CODE_ACTIVITY_PERSON_REFUSED,
+            "INVALID_ARGUMENT",
+            "`user_id` cannot be filtered while the organisation shows people as pseudonyms.",
+            "Filter on another session field instead.",
+        ));
+    }
+    Ok(())
+}
 
 pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -44,6 +81,8 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
         request,
         |state, auth, req: ListSessionsRequest| async move {
             let tenant = tenant_ctx(&auth)?;
+            let identity_mode = state.inner.read().await.effective_privacy().identity_mode;
+            check_session_filter_privacy(identity_mode, &req.filter, &state.limits.filter)?;
             let (sessions, lens) = match &req.lens {
                 Some(lens) => {
                     let (mut sessions, counts, coverage) =
@@ -172,11 +211,12 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn get_query_schema(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
         state,
         request,
-        |state, _req: GetQuerySchemaRequest| async move {
+        |state, auth, _req: GetQuerySchemaRequest| async move {
+            let _tenant = tenant_ctx(&auth)?;
             let schemas = state.query_schema(false).await;
             Ok((
                 GetQuerySchemaResponse {
@@ -190,11 +230,12 @@ pub async fn get_query_schema(State(state): State<AppState>, request: Request<Bo
 }
 
 pub async fn get_query_entities(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
         state,
         request,
-        |state, _req: GetQueryEntitiesRequest| async move {
+        |state, auth, _req: GetQueryEntitiesRequest| async move {
+            let _tenant = tenant_ctx(&auth)?;
             let entities = state
                 .query_entities(false)
                 .await
@@ -215,11 +256,12 @@ pub async fn get_query_user_intent(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
         state,
         request,
-        |state, _req: GetQueryUserIntentRequest| async move {
+        |state, auth, _req: GetQueryUserIntentRequest| async move {
+            let _tenant = tenant_ctx(&auth)?;
             let desc = state.query_user_intent(false).await;
             Ok((
                 GetQueryUserIntentResponse {
@@ -233,13 +275,15 @@ pub async fn get_query_user_intent(
 }
 
 pub async fn sample_query(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
-        "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+    run_rpc_ctx(
+        SAMPLE_QUERY,
         state,
         request,
-        |state, req: SampleQueryRequest| async move {
+        |state, auth, req: SampleQueryRequest| async move {
+            let tenant = tenant_ctx(&auth)?;
             let sample = state
-                .query_sample(
+                .org_query_sample(
+                    &tenant,
                     QueryRequest {
                         entity: req.entity,
                         columns: req.columns,
@@ -249,6 +293,7 @@ pub async fn sample_query(State(state): State<AppState>, request: Request<Body>)
                     false,
                 )
                 .await?;
+            audit_access(&state, &auth, SAMPLE_QUERY).await?;
             Ok((query_sample_to_proto(&sample), None))
         },
     )

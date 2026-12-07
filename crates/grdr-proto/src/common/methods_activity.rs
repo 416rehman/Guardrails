@@ -7,42 +7,6 @@ use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 const ACTIVITY_SVC: &str = "grdr.api.activity.v1alpha1.ActivityService";
 const SAVED_VIEW_SVC: &str = "grdr.api.activity.v1alpha1.SavedViewService";
 
-const fn read(
-    service: &'static str,
-    method: &'static str,
-    path: &'static str,
-    audit: AuditClass,
-    rate_class: RateClass,
-) -> MethodDescriptor {
-    MethodDescriptor {
-        service,
-        method,
-        path,
-        idempotency: IdempotencyLevel::NoSideEffects,
-        scope: "activity:read",
-        audit,
-        rate_class,
-        confirm: ConfirmClass::None,
-        mcp_exposed: false,
-        collection: None,
-    }
-}
-
-const fn write(method: &'static str, path: &'static str) -> MethodDescriptor {
-    MethodDescriptor {
-        service: SAVED_VIEW_SVC,
-        method,
-        path,
-        idempotency: IdempotencyLevel::Unknown,
-        scope: "activity:write",
-        audit: AuditClass::Mutation,
-        rate_class: RateClass::Interactive,
-        confirm: ConfirmClass::None,
-        mcp_exposed: false,
-        collection: None,
-    }
-}
-
 pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
     read(
         ACTIVITY_SVC,
@@ -144,3 +108,39 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         "/grdr.api.activity.v1alpha1.SavedViewService/DeleteSavedView",
     ),
 ];
+
+const fn read(
+    service: &'static str,
+    method: &'static str,
+    path: &'static str,
+    audit: AuditClass,
+    rate_class: RateClass,
+) -> MethodDescriptor {
+    MethodDescriptor {
+        service,
+        method,
+        path,
+        idempotency: IdempotencyLevel::NoSideEffects,
+        scope: "activity:read",
+        audit,
+        rate_class,
+        confirm: ConfirmClass::None,
+        mcp_exposed: false,
+        collection: None,
+    }
+}
+
+const fn write(method: &'static str, path: &'static str) -> MethodDescriptor {
+    MethodDescriptor {
+        service: SAVED_VIEW_SVC,
+        method,
+        path,
+        idempotency: IdempotencyLevel::Unknown,
+        scope: "activity:write",
+        audit: AuditClass::Mutation,
+        rate_class: RateClass::Interactive,
+        confirm: ConfirmClass::None,
+        mcp_exposed: false,
+        collection: None,
+    }
+}

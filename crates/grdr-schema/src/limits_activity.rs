@@ -30,6 +30,12 @@ pub(crate) const ACTIVITY_KEYS: &[&str] = &[
     "retention_secs",
     "saved_views_per_owner",
     "saved_view_text_max_chars",
+    "target_template_depth_cap",
+    "target_template_arg_cap",
+    "local_page_size",
+    "local_max_page",
+    "local_write_skew_secs",
+    "local_reader_busy_timeout_ms",
 ];
 
 /// Bounds of Activity reads.
@@ -75,6 +81,18 @@ pub struct ActivityLimits {
     pub saved_views_per_owner: u32,
     /// Longest saved view name, route or search string, in characters.
     pub saved_view_text_max_chars: u32,
+    /// Maximum path or URL segment depth retained in `target_template`.
+    pub target_template_depth_cap: u32,
+    /// Maximum argument count retained in command `target_template`.
+    pub target_template_arg_cap: u32,
+    /// Page size for local flight recorder Activity scans.
+    pub local_page_size: u32,
+    /// Maximum allowed page size for local flight recorder queries.
+    pub local_max_page: u32,
+    /// Second skew margin applied to local flight recorder index range queries.
+    pub local_write_skew_secs: u64,
+    /// SQLite busy timeout for read-only local flight recorder connections, in milliseconds.
+    pub local_reader_busy_timeout_ms: u64,
 }
 
 pub(crate) fn parse_activity(sections: &SectionMap<'_>) -> Result<ActivityLimits, LimitsError> {
@@ -100,6 +118,12 @@ pub(crate) fn parse_activity(sections: &SectionMap<'_>) -> Result<ActivityLimits
         retention_secs: req_u64(sections, s, "retention_secs")?,
         saved_views_per_owner: req_u32(sections, s, "saved_views_per_owner")?,
         saved_view_text_max_chars: req_u32(sections, s, "saved_view_text_max_chars")?,
+        target_template_depth_cap: req_u32(sections, s, "target_template_depth_cap")?,
+        target_template_arg_cap: req_u32(sections, s, "target_template_arg_cap")?,
+        local_page_size: req_u32(sections, s, "local_page_size")?,
+        local_max_page: req_u32(sections, s, "local_max_page")?,
+        local_write_skew_secs: req_u64(sections, s, "local_write_skew_secs")?,
+        local_reader_busy_timeout_ms: req_u64(sections, s, "local_reader_busy_timeout_ms")?,
     })
 }
 
@@ -180,6 +204,32 @@ pub(crate) fn validate_activity(a: &ActivityLimits) -> Result<(), LimitsError> {
         n(a.saved_view_text_max_chars),
         16,
         16_384,
+    )?;
+    bound(
+        "target_template_depth_cap",
+        n(a.target_template_depth_cap),
+        1,
+        64,
+    )?;
+    bound(
+        "target_template_arg_cap",
+        n(a.target_template_arg_cap),
+        1,
+        64,
+    )?;
+    bound("local_max_page", n(a.local_max_page), 100, 100_000)?;
+    bound(
+        "local_page_size",
+        n(a.local_page_size),
+        1,
+        n(a.local_max_page),
+    )?;
+    bound("local_write_skew_secs", a.local_write_skew_secs, 0, 60)?;
+    bound(
+        "local_reader_busy_timeout_ms",
+        a.local_reader_busy_timeout_ms,
+        100,
+        60_000,
     )?;
     Ok(())
 }

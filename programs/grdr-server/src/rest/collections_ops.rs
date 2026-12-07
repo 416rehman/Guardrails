@@ -153,7 +153,7 @@ pub async fn list_audit_events(
     }
     let rows = {
         let data = state.inner.read().await;
-        match state.audit_snapshot(&data) {
+        match state.audit_snapshot_for(&data, &auth.tenant_id) {
             Ok(rows) => rows,
             Err(err) => return api_error_json_response(&err.into()),
         }

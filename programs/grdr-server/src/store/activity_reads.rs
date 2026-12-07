@@ -115,7 +115,6 @@ impl AppState {
         let mut owned = tenant_evidence(&guard, tenant, local);
         owned.privacy = guard.privacy.clone();
         owned.operator_ceiling = guard.operator_ceiling;
-        owned.user_directory = guard.user_directory.clone();
         build_session_detail(self, &owned, session_id)
     }
 

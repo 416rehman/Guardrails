@@ -5,8 +5,10 @@
 //! Keyset reads of one local account's records of one kind from the flight recorder, for
 //! Activity.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use grdr_schema::limits::{ActivityLimits, load_embedded_limits};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 use crate::fs_hardening::redact_path_label;
@@ -16,20 +18,33 @@ use crate::recorder::{
 use crate::recorder_retention::ensure_sqlite_family_not_symlink;
 use crate::zstd_frame::decompress_zstd_frame;
 
-const MAX_PAGE: usize = 10_000;
-
-fn sqlite(err: rusqlite::Error) -> RecorderError {
-    RecorderError::Sqlite {
-        detail: err.to_string(),
-    }
-}
-
 /// The local account a record belongs to (an account key such as `uid=1000;sid=`) and the key
 /// one record is found by within that account's records of its kind.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RecordOwner<'a> {
     pub account: &'a str,
     pub key: &'a str,
+}
+
+static ACTIVITY_LIMITS: OnceLock<Result<ActivityLimits, String>> = OnceLock::new();
+
+fn activity_limits() -> Result<&'static ActivityLimits, RecorderError> {
+    ACTIVITY_LIMITS
+        .get_or_init(|| {
+            load_embedded_limits()
+                .map(|c| c.activity)
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|detail| RecorderError::InvalidArgument {
+            detail: format!("embedded activity limits unavailable: {detail}"),
+        })
+}
+
+fn sqlite(err: rusqlite::Error) -> RecorderError {
+    RecorderError::Sqlite {
+        detail: err.to_string(),
+    }
 }
 
 /// Adds the `owner` and `record_key` columns to a recorder created before records carried
@@ -62,12 +77,11 @@ pub(crate) fn ensure_owner_columns(conn: &Connection) -> Result<(), RecorderErro
     .map_err(sqlite)
 }
 
-const READER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
 impl FlightRecorderDb {
     /// A second, read-only connection to the same recorder, so a long Activity read never holds
     /// the writer (and the daemon state that owns it) while it scans.
     pub fn open_reader(&self) -> Result<Self, RecorderError> {
+        let limits = activity_limits()?;
         ensure_sqlite_family_not_symlink(&self.db_path)?;
         let conn = Connection::open_with_flags(
             &self.db_path,
@@ -76,7 +90,8 @@ impl FlightRecorderDb {
         .map_err(|err| RecorderError::Sqlite {
             detail: format!("open reader {}: {err}", redact_path_label(&self.db_path)),
         })?;
-        conn.busy_timeout(READER_BUSY_TIMEOUT).map_err(sqlite)?;
+        conn.busy_timeout(Duration::from_millis(limits.local_reader_busy_timeout_ms))
+            .map_err(sqlite)?;
         Ok(Self {
             conn,
             db_path: self.db_path.clone(),
@@ -96,9 +111,10 @@ impl FlightRecorderDb {
         after: (i64, i64),
         limit: usize,
     ) -> Result<Vec<RecordedEntry>, RecorderError> {
-        if limit == 0 || limit > MAX_PAGE {
+        let max_page = usize::try_from(activity_limits()?.local_max_page).unwrap_or(usize::MAX);
+        if limit == 0 || limit > max_page {
             return Err(RecorderError::InvalidArgument {
-                detail: format!("query limit {limit} out of 1..={MAX_PAGE}"),
+                detail: format!("query limit {limit} out of 1..={max_page}"),
             });
         }
         let mut stmt = self

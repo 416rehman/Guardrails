@@ -46,10 +46,27 @@ fn other_org_principal() -> PrincipalIdentity {
         principal_id: "acc_carol".into(),
         tenant_id: "org_other".into(),
         plane: AuthPlane::Console,
+        scopes: vec![
+            "activity:read".into(),
+            "activity:write".into(),
+            "audit:read".into(),
+            "overview:export".into(),
+        ],
+        assurance: ConfirmAssertion::None,
+    }
+}
+
+fn bad_org_principal() -> PrincipalIdentity {
+    PrincipalIdentity {
+        principal_id: "acc_bad".into(),
+        tenant_id: "bad org".into(),
+        plane: AuthPlane::Console,
         scopes: vec!["activity:read".into(), "activity:write".into()],
         assurance: ConfirmAssertion::None,
     }
 }
+
+const BAD_ORG: &str = "bad-org-token";
 
 fn security() -> ServerSecurityConfig {
     let console = AuthPlane::Console;
@@ -74,6 +91,7 @@ fn security() -> ServerSecurityConfig {
                 principal("acc_reader", console, &["activity:read"]),
             ),
             (OTHER_ORG.into(), other_org_principal()),
+            (BAD_ORG.into(), bad_org_principal()),
             (
                 OPERATOR.into(),
                 principal("opr_ops", AuthPlane::Operator, &["operator:*"]),
@@ -81,6 +99,25 @@ fn security() -> ServerSecurityConfig {
         ]),
         ..ServerSecurityConfig::default()
     }
+}
+
+async fn get_as(app: &Router, token: &str, uri: &str) -> (StatusCode, Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::get(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, body)
 }
 
 async fn app() -> (AppState, Router) {
@@ -812,6 +849,10 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
         assert_eq!(ses0["totalActions"].as_u64(), Some(1), "{label}: {ses0}");
         assert_eq!(ses0["stepUpCount"].as_u64(), Some(1), "{label}: {ses0}");
         assert_eq!(ses0["userDisplay"], "prn_other", "{label}: {ses0}");
+        assert!(
+            !theirs.to_string().contains("usr_"),
+            "{label}: pseudonymous ListSessions leaked usr_ id: {theirs}"
+        );
     }
 
     let get_session = format!("{SESSIONS}GetSession");
@@ -820,12 +861,18 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
     assert_eq!(mine["session"]["totalActions"].as_u64(), Some(8), "{mine}");
     assert_eq!(mine["receipts"].as_array().map(Vec::len), Some(8), "{mine}");
     assert!(
-        !mine.to_string().contains("dev_other") && !mine.to_string().contains("prn_other"),
+        !mine.to_string().contains("dev_other")
+            && !mine.to_string().contains("prn_other")
+            && !mine.to_string().contains("usr_"),
         "{mine}"
     );
 
     let (status, theirs) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
     assert_eq!(status, StatusCode::OK, "{theirs}");
+    assert!(
+        !theirs.to_string().contains("usr_"),
+        "pseudonymous GetSession leaked usr_ id: {theirs}"
+    );
     assert_eq!(
         theirs["session"]["totalActions"].as_u64(),
         Some(1),
@@ -1089,4 +1136,424 @@ async fn one_organisations_dropped_receipts_leave_others_coverage_alone() {
         end <= Timestamp::now(),
         "a device clock cannot push the gap past now: {theirs}"
     );
+}
+
+#[tokio::test]
+async fn audit_exports_and_rest_never_leak_other_organisations_or_admit_foreign_tenants() {
+    let (state, app) = app().await;
+    let now = Timestamp::now();
+    {
+        let mut data = state.inner.write().await;
+        data.respond
+            .device_orgs
+            .insert("dev_other".into(), "org_other".into());
+        data.attempts.push(ActionAttempt {
+            id: "att_other_export".into(),
+            session_id: "ses_other_export".into(),
+            device_id: "dev_other".into(),
+            device_name: "other-ws".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other_export_secret".into(),
+            summary: "other org export".into(),
+            timestamp: now,
+            user_id: Some("usr_other_export".into()),
+            ..Default::default()
+        });
+        data.receipts.push(DecisionReceipt {
+            receipt_id: "rcp_other_export".into(),
+            attempt_id: "att_other_export".into(),
+            session_id: "ses_other_export".into(),
+            device_id: "dev_other".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other_export_secret".into(),
+            verdict: Verdict::Deny,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: "other org secret reason".into(),
+            next_step: String::new(),
+            receipt_digest: String::new(),
+            decided_at: now,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        });
+    }
+
+    let (status, _) = post_as(
+        &app,
+        OTHER_ORG,
+        &format!("{ACTIVITY}SearchEvents"),
+        &json!({ "lens": window() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let _ = create_view(&app, OTHER_ORG, "Other Org Private View", "organisation").await;
+
+    let (status, _) = post_as(
+        &app,
+        OTHER_ORG,
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get_as(&app, OTHER_ORG, "/v1/audit-events").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, jsonl) = post_as(
+        &app,
+        ADMIN,
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jsonl}");
+    let payload = jsonl["payload"].as_str().unwrap_or("");
+    assert!(!payload.contains("org_other"), "{payload}");
+    assert!(!payload.contains("acc_carol"), "{payload}");
+    assert!(!payload.contains("other_export_secret"), "{payload}");
+
+    let (status, ocsf) = post_as(
+        &app,
+        ADMIN,
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ocsf}");
+    let ocsf_payload = ocsf["payload"].as_str().unwrap_or("");
+    assert!(
+        !ocsf_payload.contains("other_export_secret"),
+        "{ocsf_payload}"
+    );
+
+    let (status, rest_audit) = get_as(&app, ADMIN, "/v1/audit-events").await;
+    assert_eq!(status, StatusCode::OK, "{rest_audit}");
+    assert!(
+        !rest_audit.to_string().contains("org_other"),
+        "{rest_audit}"
+    );
+    assert!(
+        !rest_audit.to_string().contains("acc_carol"),
+        "{rest_audit}"
+    );
+}
+
+#[tokio::test]
+async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_access() {
+    let (state, app) = app().await;
+    let now = Timestamp::now();
+    {
+        let mut data = state.inner.write().await;
+        data.respond
+            .device_orgs
+            .insert("dev_other".into(), "org_other".into());
+        data.user_directory.push(
+            serde_json::from_value(json!({
+                "id": "usr_other_iso",
+                "display_name": "Carol Isolation",
+                "email": "carol@other.example",
+                "department": "Sec",
+                "idp_source": "okta",
+                "pseudonym_id": "prn_other_iso"
+            }))
+            .unwrap(),
+        );
+        let attempt = ActionAttempt {
+            id: "att_other_only".into(),
+            session_id: "ses_other_only".into(),
+            device_id: "dev_other".into(),
+            device_name: "other-ws".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other_iso".into(),
+            summary: "other iso attempt".into(),
+            timestamp: now,
+            user_id: Some("usr_other_iso".into()),
+            ..Default::default()
+        };
+        let receipt = DecisionReceipt {
+            receipt_id: "rcp_other_only".into(),
+            attempt_id: "att_other_only".into(),
+            session_id: "ses_other_only".into(),
+            device_id: "dev_other".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other_iso".into(),
+            verdict: Verdict::Allow,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: String::new(),
+            next_step: String::new(),
+            receipt_digest: String::new(),
+            decided_at: now,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        };
+        crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
+    }
+
+    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions/ses_other_only").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, rest_list) = get_as(&app, ALICE, "/v1/sessions").await;
+    assert_eq!(status, StatusCode::OK, "{rest_list}");
+    assert!(
+        !rest_list.to_string().contains("ses_other_only")
+            && !rest_list.to_string().contains("dev_other"),
+        "{rest_list}"
+    );
+    let (status, _) = get_as(&app, ALICE, "/v1/sessions/ses_other_only").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, rest_detail) = get_as(&app, ALICE, "/v1/sessions/ses_0").await;
+    assert_eq!(status, StatusCode::OK, "{rest_detail}");
+
+    let sample_path = format!("{SESSIONS}SampleQuery");
+    for entity in ["sessions", "users"] {
+        let (status, mine) = post_as(
+            &app,
+            ALICE,
+            &sample_path,
+            &json!({ "entity": entity, "limit": 20 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{entity}: {mine}");
+        assert!(
+            !mine.to_string().contains("ses_other_only")
+                && !mine.to_string().contains("usr_other_iso")
+                && !mine.to_string().contains("dev_other"),
+            "{entity} leaked foreign tenant: {mine}"
+        );
+
+        let (status, theirs) = post_as(
+            &app,
+            OTHER_ORG,
+            &sample_path,
+            &json!({ "entity": entity, "limit": 20 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{entity}: {theirs}");
+        assert!(
+            !theirs.to_string().contains("ses_0") && !theirs.to_string().contains("dev_1"),
+            "{entity} leaked default tenant: {theirs}"
+        );
+    }
+
+    let data = state.inner.read().await;
+    let alice_audit = state
+        .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
+        .unwrap();
+    let other_audit = state.audit_snapshot_for(&data, "org_other").unwrap();
+    assert!(
+        alice_audit
+            .iter()
+            .any(|e| e.target == "ListSessions" && e.actor == "acc_alice")
+    );
+    assert!(
+        alice_audit
+            .iter()
+            .any(|e| e.target == "GetSession" && e.actor == "acc_alice")
+    );
+    assert!(
+        alice_audit
+            .iter()
+            .any(|e| e.target == "SampleQuery" && e.actor == "acc_alice")
+    );
+    assert!(
+        other_audit
+            .iter()
+            .any(|e| e.target == "SampleQuery" && e.actor == "acc_carol")
+    );
+}
+
+#[tokio::test]
+async fn pseudonymous_mode_omits_user_ids_and_rejects_user_id_filters_on_sessions_and_rest() {
+    let (state, app) = app().await;
+    {
+        let mut data = state.inner.write().await;
+        data.privacy.identity_mode = IdentityMode::Pseudonymous;
+        data.user_directory.push(
+            serde_json::from_value(json!({
+                "id": "usr_alice_pseudo",
+                "display_name": "Alice Pseudo",
+                "email": "alice@pseudo.example",
+                "department": "Eng",
+                "idp_source": "okta",
+                "pseudonym_id": "prn_alice_pseudo"
+            }))
+            .unwrap(),
+        );
+        for a in &mut data.attempts {
+            a.user_id = Some("usr_alice_pseudo".into());
+            a.user_display = Some("Alice Pseudo".into());
+        }
+    }
+
+    let (status, list_resp) =
+        post_as(&app, ALICE, &format!("{SESSIONS}ListSessions"), &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{list_resp}");
+    assert!(!list_resp.to_string().contains("usr_"), "{list_resp}");
+
+    let (status, det_resp) = post_as(
+        &app,
+        ALICE,
+        &format!("{SESSIONS}GetSession"),
+        &json!({ "id": "ses_0" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{det_resp}");
+    assert!(!det_resp.to_string().contains("usr_"), "{det_resp}");
+    assert!(
+        det_resp.get("user").is_none_or(Value::is_null),
+        "{det_resp}"
+    );
+
+    let (status, rest_list) = get_as(&app, ALICE, "/v1/sessions").await;
+    assert_eq!(status, StatusCode::OK, "{rest_list}");
+    assert!(!rest_list.to_string().contains("usr_"), "{rest_list}");
+
+    let (status, rest_det) = get_as(&app, ALICE, "/v1/sessions/ses_0").await;
+    assert_eq!(status, StatusCode::OK, "{rest_det}");
+    assert!(!rest_det.to_string().contains("usr_"), "{rest_det}");
+    assert!(
+        rest_det.get("user").is_none_or(Value::is_null),
+        "{rest_det}"
+    );
+
+    for filter in [
+        "user_id = usr_alice_pseudo",
+        "(agent_name = claude-code AND user_id = usr_alice_pseudo)",
+    ] {
+        let (status, err) = post_as(
+            &app,
+            ALICE,
+            &format!("{SESSIONS}ListSessions"),
+            &json!({ "filter": filter }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {err}");
+        assert_eq!(grdr_code(&err), "GRDR-ACTIVITY-0003", "{err}");
+
+        let encoded: String = filter
+            .bytes()
+            .map(|b| match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let (status, rest_err) =
+            get_as(&app, ALICE, &format!("/v1/sessions?filter={encoded}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {rest_err}");
+        assert_eq!(grdr_code(&rest_err), "GRDR-ACTIVITY-0003", "{rest_err}");
+    }
+}
+
+#[tokio::test]
+async fn noisy_organisation_audit_burst_never_evicts_other_organisations_audit_log() {
+    let dir = std::env::temp_dir().join(format!("grdr-multi-org-audit-{}", uuid::Uuid::now_v7()));
+    let (state, app) = app_on(StorageBackend::Disk(dir.clone())).await;
+    let search = format!("{ACTIVITY}SearchEvents");
+    let req = json!({ "lens": window() });
+
+    for _ in 0..3 {
+        let (status, _) = post_as(&app, ALICE, &search, &req).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let _ = create_view(&app, ALICE, "Quiet View", "organisation").await;
+
+    for i in 0..135 {
+        state
+            .audit_org_endpoint(
+                "org_other",
+                crate::store::AUDIT_ACCESS,
+                "acc_carol",
+                "SearchEvents",
+                &format!("read {i}"),
+            )
+            .await
+            .unwrap();
+    }
+
+    let in_memory_default: Vec<_> = state
+        .inner
+        .read()
+        .await
+        .audit
+        .iter()
+        .filter(|e| {
+            e.org_id.as_deref().unwrap_or(crate::auth::DEFAULT_TENANT)
+                == crate::auth::DEFAULT_TENANT
+        })
+        .cloned()
+        .collect();
+    let persisted_default = {
+        let data = state.inner.read().await;
+        state
+            .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
+            .unwrap()
+    };
+    let persisted_other = {
+        let data = state.inner.read().await;
+        state.audit_snapshot_for(&data, "org_other").unwrap()
+    };
+    for mine in [&in_memory_default, &persisted_default] {
+        assert!(
+            mine.iter()
+                .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
+                .count()
+                >= 3,
+            "quiet org reads were evicted: {mine:?}"
+        );
+        assert!(
+            mine.iter().any(|e| e.kind == "activity.saved_view"),
+            "quiet org saved view entry was evicted: {mine:?}"
+        );
+    }
+    assert_eq!(
+        persisted_other
+            .iter()
+            .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
+            .count(),
+        MAX_RETAINED_EVENTS / 4,
+    );
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn schema_and_query_metadata_validate_caller_organisation() {
+    let (_state, app) = app().await;
+    for path in [
+        format!("{ACTIVITY}GetActivitySchema"),
+        format!("{SESSIONS}GetQuerySchema"),
+        format!("{SESSIONS}GetQueryEntities"),
+        format!("{SESSIONS}GetQueryUserIntent"),
+        format!("{SESSIONS}SampleQuery"),
+    ] {
+        let body = if path.ends_with("SampleQuery") {
+            json!({ "entity": "sessions", "limit": 5 })
+        } else {
+            json!({})
+        };
+        let (status, err) = post_as(&app, BAD_ORG, &path, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {err}");
+        let (status, ok_body) = post_as(&app, ALICE, &path, &body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {ok_body}");
+    }
 }

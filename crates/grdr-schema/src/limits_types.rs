@@ -406,6 +406,7 @@ pub struct ServerRestLimits {
     pub cancelled_operations_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
+    pub audit_ring_total_entries: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

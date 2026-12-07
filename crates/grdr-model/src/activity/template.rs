@@ -5,8 +5,24 @@
 //! built only from a fixed vocabulary and counts, never from the target's characters, so
 //! no captured content can reach a pattern, facet or comparison.
 
-const DEPTH_CAP: usize = 8;
-const ARG_CAP: usize = 8;
+use std::sync::OnceLock;
+
+use grdr_schema::limits::load_embedded_limits;
+
+static TEMPLATE_CAPS: OnceLock<Result<(usize, usize), String>> = OnceLock::new();
+
+fn template_caps() -> (usize, usize) {
+    let loaded = TEMPLATE_CAPS.get_or_init(|| {
+        let cfg = load_embedded_limits().map_err(|e| e.to_string())?;
+        let depth = usize::try_from(cfg.activity.target_template_depth_cap).unwrap_or(usize::MAX);
+        let args = usize::try_from(cfg.activity.target_template_arg_cap).unwrap_or(usize::MAX);
+        Ok((depth, args))
+    });
+    match loaded {
+        Ok((depth, args)) => (*depth, *args),
+        Err(_) => (usize::MAX, usize::MAX),
+    }
+}
 
 fn capped(n: usize, cap: usize) -> String {
     if n >= cap {
@@ -42,7 +58,8 @@ fn path_shape(target: &str) -> String {
     let has_ext = segments
         .last()
         .is_some_and(|last| last.trim_start_matches('.').contains('.'));
-    let mut out = format!("path/{anchor}/d{}", capped(segments.len(), DEPTH_CAP));
+    let (depth_cap, _) = template_caps();
+    let mut out = format!("path/{anchor}/d{}", capped(segments.len(), depth_cap));
     if hidden {
         out.push_str("/hidden");
     }
@@ -67,7 +84,8 @@ fn url_shape(rest: &str) -> String {
         .split_once('?')
         .map_or((tail, false), |(p, _)| (p, true));
     let depth = path.split('/').filter(|s| !s.is_empty()).count();
-    let mut out = format!("url/{host_kind}/d{}", capped(depth, DEPTH_CAP));
+    let (depth_cap, _) = template_caps();
+    let mut out = format!("url/{host_kind}/d{}", capped(depth, depth_cap));
     if query {
         out.push_str("/query");
     }
@@ -78,7 +96,8 @@ fn command_shape(target: &str) -> String {
     let args = target.split_whitespace().count();
     let piped = target.contains('|');
     let redirected = target.contains('>') || target.contains('<');
-    let mut out = format!("cmd/a{}", capped(args, ARG_CAP));
+    let (_, arg_cap) = template_caps();
+    let mut out = format!("cmd/a{}", capped(args, arg_cap));
     if piped {
         out.push_str("/pipe");
     }

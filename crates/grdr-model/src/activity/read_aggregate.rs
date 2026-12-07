@@ -35,6 +35,16 @@ struct Acc {
     devices: BTreeSet<String>,
 }
 
+struct KeysRecord<'a>(&'a BTreeMap<String, String>);
+
+type Buckets = BTreeMap<(i64, Vec<String>), Acc>;
+
+/// Which aggregate cells are hidden: the totals in rank order, and every bucket by its key.
+struct HiddenCells {
+    totals: Vec<Cell>,
+    buckets: BTreeMap<(i64, Vec<String>), Cell>,
+}
+
 impl Acc {
     fn add(&mut self, weight: u64, raw: u64, session: &str, device: &str) {
         self.events = self.events.saturating_add(weight);
@@ -56,8 +66,6 @@ impl Acc {
         }
     }
 }
-
-struct KeysRecord<'a>(&'a BTreeMap<String, String>);
 
 impl FilterRecord for KeysRecord<'_> {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
@@ -181,8 +189,6 @@ fn group_fields(
         .collect()
 }
 
-type Buckets = BTreeMap<(i64, Vec<String>), Acc>;
-
 fn accumulate(
     ctx: &ActivityContext<'_>,
     lens: &ResolvedLens,
@@ -257,12 +263,6 @@ fn to_row(
             .collect(),
         suppressed: hidden,
     }
-}
-
-/// Which aggregate cells are hidden: the totals in rank order, and every bucket by its key.
-struct HiddenCells {
-    totals: Vec<Cell>,
-    buckets: BTreeMap<(i64, Vec<String>), Cell>,
 }
 
 /// Suppresses small person-linked groups across the three ways an aggregate can be summed: the
