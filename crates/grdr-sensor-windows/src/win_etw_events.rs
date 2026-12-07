@@ -1038,14 +1038,16 @@ mod tests {
     #[test]
     fn honest_child_and_unrelated_process_raise_no_parent_finding() {
         let source = source_tracking(100, "agent.exe");
-        let honest = process_start_event(100, live_key(std::process::id()), 100);
+        let me = live_key(std::process::id());
+        let honest = process_start_event(100, me, 100);
         let record = handle_event_record(&source.shared, &honest.record).expect("honest");
         assert_eq!(record.lineage, LineageStanding::Member);
 
+        let unrelated_pid = if me.pid == 900_000 { 900_004 } else { 900_000 };
         let unrelated = process_start_event(
             4,
             WindowsProcessKey {
-                pid: 5000,
+                pid: unrelated_pid,
                 creation_time_100ns: 5_000,
             },
             8,

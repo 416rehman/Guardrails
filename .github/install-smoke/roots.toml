@@ -213,6 +213,7 @@ ignore_paths = [
   "reg://HKCU/Software/Microsoft",
   "reg://HKCU/Software/Classes/Local Settings/MuiCache",
   "reg://HKCU/Software/Classes/Local Settings/Software/Microsoft/Windows/Shell/MuiCache",
+  "reg://HKCU/Software/Classes/Local Settings/Software/Microsoft/Windows/CurrentVersion/AppModel/SystemAppData",
 ]
 windows_registry = [
   "HKCU\\Software",

@@ -70,6 +70,9 @@ env:
   COMPOSE_FILE: deploy/compose/embedded.yml:deploy/compose/embedded.ci.yml
   SERVER_HOST: guardrails.example.com
   SERVER_ORIGIN: https://guardrails.example.com:8443
+  # Pinned dated nightly for reproducible builds and bpf-linker 0.13 LLVM ABI compatibility, matching kernel-object.yml.
+  RUST_NIGHTLY_TOOLCHAIN: "nightly-2026-11-22"
+  OBJECT_NAME: grdr-sensor-linux-kernel
 
 jobs:
   server:
@@ -122,9 +125,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      RUST_NIGHTLY_TOOLCHAIN: "nightly-2026-11-22"
-      OBJECT_NAME: grdr-sensor-linux-kernel
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -135,6 +135,7 @@ jobs:
       - id: toolchain
         uses: $/.github/actions/tree-paths
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
@@ -143,12 +144,14 @@ jobs:
         with:
           tool: bpf-linker
       - name: Install the nightly toolchain
-        run: rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
       - name: Build the kernel object
         env:
           BPF_LINKER_DIR: ${{ steps.bpf_linker.outputs.path }}
           RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
-        run: PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core
+        run: |
+          PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core
       - name: Build the manifest signer
         run: cargo build --release --locked -p grdr-sensor-linux --bin grdr-kernel-object-sign
       - name: Stage and sign the kernel object
