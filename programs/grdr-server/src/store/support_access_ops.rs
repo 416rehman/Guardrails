@@ -121,16 +121,8 @@ impl AppState {
         if grant.kind == GrantKind::BreakGlass {
             let (_, cfg) = settings(kv, &grant.org_id)?;
             if !cfg.break_glass_allowed {
-                self.abort_disallowed_break_glass(
-                    &written,
-                    change.stored.map(|s| &s.record),
-                    change.notice,
-                    &operator,
-                    &change.kind,
-                    change.actor,
-                    text,
-                )
-                .await;
+                self.abort_disallowed_break_glass(&written, &change, &operator, text)
+                    .await;
                 return Err(denied(
                     "This organisation has turned operator break-glass off.",
                     "Ask an organisation owner to approve support access instead.",
@@ -172,22 +164,28 @@ impl AppState {
     async fn abort_disallowed_break_glass(
         &self,
         written: &StoredGrant,
-        previous: Option<&SupportGrantRecord>,
-        notice: Option<&'static str>,
+        change: &Change<'_>,
         operator: &OperatorAuditRecord,
-        kind: &str,
-        actor: &str,
         text: String,
     ) {
         let grant = &written.record;
+        let previous = change.stored.map(|s| &s.record);
         if restore_grant(&self.operator_kv, written, previous).is_ok() {
-            self.undo_fail_closed_prefix(grant, notice, operator).await;
+            self.undo_fail_closed_prefix(grant, change.notice, operator)
+                .await;
             return;
         }
-        if let Some(verb) = notice {
+        if let Some(verb) = change.notice {
             self.withdraw_break_glass_notice(grant, verb).await;
         }
-        self.queue_pending_org_audit(&grant.org_id, kind, actor, &grant.id, text, operator);
+        self.queue_pending_org_audit(
+            &grant.org_id,
+            &change.kind,
+            change.actor,
+            &grant.id,
+            text,
+            operator,
+        );
     }
 
     async fn undo_fail_closed_prefix(
