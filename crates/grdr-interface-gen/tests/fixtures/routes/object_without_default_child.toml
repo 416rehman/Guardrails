@@ -1,0 +1,22 @@
+# expect: but no default_child: set default_child
+
+[[route]]
+id = "protect.rules.grant"
+parent = "protect.rules"
+kind = "object"
+segment = "grants/$grantId"
+template = "object"
+title = "route.protect.rules.rule"
+purpose = "route.protect.rules.rule.purpose"
+icon = "nav.rules"
+object_type = "grant"
+
+[[route]]
+id = "protect.rules.grant.overview"
+parent = "protect.rules.grant"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"

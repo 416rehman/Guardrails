@@ -60,7 +60,7 @@ impl JoinMaterial {
     }
 }
 
-fn trust_of(anchors: Option<&str>, pins: &[String]) -> OriginTrust {
+pub(crate) fn trust_of(anchors: Option<&str>, pins: &[String]) -> OriginTrust {
     if anchors.is_some() || !pins.is_empty() {
         OriginTrust::PinnedRoots
     } else {

@@ -129,7 +129,7 @@ fn checked_addresses(
     if addresses.is_empty()
         || addresses
             .iter()
-            .any(|addr| is_forbidden_origin_ip(addr.ip(), trust))
+            .any(|addr| is_forbidden_origin_ip_with_trust(addr.ip(), trust))
     {
         return Err(EnrolCliError::Invalid(
             "enrolment server resolved to no address or a forbidden address".into(),
@@ -150,12 +150,16 @@ fn is_forbidden_origin_host(host: &str, trust: OriginTrust) -> bool {
         return trust == OriginTrust::PublicRoots;
     }
     if let Ok(ip) = norm.trim_matches(['[', ']']).parse::<IpAddr>() {
-        return is_forbidden_origin_ip(ip, trust);
+        return is_forbidden_origin_ip_with_trust(ip, trust);
     }
     false
 }
 
-fn is_forbidden_origin_ip(ip: IpAddr, trust: OriginTrust) -> bool {
+pub(crate) fn is_forbidden_origin_ip(ip: IpAddr) -> bool {
+    is_forbidden_origin_ip_with_trust(ip, OriginTrust::PublicRoots)
+}
+
+fn is_forbidden_origin_ip_with_trust(ip: IpAddr, trust: OriginTrust) -> bool {
     let loopback = match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => {

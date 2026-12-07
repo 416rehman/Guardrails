@@ -28,9 +28,15 @@ import {
   type UserProfile,
 } from "@grdr/api";
 import { ModeControl, Quoted, VerdictBadge } from "@grdr/kit";
+import { CONSOLE_ROUTES, OPERATOR_ROUTES, type ConsoleRouteId } from "@grdr/i18n";
 import { GrdrThemeProvider } from "@grdr/ui";
 import { App } from "@grdr/console";
 import { OperatorApp } from "@grdr/operator";
+
+const pathOf = (id: ConsoleRouteId) => CONSOLE_ROUTES[id].path;
+const rail = () => screen.getByRole("navigation", { name: "Console sections" });
+const subNav = (area: string) => screen.getByRole("navigation", { name: area });
+const crumbsNav = () => screen.getByRole("navigation", { name: "Breadcrumb" });
 
 const overviewFixture: OverviewResponse = {
   server_status: "ok",
@@ -50,7 +56,7 @@ const overviewFixture: OverviewResponse = {
       metric: "2",
       comparison: "vs 0 yesterday",
       action_label: "Inspect sessions",
-      route: "sessions",
+      route: "activity",
       tone: "warning",
     },
   ],
@@ -814,13 +820,17 @@ describe("Console and Operator Plane workflows", () => {
       expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Users" })[0]);
+    fireEvent.click(within(rail()).getByRole("button", { name: "Inventory" }));
+    await waitFor(() => {
+      expect(within(subNav("Inventory")).getByRole("button", { name: "Users" })).toBeTruthy();
+    });
+    fireEvent.click(within(subNav("Inventory")).getByRole("button", { name: "Users" }));
     await waitFor(() => {
       expect(screen.getByText("Users & risk directory")).toBeTruthy();
       expect(screen.getAllByText("Maya Chen").length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0]);
+    fireEvent.click(within(rail()).getByRole("button", { name: "Activity" }));
     await waitFor(() => {
       expect(screen.getByRole("radio", { name: "Trace" })).toBeTruthy();
     });
@@ -842,14 +852,13 @@ describe("Console and Operator Plane workflows", () => {
     fireEvent.click(hostLinks[0]);
     await waitFor(() => {
       expect(screen.getByText("Device assurance matrix")).toBeTruthy();
-      const breadcrumbNav = screen.getByRole("navigation", { name: "Breadcrumb" });
-      expect(within(breadcrumbNav).getByRole("button", { name: "Home" })).toBeTruthy();
-      expect(within(breadcrumbNav).getByText("devbox.local")).toBeTruthy();
+      expect(within(crumbsNav()).getByRole("button", { name: "Inventory" })).toBeTruthy();
+      expect(within(crumbsNav()).getByRole("button", { name: "Devices" })).toBeTruthy();
+      expect(within(crumbsNav()).getByText("devbox.local")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Close Device assurance matrix" }));
-    const breadcrumbNav = screen.getByRole("navigation", { name: "Breadcrumb" });
-    fireEvent.click(within(breadcrumbNav).getByRole("button", { name: "Home" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Home" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "rule-1" })).toBeTruthy();
     });
@@ -895,9 +904,9 @@ describe("Console and Operator Plane workflows", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Inventory" })[0]);
 
     await waitFor(() => {
-      expect(screen.getByRole("radio", { name: "Connect & MDM" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Add devices" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("radio", { name: "Connect & MDM" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add devices" }));
 
     await waitFor(() => {
       expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
@@ -928,12 +937,11 @@ describe("Console and Operator Plane workflows", () => {
       expect(screen.getByText("Secret expires in 9 days")).toBeTruthy();
     });
 
-    const sidebar = screen.getByRole("navigation", { name: "Console sections" });
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Protect" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Protect" }));
     await waitFor(() => {
-      expect(within(sidebar).getByRole("button", { name: "Browser AI" })).toBeTruthy();
+      expect(within(subNav("Protect")).getByRole("button", { name: "Browser" })).toBeTruthy();
     });
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Browser AI" }));
+    fireEvent.click(within(subNav("Protect")).getByRole("button", { name: "Browser" }));
 
     await waitFor(() => {
       expect(screen.getAllByText("ChatGPT").length).toBeGreaterThan(0);
@@ -966,73 +974,73 @@ describe("Console and Operator Plane workflows", () => {
     });
   });
 
-  it("supports 3-group categorized sidebar sub-nav and interactive breadcrumbs", async () => {
+  it("renders the registry rail groups, area sub-navigation and trail breadcrumbs", async () => {
     installFetchMock();
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("Overview")).toBeTruthy();
-      expect(screen.getByText("Fleet & Activity")).toBeTruthy();
-      expect(screen.getByText("Protection & Response")).toBeTruthy();
+      expect(within(rail()).getByText("Monitor")).toBeTruthy();
+      expect(within(rail()).getByText("Control")).toBeTruthy();
+      expect(within(rail()).getByText("Administer")).toBeTruthy();
     });
 
-    const sidebar = screen.getByRole("navigation", { name: "Console sections" });
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Agents" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Inventory" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(pathOf("inventory.devices"));
+      expect(screen.getByText("Enrolled devices (1)")).toBeTruthy();
+      expect(within(rail()).getByRole("button", { name: "Inventory" }).getAttribute("aria-current")).toBe(
+        "page",
+      );
+    });
+
+    fireEvent.click(within(subNav("Inventory")).getByRole("button", { name: "Agents" }));
     await waitFor(() => {
       expect(screen.getByText("Discovered AI agents (1)")).toBeTruthy();
-      const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
-      expect(within(crumbs).getByText("Agents")).toBeTruthy();
+      expect(within(crumbsNav()).getByText("Agents")).toBeTruthy();
+      expect(
+        within(subNav("Inventory")).getByRole("button", { name: "Agents" }).getAttribute("aria-current"),
+      ).toBe("page");
+      expect(document.title).toContain("Agents");
     });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "MCP servers" }));
+    fireEvent.click(within(subNav("Inventory")).getByRole("button", { name: "MCP servers" }));
     await waitFor(() => {
       expect(screen.getAllByText("MCP servers (1)").length).toBeGreaterThan(0);
-      const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
-      expect(within(crumbs).getByText("MCP servers")).toBeTruthy();
+      expect(within(crumbsNav()).getByText("MCP servers")).toBeTruthy();
     });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Skills & rules" }));
+    fireEvent.click(within(subNav("Inventory")).getByRole("button", { name: "Skills" }));
     await waitFor(() => {
       expect(screen.getByText("Skills, rules & plugins (1)")).toBeTruthy();
-      const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
-      expect(within(crumbs).getByText("Skills & rules")).toBeTruthy();
+      expect(within(crumbsNav()).getByText("Skills")).toBeTruthy();
     });
 
-    const crumbsAfterSkills = screen.getByRole("navigation", { name: "Breadcrumb" });
-    fireEvent.click(within(crumbsAfterSkills).getByRole("button", { name: "Inventory" }));
+    fireEvent.click(within(crumbsNav()).getByRole("button", { name: "Inventory" }));
     await waitFor(() => {
+      expect(window.location.pathname).toBe(pathOf("inventory.devices"));
       expect(screen.getByText("Enrolled devices (1)")).toBeTruthy();
-      expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Endpoints")).toBeTruthy();
     });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Protect" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Protect" }));
     await waitFor(() => {
-      expect(within(sidebar).getByRole("button", { name: "Browser AI" })).toBeTruthy();
+      expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Browser AI" }));
+    fireEvent.click(within(subNav("Protect")).getByRole("button", { name: "Browser" }));
     await waitFor(() => {
-      expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Browser AI")).toBeTruthy();
+      expect(window.location.pathname).toBe(pathOf("protect.browser"));
+      expect(within(crumbsNav()).getByText("Browser")).toBeTruthy();
     });
 
-    fireEvent.click(
-      within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", {
-        name: "Protect",
-      }),
-    );
+    fireEvent.click(within(crumbsNav()).getByRole("button", { name: "Protect" }));
     await waitFor(() => {
       expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Sessions" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Settings" }));
     await waitFor(() => {
-      expect(within(sidebar).getByRole("button", { name: "Trace waterfall" })).toBeTruthy();
-    });
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Trace waterfall" }));
-    await waitFor(() => {
-      expect(screen.getByText(/Decomposed shell actions/)).toBeTruthy();
-      expect(
-        within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Trace waterfall"),
-      ).toBeTruthy();
+      expect(window.location.pathname).toBe(pathOf("settings.privacy"));
+      expect(within(subNav("Settings")).getByText("Trust & privacy")).toBeTruthy();
+      expect(within(subNav("Settings")).getByRole("button", { name: "Frameworks" })).toBeTruthy();
     });
   });
 
@@ -1083,9 +1091,8 @@ describe("Console and Operator Plane workflows", () => {
 
     installFetchMock({ devices: manyDevices });
 
+    window.history.replaceState(null, "", pathOf("inventory.agents"));
     render(<App />);
-    const sidebar = await screen.findByRole("navigation", { name: "Console sections" });
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Agents" }));
 
     await waitFor(() => {
       expect(screen.getByText("Discovered AI agents (60)")).toBeTruthy();
@@ -1161,7 +1168,7 @@ describe("Console and Operator Plane workflows", () => {
       ],
     }));
 
-    window.history.replaceState(null, "", "/inventory/endpoints?device=dev-1");
+    window.history.replaceState(null, "", `${pathOf("inventory.devices")}?device=dev-1`);
     installFetchMock();
     const { unmount } = render(<App />);
 
@@ -1172,18 +1179,22 @@ describe("Console and Operator Plane workflows", () => {
     });
     unmount();
 
-    window.history.replaceState(null, "", "/sessions/trace?sessionId=sess-1&turn=2");
+    window.history.replaceState(
+      null,
+      "",
+      `${pathOf("activity.sessions")}?view=trace&sessionId=sess-1&turn=2`,
+    );
     installFetchMock();
     const traceRender = render(<App />);
     await waitFor(() => {
       expect(screen.getByText(/Decomposed shell actions/)).toBeTruthy();
       const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
-      expect(within(crumbs).getByText("Trace waterfall")).toBeTruthy();
+      expect(within(crumbs).getByRole("button", { name: "Sessions" })).toBeTruthy();
       expect(within(crumbs).getByText("sess-1")).toBeTruthy();
     });
     traceRender.unmount();
 
-    window.history.replaceState(null, "", "/inventory/agents?pageToken=25&page=1");
+    window.history.replaceState(null, "", `${pathOf("inventory.agents")}?pageToken=25&page=1`);
     installFetchMock({ devices: manyDevices });
     const agentsPageRender = render(<App />);
     await waitFor(() => {
@@ -1191,7 +1202,7 @@ describe("Console and Operator Plane workflows", () => {
     });
     agentsPageRender.unmount();
 
-    window.history.replaceState(null, "", "/audit");
+    window.history.replaceState(null, "", OPERATOR_ROUTES["op.activity"].path);
     installFetchMock();
     render(<OperatorApp />);
     await waitFor(() => {
@@ -1212,33 +1223,33 @@ describe("Console and Operator Plane workflows", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "Inventory" })[0]);
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/inventory/endpoints");
+      expect(window.location.pathname).toBe(pathOf("inventory.devices"));
       expect(screen.getByText("Enrolled devices (1)")).toBeTruthy();
     });
 
     fireEvent.click(screen.getAllByText("devbox.local")[0]);
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/inventory/endpoints");
+      expect(window.location.pathname).toBe(pathOf("inventory.devices"));
       expect(window.location.search).toContain("device=dev-1");
       expect(screen.getByText("Device assurance matrix")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Protect" }));
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/protect/rules");
+      expect(window.location.pathname).toBe(pathOf("protect.rules"));
       expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
 
     window.history.back();
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/inventory/endpoints");
+      expect(window.location.pathname).toBe(pathOf("inventory.devices"));
       expect(window.location.search).toContain("device=dev-1");
       expect(screen.getByText("Device assurance matrix")).toBeTruthy();
     });
 
     window.history.back();
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/inventory/endpoints");
+      expect(window.location.pathname).toBe(pathOf("inventory.devices"));
       expect(screen.queryByText("Device assurance matrix")).toBeNull();
     });
 
@@ -1253,10 +1264,9 @@ describe("Console and Operator Plane workflows", () => {
       expect(window.location.search).not.toContain("device=");
     });
 
-    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
-    fireEvent.click(within(crumbs).getByRole("button", { name: "Home" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Home" }));
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/");
+      expect(window.location.pathname).toBe(pathOf("home"));
     });
   });
 
@@ -1334,32 +1344,36 @@ describe("Console and Operator Plane workflows", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "rule-1" }));
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/protect/rules");
+      expect(window.location.pathname).toBe(pathOf("protect.rules"));
       expect(window.location.search).toContain("ruleId=rule-1");
       const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
-      expect(within(crumbs).getByRole("button", { name: "Policy rules" })).toBeTruthy();
+      expect(within(crumbs).getByRole("button", { name: "Rules" })).toBeTruthy();
       expect(within(crumbs).getByText("rule-1")).toBeTruthy();
     });
 
     fireEvent.click(
       within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", {
-        name: "Policy rules",
+        name: "Rules",
       }),
     );
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/protect/rules");
+      expect(window.location.pathname).toBe(pathOf("protect.rules"));
       expect(window.location.search).not.toContain("ruleId=");
     });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Users" })[0]);
+    fireEvent.click(within(rail()).getByRole("button", { name: "Inventory" }));
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/users");
+      expect(within(subNav("Inventory")).getByRole("button", { name: "Users" })).toBeTruthy();
+    });
+    fireEvent.click(within(subNav("Inventory")).getByRole("button", { name: "Users" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(pathOf("inventory.users"));
       expect(screen.getAllByRole("button", { name: "Maya Chen" }).length).toBeGreaterThan(0);
     });
 
     fireEvent.click(screen.getAllByRole("button", { name: "Maya Chen" })[0]);
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/users");
+      expect(window.location.pathname).toBe(pathOf("inventory.users"));
       expect(window.location.search).toContain("userId=usr-1");
       const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
       expect(within(crumbs).getByRole("button", { name: "Users" })).toBeTruthy();
@@ -1368,7 +1382,7 @@ describe("Console and Operator Plane workflows", () => {
 
     fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Users" }));
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/users");
+      expect(window.location.pathname).toBe(pathOf("inventory.users"));
       expect(window.location.search).not.toContain("userId=");
     });
   });

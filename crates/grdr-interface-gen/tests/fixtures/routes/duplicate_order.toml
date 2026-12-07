@@ -1,0 +1,12 @@
+# expect: order 1 repeats under 'protect'
+
+[[route]]
+id = "protect.first_again"
+parent = "protect"
+kind = "page"
+segment = "first-again"
+template = "collection"
+order = 1
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
