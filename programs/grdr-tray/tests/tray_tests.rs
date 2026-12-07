@@ -9,7 +9,7 @@ use grdr_tray::shell::{
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
 use grdr_ui_model::{
-    AppVm, NotificationCandidate, NotificationKind, PauseState, RenderTier, Screen,
+    AppVm, NotificationCandidate, NotificationKind, PauseState, RenderTier, RouteId,
     coalesce_notifications, kill_switch_approval_args,
 };
 use grdr_wire::limits::embedded_limits;
@@ -26,13 +26,32 @@ fn render_tier_selection_falls_back_gracefully() {
 #[test]
 fn deep_links_route_or_reject_fail_closed() {
     assert_eq!(
-        parse_deep_link("grdr://open/privacy"),
-        Ok(DeepLinkTarget::Screen(Screen::Privacy))
+        parse_deep_link("grdr://open/settings.privacy"),
+        Ok(DeepLinkTarget::Route(RouteId::SettingsPrivacy))
     );
     assert_eq!(
-        parse_deep_link("grdr://open/sessions"),
-        Ok(DeepLinkTarget::Screen(Screen::MyActivity))
+        parse_deep_link("grdr://open/activity.sessions"),
+        Ok(DeepLinkTarget::Route(RouteId::ActivitySessions))
     );
+    assert_eq!(
+        parse_deep_link("grdr://open/activity/rcpt-7"),
+        Ok(DeepLinkTarget::Route(RouteId::Activity))
+    );
+    assert_eq!(
+        parse_deep_link("grdr://open/"),
+        Ok(DeepLinkTarget::Route(RouteId::Home))
+    );
+    for unknown in [
+        "grdr://open/privacy",
+        "grdr://open/sessions",
+        "grdr://open/../escape",
+        "grdr://open/respond.findings",
+    ] {
+        assert!(
+            matches!(parse_deep_link(unknown), Err(TrayError::InvalidDeepLink(_))),
+            "{unknown} must not open"
+        );
+    }
     assert_eq!(
         parse_deep_link("grdr://approval/rcpt-99"),
         Ok(DeepLinkTarget::Approval("rcpt-99".to_owned()))
@@ -215,13 +234,7 @@ fn native_shell_validates_snooze_routes_quit_and_menu_labels() {
             .is_err()
     );
     assert!(
-        shell
-            .launch_action(
-                &TrayAction::OpenMainUi {
-                    route: "../escape".to_owned()
-                },
-                RenderTier::Full
-            )
+        serde_json::from_str::<TrayAction>(r#"{"action":"open_main_ui","route":"../escape"}"#)
             .is_err()
     );
     assert!(
