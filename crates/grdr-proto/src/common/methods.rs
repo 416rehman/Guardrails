@@ -7,7 +7,6 @@ const OVERVIEW_SVC: &str = "grdr.api.overview.v1alpha1.OverviewService";
 const VERDICT_SVC: &str = "grdr.api.verdict.v1alpha1.VerdictService";
 const POLICY_SVC: &str = "grdr.api.policy.v1alpha1.PolicyService";
 const INVENTORY_SVC: &str = "grdr.api.inventory.v1alpha1.InventoryService";
-const SESSION_SVC: &str = "grdr.api.activity.v1alpha1.SessionService";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdempotencyLevel {
@@ -464,78 +463,6 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         IdempotencyLevel::Unknown,
         "integrations:write",
         AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    rpc!(
-        SESSION_SVC,
-        "ListSessions",
-        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
-        IdempotencyLevel::NoSideEffects,
-        "activity:read",
-        AuditClass::SensitiveRead,
-        RateClass::Standard,
-        ConfirmClass::None,
-        true,
-        Some(CollectionKind::Sessions)
-    ),
-    rpc!(
-        SESSION_SVC,
-        "GetSession",
-        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
-        IdempotencyLevel::NoSideEffects,
-        "activity:read",
-        AuditClass::SensitiveRead,
-        RateClass::Interactive,
-        ConfirmClass::None,
-        true,
-        Some(CollectionKind::Sessions)
-    ),
-    rpc!(
-        SESSION_SVC,
-        "GetQuerySchema",
-        "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
-        IdempotencyLevel::NoSideEffects,
-        "activity:read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    rpc!(
-        SESSION_SVC,
-        "GetQueryEntities",
-        "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
-        IdempotencyLevel::NoSideEffects,
-        "activity:read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    rpc!(
-        SESSION_SVC,
-        "GetQueryUserIntent",
-        "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
-        IdempotencyLevel::NoSideEffects,
-        "activity:read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    rpc!(
-        SESSION_SVC,
-        "SampleQuery",
-        "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
-        IdempotencyLevel::NoSideEffects,
-        "activity:read",
-        AuditClass::SensitiveRead,
         RateClass::Interactive,
         ConfirmClass::None,
         false,

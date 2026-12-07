@@ -1045,7 +1045,7 @@ fn pins_with_an_explicit_proxy_refuse_a_target_that_is_the_proxy_host() {
         let plan = ValidatedDialPlan {
             host: target.to_owned(),
             port,
-            selected_ip: target_ip,
+            selected_ip: Some(target_ip),
             selected_proxy_ip: Some(target_ip),
             proxy,
             rung: TransportRung::ExplicitProxyHttp11,

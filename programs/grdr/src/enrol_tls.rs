@@ -85,11 +85,44 @@ async fn verify_origin(
 ) -> Result<EnrolmentVerdict, EnrolCliError> {
     let limits = crate::brand::cli_limits().map_err(EnrolCliError::Invalid)?;
     let timeout = Duration::from_millis(limits.enrolment_verify_timeout_ms);
+    let proxied = grdr_egress::proxy_applies_to(&origin);
+    let target = prepare_pinned_target(&origin, trust, timeout, proxied).await?;
+    let max_response_bytes = usize::try_from(limits.enrolment_credential_max_bytes)
+        .map_err(|_| EnrolCliError::Invalid("enrolment size limit is out of range".into()))?;
+    grdr_egress::verify_enrolment(target, token, tls, timeout, max_response_bytes)
+        .await
+        .map_err(|_| {
+            EnrolCliError::Invalid("could not verify the enrolment server over HTTPS".into())
+        })
+}
+
+async fn prepare_pinned_target(
+    origin: &Url,
+    trust: OriginTrust,
+    timeout: Duration,
+    proxied: bool,
+) -> Result<PinnedTarget, EnrolCliError> {
+    if origin.scheme() != "https" {
+        return Err(EnrolCliError::Invalid(
+            "server address must be an HTTPS origin".into(),
+        ));
+    }
     let port = origin.port().unwrap_or(443);
     let host = origin
         .host()
         .ok_or_else(|| EnrolCliError::Invalid("enrolment server address has no host".into()))?;
+    if let Some(host_str) = origin.host_str()
+        && is_forbidden_origin_host(host_str, trust)
+    {
+        return Err(EnrolCliError::Invalid(
+            match trust {
+                OriginTrust::PublicRoots => "a loopback, link-local or cloud metadata address is not a server origin; a server on this machine needs its enrolment file, which carries its TLS root".into(),
+                OriginTrust::PinnedRoots => "a link-local or cloud metadata address is not a server origin".into(),
+            },
+        ));
+    }
     let addrs = match host {
+        url::Host::Domain(_) if proxied => Vec::new(),
         url::Host::Domain(domain) => {
             let lookup = tokio::net::lookup_host((domain, port));
             let addresses = tokio::time::timeout(timeout, lookup)
@@ -106,19 +139,12 @@ async fn verify_origin(
             checked_addresses(std::iter::once(SocketAddr::from((ip, port))), trust)?
         }
     };
-    let target = PinnedTarget {
+    Ok(PinnedTarget {
         host: host.to_string(),
-        url: origin,
+        url: origin.clone(),
         port,
         addrs,
-    };
-    let max_response_bytes = usize::try_from(limits.enrolment_credential_max_bytes)
-        .map_err(|_| EnrolCliError::Invalid("enrolment size limit is out of range".into()))?;
-    grdr_egress::verify_enrolment(target, token, tls, timeout, max_response_bytes)
-        .await
-        .map_err(|_| {
-            EnrolCliError::Invalid("could not verify the enrolment server over HTTPS".into())
-        })
+    })
 }
 
 fn checked_addresses(
@@ -263,5 +289,45 @@ mod tests {
         assert!(checked_addresses(loopback.into_iter(), PINNED).is_ok());
         assert!(checked_addresses(loopback.into_iter(), PUBLIC).is_err());
         assert!(https_origin("https://10.0.0.5:8443", PUBLIC).is_ok());
+    }
+
+    #[tokio::test]
+    async fn proxied_domain_skips_local_dns_while_preserving_origin_trust_and_direct_requires_dns()
+    {
+        let timeout = Duration::from_millis(200);
+        let unresolvable = Url::parse("https://no-local-dns.invalid:8443").expect("url");
+        let direct = prepare_pinned_target(&unresolvable, PUBLIC, timeout, false).await;
+        assert!(
+            matches!(direct, Err(EnrolCliError::Invalid(ref msg)) if msg.contains("cannot resolve enrolment server")),
+            "direct unresolvable domain must fail DNS: {direct:?}"
+        );
+
+        let proxied = prepare_pinned_target(&unresolvable, PUBLIC, timeout, true)
+            .await
+            .expect("proxied domain skips local DNS");
+        assert!(proxied.addrs.is_empty());
+        assert_eq!(proxied.host, "no-local-dns.invalid");
+
+        let metadata_ip = Url::parse("https://169.254.169.254:8443").expect("url");
+        assert!(
+            prepare_pinned_target(&metadata_ip, PINNED, timeout, true)
+                .await
+                .is_err(),
+            "forbidden IP literal still fails OriginTrust even when proxied"
+        );
+        let loopback_host = Url::parse("https://localhost:8443").expect("url");
+        assert!(
+            prepare_pinned_target(&loopback_host, PUBLIC, timeout, true)
+                .await
+                .is_err(),
+            "OriginTrust host check stays active when proxied"
+        );
+        let http_scheme = Url::parse("http://no-local-dns.invalid:8443").expect("url");
+        assert!(
+            prepare_pinned_target(&http_scheme, PUBLIC, timeout, true)
+                .await
+                .is_err(),
+            "HTTPS scheme check stays active when proxied"
+        );
     }
 }

@@ -124,6 +124,7 @@ pub async fn admit_deployment_key(
     let (deployment_key, rollback) = st
         .app
         .admit_endpoint(
+            &ctx.tenant_id,
             &req.deployment_key_id,
             &req.device_id,
             &trusted_key,

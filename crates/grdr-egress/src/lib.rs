@@ -23,7 +23,7 @@ pub use enrol_verify::{
     EnrolmentTlsTrust, EnrolmentVerdict, enrolment_tls_config, verify_enrolment,
 };
 pub use error::EgressError;
-pub use http::{HttpRequest, HttpResponse, send, send_pinned};
+pub use http::{HttpRequest, HttpResponse, proxy_applies_to, send, send_pinned};
 pub use outcome::DeliveryOutcome;
 pub use policy::{EgressPolicy, OrgEgressSettings};
 pub use target::{

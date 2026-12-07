@@ -90,6 +90,9 @@ key_max_chars = 1024
 state_reset_request_ttl_s = 86400
 # How far ahead of the daemon clock a state reset request may be dated (clock correction).
 state_reset_request_max_future_s = 300
+# Maximum entries in server-sent reader or locked-rule lists and maximum characters per enrolment text identifier.
+server_list_max_items = 256
+server_text_max_chars = 256
 
 [endpoint.prompts]
 median_per_dev_day = 3
@@ -278,6 +281,8 @@ max_devices_default = 10000
 token_ttl_hours = 24
 verify_rate_per_min_per_ip = 20
 device_request_nonces = 1024
+# Maximum characters in a deployment identifier written or accepted by the server.
+deployment_id_max_chars = 128
 
 [server.tls]
 max_pem_bytes = 131072

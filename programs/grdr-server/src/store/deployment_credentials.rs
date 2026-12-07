@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::device_credentials::{
-    DeploymentCredential, DeviceCredential, check_enrol_slot, forbidden, invalid_proof, valid_key,
+    DeploymentCredential, DeviceCredential, check_enrol_slot, ensure_tenant_realm, forbidden,
+    invalid_proof, valid_key,
 };
 
 /// The domain of the keyed digest a deployment key is stored as.
@@ -180,12 +181,14 @@ impl AppState {
         )
     }
 
-    pub(crate) fn deployment_keys(&self) -> Result<Vec<DeploymentKey>, CodedError> {
+    pub(crate) fn deployment_keys(&self, org_id: &str) -> Result<Vec<DeploymentKey>, CodedError> {
+        ensure_tenant_realm(org_id)?;
         let now = Timestamp::now().to_string();
         let mut keys: Vec<_> = self
             .credentials()?
             .deployment_keys
             .into_values()
+            .filter(|entry| entry.org_id == org_id)
             .map(|entry| {
                 let mut key = entry.key;
                 key.status = key.effective_status(&now);
@@ -198,16 +201,22 @@ impl AppState {
 
     pub(crate) fn revoke_deployment_credential(
         &self,
+        org_id: &str,
         id: &str,
     ) -> Result<(DeploymentKey, DeploymentKeyStatus), CodedError> {
+        ensure_tenant_realm(org_id)?;
         self.update_credentials(|credentials| {
-            let entry = credentials.deployment_keys.get_mut(id).ok_or_else(|| {
-                CodedError::new(
-                    CODE_NOT_FOUND,
-                    "Deployment key was not found.",
-                    "Refresh the deployment key list.",
-                )
-            })?;
+            let entry = credentials
+                .deployment_keys
+                .get_mut(id)
+                .filter(|entry| entry.org_id == org_id)
+                .ok_or_else(|| {
+                    CodedError::new(
+                        CODE_NOT_FOUND,
+                        "Deployment key was not found.",
+                        "Refresh the deployment key list.",
+                    )
+                })?;
             let previous = entry.key.status;
             entry.key.status = DeploymentKeyStatus::Revoked;
             Ok((entry.key.clone(), previous))

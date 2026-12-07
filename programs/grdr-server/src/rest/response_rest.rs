@@ -189,7 +189,7 @@ pub async fn list_deployment_keys(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
         return api_error_json_response(&err);
     }
-    let keys = match state.deployment_keys() {
+    let keys = match state.deployment_keys(&auth.tenant_id) {
         Ok(keys) => keys.iter().map(deployment_key_to_proto).collect::<Vec<_>>(),
         Err(err) => return api_error_json_response(&err.into()),
     };
@@ -205,7 +205,7 @@ pub async fn get_deployment_key(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
         return api_error_json_response(&err);
     }
-    let found = match state.deployment_keys() {
+    let found = match state.deployment_keys(&auth.tenant_id) {
         Ok(keys) => keys
             .iter()
             .find(|k| k.id == id)
@@ -272,7 +272,7 @@ pub async fn delete_deployment_key(
     ) {
         return api_error_json_response(&err);
     }
-    match state.revoke_deployment_key(&id).await {
+    match state.revoke_deployment_key(&auth.tenant_id, &id).await {
         Ok(key) => {
             state.bump_revision(CollectionKind::Keys);
             Json(json!({ "key": deployment_key_to_proto(&key) })).into_response()

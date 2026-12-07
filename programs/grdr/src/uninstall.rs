@@ -29,6 +29,7 @@ const UNINSTALL_TYPE: &str = "uninstall";
 const API_VERSION: &str = "grdr.cli.v1alpha1";
 const REFUSED_EXIT: u8 = 4;
 
+// grdr:allow-s4 clap parses independent CLI flags (--keep-data, --package-removal, --json)
 #[derive(Debug, Clone, Args)]
 pub struct UninstallCliArgs {
     /// Keep this device's state and identity, so a reinstall finds the same device.

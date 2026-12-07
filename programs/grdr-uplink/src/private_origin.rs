@@ -8,12 +8,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use crate::allowlist::{AllowEntry, ParsedHttpsTarget, ipv4_mask};
 use crate::error::UplinkError;
 
-/// Return true if `ip` belongs to an RFC 1918 private IPv4 network (`10/8`, `172.16/12`, `192.168/16`).
-#[must_use]
-pub fn is_rfc1918_ipv4(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if v4.is_private())
-}
-
 /// The private server origins a dialer admits in `NetworkMode::Standard`. Configured origins name
 /// RFC 1918 ranges or DNS names; only the one origin of a server pinned by an administrator,
 /// by CA certificate or by key, may sit on a loopback address.
@@ -60,6 +54,12 @@ impl PrivateServerOrigins {
     pub fn admits_address_class(&self, ip: IpAddr) -> bool {
         is_rfc1918_ipv4(ip) || (self.loopback && ip.is_loopback())
     }
+}
+
+/// Return true if `ip` belongs to an RFC 1918 private IPv4 network (`10/8`, `172.16/12`, `192.168/16`).
+#[must_use]
+pub fn is_rfc1918_ipv4(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_private())
 }
 
 /// The one origin a server pinned by CA certificate or by key may use on a private

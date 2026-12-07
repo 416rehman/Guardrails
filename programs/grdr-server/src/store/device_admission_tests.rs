@@ -337,10 +337,12 @@ async fn a_wrong_or_revoked_key_is_refused() {
         .await;
     assert_ne!(status, StatusCode::OK);
     assert!(fleet.state.enrolment_offer("grdr_wk_wrong").await.is_err());
-    let id = fleet.state.deployment_keys().expect("keys")[0].id.clone();
+    let id = fleet.state.deployment_keys(DEFAULT_TENANT).expect("keys")[0]
+        .id
+        .clone();
     fleet
         .state
-        .revoke_deployment_credential(&id)
+        .revoke_deployment_credential(DEFAULT_TENANT, &id)
         .expect("revoke");
     let (status, _) = fleet.device_call(&device, Some(&token), false).await;
     assert_ne!(status, StatusCode::OK);
@@ -364,7 +366,7 @@ async fn concurrent_joins_never_exceed_the_key_quota() {
         .count();
     assert_eq!(joined, 1);
     assert_eq!(
-        fleet.state.deployment_keys().expect("keys")[0].used_count,
+        fleet.state.deployment_keys(DEFAULT_TENANT).expect("keys")[0].used_count,
         1
     );
 }
@@ -672,7 +674,13 @@ async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_or
             .await;
         assert!(refused.is_err(), "{org}");
     }
-    assert!(fleet.state.deployment_keys().expect("keys").is_empty());
+    assert!(
+        fleet
+            .state
+            .deployment_keys(DEFAULT_TENANT)
+            .expect("keys")
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -781,4 +789,400 @@ async fn demo_seed_registers_default_org_credentials_without_leaking_to_other_or
             .is_empty(),
         "demo-seeded devices must not appear in unrelated orgs"
     );
+}
+
+#[tokio::test]
+async fn released_device_reenrols_with_key_quota_and_routine_checkin_skips_credential_writes() {
+    let fleet = Fleet::new();
+    let token_one = fleet.key(DEFAULT_TENANT, false, 1).await;
+    let token_two = fleet.key(DEFAULT_TENANT, false, 2).await;
+    let device = TestEndpoint::named(&fleet.state, "rejoin-server-dev");
+
+    // 1. Initial join spends token_one (1/1).
+    let (status, reply) = fleet.device_call(&device, Some(&token_one), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply = reply.expect("reply");
+    assert_eq!(
+        reply.enrolment.expect("enrolment").admission,
+        DeviceAdmission::Admitted
+    );
+
+    let ver_before = fleet
+        .state
+        .kv
+        .get::<serde_json::Value>("device_credentials", DEFAULT_TENANT)
+        .expect("kv get")
+        .expect("credentials")
+        .version;
+
+    // 2. Routine check-in (leaving = false) must not rewrite device_credentials (H1).
+    let (status, _) = fleet.device_call(&device, None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    let ver_after = fleet
+        .state
+        .kv
+        .get::<serde_json::Value>("device_credentials", DEFAULT_TENANT)
+        .expect("kv get")
+        .expect("credentials")
+        .version;
+    assert_eq!(
+        ver_before, ver_after,
+        "routine check-in must not rewrite device_credentials"
+    );
+
+    // 3. Releasing a device keeps it check-in reachable as Released, and re-enrolling spends token_two.
+    fleet
+        .state
+        .release_device(DEFAULT_TENANT, &device.id, "admin")
+        .await
+        .expect("release");
+    let (status, released_reply) = fleet.device_call(&device, None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        released_reply
+            .expect("reply")
+            .enrolment
+            .expect("enrolment")
+            .admission,
+        DeviceAdmission::Released
+    );
+    // Repeat leaving check-in while already Released skips credential writes (H1).
+    let ver_released = fleet
+        .state
+        .kv
+        .get::<serde_json::Value>("device_credentials", DEFAULT_TENANT)
+        .expect("kv get")
+        .expect("credentials")
+        .version;
+    let (status, _) = fleet.device_call(&device, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        fleet
+            .state
+            .kv
+            .get::<serde_json::Value>("device_credentials", DEFAULT_TENANT)
+            .expect("kv get")
+            .expect("credentials")
+            .version,
+        ver_released
+    );
+
+    // Re-enrol via ENROL_DEVICE_PATH with token_two consumes 1 use and returns Admitted.
+    let (status, rejoin_reply) = fleet.device_call(&device, Some(&token_two), false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        rejoin_reply
+            .expect("reply")
+            .enrolment
+            .expect("enrolment")
+            .admission,
+        DeviceAdmission::Admitted
+    );
+    let keys = fleet.state.deployment_keys(DEFAULT_TENANT).expect("keys");
+    let key_two = keys.iter().find(|k| k.max_uses == 2).expect("key two");
+    assert_eq!(key_two.used_count, 1);
+
+    // 4. Attempting ENROL_DEVICE_PATH while still Admitted (force-left case) fails closed without spending quota.
+    let (status, _) = fleet.device_call(&device, Some(&token_two), false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let key_two_after = fleet
+        .state
+        .deployment_keys(DEFAULT_TENANT)
+        .expect("keys")
+        .into_iter()
+        .find(|k| k.max_uses == 2)
+        .expect("key two");
+    assert_eq!(key_two_after.used_count, 1);
+}
+
+#[tokio::test]
+async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_credentials() {
+    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    state.device_endpoint.origin = Some("https://fleet.example.test".into());
+    let app = crate::routes::build_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig {
+            api_token: Some(CONSOLE_TOKEN.into()),
+            operator_token: Some(OPERATOR_TOKEN.into()),
+            ..Default::default()
+        },
+    );
+    let fleet = Fleet { state, app };
+
+    // Create default-org key and org-b key + device in org-b.
+    let created_default = fleet
+        .state
+        .create_deployment_key(
+            DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Default Wave".into(),
+                wave: String::new(),
+                install_profile: "protected".into(),
+                max_uses: 5,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: vec!["ops".into()],
+            },
+        )
+        .await
+        .expect("default key");
+    let token_org_b = fleet.key_in("org-b", false).await;
+    let key_org_b_id = fleet.state.deployment_keys("org-b").expect("org-b keys")[0]
+        .id
+        .clone();
+    let dev_org_b = TestEndpoint::named(&fleet.state, "dev-org-b-iso");
+    let (status, _) = fleet
+        .device_call(&dev_org_b, Some(&token_org_b), false)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let rep_kp = grdr_crypto::SigningKeypair::generate().expect("rep key");
+    let rep_key =
+        grdr_model::TrustedKeyInfo::device_key(rep_kp.key_id().to_owned(), rep_kp.public_key_b64());
+
+    // 1. Cross-tenant store checks: DEFAULT_TENANT cannot view, revoke, render MDM, admit, revoke device, or allow re-enrolment for org-b.
+    let default_cfg = fleet
+        .state
+        .connect_config(DEFAULT_TENANT)
+        .await
+        .expect("default cfg");
+    assert!(
+        default_cfg
+            .deployment_keys
+            .iter()
+            .all(|k| k.id != key_org_b_id),
+        "GetConnectConfig must not leak org-b keys to DEFAULT_TENANT"
+    );
+    assert!(
+        fleet
+            .state
+            .deployment_keys(DEFAULT_TENANT)
+            .expect("default keys")
+            .iter()
+            .all(|k| k.id != key_org_b_id)
+    );
+    assert!(
+        fleet
+            .state
+            .revoke_deployment_key(DEFAULT_TENANT, &key_org_b_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .revoke_deployment_credential(DEFAULT_TENANT, &key_org_b_id)
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .render_mdm_config(
+                DEFAULT_TENANT,
+                grdr_model::MdmRenderRequest {
+                    format: grdr_model::MdmFormat::LinuxRepo,
+                    deployment_key_id: Some(key_org_b_id.clone()),
+                    include_browser_extension: false,
+                    update_authority: String::new(),
+                    enrolment_key: Some(token_org_b.clone()),
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .render_mdm_config(
+                DEFAULT_TENANT,
+                grdr_model::MdmRenderRequest {
+                    format: grdr_model::MdmFormat::LinuxRepo,
+                    deployment_key_id: Some(created_default.key.id.clone()),
+                    include_browser_extension: false,
+                    update_authority: String::new(),
+                    enrolment_key: Some(token_org_b.clone()),
+                }
+            )
+            .await
+            .is_err(),
+        "mixing DEFAULT_TENANT key ID with org-b token must fail"
+    );
+    let admit_kp = grdr_crypto::SigningKeypair::generate().expect("admit kp");
+    let admit_info = grdr_model::TrustedKeyInfo::device_key(
+        admit_kp.key_id().to_owned(),
+        admit_kp.public_key_b64(),
+    );
+    assert!(
+        fleet
+            .state
+            .admit_endpoint(
+                DEFAULT_TENANT,
+                &key_org_b_id,
+                "dev-cross-admit",
+                &admit_info,
+                |_| Ok(DeviceAdmission::Admitted)
+            )
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .revoke_endpoint(DEFAULT_TENANT, &dev_org_b.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .allow_endpoint_reenrolment(DEFAULT_TENANT, &dev_org_b.id, &rep_key)
+            .await
+            .is_err()
+    );
+
+    // 2. OPERATOR_TENANT store checks: operator realm rejected on every endpoint.
+    assert!(fleet.state.deployment_keys(OPERATOR_TENANT).is_err());
+    assert!(fleet.state.connect_config(OPERATOR_TENANT).await.is_err());
+    assert!(
+        fleet
+            .state
+            .revoke_deployment_key(OPERATOR_TENANT, &created_default.key.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .render_mdm_config(
+                OPERATOR_TENANT,
+                grdr_model::MdmRenderRequest {
+                    format: grdr_model::MdmFormat::LinuxRepo,
+                    deployment_key_id: Some(created_default.key.id.clone()),
+                    include_browser_extension: false,
+                    update_authority: String::new(),
+                    enrolment_key: Some(created_default.plaintext_token.clone()),
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .admit_endpoint(
+                OPERATOR_TENANT,
+                &created_default.key.id,
+                "dev-op-admit",
+                &admit_info,
+                |_| Ok(DeviceAdmission::Admitted)
+            )
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .revoke_endpoint(OPERATOR_TENANT, &dev_org_b.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .allow_endpoint_reenrolment(OPERATOR_TENANT, &dev_org_b.id, &rep_key)
+            .await
+            .is_err()
+    );
+
+    // 3. Operator bearer token HTTP checks against Connect RPC and REST routes.
+    for (method, body) in [
+        ("GetConnectConfig", json!({})),
+        (
+            "CreateDeploymentKey",
+            json!({
+                "label": "OpWave",
+                "installProfile": "protected",
+                "maxUses": 1,
+                "ttlDays": 1,
+            }),
+        ),
+        (
+            "RevokeDeploymentKey",
+            json!({ "id": created_default.key.id }),
+        ),
+        (
+            "RenderMdmConfig",
+            json!({
+                "format": "MDM_FORMAT_LINUX_REPO",
+                "deploymentKeyId": created_default.key.id,
+            }),
+        ),
+        ("RevokeDevice", json!({ "deviceId": dev_org_b.id })),
+        (
+            "AllowDeviceReenrolment",
+            json!({
+                "deviceId": dev_org_b.id,
+                "replacementKey": {
+                    "key_id": rep_key.key_id,
+                    "public_key_b64": rep_key.public_key_b64,
+                },
+            }),
+        ),
+    ] {
+        let (status, _) = fleet.call_as(OPERATOR_TOKEN, method, body).await;
+        assert_ne!(status, StatusCode::OK, "operator token reached {method}");
+    }
+    for (http_method, path, body) in [
+        (
+            axum::http::Method::GET,
+            "/v1/deployment-keys".to_owned(),
+            Body::empty(),
+        ),
+        (
+            axum::http::Method::GET,
+            format!("/v1/deployment-keys/{}", created_default.key.id),
+            Body::empty(),
+        ),
+        (
+            axum::http::Method::POST,
+            "/v1/deployment-keys".to_owned(),
+            Body::from(
+                json!({
+                    "label": "OpRest",
+                    "install_profile": "protected",
+                    "max_uses": 1,
+                    "ttl_days": 1,
+                })
+                .to_string(),
+            ),
+        ),
+        (
+            axum::http::Method::DELETE,
+            format!("/v1/deployment-keys/{}", created_default.key.id),
+            Body::empty(),
+        ),
+    ] {
+        let resp = fleet
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(http_method.clone())
+                    .uri(&path)
+                    .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-grdr-confirm", "confirmed")
+                    .body(body)
+                    .expect("rest req"),
+            )
+            .await
+            .expect("rest resp");
+        assert_ne!(
+            resp.status(),
+            StatusCode::OK,
+            "operator token reached REST {http_method} {path}"
+        );
+    }
+    // org-b key and org-b device credential stay intact after all rejected cross-tenant/operator attempts.
+    let retained = fleet.state.deployment_keys("org-b").expect("org-b keys");
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].status, grdr_model::DeploymentKeyStatus::Active);
 }

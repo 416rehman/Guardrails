@@ -12,6 +12,7 @@ mod auth_principals;
 mod bff;
 mod boot_config;
 mod chat;
+mod cli_args;
 mod connect_codec;
 mod connect_error;
 #[cfg(test)]
@@ -59,7 +60,6 @@ mod tls_tests;
 mod tls_verify;
 mod vpa;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -71,85 +71,12 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use crate::auth::{AuthPlane, SecretToken, ServerSecurityConfig};
-use crate::boot_config::BootFlags;
+use crate::cli_args::Args;
 use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 
 pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
-
-#[derive(Parser)]
-#[command(
-    name = "grdr-server",
-    about = "Guardrails ADR API server and isolated Operator Plane host"
-)]
-// grdr:allow-s4 clap parses independent CLI flags
-struct Args {
-    #[command(flatten)]
-    boot: BootFlags,
-
-    /// Optional runtime limits contract for federation.
-    #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
-    federation_limits_file: Option<PathBuf>,
-
-    #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
-    postgres_dsn: Option<SecretToken>,
-
-    /// Read a separate PostgreSQL migration DSN from stdin at boot.
-    #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
-    postgres_migration_dsn_stdin: bool,
-
-    /// Apply the destinations file to the shared delivery queue and exit.
-    #[arg(long, conflicts_with_all = ["postgres_migration_dsn_stdin", "memory", "provision_outbox_secret"])]
-    apply_outbox_config: bool,
-
-    /// Store one outbox SecretRef value (read from stdin) in the OS keystore, then exit.
-    #[arg(long, value_name = "ORG:KEY")]
-    provision_outbox_secret: Option<String>,
-
-    #[arg(long, default_value_t = false)]
-    memory: bool,
-
-    /// JSON file defining the browser sign-in configuration for each listener.
-    #[arg(long, env = "GRDR_BROWSER_AUTH_FILE")]
-    browser_auth_file: Option<PathBuf>,
-
-    /// Acknowledge that memory storage drops queued deliveries on restart.
-    #[arg(long)]
-    ephemeral_outbox: bool,
-
-    /// Seed sample devices, integrations and browser policies. Development builds only.
-    #[cfg(feature = "demo-seed")]
-    #[arg(long, default_value_t = false)]
-    demo_seed: bool,
-
-    #[arg(long, env = "GRDR_API_TOKEN", hide_env_values = true)]
-    api_token: Option<SecretToken>,
-
-    #[arg(long, env = "GRDR_OPERATOR_TOKEN", hide_env_values = true)]
-    operator_token: Option<SecretToken>,
-
-    /// The console's https address, the base of the links in chat and paging alerts.
-    #[arg(long, env = "GRDR_CONSOLE_URL")]
-    console_url: Option<String>,
-
-    #[arg(long, env = "GRDR_ENROLL_TOKEN", hide_env_values = true)]
-    enroll_token: Option<SecretToken>,
-
-    #[arg(long, env = "GRDR_CORS_ORIGINS", value_delimiter = ',')]
-    cors_origins: Vec<String>,
-
-    #[arg(long, env = "GRDR_OPERATOR_CORS_ORIGINS", value_delimiter = ',')]
-    operator_cors_origins: Vec<String>,
-
-    #[arg(long, env = "GRDR_TRUSTED_PROXIES", value_delimiter = ',')]
-    trusted_proxies: Vec<String>,
-
-    /// Largest request body the API listeners read; `server.rest.max_body_bytes` in
-    /// `contracts/limits.toml` when unset.
-    #[arg(long, env = "GRDR_MAX_BODY_BYTES")]
-    max_body_bytes: Option<usize>,
-}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -591,7 +518,7 @@ async fn main() -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::Args;
+    use crate::cli_args::Args;
     use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 
     #[cfg(not(feature = "demo-seed"))]

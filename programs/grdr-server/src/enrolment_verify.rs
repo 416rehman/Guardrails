@@ -87,8 +87,14 @@ mod tests {
         assert!(!offer.requires_approval);
         assert!(state.enrolment_offer("another-key").await.is_err());
 
-        let id = state.deployment_keys().expect("keys")[0].id.clone();
-        state.revoke_deployment_credential(&id).expect("revoke");
+        let id = state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .expect("keys")[0]
+            .id
+            .clone();
+        state
+            .revoke_deployment_credential(crate::auth::DEFAULT_TENANT, &id)
+            .expect("revoke");
         assert!(state.enrolment_offer("active-enrolment-key").await.is_err());
     }
 }

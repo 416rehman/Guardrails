@@ -33,6 +33,7 @@ pub struct ProtectOptions {
 }
 
 /// `grdr join <server>`: the one command every deployment path runs.
+// grdr:allow-s4 clap parses independent CLI flags (--backfill, --yes, --json)
 #[derive(Debug, Clone, Args)]
 pub struct JoinCliArgs {
     /// The server's HTTPS address.

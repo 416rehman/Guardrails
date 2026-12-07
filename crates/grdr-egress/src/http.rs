@@ -2,10 +2,12 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::time::Duration;
 
+use ipnet::IpNet;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
-use reqwest::{Client, ClientBuilder, Method, Response};
+use reqwest::{Client, ClientBuilder, Method, Proxy, Response};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -109,17 +111,117 @@ fn pinned_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
     builder
 }
 
-/// The client for an enrolment request: HTTPS only, no redirects, and the machine's configured
-/// proxy (environment or system settings) when there is one, because a machine joining from a
-/// managed network reaches its server only through it. Without a proxy it dials the vetted
-/// addresses; through one, the proxy resolves the name, so only the TLS check decides which
-/// server receives the key.
-pub(crate) fn enrolment_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
+/// Reports whether an environment proxy applies to `url` (respecting `NO_PROXY`/`no_proxy`).
+pub fn proxy_applies_to(url: &Url) -> bool {
+    proxy_applies_to_with(url, |key| std::env::var(key).ok())
+}
+
+pub(crate) fn proxy_applies_to_with(url: &Url, lookup: impl Fn(&str) -> Option<String>) -> bool {
+    let candidates: &[&str] = match url.scheme() {
+        "https" => &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"],
+        "http" => &["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"],
+        _ => &[],
+    };
+    let has_proxy = candidates
+        .iter()
+        .any(|key| lookup(key).is_some_and(|val| !val.trim().is_empty()));
+    if !has_proxy {
+        return false;
+    }
+    let no_proxy = lookup("no_proxy")
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| lookup("NO_PROXY").filter(|v| !v.trim().is_empty()));
+    !no_proxy.is_some_and(|rules| no_proxy_matches(url, &rules))
+}
+
+fn no_proxy_matches(url: &Url, raw: &str) -> bool {
+    let Some(host_str) = url.host_str() else {
+        return false;
+    };
+    let host = clean_no_proxy_host(host_str);
+    let host_ip: Option<IpAddr> = host.parse().ok();
+    let url_port = url.port_or_known_default();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if entry == "*" {
+            return true;
+        }
+        let (raw_host, rule_port) = split_no_proxy_rule(entry);
+        if let Some(expected_port) = rule_port
+            && url_port != Some(expected_port)
+        {
+            continue;
+        }
+        let rule_host = clean_no_proxy_host(raw_host);
+        if rule_host.is_empty() {
+            continue;
+        }
+        if let Some(ip) = host_ip {
+            if rule_host
+                .parse::<IpNet>()
+                .is_ok_and(|net| net.contains(&ip))
+                || rule_host
+                    .parse::<IpAddr>()
+                    .is_ok_and(|rule_ip| rule_ip == ip)
+            {
+                return true;
+            }
+        }
+        let suffix = rule_host.trim_start_matches('.');
+        if !suffix.is_empty()
+            && (host.eq_ignore_ascii_case(suffix)
+                || host
+                    .strip_suffix(suffix)
+                    .is_some_and(|prefix| prefix.ends_with('.')))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn clean_no_proxy_host(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn split_no_proxy_rule(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[')
+        && let Some((host, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (host, port);
+    }
+    if let Some((host, port_str)) = entry.rsplit_once(':')
+        && !host.contains(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        return (host, Some(port));
+    }
+    (entry, None)
+}
+
+/// The client for an enrolment request: HTTPS only, no redirects, and the configured environment
+/// proxy when one applies. Without a proxy it dials vetted addresses; through one, the proxy
+/// resolves the name while TLS pinning decides which server receives the key.
+pub(crate) fn enrolment_client(
+    target: &PinnedTarget,
+    timeout: Duration,
+    explicit_proxy: Option<Proxy>,
+) -> ClientBuilder {
+    let proxied = explicit_proxy.is_some() || proxy_applies_to(&target.url);
     let mut builder = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
-    if let Some(domain) = target.url.domain() {
+    if let Some(proxy) = explicit_proxy {
+        builder = builder.proxy(proxy);
+    }
+    if !proxied
+        && !target.addrs.is_empty()
+        && let Some(domain) = target.url.domain()
+    {
         builder = builder.resolve_to_addrs(domain, &target.addrs);
     }
     builder

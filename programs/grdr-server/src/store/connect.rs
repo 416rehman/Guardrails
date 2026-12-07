@@ -46,8 +46,8 @@ fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
 }
 
 impl AppState {
-    pub async fn connect_config(&self) -> Result<ConnectConfigResponse, CodedError> {
-        let deployment_keys = self.deployment_keys()?;
+    pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
+        let deployment_keys = self.deployment_keys(org_id)?;
         let guard = self.inner.read().await;
         let integrations = guard
             .integrations
@@ -168,10 +168,14 @@ impl AppState {
         })
     }
 
-    pub async fn revoke_deployment_key(&self, id: &str) -> Result<DeploymentKey, CodedError> {
+    pub async fn revoke_deployment_key(
+        &self,
+        org_id: &str,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
-        let (updated, previous_status) = self.revoke_deployment_credential(id)?;
+        let (updated, previous_status) = self.revoke_deployment_credential(org_id, id)?;
 
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
@@ -190,6 +194,7 @@ impl AppState {
 
     pub async fn render_mdm_config(
         &self,
+        org_id: &str,
         req: MdmRenderRequest,
     ) -> Result<MdmRenderResponse, CodedError> {
         let origin = self.device_endpoint.origin.clone().ok_or_else(|| {
@@ -199,13 +204,14 @@ impl AppState {
                 "Set server.public_url in the server configuration.",
             )
         })?;
+        let keys = self.deployment_keys(org_id)?;
         let key_id = req
             .deployment_key_id
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty());
         if let Some(id) = key_id
-            && !self.deployment_keys()?.iter().any(|key| key.id == id)
+            && !keys.iter().any(|key| key.id == id)
         {
             return Err(CodedError::new(
                 CODE_CONNECT_NOT_FOUND,
@@ -216,7 +222,7 @@ impl AppState {
         let token = match (req.enrolment_key.as_deref(), key_id) {
             (None, _) => Zeroizing::new(String::new()),
             (Some(token), Some(id)) => {
-                self.require_enrolment_key_of(id, token)?;
+                self.require_enrolment_key_of(org_id, id, token)?;
                 Zeroizing::new(token.to_owned())
             }
             (Some(_), None) => {
@@ -238,10 +244,16 @@ impl AppState {
         )
     }
 
-    /// Refuses an enrolment key that is not the active key `id` issued.
-    fn require_enrolment_key_of(&self, id: &str, token: &str) -> Result<(), CodedError> {
+    /// Refuses an enrolment key that is not the active key `id` issued in `org_id`.
+    fn require_enrolment_key_of(
+        &self,
+        org_id: &str,
+        id: &str,
+        token: &str,
+    ) -> Result<(), CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
         let entry = self.active_deployment_key(token, Timestamp::now())?;
-        if entry.key.id != id {
+        if entry.key.id != id || entry.org_id != org_id {
             return Err(CodedError::new(
                 CODE_CONNECT_INVALID,
                 "The enrolment key does not belong to the selected deployment key.",

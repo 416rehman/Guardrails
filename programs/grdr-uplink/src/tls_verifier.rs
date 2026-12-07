@@ -29,12 +29,6 @@ use crate::tls_pin::{
     verify_peer_spki_pin,
 };
 
-pub(crate) struct DerTlv<'a> {
-    pub(crate) tag: u8,
-    pub(crate) value: &'a [u8],
-    pub(crate) rest: &'a [u8],
-}
-
 #[derive(Debug)]
 struct SpkiPinVerifier {
     /// `None` when no root certificate is available; only a server pinned by key is reachable then.
@@ -383,57 +377,10 @@ pub(crate) fn extract_spki_sha256_hex_from_der(cert_der: &[u8]) -> Result<String
     })
 }
 
-pub(crate) fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, UplinkError> {
-    let Some(&tag) = input.first() else {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "truncated X.509 DER element".to_string(),
-        });
-    };
-    let Some(&len_byte) = input.get(1) else {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "truncated X.509 DER length".to_string(),
-        });
-    };
-    let (header_len, value_len) = if len_byte < 0x80 {
-        (2usize, usize::from(len_byte))
-    } else {
-        let num_octets = usize::from(len_byte & 0x7f);
-        if num_octets == 0 || num_octets > 4 {
-            return Err(UplinkError::CertificateInvalid {
-                reason: "unsupported X.509 DER length encoding".to_string(),
-            });
-        }
-        let len_end = 2usize.saturating_add(num_octets);
-        let len_slice = input
-            .get(2..len_end)
-            .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "truncated multi-byte X.509 DER length".to_string(),
-            })?;
-        let mut acc: usize = 0;
-        for &b in len_slice {
-            acc = acc
-                .checked_shl(8)
-                .and_then(|v| v.checked_add(usize::from(b)))
-                .ok_or_else(|| UplinkError::CertificateInvalid {
-                    reason: "X.509 DER length integer overflow".to_string(),
-                })?;
-        }
-        (len_end, acc)
-    };
-    let total_len =
-        header_len
-            .checked_add(value_len)
-            .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "X.509 DER element total length overflow".to_string(),
-            })?;
-    let value =
-        input
-            .get(header_len..total_len)
-            .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "truncated X.509 DER element".to_string(),
-            })?;
-    let rest = input.get(total_len..).unwrap_or(&[]);
-    Ok(DerTlv { tag, value, rest })
+pub(crate) fn read_der_tlv(input: &[u8]) -> Result<grdr_wire::x509_ca::DerTlv<'_>, UplinkError> {
+    grdr_wire::x509_ca::parse_der_tlv(input).map_err(|reason| UplinkError::CertificateInvalid {
+        reason: reason.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -778,5 +725,27 @@ mod tests {
         let server_name = ServerName::try_from("localhost").expect("server name");
         let res = verifier.verify_server_cert(&end_entity, &[], &server_name, &[], UnixTime::now());
         assert!(res.is_err(), "trailing DER bytes must fail pin check");
+    }
+
+    #[test]
+    fn parse_offline_crls_rejects_non_minimal_der_lengths() {
+        let non_minimal_short = [0x30, 0x81, 0x02, 0x05, 0x00];
+        let leading_zero = [0x30, 0x82, 0x00, 0x02, 0x05, 0x00];
+        assert!(matches!(
+            read_der_tlv(&non_minimal_short),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+        assert!(matches!(
+            parse_offline_crls(&[non_minimal_short.to_vec()]),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+        assert!(matches!(
+            parse_offline_crls(&[leading_zero.to_vec()]),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+        let minimal = [0x30, 0x02, 0x05, 0x00];
+        let parsed = read_der_tlv(&minimal).expect("minimal DER TLV parses");
+        assert_eq!(parsed.tag, 0x30);
+        assert_eq!(parsed.value, &[0x05, 0x00]);
     }
 }

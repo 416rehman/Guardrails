@@ -76,6 +76,25 @@ pub(crate) struct SchedulerCadence {
     checkin_worker: Option<std::thread::JoinHandle<()>>,
 }
 
+/// A check-in that did not deliver a verified reply: the registered code, the text for the
+/// operator, and whether a retry can fix it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckinFailure {
+    pub(crate) code: String,
+    pub(crate) reason: String,
+    pub(crate) refusal_final: bool,
+}
+
+impl CheckinFailure {
+    fn local(reason: impl Into<String>) -> Self {
+        Self {
+            code: CODE_CHECKIN.to_owned(),
+            reason: reason.into(),
+            refusal_final: false,
+        }
+    }
+}
+
 impl ProxyProcessSlot {
     pub(crate) const fn empty() -> Self {
         Self {
@@ -307,25 +326,6 @@ fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
         CheckinIntent::Routine,
     ) {
         tracing::debug!(code = %err.code, error = %err.reason, "scheduled check-in skipped");
-    }
-}
-
-/// A check-in that did not deliver a verified reply: the registered code, the text for the
-/// operator, and whether a retry can fix it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CheckinFailure {
-    pub(crate) code: String,
-    pub(crate) reason: String,
-    pub(crate) refusal_final: bool,
-}
-
-impl CheckinFailure {
-    fn local(reason: impl Into<String>) -> Self {
-        Self {
-            code: CODE_CHECKIN.to_owned(),
-            reason: reason.into(),
-            refusal_final: false,
-        }
     }
 }
 

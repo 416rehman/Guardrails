@@ -51,6 +51,14 @@ pub struct X509CaMeta<'a> {
     pub server_auth_eku_present: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DerTlv<'a> {
+    pub tag: u8,
+    pub value: &'a [u8],
+    pub full: &'a [u8],
+    pub rest: &'a [u8],
+}
+
 struct ParsedExtensions {
     role: X509BasicRole,
     key_usage: X509KeyUsageFlags,
@@ -75,7 +83,7 @@ struct TbsCore<'a> {
     after_spki: &'a [u8],
 }
 
-type DerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+type RawDerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
 
 fn split_certificate_envelope(der: &[u8]) -> Result<CertEnvelope<'_>, &'static str> {
     let (cert_tag, cert_val, _, cert_trail) = read_der_tlv(der)?;
@@ -425,7 +433,8 @@ fn parse_eku_server_auth(oct_val: &[u8]) -> Result<bool, &'static str> {
     Ok(allowed)
 }
 
-fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, &'static str> {
+/// Parses one strict DER tag-length-value element, rejecting indefinite and non-minimal lengths.
+pub fn parse_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, &'static str> {
     let tag = *input.first().ok_or("Truncated DER tag.")?;
     let len_byte = *input.get(1).ok_or("Truncated DER length byte.")?;
     let (len, header_len) = if (len_byte & 0x80) == 0 {
@@ -459,10 +468,20 @@ fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, &'static str> {
     let end = header_len
         .checked_add(len)
         .ok_or("DER length out of bounds.")?;
-    let val = input.get(header_len..end).ok_or("Truncated DER value.")?;
+    let value = input.get(header_len..end).ok_or("Truncated DER value.")?;
     let full = input.get(..end).ok_or("Truncated DER slice.")?;
     let rest = input.get(end..).unwrap_or(&[]);
-    Ok((tag, val, full, rest))
+    Ok(DerTlv {
+        tag,
+        value,
+        full,
+        rest,
+    })
+}
+
+fn read_der_tlv(input: &[u8]) -> Result<RawDerTlv<'_>, &'static str> {
+    let tlv = parse_der_tlv(input)?;
+    Ok((tlv.tag, tlv.value, tlv.full, tlv.rest))
 }
 
 fn parse_asn1_time_strict(tag: u8, bytes: &[u8]) -> Result<i64, &'static str> {

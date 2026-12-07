@@ -13,10 +13,6 @@ use crate::{InstallProfile, TrustedKeyInfo};
 pub const ENROLMENT_RECORD_FILE: &str = "enrolment-state.json";
 /// The organisation a machine belongs to before it joins a server.
 pub const LOCAL_ORG_ID: &str = "org_local_standalone";
-/// The most readers or locked rules a server may name for one machine.
-pub const MAX_ENROLMENT_LIST_ITEMS: usize = 256;
-/// The longest organisation id, reader or rule id a server may name.
-pub const MAX_ENROLMENT_TEXT_CHARS: usize = 256;
 
 const HTTPS_SCHEME: &str = "https://";
 const SPKI_PIN_HEX_LEN: usize = 64;
@@ -122,9 +118,11 @@ pub enum EnrolmentRecordError {
     #[error("server_tls_anchors must be non-empty UTF-8 PEM within size limits")]
     InvalidTlsAnchors,
     #[error(
-        "{0} must be text of 1 to {MAX_ENROLMENT_TEXT_CHARS} characters without control characters or surrounding blanks, in at most {MAX_ENROLMENT_LIST_ITEMS} entries"
+        "{0} must be non-empty text without control characters or surrounding blanks and fit configured limits"
     )]
     ServerText(&'static str),
+    #[error("enrolment limits from contracts/limits.toml are unavailable")]
+    LimitsUnavailable,
     #[error("an enrolled record cannot hold a released admission")]
     Admission,
     #[error("a joining record must replace a standalone or enrolled record")]
@@ -134,7 +132,10 @@ pub enum EnrolmentRecordError {
 impl DeviceLifecycleState {
     pub fn validate(&self) -> Result<(), EnrolmentRecordError> {
         match self {
-            Self::Standalone { local_org_id, .. } => validate_text("local_org_id", local_org_id),
+            Self::Standalone { local_org_id, .. } => {
+                let bounds = enrolment_bounds()?;
+                validate_text("local_org_id", local_org_id, bounds.server_text_max_chars)
+            }
             Self::Enrolling {
                 server_url,
                 local_org_alias,
@@ -142,8 +143,13 @@ impl DeviceLifecycleState {
                 fleet_trust,
                 ..
             } => {
+                let bounds = enrolment_bounds()?;
                 validate_server_url(server_url)?;
-                validate_text("local_org_alias", local_org_alias)?;
+                validate_text(
+                    "local_org_alias",
+                    local_org_alias,
+                    bounds.server_text_max_chars,
+                )?;
                 if let Some(previous) = previous {
                     if matches!(**previous, Self::Enrolling { .. }) {
                         return Err(EnrolmentRecordError::Previous);
@@ -162,8 +168,13 @@ impl DeviceLifecycleState {
                 fleet_trust,
                 ..
             } => {
+                let bounds = enrolment_bounds()?;
                 validate_server_url(server_url)?;
-                validate_text("local_org_alias", local_org_alias)?;
+                validate_text(
+                    "local_org_alias",
+                    local_org_alias,
+                    bounds.server_text_max_chars,
+                )?;
                 validate_server_fields(server_org_id, readers, locked_rules)?;
                 if *admission == DeviceAdmission::Released {
                     return Err(EnrolmentRecordError::Admission);
@@ -206,28 +217,50 @@ impl DeviceLifecycleState {
     }
 }
 
+/// Enrolment limits configured in `contracts/limits.toml`.
+pub fn max_enrolment_list_items() -> Result<usize, EnrolmentRecordError> {
+    enrolment_bounds().map(|limits| limits.server_list_max_items)
+}
+
+/// Longest enrolment text identifier configured in `contracts/limits.toml`.
+pub fn max_enrolment_text_chars() -> Result<usize, EnrolmentRecordError> {
+    enrolment_bounds().map(|limits| limits.server_text_max_chars)
+}
+
+fn enrolment_bounds()
+-> Result<&'static grdr_schema::limits::EndpointEnrolmentLimits, EnrolmentRecordError> {
+    grdr_schema::limits::embedded_limits()
+        .map(|cfg| &cfg.endpoint.enrolment)
+        .map_err(|_| EnrolmentRecordError::LimitsUnavailable)
+}
+
 /// Checks the organisation, readers and locked rules a server names for a machine.
 pub fn validate_server_fields(
     org_id: &str,
     readers: &[String],
     locked_rules: &[String],
 ) -> Result<(), EnrolmentRecordError> {
-    validate_text("server_org_id", org_id)?;
+    let bounds = enrolment_bounds()?;
+    validate_text("server_org_id", org_id, bounds.server_text_max_chars)?;
     for (label, list) in [("readers", readers), ("locked_rules", locked_rules)] {
-        if list.len() > MAX_ENROLMENT_LIST_ITEMS {
+        if list.len() > bounds.server_list_max_items {
             return Err(EnrolmentRecordError::ServerText(label));
         }
         for item in list {
-            validate_text(label, item)?;
+            validate_text(label, item, bounds.server_text_max_chars)?;
         }
     }
     Ok(())
 }
 
-fn validate_text(label: &'static str, value: &str) -> Result<(), EnrolmentRecordError> {
+fn validate_text(
+    label: &'static str,
+    value: &str,
+    max_chars: usize,
+) -> Result<(), EnrolmentRecordError> {
     if value.trim().is_empty()
         || value.trim() != value
-        || value.chars().count() > MAX_ENROLMENT_TEXT_CHARS
+        || value.chars().count() > max_chars
         || value.chars().any(char::is_control)
     {
         return Err(EnrolmentRecordError::ServerText(label));
@@ -450,13 +483,10 @@ mod tests {
             }
             record.validate()
         };
+        let max_text = max_enrolment_text_chars().expect("embedded enrolment limits");
+        let max_items = max_enrolment_list_items().expect("embedded enrolment limits");
         assert_eq!(with_fields("org_a", vec!["ops".into()], Vec::new()), Ok(()));
-        for org in [
-            "",
-            " org",
-            "org\n",
-            &"o".repeat(MAX_ENROLMENT_TEXT_CHARS + 1),
-        ] {
+        for org in ["", " org", "org\n", &"o".repeat(max_text + 1)] {
             assert_eq!(
                 with_fields(org, Vec::new(), Vec::new()),
                 Err(EnrolmentRecordError::ServerText("server_org_id")),
@@ -468,11 +498,7 @@ mod tests {
             Err(EnrolmentRecordError::ServerText("readers"))
         );
         assert_eq!(
-            with_fields(
-                "org_a",
-                Vec::new(),
-                vec!["r".to_owned(); MAX_ENROLMENT_LIST_ITEMS + 1]
-            ),
+            with_fields("org_a", Vec::new(), vec!["r".to_owned(); max_items + 1]),
             Err(EnrolmentRecordError::ServerText("locked_rules"))
         );
     }

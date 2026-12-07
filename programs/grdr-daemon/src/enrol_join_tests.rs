@@ -644,3 +644,26 @@ fn a_forced_leave_returns_to_standalone_when_the_server_cannot_be_reached() {
     assert_eq!(fixture.record(), Some(record));
     assert!(!fixture.key_file().exists());
 }
+
+#[test]
+fn releasing_a_pending_join_clears_join_progress_from_status() {
+    let fixture = Fixture::new("pending-release");
+    assert!(!refused(&fixture.join(SERVER)));
+    fixture.server_says(DeviceAdmission::Pending);
+    drive(&fixture.state);
+    assert!(matches!(
+        fixture.progress(),
+        Some(JoinProgress::Pending { .. })
+    ));
+
+    fixture.server_says(DeviceAdmission::Released);
+    drive(&fixture.state);
+    assert!(
+        fixture.progress().is_none(),
+        "released machine must clear stale Pending join progress"
+    );
+    assert!(matches!(
+        fixture.record(),
+        Some(DeviceLifecycleState::Standalone { .. })
+    ));
+}

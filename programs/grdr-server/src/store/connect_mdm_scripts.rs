@@ -40,6 +40,15 @@ struct InstalledCli {
     windows: String,
 }
 
+/// How a POSIX script obtains the key when the enrolment file does not carry it.
+#[derive(Clone, Copy)]
+enum PosixKeySource {
+    /// A script parameter, the secret channel Jamf and Hexnode give custom scripts.
+    Parameter(u8),
+    /// The environment the deployment tool sets.
+    Environment,
+}
+
 impl InstalledCli {
     fn from_brand() -> Result<Self, CodedError> {
         let brand = load_embedded_brand_display().map_err(|e| {
@@ -59,15 +68,6 @@ impl InstalledCli {
             ),
         })
     }
-}
-
-/// How a POSIX script obtains the key when the enrolment file does not carry it.
-#[derive(Clone, Copy)]
-enum PosixKeySource {
-    /// A script parameter, the secret channel Jamf and Hexnode give custom scripts.
-    Parameter(u8),
-    /// The environment the deployment tool sets.
-    Environment,
 }
 
 fn posix_key_line(source: PosixKeySource) -> String {

@@ -366,3 +366,165 @@ async fn fips_provider_filters_unapproved_algorithms_and_enrolment_rejects_non_c
         Err(EgressError::Settings(_))
     ));
 }
+
+#[test]
+fn proxy_applies_to_respects_scheme_empty_values_and_no_proxy_rules() {
+    let env_with = |pairs: &[(&str, &str)]| {
+        let map: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |key: &str| map.get(key).cloned()
+    };
+    let fleet = url::Url::parse("https://fleet.corp.example:8443/v1").expect("url");
+    let ip_url = url::Url::parse("https://10.20.1.5:8443/v1").expect("url");
+
+    assert!(!crate::http::proxy_applies_to_with(&fleet, env_with(&[])));
+    assert!(!crate::http::proxy_applies_to_with(
+        &fleet,
+        env_with(&[("HTTPS_PROXY", "   ")]),
+    ));
+    assert!(crate::http::proxy_applies_to_with(
+        &fleet,
+        env_with(&[("HTTPS_PROXY", "http://proxy.internal:8080")]),
+    ));
+    assert!(crate::http::proxy_applies_to_with(
+        &fleet,
+        env_with(&[("all_proxy", "http://proxy.internal:8080")]),
+    ));
+    assert!(!crate::http::proxy_applies_to_with(
+        &fleet,
+        env_with(&[
+            ("HTTPS_PROXY", "http://proxy.internal:8080"),
+            ("NO_PROXY", ".corp.example"),
+        ]),
+    ));
+    assert!(crate::http::proxy_applies_to_with(
+        &fleet,
+        env_with(&[
+            ("HTTPS_PROXY", "http://proxy.internal:8080"),
+            ("NO_PROXY", "corp.example:9443"),
+        ]),
+    ));
+    assert!(!crate::http::proxy_applies_to_with(
+        &ip_url,
+        env_with(&[
+            ("HTTPS_PROXY", "http://proxy.internal:8080"),
+            ("no_proxy", "10.20.0.0/16"),
+        ]),
+    ));
+    assert!(!crate::http::proxy_applies_to_with(
+        &fleet,
+        env_with(&[
+            ("HTTPS_PROXY", "http://proxy.internal:8080"),
+            ("NO_PROXY", "*"),
+        ]),
+    ));
+}
+
+#[tokio::test]
+async fn verify_enrolment_through_proxy_skips_local_dns_and_rejects_empty_direct_addrs() {
+    use std::sync::Arc;
+
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
+        KeyPair, KeyUsagePurpose,
+    };
+    use rustls::ServerConfig;
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate().expect("ca key");
+    let ca = CertifiedIssuer::self_signed(ca_params, ca_key).expect("ca");
+    let leaf_key = KeyPair::generate().expect("leaf key");
+    let mut leaf_params =
+        CertificateParams::new(vec!["no-local-dns.invalid".to_owned()]).expect("params");
+    leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca).expect("cert");
+    let ca_pem = ca.pem();
+    let provider = crate::fips_rustls_provider().expect("provider");
+    let tls_cfg = Arc::new(
+        ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("tls 1.3")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf_cert.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+            )
+            .expect("server config"),
+    );
+
+    let target = PinnedTarget {
+        host: "no-local-dns.invalid".to_owned(),
+        url: "https://no-local-dns.invalid:8443".parse().expect("url"),
+        port: 8443,
+        addrs: Vec::new(),
+    };
+
+    // Direct invocation with empty addrs fails closed before calling into unpinned DNS.
+    let direct_err = crate::enrol_verify::verify_enrolment_with_proxy(
+        target.clone(),
+        "enrol-tok",
+        EnrolmentTlsTrust {
+            anchors: Some(&ca_pem),
+            spki_pins: &[],
+        },
+        Duration::from_secs(2),
+        64 * 1024,
+        None,
+    )
+    .await;
+    assert!(matches!(direct_err, Err(EgressError::Denied(_))));
+
+    // Through an HTTP CONNECT tunnel, empty addrs succeeds without resolving the domain locally.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let proxy_port = listener.local_addr().expect("addr").port();
+    let acceptor = TlsAcceptor::from(tls_cfg);
+    let srv = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.expect("accept");
+        let mut connect_buf = vec![0u8; 2048];
+        let n = tcp.read(&mut connect_buf).await.expect("read connect");
+        let connect_head = String::from_utf8_lossy(connect_buf.get(..n).unwrap_or(&[]));
+        assert!(
+            connect_head.starts_with("CONNECT no-local-dns.invalid:8443 "),
+            "unexpected CONNECT: {connect_head}"
+        );
+        tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .expect("write 200");
+        tcp.flush().await.expect("flush");
+        let mut tls_stream = acceptor.accept(tcp).await.expect("tls accept");
+        let mut req_buf = vec![0u8; 2048];
+        let m = tls_stream.read(&mut req_buf).await.expect("read req");
+        assert!(m > 0);
+        tls_stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .expect("write resp");
+        tls_stream.shutdown().await.expect("shutdown");
+    });
+
+    let proxy = reqwest::Proxy::https(format!("http://127.0.0.1:{proxy_port}")).expect("proxy");
+    let verdict = crate::enrol_verify::verify_enrolment_with_proxy(
+        target,
+        "enrol-tok",
+        EnrolmentTlsTrust {
+            anchors: Some(&ca_pem),
+            spki_pins: &[],
+        },
+        Duration::from_secs(5),
+        64 * 1024,
+        Some(proxy),
+    )
+    .await
+    .expect("proxied request completes");
+    assert_eq!(verdict, EnrolmentVerdict::Refused(403));
+    srv.await.expect("server join");
+}

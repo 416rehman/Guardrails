@@ -391,7 +391,7 @@ async fn enrollment_proof_binds_the_token_and_content_type() {
     assert!(state.inner.read().await.devices.is_empty());
     assert!(
         state
-            .deployment_keys()
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
             .unwrap()
             .iter()
             .all(|key| key.used_count == 0)
@@ -423,7 +423,7 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
             && entry.summary == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
     }));
     let expired = state
-        .deployment_keys()
+        .deployment_keys(crate::auth::DEFAULT_TENANT)
         .unwrap()
         .into_iter()
         .find(|key| key.id == expired.id)
@@ -1830,7 +1830,7 @@ async fn enrol_device_rejects_replayed_nonce() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    let keys_before = state.deployment_keys().unwrap();
+    let keys_before = state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap();
     assert_eq!(keys_before[0].used_count, 1);
 
     let fresh_proof = replacement
@@ -1943,7 +1943,7 @@ async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
         .inventory_device(&a.id)
         .unwrap();
     assert!(stored.is_none(), "orphan inventory row left after rollback");
-    let keys = state.deployment_keys().unwrap();
+    let keys = state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap();
     assert_eq!(keys[0].used_count, 0);
 
     state.kv.delete("server_state", "audit").unwrap();

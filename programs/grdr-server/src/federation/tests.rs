@@ -2448,7 +2448,10 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     )
     .await;
     assert_eq!(bad_id_status, StatusCode::BAD_REQUEST);
-    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 0);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        0
+    );
 
     let (admit_status, _) = send_json(
         &app,
@@ -2466,7 +2469,10 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     )
     .await;
     assert_eq!(admit_status, StatusCode::OK);
-    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        1
+    );
 
     let endpoint = crate::device_auth_tests::TestEndpoint::with_key(
         &state,
@@ -2504,7 +2510,10 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     )
     .await;
     assert!(fail_status.is_server_error());
-    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        1
+    );
     assert!(
         state
             .storage
@@ -2563,4 +2572,92 @@ fn a_console_admitted_boot_key_follows_the_key_policy_and_a_user_profile_key_alw
             );
         }
     }
+}
+
+#[tokio::test]
+async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-admit-iso-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let app_state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
+    let st = FederationState::try_new(
+        app_state.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        test_limits(),
+    )
+    .expect("federation");
+    let app = routes::build_console_router_with_federation(
+        app_state.clone(),
+        None,
+        test_security_config(),
+        st,
+    );
+
+    let key = app_state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "FedIso".into(),
+                wave: String::new(),
+                install_profile: "protected".into(),
+                max_uses: 2,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("create key");
+    let dev_kp = SigningKeypair::generate().expect("dev kp");
+    let dev_info =
+        grdr_model::TrustedKeyInfo::device_key(dev_kp.key_id().to_owned(), dev_kp.public_key_b64());
+
+    // Cross-tenant store check: another tenant cannot admit using DEFAULT_TENANT's deployment key.
+    assert!(
+        app_state
+            .admit_endpoint(
+                "org-other",
+                &key.key.id,
+                "dev-fed-cross",
+                &dev_info,
+                super::enrol::boot_key_admission
+            )
+            .is_err()
+    );
+    // Operator-realm store check.
+    assert!(
+        app_state
+            .admit_endpoint(
+                crate::bff::OPERATOR_TENANT,
+                &key.key.id,
+                "dev-fed-op",
+                &dev_info,
+                super::enrol::boot_key_admission
+            )
+            .is_err()
+    );
+    // Operator bearer HTTP check on AdmitDeploymentKey.
+    let (op_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        Some("operator-secret"),
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "dev-fed-op-http",
+            "hostname": "fed-op-host",
+            "boot_id": "boot-op",
+            "public_key_b64": dev_kp.public_key_b64(),
+        })),
+    )
+    .await;
+    assert_ne!(op_status, StatusCode::OK);
+    assert_eq!(
+        app_state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .unwrap()[0]
+            .used_count,
+        0
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

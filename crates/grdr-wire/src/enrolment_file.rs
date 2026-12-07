@@ -54,12 +54,6 @@ pub struct EnrolmentFile {
     pub server: ServerIdentity,
 }
 
-impl Drop for EnrolmentFile {
-    fn drop(&mut self) {
-        self.token.zeroize();
-    }
-}
-
 /// The terms a server offers a machine that holds an active enrolment key, signed by a fleet key.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +75,12 @@ pub struct SignedEnrolmentOffer {
     pub offer: EnrolmentOffer,
     pub signing_key_id: String,
     pub signature: String,
+}
+
+impl Drop for EnrolmentFile {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
 }
 
 impl ServerIdentity {

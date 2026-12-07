@@ -253,15 +253,23 @@ impl Dialer {
             &parsed.host,
             "target destination not in isolated allow_list",
         )?;
-        let selected_ip = validate_candidate_ips(
-            &self.network_mode,
-            self.private_policy,
-            &self.allowed_private_server_origins,
-            "egress target",
-            &parsed.host,
-            parsed.host_ip,
-            &target.resolved_ips,
-        )?;
+        let selected_ip = if active_proxy.is_some()
+            && self.tls_pins.pins_server()
+            && parsed.host_ip.is_none()
+            && target.resolved_ips.is_empty()
+        {
+            None
+        } else {
+            Some(validate_candidate_ips(
+                &self.network_mode,
+                self.private_policy,
+                &self.allowed_private_server_origins,
+                "egress target",
+                &parsed.host,
+                parsed.host_ip,
+                &target.resolved_ips,
+            )?)
+        };
 
         let cached = fingerprint.and_then(|fp| self.cached_ladder(fp, now_mono_ms));
         let rung = match (cached, &self.proxy, selected_proxy_ip) {
@@ -292,6 +300,24 @@ impl Dialer {
             health,
             resolved_proxy: active_proxy,
         })
+    }
+
+    /// Reports whether `target_url` routes through an active proxy with server TLS pins and no
+    /// literal IP host, so the proxy resolves the target host instead of requiring local DNS.
+    pub fn proxy_resolves_pinned_target(&self, target_url: &str) -> Result<bool, UplinkError> {
+        let parsed = parse_https_target(target_url)?;
+        if !self.tls_pins.pins_server() || parsed.host_ip.is_some() {
+            return Ok(false);
+        }
+        let active_proxy = resolve_active_proxy(
+            &self.network_mode,
+            &self.proxy,
+            self.private_policy,
+            &self.allowed_private_server_origins,
+            self.proxy_resolver.as_deref(),
+            target_url,
+        )?;
+        Ok(active_proxy.is_some())
     }
 
     /// Check destination host against `NetworkMode::Isolated` BEFORE any DNS query (P16).
@@ -344,16 +370,23 @@ impl Dialer {
                     detail: "dial plan requires non-empty host and non-zero port".to_string(),
                 });
             }
-            let _ = validate_candidate_ips(
-                &self.network_mode,
-                self.private_policy,
-                &self.allowed_private_server_origins,
-                "target",
-                &p.host,
-                Some(p.selected_ip),
-                &[],
-            )?;
-            builder = builder.resolve(&p.host, SocketAddr::new(p.selected_ip, p.port));
+            if let Some(selected_ip) = p.selected_ip {
+                let _ = validate_candidate_ips(
+                    &self.network_mode,
+                    self.private_policy,
+                    &self.allowed_private_server_origins,
+                    "target",
+                    &p.host,
+                    Some(selected_ip),
+                    &[],
+                )?;
+                builder = builder.resolve(&p.host, SocketAddr::new(selected_ip, p.port));
+            } else if active_proxy.is_none() || !self.tls_pins.pins_server() {
+                return Err(UplinkError::InvalidEndpoint {
+                    detail: "dial plan omitted target IP without an active proxy and server pins"
+                        .to_string(),
+                });
+            }
         }
 
         let mut proxy_tls_bypass_host: Option<String> = None;

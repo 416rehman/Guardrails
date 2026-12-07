@@ -275,6 +275,16 @@ fn advance_join(state: &DaemonState, admission: DeviceAdmission) {
     let Ok(mut guard) = state.inner.lock() else {
         return;
     };
+    if admission == DeviceAdmission::Released {
+        if guard
+            .join
+            .as_ref()
+            .is_some_and(|attempt| !matches!(attempt.progress, JoinProgress::Joining { .. }))
+        {
+            guard.join = None;
+        }
+        return;
+    }
     let Some(attempt) = guard.join.as_mut() else {
         return;
     };

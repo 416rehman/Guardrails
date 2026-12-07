@@ -110,6 +110,8 @@ impl WorkerHttpPool {
             explicit_ips.to_vec()
         } else if let Some(ip) = parsed.host_ip {
             vec![ip]
+        } else if dialer.proxy_resolves_pinned_target(server_url)? {
+            Vec::new()
         } else {
             bounded_async_dns_resolve(&self.runtime, &parsed.host, parsed.port)?
         };
@@ -273,7 +275,7 @@ fn client_pool_cache_key(
     let mode_hash = sha256_hex(&serde_json::to_vec(network_mode).unwrap_or_default());
     let proxy_hash = sha256_hex(&serde_json::to_vec(&plan.proxy).unwrap_or_default());
     format!(
-        "mode={mode_hash}|proxy={proxy_hash}|{:?}|target={}:{}->{}|{:?}|{}|{}",
+        "mode={mode_hash}|proxy={proxy_hash}|{:?}|target={}:{}->{:?}|{:?}|{}|{}",
         plan.selected_proxy_ip,
         plan.host,
         plan.port,
@@ -415,7 +417,7 @@ mod tests {
         let plan = ValidatedDialPlan {
             host: "fleet.example.com".to_string(),
             port: 443,
-            selected_ip: "93.184.216.34".parse().expect("ip"),
+            selected_ip: Some("93.184.216.34".parse().expect("ip")),
             selected_proxy_ip: None,
             proxy: ProxySelection::Direct,
             rung: crate::dialer_ladder::TransportRung::Http2Direct,
@@ -466,5 +468,146 @@ mod tests {
         };
         assert!(dial(&mut pool, &key_only).is_ok());
         assert!(dial(&mut pool, &TlsPinPolicy::default()).is_err());
+    }
+
+    #[test]
+    fn proxied_pinned_target_skips_local_dns_and_completes_connect_tunnel() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls::{ServerConfig, ServerConnection, StreamOwned};
+
+        const LEAF_DER: &[u8] = include_bytes!("../tests/fixtures/test-leaf.der");
+        const LEAF_KEY_DER: &[u8] = include_bytes!("../tests/fixtures/test-leaf.key.der");
+
+        let mut pool = WorkerHttpPool::new().expect("pool");
+        let remote_proxy = ProxySelection::Explicit {
+            scheme: crate::dialer::ProxyScheme::Http,
+            host: "proxy.example".to_owned(),
+            port: 8080,
+            resolved_ips: vec!["93.184.216.34".parse().expect("ip")],
+            credential: crate::dialer::ProxyCredentialKind::None,
+        };
+        let leaf_pin = crate::tls_pin::extract_x509_spki_sha256_hex(LEAF_DER).expect("pin");
+        let key_only = TlsPinPolicy {
+            pinned_spki_sha256: vec![leaf_pin],
+            pinned_certs_der: Vec::new(),
+        };
+
+        assert!(
+            pool.client_for_target(
+                &NetworkMode::Standard,
+                &remote_proxy,
+                "https://no-local-dns.invalid:8443/rpc",
+                &[],
+                DialPurpose::FleetControl,
+                &key_only,
+                &TlsTransportOptions::default(),
+                0,
+            )
+            .is_ok(),
+            "pinned proxied destination must build client without local DNS"
+        );
+        assert!(
+            pool.client_for_target(
+                &NetworkMode::Standard,
+                &remote_proxy,
+                "https://no-local-dns.invalid:8443/rpc",
+                &[],
+                DialPurpose::FleetControl,
+                &TlsPinPolicy::default(),
+                &TlsTransportOptions::default(),
+                0,
+            )
+            .is_err(),
+            "unpinned proxied destination still requires local DNS"
+        );
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_cfg = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("tls versions")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(LEAF_DER.to_vec())],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(LEAF_KEY_DER.to_vec())),
+                )
+                .expect("server cfg"),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let proxy_port = listener.local_addr().expect("addr").port();
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut head = [0u8; 2048];
+            let n = sock.read(&mut head).expect("read connect");
+            let text = String::from_utf8_lossy(head.get(..n).unwrap_or(&[]));
+            assert!(
+                text.starts_with("CONNECT no-local-dns.invalid:4433 "),
+                "unexpected CONNECT: {text}"
+            );
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .expect("write 200");
+            sock.flush().expect("flush");
+            let conn = ServerConnection::new(server_cfg).expect("conn");
+            let mut tls = StreamOwned::new(conn, sock);
+            let mut req = [0u8; 2048];
+            let m = tls.read(&mut req).expect("read req");
+            assert!(m > 0);
+            tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .expect("write ok");
+            let _ = tls.flush();
+        });
+
+        let loopback_proxy = ProxySelection::Explicit {
+            scheme: crate::dialer::ProxyScheme::Http,
+            host: "127.0.0.1".to_owned(),
+            port: proxy_port,
+            resolved_ips: vec!["127.0.0.1".parse().expect("ip")],
+            credential: crate::dialer::ProxyCredentialKind::None,
+        };
+        let target_url = "https://no-local-dns.invalid:4433/rpc";
+        let dialer = Dialer::new(NetworkMode::Standard, loopback_proxy)
+            .with_tls_pins(key_only)
+            .with_loopback_relay_for_tests();
+        assert!(
+            dialer
+                .proxy_resolves_pinned_target(target_url)
+                .expect("check proxy"),
+            "loopback relay proxy with key pin bypasses local DNS"
+        );
+        let mut plan = dialer
+            .authorize_dial(
+                &DialTarget {
+                    purpose: DialPurpose::FleetControl,
+                    uri: target_url.to_owned(),
+                    resolved_ips: Vec::new(),
+                },
+                None,
+                0,
+            )
+            .expect("authorize proxied dial without local IPs");
+        assert_eq!(plan.selected_ip, None);
+
+        let resp = pool
+            .runtime()
+            .block_on(async {
+                let client = dialer
+                    .build_http_client_for_plan(Some(&plan))
+                    .expect("build proxied client");
+                client.post(target_url).body("ping").send().await
+            })
+            .expect("proxied post");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        srv.join().expect("server thread");
+
+        plan.proxy = ProxySelection::Direct;
+        plan.resolved_proxy = None;
+        assert!(
+            dialer.build_http_client_for_plan(Some(&plan)).is_err(),
+            "omitting target IP without an active proxy must fail closed"
+        );
     }
 }

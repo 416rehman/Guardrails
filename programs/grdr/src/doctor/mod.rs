@@ -9,6 +9,7 @@ pub mod codes;
 pub mod model;
 mod probes_core;
 mod probes_crypto;
+mod probes_enrolment;
 mod probes_env;
 pub mod render;
 mod service_probe;
@@ -36,7 +37,7 @@ use crate::doctor::model::{
     NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
 };
 use crate::doctor::probes_core::SystemDaemonProbe;
-use crate::doctor::probes_env::SystemServerTlsProbe;
+use crate::doctor::probes_enrolment::SystemServerTlsProbe;
 use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor_report_json};
 use crate::doctor::service_probe::SystemServiceProbe;
 use crate::doctor::table::{DOCTOR_SECTIONS, resolve_section_spec, supported_section_ids};

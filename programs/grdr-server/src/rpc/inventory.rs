@@ -286,7 +286,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
                 CollectionKind::ConnectConfig,
                 "connect_config",
             );
-            let cfg = state.connect_config().await?;
+            let cfg = state.connect_config(&auth.tenant_id).await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
     )
@@ -341,7 +341,9 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state
+                .revoke_deployment_key(&auth.tenant_id, &req.id)
+                .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -371,13 +373,16 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                 )
             })?;
             let rendered = state
-                .render_mdm_config(ModelMdmReq {
-                    format,
-                    deployment_key_id: req.deployment_key_id,
-                    include_browser_extension: req.include_browser_extension,
-                    update_authority: req.update_authority,
-                    enrolment_key: Some(req.enrolment_key).filter(|key| !key.is_empty()),
-                })
+                .render_mdm_config(
+                    &auth.tenant_id,
+                    ModelMdmReq {
+                        format,
+                        deployment_key_id: req.deployment_key_id,
+                        include_browser_extension: req.include_browser_extension,
+                        update_authority: req.update_authority,
+                        enrolment_key: Some(req.enrolment_key).filter(|key| !key.is_empty()),
+                    },
+                )
                 .await?;
             Ok((mdm_render_to_proto(&rendered), None))
         },

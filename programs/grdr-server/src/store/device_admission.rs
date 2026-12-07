@@ -5,7 +5,7 @@
 //! administrator admitted it, and its release. The signed check-in reply carries these terms, and
 //! the console approves waiting machines and releases machines from here.
 
-use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, MAX_ENROLMENT_LIST_ITEMS};
+use grdr_model::enrolment::{CaptureLevel, DeviceAdmission};
 use grdr_model::{
     AuditEntry, CodedError, Device, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND,
     verify_pack,
@@ -40,7 +40,11 @@ pub(crate) struct WaitingDevice {
 }
 
 /// The enrolled rule ids an organisation locks, from its verified packs.
-fn locked_rules(data: &StoreData, trusted: &[grdr_model::TrustedKeyInfo]) -> Vec<String> {
+fn locked_rules(
+    data: &StoreData,
+    trusted: &[grdr_model::TrustedKeyInfo],
+    max_items: usize,
+) -> Vec<String> {
     let mut ids: Vec<String> = data
         .packs
         .iter()
@@ -51,7 +55,7 @@ fn locked_rules(data: &StoreData, trusted: &[grdr_model::TrustedKeyInfo]) -> Vec
         .collect();
     ids.sort();
     ids.dedup();
-    ids.truncate(MAX_ENROLMENT_LIST_ITEMS);
+    ids.truncate(max_items);
     ids
 }
 
@@ -83,6 +87,17 @@ pub(super) fn unaudited_change(audit: &CodedError, undo: &CodedError) -> CodedEr
     )
 }
 
+fn device_readers(
+    credentials: &super::device_credentials::DeviceCredentials,
+    deployment_key_id: &str,
+) -> Vec<String> {
+    credentials
+        .deployment_keys
+        .get(deployment_key_id)
+        .map(|entry| entry.key.readers.clone())
+        .unwrap_or_default()
+}
+
 fn wrong_state(message: &str) -> CodedError {
     CodedError::new(
         CODE_ADMISSION_STATE,
@@ -104,7 +119,14 @@ impl AppState {
         let trusted = self.trusted_keys();
         let (capture_level, locked_rules) = {
             let guard = self.inner.read().await;
-            (capture_level(&guard), locked_rules(&guard, &trusted))
+            (
+                capture_level(&guard),
+                locked_rules(
+                    &guard,
+                    &trusted,
+                    self.limits.endpoint.enrolment.server_list_max_items,
+                ),
+            )
         };
         EnrolmentOffer {
             deployment_id: self.fleet_replies.deployment_id().to_owned(),
@@ -185,24 +207,36 @@ impl AppState {
         device_id: &str,
         leaving: bool,
     ) -> Result<CheckinTerms, CodedError> {
-        let (org_id, admission, readers, left_from) = self.update_credentials(|credentials| {
-            let device = credentials
-                .devices
-                .get_mut(device_id)
-                .ok_or_else(not_enrolled)?;
-            let left_from = (leaving && device.admission != DeviceAdmission::Released)
-                .then_some(device.admission);
-            if left_from.is_some() {
-                device.admission = DeviceAdmission::Released;
+        let (org_id, admission, readers, left_from) = {
+            let snapshot = self.credentials()?;
+            let device = snapshot.devices.get(device_id).ok_or_else(not_enrolled)?;
+            if leaving && device.admission != DeviceAdmission::Released {
+                self.update_credentials(|credentials| {
+                    let device = credentials
+                        .devices
+                        .get_mut(device_id)
+                        .ok_or_else(not_enrolled)?;
+                    let left_from =
+                        (device.admission != DeviceAdmission::Released).then_some(device.admission);
+                    if left_from.is_some() {
+                        device.admission = DeviceAdmission::Released;
+                    }
+                    let org_id = device.org_id.clone();
+                    let admission = device.admission;
+                    let key_id = device.deployment_key_id.clone();
+                    let readers = device_readers(credentials, &key_id);
+                    Ok((org_id, admission, readers, left_from))
+                })?
+            } else {
+                let readers = device_readers(&snapshot, &device.deployment_key_id);
+                (device.org_id.clone(), device.admission, readers, None)
             }
-            let readers = credentials
-                .deployment_keys
-                .get(&device.deployment_key_id)
-                .map(|entry| entry.key.readers.clone())
-                .unwrap_or_default();
-            Ok((device.org_id.clone(), device.admission, readers, left_from))
-        })?;
-        let locked_rules = locked_rules(data, &self.trusted_keys());
+        };
+        let locked_rules = locked_rules(
+            data,
+            &self.trusted_keys(),
+            self.limits.endpoint.enrolment.server_list_max_items,
+        );
         Ok(CheckinTerms {
             enrolment: DeviceEnrolment {
                 org_id,

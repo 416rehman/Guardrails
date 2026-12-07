@@ -51,15 +51,6 @@ pub(super) struct DeviceCredential {
     pub(super) admission: DeviceAdmission,
 }
 
-/// The admission a deployment key gives a machine that joins with it.
-pub(crate) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
-    if key.requires_approval {
-        DeviceAdmission::Pending
-    } else {
-        DeviceAdmission::Admitted
-    }
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum CredentialStatus {
     Active,
@@ -73,12 +64,30 @@ pub(crate) struct EnrolRollback {
     deployment_key_id: String,
 }
 
+/// The admission a deployment key gives a machine that joins with it.
+pub(crate) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
+    if key.requires_approval {
+        DeviceAdmission::Pending
+    } else {
+        DeviceAdmission::Admitted
+    }
+}
+
 pub(crate) fn forbidden(message: &str) -> CodedError {
     CodedError::new(
         CODE_DEVICE_FORBIDDEN,
         message,
         "Check the device and organisation enrollment.",
     )
+}
+
+pub(super) fn ensure_tenant_realm(org_id: &str) -> Result<(), CodedError> {
+    if org_id.trim().is_empty() || org_id == crate::bff::OPERATOR_TENANT {
+        return Err(forbidden(
+            "This operation is restricted to customer organisations.",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn invalid_proof() -> CodedError {
@@ -202,11 +211,13 @@ impl AppState {
     /// the key and says what admission the device starts with.
     pub(crate) fn admit_endpoint(
         &self,
+        org_id: &str,
         deployment_key_id: &str,
         device_id: &str,
         key: &TrustedKeyInfo,
         admission_for: impl Fn(&DeploymentKey) -> Result<DeviceAdmission, CodedError>,
     ) -> Result<(DeploymentKey, EnrolRollback), CodedError> {
+        ensure_tenant_realm(org_id)?;
         valid_key(key)?;
         if !grdr_wire::fleet_response::is_valid_rfc9421_token(device_id) {
             return Err(invalid_proof());
@@ -225,6 +236,7 @@ impl AppState {
             let entry = credentials
                 .deployment_keys
                 .get_mut(deployment_key_id)
+                .filter(|entry| entry.org_id == org_id)
                 .ok_or_else(|| {
                     CodedError::new(
                         grdr_model::error::CODE_NOT_FOUND,
@@ -426,10 +438,15 @@ impl AppState {
         })
     }
 
-    pub(crate) async fn revoke_endpoint(&self, id: &str) -> Result<(), CodedError> {
+    pub(crate) async fn revoke_endpoint(&self, org_id: &str, id: &str) -> Result<(), CodedError> {
+        ensure_tenant_realm(org_id)?;
         let _inventory = self.inner.write().await;
         self.update_credentials(|credentials| {
-            let device = credentials.devices.get_mut(id).ok_or_else(not_enrolled)?;
+            let device = credentials
+                .devices
+                .get_mut(id)
+                .filter(|device| device.org_id == org_id)
+                .ok_or_else(not_enrolled)?;
             device.status = CredentialStatus::Revoked;
             Ok(())
         })?;
@@ -441,13 +458,20 @@ impl AppState {
 
     pub(crate) async fn allow_endpoint_reenrolment(
         &self,
+        org_id: &str,
         id: &str,
         key: &TrustedKeyInfo,
     ) -> Result<(), CodedError> {
+        ensure_tenant_realm(org_id)?;
         valid_key(key)?;
         let _inventory = self.inner.write().await;
         self.update_credentials(|credentials| {
-            let status = &credentials.devices.get(id).ok_or_else(not_enrolled)?.status;
+            let status = &credentials
+                .devices
+                .get(id)
+                .filter(|device| device.org_id == org_id)
+                .ok_or_else(not_enrolled)?
+                .status;
             if !matches!(
                 status,
                 CredentialStatus::Revoked | CredentialStatus::ReenrolmentAllowed(_)
@@ -457,7 +481,11 @@ impl AppState {
                     "Re-enrollment requires a revoked device and an unused replacement key.",
                 ));
             }
-            let device = credentials.devices.get_mut(id).ok_or_else(not_enrolled)?;
+            let device = credentials
+                .devices
+                .get_mut(id)
+                .filter(|device| device.org_id == org_id)
+                .ok_or_else(not_enrolled)?;
             device.status = CredentialStatus::ReenrolmentAllowed(TrustedKeyInfo::device_key(
                 key.key_id.clone(),
                 key.public_key_b64.clone(),

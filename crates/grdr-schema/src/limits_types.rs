@@ -246,6 +246,8 @@ pub struct EndpointEnrolmentLimits {
     pub key_max_chars: u64,
     pub state_reset_request_ttl_s: u64,
     pub state_reset_request_max_future_s: u64,
+    pub server_list_max_items: usize,
+    pub server_text_max_chars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
