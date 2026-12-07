@@ -155,16 +155,15 @@ fn no_proxy_matches(url: &Url, raw: &str) -> bool {
         if rule_host.is_empty() {
             continue;
         }
-        if let Some(ip) = host_ip {
-            if rule_host
+        if let Some(ip) = host_ip
+            && (rule_host
                 .parse::<IpNet>()
                 .is_ok_and(|net| net.contains(&ip))
                 || rule_host
                     .parse::<IpAddr>()
-                    .is_ok_and(|rule_ip| rule_ip == ip)
-            {
-                return true;
-            }
+                    .is_ok_and(|rule_ip| rule_ip == ip))
+        {
+            return true;
         }
         let suffix = rule_host.trim_start_matches('.');
         if !suffix.is_empty()

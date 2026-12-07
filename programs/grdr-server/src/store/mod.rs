@@ -16,6 +16,7 @@ mod decision_state;
 mod deployment_credentials;
 pub(crate) mod device_admission;
 mod device_audit;
+mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
