@@ -17,6 +17,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archive_tools as at
+import component_tools as ct
 import release_tools as rt
 import sbom_tools as st
 
@@ -315,21 +317,43 @@ class ReleaseToolsTests(unittest.TestCase):
             tmp_path = Path(tmp)
             dist = tmp_path / "dist"
             dist.mkdir()
-            tarball = dist / "grdr-0.4.0-x86_64-unknown-linux-musl.tar.gz"
-            tarball.write_bytes(b"tarball-bytes")
-            (dist / "grdr-0.4.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json").write_text("{}", "utf-8")
-            (dist / "grdr-0.4.0-x86_64-unknown-linux-musl.cdx.json").write_text("{}", "utf-8")
+            linux_arc = dist / "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"
+            linux_arc.write_bytes(b"tar-zst-bytes")
+            (dist / "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst.sigstore.json").write_text("{}", "utf-8")
+            win_arc = dist / "grdr-0.4.0-x86_64-pc-windows-msvc-user.zip"
+            win_arc.write_bytes(b"zip-bytes")
+            (dist / "grdr-server-0.4.0-x86_64-unknown-linux-gnu-fips").write_bytes(b"elf-srv")
+            (dist / "grdr-server-0.4.0-aarch64-pc-windows-msvc.exe").write_bytes(b"pe-srv")
+            (dist / "grdr-0.4.0-x86_64-unknown-linux-musl-user.cdx.json").write_text("{}", "utf-8")
+            (dist / "grdr-0.4.0-x86_64-unknown-linux-musl-user.bins.sha256").write_text("abc  grdr\n", "utf-8")
+            (dist / "grdr-0.4.0.tar.gz").write_bytes(b"legacy-tar-gz")
             (dist / "ignored.tmp").write_text("x", "utf-8")
             out_json = tmp_path / "bundle" / "artefacts.json"
             items = rt.collect_release_artefacts(dist, "0.4.0", "416rehman/Guardrails", out_json)
-            self.assertEqual(len(items), 2)
+            by_name = {i["name"]: i for i in items}
+            self.assertEqual(len(items), 6)
+            self.assertNotIn("grdr-0.4.0.tar.gz", by_name)
             self.assertTrue(out_json.is_file())
-            tar_entry = [i for i in items if i["kind"] == "binary-tarball"][0]
-            self.assertEqual(tar_entry["sigstore_bundle"], "grdr-0.4.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json")
+            self.assertEqual(by_name["grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"]["kind"], "user-archive")
+            self.assertEqual(by_name["grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"]["os"], "linux")
             self.assertEqual(
-                tar_entry["uri"],
-                "https://github.com/416rehman/Guardrails/releases/download/grdr-v0.4.0/grdr-0.4.0-x86_64-unknown-linux-musl.tar.gz",
+                by_name["grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"]["sigstore_bundle"],
+                "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst.sigstore.json",
             )
+            self.assertEqual(
+                by_name["grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"]["uri"],
+                "https://github.com/416rehman/Guardrails/releases/download/grdr-v0.4.0/grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst",
+            )
+            self.assertEqual(by_name["grdr-0.4.0-x86_64-pc-windows-msvc-user.zip"]["kind"], "user-archive")
+            self.assertEqual(by_name["grdr-0.4.0-x86_64-pc-windows-msvc-user.zip"]["os"], "windows")
+            self.assertEqual(by_name["grdr-server-0.4.0-x86_64-unknown-linux-gnu-fips"]["kind"], "server-binary")
+            self.assertEqual(by_name["grdr-server-0.4.0-x86_64-unknown-linux-gnu-fips"]["os"], "linux")
+            self.assertEqual(by_name["grdr-server-0.4.0-aarch64-pc-windows-msvc.exe"]["kind"], "server-binary")
+            self.assertEqual(by_name["grdr-server-0.4.0-aarch64-pc-windows-msvc.exe"]["os"], "windows")
+            self.assertEqual(by_name["grdr-server-0.4.0-aarch64-pc-windows-msvc.exe"]["arch"], "aarch64")
+            self.assertFalse(by_name["grdr-server-0.4.0-aarch64-pc-windows-msvc.exe"]["platform_signature_present"])
+            self.assertEqual(by_name["grdr-0.4.0-x86_64-unknown-linux-musl-user.cdx.json"]["kind"], "sbom")
+            self.assertEqual(by_name["grdr-0.4.0-x86_64-unknown-linux-musl-user.bins.sha256"]["kind"], "checksums")
             with self.assertRaises(ValueError):
                 rt.collect_release_artefacts(dist, "0.4.0", "416rehman/Guardrails/extra", out_json)
 
@@ -347,6 +371,213 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertEqual(items[f"{stem}.sha256"]["kind"], "checksums")
             self.assertEqual(items[f"{stem}.manifest.json"]["kind"], "kernel-object-manifest")
             self.assertEqual(items[f"{stem}.manifest.sig"]["kind"], "kernel-object-manifest")
+
+    def test_components_config_and_packaging_manifest_drift(self) -> None:
+        summary = ct.validate_components_config()
+        self.assertEqual(summary["component_count"], 16)
+        self.assertEqual(summary["user_count"], 15)
+        self.assertEqual(summary["server_count"], 1)
+
+        cfg = ct.load_components_config()
+        win_pkgs = set(ct.list_packages_for(cfg, "windows", archive="user"))
+        linux_pkgs = set(ct.list_packages_for(cfg, "linux", archive="user"))
+        self.assertIn("grdr-tray", win_pkgs)
+        self.assertIn("grdr-wsl-plugin", win_pkgs)
+        self.assertIn("grdr-desktop", win_pkgs)
+        self.assertIn("grdr-desktop", linux_pkgs)
+        self.assertNotIn("grdr-tray", linux_pkgs)
+        self.assertNotIn("grdr-wsl-plugin", linux_pkgs)
+        self.assertEqual(ct.list_packages_for(cfg, "linux", archive="server"), ["grdr-server"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bad_nfpm = tmp_path / "nfpm.yaml"
+            orig_nfpm = (rt.ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml").read_text("utf-8")
+            bad_nfpm.write_text(orig_nfpm + '  - src: "${GRDR_BIN_DIR}/grdr-nonexistent"\n    dst: /usr/bin/grdr-nonexistent\n', "utf-8")
+            with self.assertRaisesRegex(ValueError, "grdr-nonexistent"):
+                ct.check_component_manifest_drift(nfpm_paths=[bad_nfpm])
+
+            bad_wxs = tmp_path / "Package.wxs"
+            orig_wxs = (rt.ROOT / "deploy" / "packaging" / "wix" / "Package.wxs").read_text("utf-8")
+            bad_wxs.write_text(
+                orig_wxs.replace(
+                    '<File Id="GrdrCliExe" Source="$(var.BinDir)\\grdr.exe" KeyPath="yes" />',
+                    '<File Id="GrdrCliExe" Source="$(var.BinDir)\\grdr.exe" KeyPath="yes" />\n'
+                    '      <File Id="FakeExtra" Source="$(var.BinDir)\\grdr-fake-helper.exe" />',
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "grdr-fake-helper.exe"):
+                ct.check_component_manifest_drift(wix_paths=[bad_wxs])
+
+    def test_sbom_merges_out_of_workspace_manifest_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            combined_meta = {
+                "workspace_members": [
+                    "grdr 0.1.0 (path+file:///repo/programs/grdr)",
+                    "grdr-desktop 0.1.0 (path+file:///repo/desktop/grdr-desktop)",
+                ],
+                "packages": [
+                    {
+                        "id": "grdr 0.1.0 (path+file:///repo/programs/grdr)",
+                        "name": "grdr",
+                        "version": "0.1.0",
+                        "license": "Apache-2.0",
+                    },
+                    {
+                        "id": "grdr-desktop 0.1.0 (path+file:///repo/desktop/grdr-desktop)",
+                        "name": "grdr-desktop",
+                        "version": "0.1.0",
+                        "license": "Apache-2.0",
+                    },
+                    {
+                        "id": "shared-crate 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)",
+                        "name": "shared-crate",
+                        "version": "1.2.3",
+                        "license": "MIT",
+                    },
+                ],
+                "resolve": {
+                    "nodes": [
+                        {
+                            "id": "grdr 0.1.0 (path+file:///repo/programs/grdr)",
+                            "deps": [{"pkg": "shared-crate 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)"}],
+                        },
+                        {
+                            "id": "grdr-desktop 0.1.0 (path+file:///repo/desktop/grdr-desktop)",
+                            "deps": [{"pkg": "shared-crate 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)"}],
+                        },
+                        {
+                            "id": "shared-crate 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)",
+                            "deps": [],
+                        },
+                    ]
+                },
+            }
+            sbom_path = tmp_path / "merged.cdx.json"
+            doc = st.generate_workspace_sbom(
+                out_path=sbom_path,
+                bundle_version="0.1.0",
+                target_os="windows",
+                target_triple="x86_64-pc-windows-msvc",
+                fips_enabled=False,
+                packages=["grdr", "grdr-desktop"],
+                cargo_metadata_doc=combined_meta,
+            )
+            names = [c["name"] for c in doc["components"]]
+            self.assertEqual(names, ["grdr", "grdr-desktop", "shared-crate"])
+            self.assertEqual(len({c["bom-ref"] for c in doc["components"]}), 3)
+            verified = st.cross_check_sbom(
+                doc,
+                "x86_64-pc-windows-msvc",
+                packages=["grdr", "grdr-desktop"],
+                cargo_metadata_doc=combined_meta,
+            )
+            self.assertEqual(verified, 3)
+
+    def test_reproducible_windows_pack_manifest_and_completeness_checks(self) -> None:
+        cfg = ct.load_components_config()
+        win_comps = ct.components_for_os(cfg, "windows")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ws_target = tmp_path / "ws-target"
+            desk_target = tmp_path / "desk-target"
+            for comp in win_comps:
+                t_root = ws_target if comp["workspace"] else desk_target
+                rel = t_root / "x86_64-pc-windows-msvc" / "release"
+                rel.mkdir(parents=True, exist_ok=True)
+                buf = bytearray(128)
+                buf[0:2] = b"MZ"
+                struct.pack_into("<I", buf, 0x3C, 64)
+                buf[64:68] = b"PE\x00\x00"
+                struct.pack_into("<H", buf, 68, 0x8664)
+                buf[72:] = comp["package"].encode("utf-8").ljust(56, b"\x00")
+                (rel / ct.component_filename(comp, "windows", cfg)).write_bytes(bytes(buf))
+
+            overrides = {"workspace": ws_target, "desktop/grdr-desktop/Cargo.toml": desk_target}
+            dist1 = tmp_path / "dist1"
+            dist2 = tmp_path / "dist2"
+            at.pack_release_assets(
+                "windows",
+                "x86_64-pc-windows-msvc",
+                "0.4.0",
+                False,
+                1700000000,
+                dist1,
+                verify_arch_fn=st.verify_binary_architecture,
+                target_dir_override=overrides,
+            )
+            at.pack_release_assets(
+                "windows",
+                "x86_64-pc-windows-msvc",
+                "0.4.0",
+                False,
+                1700000000,
+                dist2,
+                verify_arch_fn=st.verify_binary_architecture,
+                target_dir_override=overrides,
+            )
+            zip_name = "grdr-0.4.0-x86_64-pc-windows-msvc-user.zip"
+            srv_name = "grdr-server-0.4.0-x86_64-pc-windows-msvc.exe"
+            self.assertEqual(ct.sha256_file(dist1 / zip_name), ct.sha256_file(dist2 / zip_name))
+            self.assertEqual(ct.sha256_file(dist1 / srv_name), ct.sha256_file(dist2 / srv_name))
+
+            for f in list(dist1.iterdir()):
+                f.with_name(f"{f.name}.sigstore.json").write_text("{}", "utf-8")
+
+            items = rt.collect_release_artefacts(dist1, "0.4.0", "416rehman/Guardrails")
+            manifest = rt.build_release_manifest("0.4.0", "a" * 40, "broad", items)
+            schema = json.loads((rt.ROOT / "deploy" / "release" / "release-manifest.schema.json").read_text("utf-8"))
+            _assert_matches_schema(manifest, schema)
+
+            bundle_dir = tmp_path / "bundle"
+            bundle_dir.mkdir()
+            (bundle_dir / "release-manifest.json").write_text(json.dumps(manifest), "utf-8")
+            (bundle_dir / "upgrade-path.json").write_text("{}", "utf-8")
+            (bundle_dir / "support-matrix.json").write_text("{}", "utf-8")
+            for bname in ("release-manifest.json", "upgrade-path.json", "support-matrix.json"):
+                (bundle_dir / f"{bname}.sigstore.json").write_text("{}", "utf-8")
+
+            uploads = at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist1, bundle_dir)
+            self.assertIn(dist1 / zip_name, uploads)
+            self.assertIn(dist1 / srv_name, uploads)
+
+            extra = dist1 / "stray.bin"
+            extra.write_bytes(b"oops")
+            with self.assertRaisesRegex(ValueError, "unlisted extra files"):
+                at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist1, bundle_dir)
+            extra.unlink()
+
+            (dist1 / f"{zip_name}.sigstore.json").unlink()
+            with self.assertRaises(FileNotFoundError):
+                at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist1, bundle_dir)
+
+    def test_release_workflow_and_tools_contain_no_program_literals(self) -> None:
+        cfg = ct.load_components_config()
+        forbidden_names = [
+            str(c["package"]) for c in cfg["components"] if c["package"] != "grdr"
+        ] + [str(c["artifact_stem"]) for c in cfg["components"] if c["artifact_stem"] != "grdr"]
+        release_yml = (rt.ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        # Scope the workflow check to jobs modified for component release builds, rebuilds, signing, and upload.
+        sections: list[str] = []
+        current_job = ""
+        scoped_jobs = {"verify-tags", "build-binaries", "rebuilder", "manifest-and-advisories", "publish-release"}
+        for line in release_yml.splitlines():
+            m = re.match(r"^  ([a-z0-9-]+):\s*$", line)
+            if m:
+                current_job = m.group(1)
+            if current_job in scoped_jobs:
+                sections.append(line)
+        scoped_yml = "\n".join(sections)
+        release_py = (rt.ROOT / "deploy" / "release" / "release_tools.py").read_text("utf-8")
+        for name in forbidden_names:
+            self.assertNotIn(name, scoped_yml, f"hardcoded component name {name!r} in scoped release.yml jobs")
+            self.assertNotIn(name, release_py, f"hardcoded component name {name!r} in release_tools.py")
+        self.assertIsNone(re.search(r"(?:^|\s)-p\s+grdr\b", scoped_yml))
+        self.assertNotIn(".tar.gz", release_yml)
+        self.assertNotIn(".tar.gz", release_py)
+        self.assertNotIn("github.com", release_py)
 
 
 if __name__ == "__main__":

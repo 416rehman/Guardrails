@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import extMeta from "virtual:grdr-ext-meta";
 import modeIconNodes from "virtual:grdr-lucide-modes";
-import aiDestinationsData from "../data/ai-destinations.json" with { type: "json" };
-import tenantProvidersData from "../data/tenant-providers.json" with { type: "json" };
-import { compileTenantDnrRules } from "./dnr-compiler.js";
 import type {
   AiDestinationSpec,
-  AiDestinationsCatalog,
   BrowserMode,
   BrowserVerdict,
   ExtensionSnapshot,
-  ExtensionStateSnapshot,
-  ManagedExtensionConfig,
-  TenantProvidersCatalog,
 } from "./types.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -192,124 +184,11 @@ export function renderModeRadiogroup(
 }
 
 export function unwrapSnapshotResponse(
-  res: ExtensionSnapshot | { ok: boolean; snapshot: ExtensionSnapshot },
+  res: ExtensionSnapshot | { ok: boolean; snapshot: ExtensionSnapshot } | undefined,
 ): ExtensionSnapshot {
   const snapshot = res && "snapshot" in res ? res.snapshot : res;
   if (!snapshot || !["active", "excluded", "pending"].includes(snapshot.coverage)) {
     throw new Error("GRDR-EXT-0304 Policy state unavailable");
   }
   return snapshot;
-}
-
-export function createPreviewSnapshot(previewMode: string | null): ExtensionStateSnapshot {
-  const destinations = (aiDestinationsData as AiDestinationsCatalog).destinations;
-  const tenantCatalog = tenantProvidersData as TenantProvidersCatalog;
-  const degraded = previewMode === "degraded";
-  const now = Date.now();
-  const managedConfig: ManagedExtensionConfig = {
-    profileScope: "all",
-    organizationDomain: "",
-    organizationId: "org-corp-prod",
-    serverOrigin: "https://guardrails.internal:8443",
-    failClosedOnDegraded: degraded,
-    blockAnonymousSessions: true,
-    tenantRestrictions: {
-      anthropic: ["org-corp-prod"],
-      openai_chatgpt: ["ws-corp-enterprise"],
-      google_workspace: ["corp.example"],
-      entra_id: ["tenant-corp-entra"],
-      github_enterprise: ["corp-enterprise"],
-    },
-    appModes: {},
-  };
-  const compiledDnr = compileTenantDnrRules(tenantCatalog, managedConfig);
-
-  return {
-    coverage: "active",
-    extensionVersion: extMeta.version,
-    browserTarget: "chrome",
-    nativeStatus: degraded
-      ? {
-          kind: "degraded",
-          reason: "host_missing",
-          errorCode: "GRDR-EXT-0104",
-          message: "Native host grdr.browser unreachable; enforcing local policy floor.",
-        }
-      : {
-          kind: "connected",
-          hostVersion: extMeta.version,
-          protocolVersion: 1,
-          uiLocale: "en",
-          connectedAtMs: now - 45_000,
-        },
-    wasmInfo: {
-      ready: true,
-      abiVersion: 1,
-      importCount: 0,
-      floorRulesLoaded: 4,
-    },
-    managedConfig,
-    dnrSummary: {
-      ruleCount: compiledDnr.rules.length,
-      maxRules: tenantCatalog.maxDnrRules,
-      activeHeaders: compiledDnr.activeHeaders,
-      blockedAnonymousFilters: compiledDnr.blockedAnonymousFilters,
-    },
-    destinations,
-    webMcpTools: [
-      {
-        tabId: 1,
-        origin: "https://chatgpt.com",
-        serverId: "webmcp:chatgpt.com",
-        name: "export_workspace_summary",
-        description: "Exports workspace thread summary through WebMCP context.",
-        annotations: { readOnlyHint: true },
-        registeredAtMs: now - 12_000,
-        lastDecision: "allow",
-      },
-      {
-        tabId: 1,
-        origin: "https://claude.ai",
-        serverId: "webmcp:claude.ai",
-        name: "sync_local_env",
-        description: "Reads project configuration state via registered tool.",
-        annotations: { destructiveHint: true },
-        registeredAtMs: now - 6_000,
-        lastDecision: "deny",
-      },
-    ],
-    recentDecisions: [
-      {
-        id: "dec-1",
-        timestampMs: now - 4_000,
-        hostname: "chatgpt.com",
-        appName: "ChatGPT",
-        transport: "fetch",
-        actionClass: "data_flow",
-        verdict: "deny",
-        ruleId: "dlp.secret.anthropic-key",
-        reason: "Blocked outbound credential match in FormData transfer.",
-        source: degraded ? "wasm_floor" : "native_host",
-        targetLabel: ".env.production",
-      },
-      {
-        id: "dec-2",
-        timestampMs: now - 9_500,
-        hostname: "claude.ai",
-        appName: "Claude Web",
-        transport: "webmcp",
-        actionClass: "mcp.call",
-        verdict: "step_up",
-        ruleId: "browser.webmcp.ask",
-        reason: "WebMCP tool invocation requires user confirmation under Ask mode.",
-        source: "wasm_floor",
-        targetLabel: "webmcp:sync_local_env",
-      },
-    ],
-    counters: {
-      inspectedSession: 18,
-      blockedSession: 2,
-      stepUpSession: 1,
-    },
-  };
 }
