@@ -22,8 +22,8 @@ export interface NativeHelloMessage {
   protocol_version: number;
   extension_version: string;
   browser: BrowserTarget;
-  organization_id: string;
-  server_origin: string;
+  organization_id?: string;
+  server_origin?: string;
 }
 
 export interface NativeEventMessage {
@@ -323,8 +323,10 @@ export class NativeHostBridge {
       protocol_version: NATIVE_PROTOCOL_VERSION,
       extension_version: extensionVersion,
       browser: browserTarget,
-      organization_id: managedConfig.organizationId,
-      server_origin: managedConfig.serverOrigin,
+      ...(managedConfig.kind === "configured" && {
+        organization_id: managedConfig.organizationId,
+        server_origin: managedConfig.serverOrigin,
+      }),
     };
 
     try {

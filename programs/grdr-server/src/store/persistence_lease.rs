@@ -255,13 +255,16 @@ impl WriterLease {
         &self.config
     }
 
-    fn wait_for_next_renewal(&self) -> bool {
+    fn wait_for_next_renewal(&self, delay: Duration) -> bool {
         let Ok(stopped) = self.stopped.lock() else {
             return false;
         };
+        if delay.is_zero() {
+            return !*stopped;
+        }
         match self
             .wake
-            .wait_timeout_while(stopped, self.config.renew, |stopped| !*stopped)
+            .wait_timeout_while(stopped, delay, |stopped| !*stopped)
         {
             Ok((stopped, _)) => !*stopped,
             Err(_) => false,
@@ -270,20 +273,28 @@ impl WriterLease {
 }
 
 fn renew_until_stopped(lease: &Weak<WriterLease>) {
+    let mut last_duration = Duration::ZERO;
     loop {
         let Some(current) = lease.upgrade() else {
             return;
         };
-        if !current.wait_for_next_renewal() {
+        let delay = current.config.renew.saturating_sub(last_duration);
+        if !current.wait_for_next_renewal(delay) {
             return;
         }
-        if let Err(err) = current.renew() {
-            tracing::warn!(
-                code = %err.code,
-                message = %err.message,
-                "Event-store lease renewal failed; writes stop if it keeps failing"
-            );
-        }
+        let started = Instant::now();
+        last_duration = match current.renew() {
+            Ok(()) if current.holds() => started.elapsed(),
+            Ok(()) => Duration::ZERO,
+            Err(err) => {
+                tracing::warn!(
+                    code = %err.code,
+                    message = %err.message,
+                    "Event-store lease renewal failed; writes stop if it keeps failing"
+                );
+                Duration::ZERO
+            }
+        };
     }
 }
 
