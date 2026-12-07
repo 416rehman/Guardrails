@@ -29,8 +29,8 @@
     {
       "path": "docs/product/lifecycle/releases-and-upgrades.md",
       "title": "Releases, Support Windows, and Upgrades",
-      "sha256": "a4bf1d1f934c866e0fc47c2bfbbc31cd0a0fe03e13730cd9b8c87e9144716762",
-      "bytes": 1620
+      "sha256": "2df144427e292aabc4daa735a6af2ccf6f968ee01484c4766258812c988dd9a1",
+      "bytes": 1662
     },
     {
       "path": "docs/product/MANDATE.md",
@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "fc7aa119b259d0cef18852ef29668d80259b2bc99e2c02fc3ad18dc5a9869170",
-      "bytes": 8600
+      "sha256": "15e536f4bc1fde72c8f9b4b2e2316fb0b0519047117c42015d42b23f01ef1887",
+      "bytes": 8704
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -83,8 +83,8 @@
     {
       "path": "docs/runbooks/RB-02-release-upgrade-rollback.md",
       "title": "RB-02: Release Upgrade and Minor Rollback",
-      "sha256": "26a26b77200b3955be6a5e4d362311d1ac0c880719a2197ede63f45bdef8318e",
-      "bytes": 4870
+      "sha256": "758c9f894fd0980d603bc9fa7abcd67b74d156fcf72b16c81b77e2ee95d7b2c8",
+      "bytes": 4892
     },
     {
       "path": "docs/runbooks/RB-03-org-cell-migration-and-export.md",
@@ -197,8 +197,8 @@
     {
       "path": "docs/training/operator-lab.md",
       "title": "Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells",
-      "sha256": "e778b5011958dd91ff96ac343179a71a5e33be28db53704ef664e0b39a5f4521",
-      "bytes": 893
+      "sha256": "60c3f5254f1c62490f8979910bbfc29a12f9887047187c8cf8be1c2d4f751bbd",
+      "bytes": 884
     },
     {
       "path": "docs/training/README.md",
@@ -209,20 +209,20 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "11a8baa9d8acd7c06818be63506b72b46e94a8b247ef35b59d5fc9bc5bbcfe4d",
-      "bytes": 51323
+      "sha256": "da72fbbf29719941fc3b971c92f8a948d07ea529cdd4922147d3717ec769d19e",
+      "bytes": 51408
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208",
-      "bytes": 2149
+      "sha256": "79ae72751abbbefd0b35017e12832878dc6106657d6c3d076643d6ff5f0b5b4b",
+      "bytes": 2178
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c",
-      "bytes": 5244
+      "sha256": "1a603d13f09cb2f03a3722c8ee8f660c27268cfd2897aedefcf77d459a2ffbb7",
+      "bytes": 5263
     }
   ]
 }

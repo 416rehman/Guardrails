@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use grdr_model::ApprovalGrade;
+use grdr_model::{ApprovalGrade, ControlPoint, ProvenanceSource};
 use grdr_wire::messages::{
     DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
     WireControlPoint, WireVerdict,
@@ -138,6 +139,7 @@ impl DaemonState {
             Err(EngineMiss::TooLarge(reason))
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
+            let attributes = extract_trusted_proxy_attributes(req);
             let fwd = EngineForwardFrame {
                 request_id: internal_req_id.clone(),
                 attempt_id: attempt_id.clone(),
@@ -153,6 +155,7 @@ impl DaemonState {
                 tool_name: req.tool_name.clone(),
                 device_id,
                 eligible_grant_ids,
+                attributes,
                 cwd: req.cwd.clone(),
             };
             forward_to_engine_slot(&self.engine, fwd)
@@ -400,6 +403,39 @@ pub(crate) fn persist_grant_spends(
         return Err(error);
     }
     Ok(spent)
+}
+
+fn extract_trusted_proxy_attributes(req: &DecideRequestFrame) -> BTreeMap<String, String> {
+    const ALLOWED_KEYS: &[&str] = &[
+        "content.secret",
+        "content.secret.rule",
+        "cloud.verified",
+        "cloud.provider",
+        "cloud.account",
+        "cloud.project",
+        "tenant.verified",
+        "tenant.provider",
+        "tenant.id",
+        "github.owner",
+    ];
+    let mut out = BTreeMap::new();
+    if req.control_point != WireControlPoint::Proxy as i32 || req.raw_payload.is_empty() {
+        return out;
+    }
+    let Ok(attempt) = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload) else {
+        return out;
+    };
+    if attempt.control_point != ControlPoint::Proxy
+        || attempt.provenance != ProvenanceSource::Mediated
+    {
+        return out;
+    }
+    for (k, v) in attempt.attributes {
+        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
+            out.insert(k, v);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -835,5 +871,66 @@ mod tests {
         drop(wal_state);
         std::fs::remove_dir_all(wal_base).unwrap();
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn extract_trusted_proxy_attributes_enforces_proxy_mediated_provenance_and_allowlist() {
+        let mut attrs = BTreeMap::new();
+        attrs.insert("content.secret".into(), "true".into());
+        attrs.insert("cloud.verified".into(), "true".into());
+        attrs.insert("tenant.verified".into(), "true".into());
+        attrs.insert("cloud.provider".into(), "aws".into());
+        attrs.insert("evil.spoof".into(), "admin".into());
+
+        let mediated_attempt = grdr_model::ActionAttempt {
+            id: "att-1".into(),
+            session_id: "sess-1".into(),
+            device_id: "dev-1".into(),
+            device_name: "host-1".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::LlmRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.anthropic.com/v1/messages".into(),
+            summary: "llm".into(),
+            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            provenance: ProvenanceSource::Mediated,
+            attributes: attrs.clone(),
+            ..Default::default()
+        };
+        let proxy_req = DecideRequestFrame {
+            request_id: "r1".into(),
+            session_id: "sess-1".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
+            ..Default::default()
+        };
+        let extracted = extract_trusted_proxy_attributes(&proxy_req);
+        assert_eq!(
+            extracted.get("content.secret").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            extracted.get("cloud.verified").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            extracted.get("tenant.verified").map(String::as_str),
+            Some("true")
+        );
+        assert!(!extracted.contains_key("evil.spoof"));
+
+        let spoof_cp = DecideRequestFrame {
+            control_point: WireControlPoint::Hook as i32,
+            ..proxy_req.clone()
+        };
+        assert!(extract_trusted_proxy_attributes(&spoof_cp).is_empty());
+
+        let mut unmediated_attempt = mediated_attempt;
+        unmediated_attempt.provenance = ProvenanceSource::Claimed;
+        let spoof_prov = DecideRequestFrame {
+            raw_payload: serde_json::to_vec(&unmediated_attempt).unwrap(),
+            ..proxy_req
+        };
+        assert!(extract_trusted_proxy_attributes(&spoof_prov).is_empty());
     }
 }

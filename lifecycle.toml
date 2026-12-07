@@ -1,8 +1,8 @@
 # Guardrails ADR Release Lifecycle Manifest
+# Single source of truth for release lines, channels, upgrade hops, rollback window, and sensor skew.
 schema = "grdr.lifecycle.v1alpha1"
 support_contract = "contracts/support.toml"
 upgrade_path_contract = "contracts/upgrade-path.json"
-lifecycle_upgrade_plan = "upgrade-path.json"
 deprecations_manifest = "docs/lifecycle/deprecations.toml"
 known_issues_manifest = "docs/lifecycle/known-issues.toml"
 
@@ -15,18 +15,28 @@ security_support_until = "2027-11-27"
 wire_major = 1
 schema_rev = 1
 
+[channels]
+default = "stable"
+allowed = ["nightly", "canary", "beta", "stable", "lts", "airgap"]
+
 [policy]
 cadence = "monthly"
 supported_minors_behind = 2
 lts_security_months = 24
+first_lts_min_days_after_ga = 90
+lts_interval_minors = 12
 max_upgrade_minor_hop = 2
 rollback_window_minors = 1
 minimum_deprecation_notice_releases = 2
 minimum_deprecation_notice_days = 180
 
+[sensor_skew]
+behind_minors = 2
+ahead_minors = 1
+
 [[lines]]
 line = "0.1"
-channel = "edge"
+channel = "beta"
 latest_patch = "0.1.0"
 released_at = "2026-11-27"
 eol_at = "2027-11-27"

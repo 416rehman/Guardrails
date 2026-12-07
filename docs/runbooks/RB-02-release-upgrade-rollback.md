@@ -9,9 +9,9 @@ rpo: 0m
 
 ## Diagnosis
 
-1. Inspect `lifecycle.toml` and `upgrade-path.json` for approved hop paths (`max_upgrade_minor_hop = 2`, `rollback_window_minors = 1`).
-2. Check active endpoint versions against sensor skew policy (`2` minors behind to `1` minor ahead per `contracts/support.toml`).
-3. Run the new release's `grdr server preflight --profile ha --strict --json` against the cluster. Check `PF-13 relational_schema`: it lists the migrations already applied, the ones the new release will add, and any the database has that this release does not know.
+1. Inspect `lifecycle.toml` and `contracts/upgrade-path.json` for approved hop paths (`max_upgrade_minor_hop = 2`, `rollback_window_minors = 1`).
+2. Check active endpoint versions against sensor skew policy (`2` minors behind to `1` minor ahead per `lifecycle.toml`).
+3. Run the new release's `grdr server preflight --profile ha --target <VERSION> --strict --json` against the cluster. Check `PF-13 relational_schema` and `PF-14 compat_upgrade_path`: preflight lists pending/applied migrations and refuses any jump outside `contracts/upgrade-path.json`.
 4. Preview the schema change with the new release: `grdr server migrate --schema --dry-run --json` (uses `GRDR_POSTGRES_DSN`; pass `--data-dir <dir>` for `embedded`). `will_apply` lists the expand and backfill steps the upgrade applies.
 
 ## Actions
