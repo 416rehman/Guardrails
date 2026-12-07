@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::sha256_hex;
-use grdr_proto::common::{ALL_METHODS, SURFACES_AND_OPERATOR_METHODS};
+use grdr_proto::common::all_methods;
 use grdr_proto::descriptor::load_embedded_descriptor_set;
 use serde_json::{Map, Value, json};
 
@@ -130,10 +130,7 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
     }
 
     let mut rpc_methods = Vec::new();
-    for spec in ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-    {
+    for spec in all_methods() {
         if spec.service.contains("OperatorService") {
             continue;
         }

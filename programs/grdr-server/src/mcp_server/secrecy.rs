@@ -7,10 +7,7 @@ use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_model::{
     DecisionReceipt, Device, Finding, Incident, SessionDetailResponse, SessionSummary,
 };
-use grdr_proto::common::{
-    ALL_METHODS, ErrorClass, IdempotencyLevel, MethodDescriptor, SURFACES_AND_OPERATOR_METHODS,
-    find_method,
-};
+use grdr_proto::common::{ErrorClass, IdempotencyLevel, MethodDescriptor, find_method};
 use grdr_proto::descriptor::load_embedded_descriptor_set;
 use grdr_strings::sanitize_untrusted_text;
 use serde_json::{Map, Value, json};
@@ -278,11 +275,7 @@ pub fn validate_mcp_read_method(connect_path: &str) -> Result<&'static MethodDes
     } else {
         format!("/{connect_path}")
     };
-    let spec = ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-        .find(|m| m.path == normalized)
-        .or_else(|| find_method(&normalized))
+    let spec = find_method(&normalized)
         .ok_or_else(|| method_forbidden("Unknown or unregistered Connect RPC path."))?;
 
     let is_forbidden_domain = spec.service.contains("Policy")
