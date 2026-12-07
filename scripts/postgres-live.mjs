@@ -57,20 +57,23 @@ export function passedCount(output) {
   return passed;
 }
 
-function run(cmd, args, { env = process.env, capture = false } = {}) {
+function run(cmd, args, { env = process.env, capture = false, input, label } = {}) {
+  const output = capture ? "pipe" : "inherit";
   const result = spawnSync(cmd, args, {
     cwd: ROOT,
     env,
+    input,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
-    stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
+    stdio: [input === undefined ? "ignore" : "pipe", output, output],
   });
-  if (result.error) throw result.error;
+  const target = label ?? [cmd, args[0]].filter(Boolean).join(" ");
+  if (result.error) throw new Error(`${target} failed to start: ${result.error.code ?? "error"}`);
   if (capture) {
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
   }
-  if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")} exited with ${result.status}`);
+  if (result.status !== 0) throw new Error(`${target} exited with ${result.status}`);
   return result.stdout ?? "";
 }
 
@@ -97,8 +100,30 @@ function startPostgres(name, image, certDir, password) {
     "install -o postgres -g postgres -m 0644 /certs/server.crt /tmp/server.crt",
     "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key",
   ].join(" && ");
-  run("docker", ["run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::5432", "-v", `${certDir}:/certs:ro`,
-    "-e", `POSTGRES_USER=${OWNER}`, "-e", `POSTGRES_PASSWORD=${password}`, "--entrypoint", "sh", image, "-c", start]);
+  run(
+    "docker",
+    [
+      "run",
+      "-d",
+      "--rm",
+      "--name",
+      name,
+      "-p",
+      "127.0.0.1::5432",
+      "-v",
+      `${certDir}:/certs:ro`,
+      "-e",
+      `POSTGRES_USER=${OWNER}`,
+      "-e",
+      "POSTGRES_PASSWORD",
+      "--entrypoint",
+      "sh",
+      image,
+      "-c",
+      start,
+    ],
+    { env: { ...process.env, POSTGRES_PASSWORD: password }, label: "docker run postgres" },
+  );
   const deadline = Date.now() + READY_TIMEOUT_MS;
   // The image's first start serves only its Unix socket until initdb is done, so a TCP answer
   // means the real server is up.
@@ -106,11 +131,15 @@ function startPostgres(name, image, certDir, password) {
     if (Date.now() > deadline) throw new Error(`PostgreSQL in ${name} was not ready within ${READY_TIMEOUT_MS} ms`);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, READY_POLL_MS);
   }
-  return run("docker", ["port", name, "5432"], { capture: true }).trim().split(":").pop();
+  return run("docker", ["port", name, "5432"], { capture: true, label: "docker port" }).trim().split(":").pop();
 }
 
 function psql(name, database, sql) {
-  run("docker", ["exec", name, "psql", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", OWNER, "-d", database, "-c", sql]);
+  run(
+    "docker",
+    ["exec", "-i", name, "psql", "-v", "ON_ERROR_STOP=1", "-q", "-h", "127.0.0.1", "-U", OWNER, "-d", database, "-f", "-"],
+    { input: sql, label: `docker exec psql (${database})` },
+  );
 }
 
 function main() {
@@ -140,7 +169,11 @@ function main() {
         GRDR_TEST_PG_DSN: dsn({ ...at, user: OWNER, password: ownerPassword }),
       };
       for (const args of [APPLY_SCHEMA, suite.cargo]) {
-        const output = run("cargo", ["test", "--locked", ...args], { env: suiteEnv, capture: true });
+        const output = run("cargo", ["test", "--locked", ...args], {
+          env: suiteEnv,
+          capture: true,
+          label: `cargo test (${suite.database})`,
+        });
         if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${args.join(" ")}`);
       }
     }

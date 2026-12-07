@@ -160,7 +160,7 @@ fn migrate_moves_destinations_dead_letters_and_egress_and_reports_the_new_signin
             destination: "splunk".to_owned(),
             store: "env".to_owned(),
             key: "hec".to_owned(),
-            secret_name: None,
+            openbao_entry: None,
             env_vars: vec![expected_env.clone()],
         }]
     );
@@ -717,7 +717,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
             destination: "archive-s3".to_owned(),
             store: "openbao".to_owned(),
             key: "s3_ak".to_owned(),
-            secret_name: Some(keystore_key(&org, "s3_ak")),
+            openbao_entry: Some(keystore_key(&org, "s3_ak")),
             env_vars: vec![
                 OPENBAO_URL_ENV.to_owned(),
                 OPENBAO_TOKEN_ENV.to_owned(),
@@ -729,7 +729,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
             destination: "archive-s3".to_owned(),
             store: "env".to_owned(),
             key: "s3_sk".to_owned(),
-            secret_name: None,
+            openbao_entry: None,
             env_vars: vec![env_secret_name(&org, "s3_sk")],
         },
         DestinationSecretReport {
@@ -737,7 +737,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
             destination: "siem-env".to_owned(),
             store: "env".to_owned(),
             key: "siem".to_owned(),
-            secret_name: None,
+            openbao_entry: None,
             env_vars: vec![env_secret_name(&org, "siem")],
         },
         DestinationSecretReport {
@@ -745,7 +745,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
             destination: "splunk".to_owned(),
             store: "openbao".to_owned(),
             key: "hec".to_owned(),
-            secret_name: Some(keystore_key(&org, "hec")),
+            openbao_entry: Some(keystore_key(&org, "hec")),
             env_vars: vec![
                 OPENBAO_URL_ENV.to_owned(),
                 OPENBAO_TOKEN_ENV.to_owned(),
@@ -769,6 +769,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
     assert!(human.contains(OPENBAO_KV_MOUNT_ENV), "{human}");
     let json = serde_json::to_string(&report).unwrap();
     assert!(json.contains("\"destination_secrets\""));
+    assert!(json.contains("\"openbao_entry\""));
     assert!(json.contains(&env_secret_name(&org, "s3_sk")));
     assert!(json.contains(&env_secret_name(&org, "siem")));
     assert!(json.contains(&keystore_key(&org, "s3_ak")));

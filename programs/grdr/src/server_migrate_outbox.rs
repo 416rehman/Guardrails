@@ -123,7 +123,7 @@ impl SourceOutbox {
                     if !seen.insert((secret.store.clone(), secret.key.clone())) {
                         continue;
                     }
-                    let (secret_name, env_vars) = match secret.store.as_str() {
+                    let (openbao_entry, env_vars) = match secret.store.as_str() {
                         ENV_REF_STORE => (None, vec![env_secret_name(org, &secret.key)]),
                         OPENBAO_REF_STORE => (
                             Some(keystore_key(org, &secret.key)),
@@ -140,7 +140,7 @@ impl SourceOutbox {
                         destination: row.destination_id.clone(),
                         store: secret.store,
                         key: secret.key,
-                        secret_name,
+                        openbao_entry,
                         env_vars,
                     });
                 }

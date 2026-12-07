@@ -37,7 +37,7 @@ pub struct DestinationSecretReport {
     pub store: String,
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret_name: Option<String>,
+    pub openbao_entry: Option<String>,
     pub env_vars: Vec<String>,
 }
 
@@ -132,10 +132,10 @@ pub(super) fn format_human(report: &MigrationReport) -> String {
             "Cluster hosts need these export destination secrets configured before delivering:"
         );
         for entry in &report.destination_secrets {
-            let target = match entry.secret_name.as_deref() {
-                Some(name) => {
+            let target = match entry.openbao_entry.as_deref() {
+                Some(openbao_entry) => {
                     format!(
-                        " -> OpenBao entry `{name}` via {}",
+                        " -> OpenBao entry `{openbao_entry}` via {}",
                         entry.env_vars.join(", ")
                     )
                 }
