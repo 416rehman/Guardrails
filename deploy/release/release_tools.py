@@ -22,6 +22,24 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from archive_tools import (
+    check_release_bundle_completeness,
+    pack_release_assets,
+    stage_release_dist,
+    verify_rebuilder_pairs,
+)
+from component_tools import (
+    bundle_tag_for_version,
+    classify_artefact_name,
+    confine_repo_path as _confine_repo_path,
+    list_archive_sbom_targets,
+    list_packages_for,
+    list_standalone_entries,
+    load_components_config,
+    release_uri_for_asset,
+    sha256_file,
+    validate_components_config,
+)
 from sbom_tools import (
     check_fuzz_targets_parity,
     check_grype_report,
@@ -137,18 +155,6 @@ def _verify_ed25519_signature(pub_bytes: bytes, message: bytes, sig_bytes: bytes
         return True
     except (InvalidSignature, ValueError):
         return False
-
-
-def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _confine_repo_path(root: Path, rel_path: str) -> Path:
-    resolved_root = root.resolve()
-    candidate = (resolved_root / rel_path).resolve()
-    if not candidate.is_relative_to(resolved_root):
-        raise ValueError(f"path escapes repository root: {rel_path}")
-    return candidate
 
 
 def _parse_prerelease_token(tok: str) -> tuple[int, int | str]:
@@ -616,10 +622,12 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
         raise ValueError("security/fips-policy.toml must not specify macOS CMVP certificate")
 
     check_lifecycle_and_support_drift(root)
+    comp_summary = validate_components_config(root=root)
 
     return {
         "bundle_version": version_file,
         "package_count": len(packages),
+        "component_count": comp_summary["component_count"],
         "tuf_root_sha256": sha256_file(tuf_path),
         "sigstore_trusted_root_sha256": sha256_file(sigstore_path),
     }
@@ -730,6 +738,7 @@ def collect_release_artefacts(
     bundle_version: str,
     repo: str,
     out_file: Path | None = None,
+    root: Path = ROOT,
 ) -> list[dict[str, Any]]:
     parse_semver(bundle_version)
     if not REPO_SLUG_RE.match(repo):
@@ -737,28 +746,16 @@ def collect_release_artefacts(
     if not dist_dir.is_dir():
         raise FileNotFoundError(f"release artefact directory missing: {dist_dir}")
 
+    cfg = load_components_config(root)
     items: list[dict[str, Any]] = []
     for path in sorted(dist_dir.iterdir()):
         name = path.name
-        if not path.is_file() or name.endswith(".sigstore.json"):
+        if not path.is_file():
             continue
-        if name.endswith(".tar.gz"):
-            kind = "binary-tarball"
-        elif name.endswith(".cdx.json"):
-            kind = "sbom"
-        elif name.endswith(".tgz"):
-            kind = "helm-chart"
-        elif name.endswith(".bins.sha256") or name.endswith(".o.sha256"):
-            kind = "checksums"
-        elif name.endswith(".o"):
-            kind = "kernel-object"
-        elif name.endswith(".o.manifest.json") or name.endswith(".o.manifest.sig"):
-            kind = "kernel-object-manifest"
-        else:
+        classified = classify_artefact_name(name, bundle_version, root=root, components_cfg=cfg)
+        if classified is None:
             continue
-
-        os_kind = "linux" if "linux" in name else ("macos" if "darwin" in name else ("windows" if "windows" in name else "any"))
-        arch_kind = "aarch64" if "aarch64" in name else ("x86_64" if "x86_64" in name else "noarch")
+        kind, os_kind, arch_kind = classified
         digest = sha256_file(path)
         sig_path = path.with_name(f"{name}.sigstore.json")
         entry: dict[str, Any] = {
@@ -766,7 +763,7 @@ def collect_release_artefacts(
             "kind": kind,
             "os": os_kind,
             "arch": arch_kind,
-            "uri": f"https://github.com/{repo}/releases/download/grdr-v{bundle_version}/{name}",
+            "uri": release_uri_for_asset(name, bundle_version, repo, root=root, components_cfg=cfg),
             "sha256": digest,
             "size_bytes": max(1, path.stat().st_size),
             "platform_signature_present": False,
@@ -790,6 +787,8 @@ def _ensure_rust_target(target_triple: str, root: Path = ROOT) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")
     parser = argparse.ArgumentParser(description="Guardrails ADR release pipeline utilities")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check-config")
@@ -831,12 +830,58 @@ def main(argv: list[str] | None = None) -> int:
     gs.add_argument("--target", required=True)
     gs.add_argument("--fips", action="store_true")
     gs.add_argument("--package", action="append", default=[])
+    gs.add_argument("--manifest-path", type=Path, action="append", default=[])
 
     cs = sub.add_parser("cross-check-sbom")
     cs.add_argument("--sbom", type=Path, required=True)
     cs.add_argument("--target", required=True)
     cs.add_argument("--fips", action="store_true")
     cs.add_argument("--package", action="append", default=[])
+    cs.add_argument("--manifest-path", type=Path, action="append", default=[])
+
+    bt = sub.add_parser("bundle-tag")
+    bt.add_argument("--version", required=True)
+
+    lp = sub.add_parser("list-packages")
+    lp.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    lp.add_argument("--archive")
+    lp.add_argument("--scope", choices=["workspace", "standalone", "fips-test", "all"], default="all")
+
+    lm = sub.add_parser("list-manifests")
+    lm.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    lm.add_argument("--archive")
+
+    ls = sub.add_parser("list-archive-sboms")
+    ls.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    ls.add_argument("--target", required=True)
+    ls.add_argument("--version", required=True)
+    ls.add_argument("--fips", action="store_true")
+
+    pa = sub.add_parser("pack-release-assets")
+    pa.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    pa.add_argument("--target", required=True)
+    pa.add_argument("--version", required=True)
+    pa.add_argument("--source-date-epoch", type=int, required=True)
+    pa.add_argument("--out-dir", type=Path, required=True)
+    pa.add_argument("--fips", action="store_true")
+
+    vr = sub.add_parser("verify-rebuilder")
+    vr.add_argument("--version", required=True)
+    vr.add_argument("--pair", action="append", required=True)
+    vr.add_argument("--out", type=Path, required=True)
+
+    sr = sub.add_parser("stage-release-dist")
+    sr.add_argument("--in-dir", type=Path, required=True)
+    sr.add_argument("--dist-dir", type=Path, required=True)
+    sr.add_argument("--version", required=True)
+    sr.add_argument("--attestation", type=Path)
+
+    cb = sub.add_parser("check-release-bundle")
+    cb.add_argument("--manifest", type=Path, required=True)
+    cb.add_argument("--dist-dir", type=Path, required=True)
+    cb.add_argument("--bundle-dir", type=Path, required=True)
+    cb.add_argument("--no-require-signatures", action="store_true")
+    cb.add_argument("--print-upload-files", action="store_true")
 
     vc = sub.add_parser("verify-containerfile")
     vc.add_argument("--path", type=Path, action="append", required=True)
@@ -918,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
             target_triple=args.target,
             fips_enabled=args.fips,
             packages=args.package or None,
+            manifest_paths=args.manifest_path or None,
         )
         print(f"workspace-sbom PASS ({len(doc['components'])} components -> {args.out})")
         return 0
@@ -927,8 +973,75 @@ def main(argv: list[str] | None = None) -> int:
             target_triple=args.target,
             fips_enabled=args.fips,
             packages=args.package or None,
+            manifest_paths=args.manifest_path or None,
         )
         print(f"cross-check-sbom PASS ({count} dependencies verified)")
+        return 0
+    if args.cmd == "bundle-tag":
+        print(bundle_tag_for_version(args.version))
+        return 0
+    if args.cmd == "list-packages":
+        cfg = load_components_config()
+        if args.scope == "standalone":
+            for entry in list_standalone_entries(cfg, args.os, archive=args.archive):
+                fips_flag = "true" if entry.get("fips_capable") else "false"
+                print(f"{entry['manifest_path']}\t{entry['package']}\t{fips_flag}")
+            return 0
+        scope_arg = None if args.scope == "all" else args.scope
+        for pkg in list_packages_for(cfg, args.os, archive=args.archive, scope=scope_arg):
+            print(pkg)
+        return 0
+    if args.cmd == "list-manifests":
+        cfg = load_components_config()
+        seen: set[str] = set()
+        for entry in list_standalone_entries(cfg, args.os, archive=args.archive):
+            mpath = str(entry["manifest_path"])
+            if mpath not in seen:
+                seen.add(mpath)
+                print(mpath)
+        return 0
+    if args.cmd == "list-archive-sboms":
+        for arc_name, sbom_name in list_archive_sbom_targets(args.os, args.target, args.version, args.fips):
+            print(f"{arc_name}\t{sbom_name}")
+        return 0
+    if args.cmd == "pack-release-assets":
+        written = pack_release_assets(
+            args.os,
+            args.target,
+            args.version,
+            args.fips,
+            args.source_date_epoch,
+            args.out_dir,
+            verify_arch_fn=verify_binary_architecture,
+        )
+        print(f"pack-release-assets PASS ({args.target}, {len(written)} files written)")
+        return 0
+    if args.cmd == "verify-rebuilder":
+        parsed_pairs: list[tuple[str, bool, Path]] = []
+        for raw in args.pair:
+            parts = raw.split(":", 2)
+            if len(parts) != 3 or parts[1] not in ("true", "false"):
+                raise ValueError(f"invalid --pair {raw!r}; expected <triple>:<true|false>:<dir>")
+            parsed_pairs.append((parts[0], parts[1] == "true", Path(parts[2])))
+        verify_rebuilder_pairs(args.version, parsed_pairs, out_file=args.out)
+        print(f"verify-rebuilder PASS ({len(parsed_pairs)} targets -> {args.out})")
+        return 0
+    if args.cmd == "stage-release-dist":
+        staged = stage_release_dist(args.in_dir, args.dist_dir, args.version, attestation_path=args.attestation)
+        print(f"stage-release-dist PASS ({len(staged)} assets)")
+        return 0
+    if args.cmd == "check-release-bundle":
+        uploads = check_release_bundle_completeness(
+            args.manifest,
+            args.dist_dir,
+            args.bundle_dir,
+            require_signatures=not args.no_require_signatures,
+        )
+        if args.print_upload_files:
+            for p in uploads:
+                print(p)
+        else:
+            print(f"check-release-bundle PASS ({len(uploads)} verified upload paths)")
         return 0
     if args.cmd == "verify-containerfile":
         for p in args.path:

@@ -36,6 +36,7 @@ fn make_attempt(device_id: &str, id: &str, session_id: &str, now: Timestamp) -> 
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        ..Default::default()
     }
 }
 

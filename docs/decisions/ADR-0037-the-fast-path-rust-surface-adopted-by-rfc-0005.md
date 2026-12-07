@@ -1,6 +1,6 @@
 # ADR-0037: The fast-path Rust surface is the one RFC 0005 states, built under the constraints of its decision
 
-- Status: accepted
+- Status: accepted, partly superseded by [ADR-0058](ADR-0058-telemetry-kit-boundary.md) (2026-12-07)
 - Date: 2026-11-22
 - Decided by: chief architect
 - Spine: D-05, D-10, D-15, D-20, D-22, D-41, D-60, D-61, D-63, D-71, P5, P8, P9, P14, P17
@@ -26,7 +26,7 @@ The orchestrating session makes the owner's decisions (#1828). It ruled that rev
 - `grdr-fastpath` is `no_std`, with no `alloc`, no dependency and no `unsafe`. It takes a safe borrowed `Input` whose three resource inputs are each `Absent`, `Unresolved` or `Resolved`, and returns a `Verdict` whose variants carry their own scope. An `Unresolved` value meets every row it could meet and is never a cacheable `pass` (R1, R2.3b).
 - `Tables<B, A>` is generic over who owns the blob and the arena. Custody of both, and of each input during its call, is a host obligation. A call makes the closed list of re-checks RC1 to RC6 at the first read of what each guards, and a failed one gives the sticky `Changed`, the new status `GRDR_E_CHANGED` in C (sections 1 and 2).
 - After `Changed` the host retires the handle and its cache generation, and reloads under a bounded policy with episodes and probation. While the floor cannot answer, the action classes in the header's `loss_closed_classes` deny for processes inside session containers, and every other action goes on as after a floor `pass` (section 2a).
-- The `#[repr(C)]` structs live in `grdr-fastpath-ffi` (section 5). `grdr_fastpath::layout` is the one definition of the blob layout, and of `grdr-core` only `compile::fastpath` imports it (section 3). `compile_fastpath` returns the blob with its floor report (section 4).
+- The `#[repr(C)]` structs previously placed in `grdr-fastpath-ffi` (`crates/grdr-fastpath/src/host.rs` and `grdr-fastpath-ffi`) are removed and superseded by [ADR-0058](ADR-0058-telemetry-kit-boundary.md) (`grdr-fastpath` stays for our daemon and `grdr-browser-wasm` only). `grdr_fastpath::layout` is the one definition of the blob layout, and of `grdr-core` only `compile::fastpath` imports it (section 3). `compile_fastpath` returns the blob with its floor report (section 4).
 - Error variants bind to registered codes one leaf at a time, and the cap, the path bound and the two expiries travel in the blob header, written from `limits.toml` (sections 6 and 7).
 - The three crates are `experimental` in a new `[[crate]]` row kind of `surfaces.toml`. No dependency, edge, wire format or Cedar schema changes (sections 8 and 9).
 
