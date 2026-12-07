@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-#![deny(clippy::arithmetic_side_effects)]
-#![forbid(unsafe_code)]
-
 //! Linux kernel node runtime checks and map synchronization helpers: initial PID namespace
 //! detection, active BPF LSM check, A3 agent-store inode discovery, CRI session cgroup
 //! reconciliation, and eBPF ring drop delta reporting.
@@ -19,7 +16,7 @@ use grdr_sensor_linux::kernel_attach::{AttachReport, SkipReason};
 use grdr_sensor_linux::kernel_maps::{KernelRings, PolicyMaps};
 use grdr_sensor_linux::{LinuxSensor, SensorError};
 
-use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode};
+use crate::coverage::{SensorCoverage, SensorReason, SensorReasonCode};
 
 /// Linux `PROC_PID_INIT_INO` (`include/linux/proc_ns.h`). Only processes in the initial PID
 /// namespace observe this inode number on `/proc/self/ns/pid`.
@@ -41,7 +38,7 @@ pub(crate) const fn is_initial_pid_namespace_ino(ino: u64) -> bool {
     ino == PROC_PID_INIT_INO
 }
 
-/// The tgid the kernel programs protect: this daemon, when it runs in the initial PID namespace.
+/// The tgid the kernel programs protect: this process, when it runs in the initial PID namespace.
 /// Zero means it runs inside a child PID namespace, so neither self-protection nor pid lookups work.
 pub(crate) fn protected_tgid() -> u32 {
     let in_initial_namespace = std::fs::metadata(SELF_PID_NS_PATH)
@@ -180,9 +177,9 @@ fn reconcile_watched_store_inodes<T>(
     }
 }
 
-/// Discovers existing agent-store files on the host, reconciles `protected_inodes` watch flags
-/// (unwatching stale/replaced inodes before inserting new ones), prunes dead unmanaged agent PIDs,
-/// and loads the `(dev, ino) -> full path` table into `LinuxSensor` for A3 infostealer matching.
+/// Discovers existing agent-store files on the host, reconciles `protected_inodes` watch flags,
+/// prunes dead unmanaged agent PIDs, and loads the `(dev, ino) -> full path` table into
+/// `LinuxSensor`.
 pub(crate) fn sync_watched_agent_stores(
     maps: &Mutex<PolicyMaps>,
     sensor: &mut LinuxSensor<KernelRings>,
