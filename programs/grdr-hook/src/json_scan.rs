@@ -451,6 +451,29 @@ mod tests {
             Err(HookCodecError::NoHookFormat),
             "an event two agents send names neither"
         );
+        let copilot_camel_auto = br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#;
+        assert_eq!(
+            scan_hook_json(copilot_camel_auto, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "generic sessionId must not attribute shared preToolUse under auto"
+        );
+        let shared_pre_camelcase =
+            br#"{"sessionId":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+        assert_eq!(
+            scan_hook_json(shared_pre_camelcase, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "generic sessionId must not attribute shared PreToolUse under auto"
+        );
+        let mismatched_thread = br#"{"thread_id":"th-9","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#;
+        assert_eq!(
+            scan_hook_json(mismatched_thread, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "session key must not bypass incompatible event under auto"
+        );
+        let eventless_codex = br#"{"thread_id":"th-9","command":"git status"}"#;
+        let inferred =
+            scan_hook_json(eventless_codex, "auto").expect("eventless thread_id decides");
+        assert_eq!(inferred.dialect.id(), "codex");
     }
 
     fn is_ambiguous(raw: &[u8]) -> bool {

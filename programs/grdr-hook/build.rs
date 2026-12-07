@@ -58,6 +58,7 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
             "        session_keys: {},",
             str_slice(&d.session_keys)
         )?;
+        writeln!(code, "        events: {},", str_slice(&d.events))?;
         writeln!(code, "        event_hints: {},", str_slice(&d.event_hints))?;
         writeln!(code, "        tool_hints: {},", str_slice(&d.tool_hints))?;
         writeln!(

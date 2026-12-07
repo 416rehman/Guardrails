@@ -452,6 +452,31 @@ mod tests {
         );
         assert!(
             def_cat
+                .classify("/rootfs/etc/claude-code/managed-settings.json")
+                .contains(&ProtectedPathClass::AgentControl)
+        );
+        assert!(
+            def_cat
+                .classify("/mnt/var/lib/grdr/leases.db")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            def_cat
+                .classify("/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml")
+                .contains(&ProtectedPathClass::AgentControl)
+        );
+        assert!(
+            def_cat
+                .classify("/rootfs/etc/grdr")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            !def_cat
+                .classify("/rootfs/etc/grdr-backup/cfg.toml")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            def_cat
                 .classify("/repo/.agents/hooks/pre.sh")
                 .contains(&ProtectedPathClass::MonitoringConfig)
         );

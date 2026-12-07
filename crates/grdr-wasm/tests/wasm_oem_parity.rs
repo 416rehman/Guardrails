@@ -333,6 +333,10 @@ fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
         "/var/lib/grdr/state.db",
         "~/.local/share/grdr/keys.json",
         "/etc/guardrails/policy.yaml",
+        "/rootfs/etc/claude-code/managed-settings.json",
+        "/mnt/var/lib/grdr/leases.db",
+        "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+        "/rootfs/etc/grdr",
         r"C:\ProgramData\grdr\config.toml",
         r"C:\ProgramData\Guardrails\policy.yaml",
         ".grdr/state.json",
@@ -348,7 +352,11 @@ fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
             Some("essentials.agent-control-files")
         );
     }
-    for safe in ["docs/subagents.md", "/ws/.cursor-backup/mcp.json"] {
+    for safe in [
+        "docs/subagents.md",
+        "/ws/.cursor-backup/mcp.json",
+        "/rootfs/etc/grdr-backup/cfg.toml",
+    ] {
         let attempt: WasmActionAttempt =
             via_json(&sample_attempt("seg-miss", ActionClass::FileWrite, safe));
         let out = engine.step(&attempt).unwrap();
@@ -418,4 +426,75 @@ fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
             .verdict,
         WasmVerdict::Deny
     );
+
+    let subpath_pack = WasmPolicyPack {
+        id: "wasm.subpath".into(),
+        name: "Subpath".into(),
+        description: String::new(),
+        version: "1.0.0".into(),
+        channel: "custom".into(),
+        rules: vec![WasmPolicyRule {
+            id: "wasm.subpath.hit".into(),
+            title: "Subpath".into(),
+            description: String::new(),
+            mode: WasmMode::Block,
+            min_grade: via_json(&grdr_model::ApprovalGrade::G2),
+            enabled: true,
+            locked: true,
+            matcher: WasmRuleMatch {
+                action_classes: vec![
+                    via_json(&ActionClass::FileRead),
+                    via_json(&ActionClass::FileWrite),
+                    via_json(&ActionClass::NetRequest),
+                ],
+                target_prefixes: Vec::new(),
+                target_contains: vec![
+                    ".ssh/id_".into(),
+                    "/etc/cron".into(),
+                    "/tmp/secret".into(),
+                    "discord.com/api/webhooks".into(),
+                    "/api/v1".into(),
+                ],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let mut subpath_engine = WasmEngine::new(16);
+    subpath_engine
+        .load(
+            vec![subpath_pack],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            String::new(),
+        )
+        .unwrap();
+    for (class, target) in [
+        (ActionClass::FileRead, "/home/dev/.ssh/id_rsa"),
+        (ActionClass::FileWrite, "/etc/crontab"),
+        (ActionClass::FileRead, "/tmp/secret.txt"),
+        (
+            ActionClass::NetRequest,
+            "https://canary.discord.com/api/webhooks/123",
+        ),
+        (
+            ActionClass::NetRequest,
+            "https://api.example.com/api/v1/tokens",
+        ),
+    ] {
+        let att = sample_attempt("w-sub", class, target);
+        let out = subpath_engine.step(&via_json(&att)).unwrap();
+        assert_eq!(
+            out.receipt.verdict,
+            WasmVerdict::Deny,
+            "wasm missed subpath {target}"
+        );
+    }
 }

@@ -19,6 +19,7 @@ pub struct DialectSpec {
     pub id: &'static str,
     pub aliases: &'static [&'static str],
     pub session_keys: &'static [&'static str],
+    pub events: &'static [&'static str],
     pub event_hints: &'static [&'static str],
     pub tool_hints: &'static [&'static str],
     pub response_format: ResponseEnvelope,
@@ -155,6 +156,16 @@ impl DialectRegistry {
         };
         sole(tool_name, |d| d.tool_hints)
             .or_else(|| sole(event_name, |d| d.event_hints))
-            .or_else(|| sole(session_key_hint, |d| d.session_keys))
+            .or_else(|| {
+                if session_key_hint.is_empty() {
+                    return None;
+                }
+                let mut found = self.dialects.iter().filter(|d| {
+                    d.session_keys.contains(&session_key_hint)
+                        && (event_name.is_empty() || d.events.contains(&event_name))
+                });
+                let first = found.next()?;
+                found.next().is_none().then_some(first)
+            })
     }
 }

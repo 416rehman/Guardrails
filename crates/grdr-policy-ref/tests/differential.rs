@@ -762,6 +762,14 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         ("/ws/.cursor", true),
         (".cursor", true),
         ("/etc/grdr", true),
+        ("/rootfs/etc/claude-code/managed-settings.json", true),
+        ("/mnt/var/lib/grdr/leases.db", true),
+        (
+            "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+            true,
+        ),
+        ("/rootfs/etc/grdr", true),
+        ("/rootfs/etc/grdr-backup/cfg.toml", false),
         (r"C:\ProgramData\grdr", true),
         ("docs/subagents.md", false),
         ("/ws/.cursor-backup/mcp.json", false),
@@ -897,4 +905,128 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         .verdict,
         Verdict::Allow
     );
+
+    let subpath_pack = PolicyPack {
+        id: "pack.subpath".into(),
+        name: "Subpath".into(),
+        description: String::new(),
+        version: "1.0.0".into(),
+        channel: "custom".into(),
+        rules: vec![
+            PolicyRule {
+                id: "subpath.ssh-id".into(),
+                title: "SSH key prefix".into(),
+                description: String::new(),
+                mode: Mode::Block,
+                min_grade: ApprovalGrade::G2,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec![".ssh/id_".into()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Blocked SSH key.".into(),
+                cedar: None,
+            },
+            PolicyRule {
+                id: "subpath.cron-tmp".into(),
+                title: "Cron and tmp secret".into(),
+                description: String::new(),
+                mode: Mode::Block,
+                min_grade: ApprovalGrade::G2,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileWrite, ActionClass::FileRead],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec!["/etc/cron".into(), "/tmp/secret".into()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Blocked cron or secret.".into(),
+                cedar: None,
+            },
+            PolicyRule {
+                id: "subpath.webhook-api".into(),
+                title: "Webhook and API subpath".into(),
+                description: String::new(),
+                mode: Mode::Block,
+                min_grade: ApprovalGrade::G2,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::NetRequest],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec!["discord.com/api/webhooks".into(), "/api/v1".into()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Blocked webhook or API path.".into(),
+                cedar: None,
+            },
+        ],
+        key_id: None,
+        signature: None,
+    };
+    for (id, class, target, expected_rule) in [
+        (
+            "sp-ssh",
+            ActionClass::FileRead,
+            "/home/dev/.ssh/id_rsa",
+            "subpath.ssh-id",
+        ),
+        (
+            "sp-cron",
+            ActionClass::FileWrite,
+            "/etc/crontab",
+            "subpath.cron-tmp",
+        ),
+        (
+            "sp-tmp",
+            ActionClass::FileRead,
+            "/tmp/secret.txt",
+            "subpath.cron-tmp",
+        ),
+        (
+            "sp-discord",
+            ActionClass::NetRequest,
+            "https://canary.discord.com/api/webhooks/123",
+            "subpath.webhook-api",
+        ),
+        (
+            "sp-api",
+            ActionClass::NetRequest,
+            "https://api.example.com/api/v1/tokens",
+            "subpath.webhook-api",
+        ),
+    ] {
+        let att = sample_attempt(id, "claude-code", class, target);
+        let c = evaluate(
+            &att,
+            std::slice::from_ref(&subpath_pack),
+            &[],
+            &KillSwitchState::Inactive,
+            now,
+        );
+        let r = evaluate_ref(
+            &att,
+            std::slice::from_ref(&subpath_pack),
+            &[],
+            &KillSwitchState::Inactive,
+            now,
+        );
+        assert_eq!(r.verdict, c.verdict, "subpath verdict mismatch on {target}");
+        assert_eq!(r.rule_id, c.rule_id, "subpath rule_id mismatch on {target}");
+        assert_eq!(c.verdict, Verdict::Deny, "expected Deny on {target}");
+        assert_eq!(c.rule_id.as_deref(), Some(expected_rule));
+    }
 }

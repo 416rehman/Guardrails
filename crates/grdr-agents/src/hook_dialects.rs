@@ -80,6 +80,7 @@ pub struct HookDialectSpec {
     pub id: String,
     pub aliases: Vec<String>,
     pub session_keys: Vec<String>,
+    pub events: Vec<String>,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
     pub response_format: HookResponseFormat,
@@ -170,10 +171,17 @@ impl HookDialectTable {
             let Some(format) = agent.hook.format.as_ref() else {
                 continue;
             };
+            let mut events = agent.hook.events.clone();
+            for ev in &agent.hook.all_events {
+                if !events.contains(ev) {
+                    events.push(ev.clone());
+                }
+            }
             dialects.push(HookDialectSpec {
                 id: agent.id.clone(),
                 aliases: agent.aliases.clone(),
                 session_keys: agent.hook.payload_session_keys.clone(),
+                events,
                 event_hints: format.event_hints.clone(),
                 tool_hints: format.tool_hints.clone(),
                 response_format: format.response_format,

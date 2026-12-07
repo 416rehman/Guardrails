@@ -210,17 +210,18 @@ pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
     })
 }
 
-fn strip_dir_trailing_slash(n: &[u8]) -> &[u8] {
-    if n.len() > 1
-        && let Some((&last, prefix)) = n.split_last()
+fn dir_stem_prefix(n: &[u8]) -> Option<&[u8]> {
+    let (&last, prefix) = n.split_last()?;
+    (n.len() > 1
         && matches!(last, b'/' | b'\\')
         && prefix
             .last()
-            .is_some_and(|&prev| !prev.is_ascii_whitespace() && !matches!(prev, b'/' | b'\\'))
-    {
-        return prefix;
-    }
-    n
+            .is_some_and(|&prev| !prev.is_ascii_whitespace() && !matches!(prev, b'/' | b'\\')))
+    .then_some(prefix)
+}
+
+fn strip_dir_trailing_slash(n: &[u8]) -> &[u8] {
+    dir_stem_prefix(n).unwrap_or(n)
 }
 
 fn is_command_boundary(byte: u8) -> bool {
@@ -244,16 +245,38 @@ fn is_command_boundary(byte: u8) -> bool {
         )
 }
 
+fn is_scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+}
+
+fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
+    let Some(before_slash) = h.get(..idx).and_then(|head| head.strip_suffix(b":/")) else {
+        return false;
+    };
+    let scheme_len = before_slash
+        .iter()
+        .rev()
+        .take_while(|&&b| is_scheme_byte(b))
+        .count();
+    let token_start_ok = match before_slash.len().checked_sub(scheme_len) {
+        Some(0) => true,
+        Some(pos) => pos
+            .checked_sub(1)
+            .and_then(|prev| before_slash.get(prev))
+            .is_some_and(|&b| is_command_boundary(b)),
+        None => false,
+    };
+    scheme_len > 1 && token_start_ok
+}
+
 fn is_segment_left_boundary(h: &[u8], idx: usize, leading_slash: bool) -> bool {
+    if leading_slash {
+        return idx == 0 || !is_uri_scheme_slash(h, idx);
+    }
     let Some(&prev) = idx.checked_sub(1).and_then(|pos| h.get(pos)) else {
         return true;
     };
-    if leading_slash {
-        is_command_boundary(prev)
-            || (prev == b'/' && idx.checked_sub(2).and_then(|pos| h.get(pos)) == Some(&b'/'))
-    } else {
-        prev == b'/' || prev == b'\\' || is_command_boundary(prev)
-    }
+    prev == b'/' || prev == b'\\' || is_command_boundary(prev)
 }
 
 fn is_segment_right_boundary(h: &[u8], end: usize) -> bool {
@@ -308,31 +331,12 @@ pub fn contains_segment_icase_bytes(h: &[u8], raw_n: &[u8]) -> bool {
 }
 
 pub(crate) fn is_dir_stem_needle_bytes(bytes: &[u8]) -> bool {
-    let Some((&last, prefix)) = bytes.split_last() else {
-        return false;
-    };
-    bytes.len() > 1
-        && matches!(last, b'/' | b'\\')
-        && prefix
-            .last()
-            .is_some_and(|&prev| !prev.is_ascii_whitespace() && !matches!(prev, b'/' | b'\\'))
-}
-
-fn is_subpath_needle(needle: &str) -> bool {
-    (needle.contains('/') || needle.contains('\\'))
-        && !needle.contains("://")
-        && !needle.contains(" /")
-        && !needle.contains(" \\")
-        && !needle.contains("/ ")
-        && !needle.contains("\\ ")
-        && !needle.ends_with("/*")
-        && !needle.ends_with("\\*")
+    dir_stem_prefix(bytes).is_some()
 }
 
 fn is_segment_needle(rule_id: &str, needle: &str) -> bool {
     rule_id == crate::manifest::AGENT_CONTROL_RULE_ID
         || is_dir_stem_needle_bytes(needle.as_bytes())
-        || is_subpath_needle(needle)
         || crate::catalogue_generated::AGENT_CONTROL_FLOOR_NEEDLES
             .iter()
             .any(|known| known.eq_ignore_ascii_case(needle))
@@ -941,5 +945,122 @@ mod tests {
                 .evaluate(FastActionClass::FileWrite, 0, 0, "", "docs/subagents.md")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn subpath_needles_and_mounted_control_paths_match_consistently() {
+        for (rule_id, action, needle, target) in [
+            (
+                "custom.ssh-key",
+                FastActionClass::FileRead,
+                ".ssh/id_",
+                "/home/dev/.ssh/id_rsa",
+            ),
+            (
+                "custom.cron",
+                FastActionClass::FileWrite,
+                "/etc/cron",
+                "/etc/crontab",
+            ),
+            (
+                "custom.tmp-secret",
+                FastActionClass::FileRead,
+                "/tmp/secret",
+                "/tmp/secret.txt",
+            ),
+            (
+                "custom.discord-webhook",
+                FastActionClass::NetRequest,
+                "discord.com/api/webhooks",
+                "https://canary.discord.com/api/webhooks/123",
+            ),
+            (
+                "custom.api-v1",
+                FastActionClass::NetRequest,
+                "/api/v1",
+                "https://api.example.com/api/v1/tokens",
+            ),
+        ] {
+            let contains = [needle];
+            let floor = [FloorRuleRef {
+                rule_id,
+                action_mask: action.bit(),
+                prefixes: &[],
+                contains: &contains,
+                agents: &[],
+                verdict: FastVerdict::Deny,
+            }];
+            assert!(
+                evaluate_floor_entries(&floor, action, "", target).is_some(),
+                "floor missed subpath needle {needle} on {target}"
+            );
+            let bin_inputs = [BinaryRuleInput {
+                rule_id,
+                reason: "subpath",
+                action_mask: action.bit(),
+                principal_mask: 0,
+                label_mask: 0,
+                verdict: FastVerdict::Deny,
+                agents: &[],
+                prefixes: &[],
+                contains: &contains,
+            }];
+            let mut buf = [0u8; 512];
+            let n = encode_binary_floor(&bin_inputs, &mut buf).unwrap();
+            let table = BinaryFloorTable::parse(&buf[..n]).unwrap();
+            assert!(
+                table.evaluate(action, 0, 0, "", target).is_some(),
+                "binary floor missed subpath needle {needle} on {target}"
+            );
+        }
+
+        for (target, hook_json) in [
+            (
+                "/rootfs/etc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/etc/claude-code/managed-settings.json"}}"#.as_slice(),
+            ),
+            (
+                "/mnt/var/lib/grdr/leases.db",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/mnt/var/lib/grdr/leases.db"}}"#,
+            ),
+            (
+                "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml"}}"#,
+            ),
+            (
+                "/rootfs/etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/etc/grdr"}}"#,
+            ),
+            (
+                r"C:\rootfs\etc\claude-code\managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\rootfs\\etc\\claude-code\\managed-settings.json"}}"#,
+            ),
+            (
+                "file:///etc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"file:///etc/claude-code/managed-settings.json"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                evaluate_failsafe(FastActionClass::FileWrite, target).map(|h| h.verdict),
+                Some(FastVerdict::Deny),
+                "failsafe missed mounted control path {target}"
+            );
+            assert_ne!(
+                scan_hook_payload(hook_json, 4096).flags & FLAG_CONTROL_PATH,
+                0,
+                "scanner missed FLAG_CONTROL_PATH on {target}"
+            );
+        }
+
+        for safe in [
+            "/rootfs/myetc/claude-code/managed-settings.json",
+            "/rootfs/etc/grdr-backup/cfg.toml",
+            "https://etc/grdr/cfg.toml",
+        ] {
+            assert!(
+                evaluate_failsafe(FastActionClass::FileWrite, safe).is_none(),
+                "failsafe false-matched {safe}"
+            );
+        }
     }
 }

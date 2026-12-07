@@ -432,11 +432,21 @@ fn is_private_key_pattern(norm: &str) -> bool {
         || norm.ends_with(".pfx")
 }
 
+fn is_uri_scheme_prefix(prefix: &str) -> bool {
+    let Some(scheme) = prefix.strip_suffix(":/") else {
+        return false;
+    };
+    scheme.len() > 1
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
 fn ends_with_any_segment(path: &str, segs: &[String]) -> bool {
     segs.iter().any(|seg| {
         path == seg
-            || path
-                .strip_suffix(seg.as_str())
-                .is_some_and(|prefix| prefix.ends_with('/'))
+            || path.strip_suffix(seg.as_str()).is_some_and(|prefix| {
+                prefix.ends_with('/') || (seg.starts_with('/') && !is_uri_scheme_prefix(prefix))
+            })
     })
 }

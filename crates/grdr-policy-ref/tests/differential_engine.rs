@@ -384,6 +384,17 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
         (ActionClass::FileWrite, ".claude.json"),
         (ActionClass::FileWrite, "AGENTS.md"),
         (ActionClass::FileWrite, "/ws/.cursor"),
+        (
+            ActionClass::FileWrite,
+            "/rootfs/etc/claude-code/managed-settings.json",
+        ),
+        (ActionClass::FileWrite, "/mnt/var/lib/grdr/leases.db"),
+        (
+            ActionClass::FileWrite,
+            "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+        ),
+        (ActionClass::FileWrite, "/rootfs/etc/grdr"),
+        (ActionClass::FileWrite, "/rootfs/etc/grdr-backup/cfg.toml"),
         (ActionClass::FileWrite, "docs/subagents.md"),
         (ActionClass::FileWrite, "src/main.rs"),
         (ActionClass::FileDelete, ".claude/hooks/pre.js"),

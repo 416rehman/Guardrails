@@ -1150,14 +1150,61 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
             pattern: ".cursor/".into(),
             agents: Vec::new(),
         },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/etc/claude-code/managed-settings.json".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/var/lib/grdr/".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/Library/Managed Preferences/codex-requirements.toml".into(),
+            agents: Vec::new(),
+        },
     ];
-    for hit in [".claude.json", "AGENTS.md", "/ws/.cursor", ".cursor"] {
+    for hit in [
+        ".claude.json",
+        "AGENTS.md",
+        "/ws/.cursor",
+        ".cursor",
+        "/rootfs/etc/claude-code/managed-settings.json",
+        "/mnt/var/lib/grdr/leases.db",
+        "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+    ] {
         if !seg_rules
             .iter()
             .any(|r| r.matches(FastActionClass::FileWrite, "claude-code", hit))
         {
             return Err(format!("wire floor missed segment/dir target {hit}").into());
         }
+    }
+    let subpath_rule = FloorRuleRecord {
+        action_class: FastActionClass::NetRequest,
+        verdict: FastVerdict::Deny,
+        match_kind: FloorMatchKind::Contains,
+        rule_id: "custom.discord".into(),
+        pattern: "discord.com/api/webhooks".into(),
+        agents: Vec::new(),
+    };
+    if !subpath_rule.matches(
+        FastActionClass::NetRequest,
+        "claude-code",
+        "https://canary.discord.com/api/webhooks/123",
+    ) {
+        return Err("wire floor missed subpath target_contains".into());
     }
     if seg_rules.iter().any(|r| {
         r.matches(

@@ -12,7 +12,9 @@ use serde_json::{Map, Value};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 
 use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
-use crate::hook_dialects::{AUTO_DETECT_NAME, EMBEDDED_CLASSIFICATION_YAML, HookDialectTable};
+use crate::hook_dialects::{
+    AUTO_DETECT_NAME, EMBEDDED_CLASSIFICATION_YAML, HookDialectTable, SESSION_SLOT,
+};
 
 const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
 /// The agent name of a payload no catalogue agent can be told apart by.
@@ -77,6 +79,7 @@ fn parse_hook_stdin_with_parts(
         extracted.event.as_deref(),
         root_obj,
         catalogue,
+        table,
     );
     normalize_hook_payload(
         &extracted,
@@ -88,12 +91,15 @@ fn parse_hook_stdin_with_parts(
     )
 }
 
-fn manifest_has_session_key(manifest: &AgentManifest, root_obj: &Map<String, Value>) -> bool {
-    manifest
-        .hook
-        .payload_session_keys
-        .iter()
-        .any(|key| root_obj.contains_key(key.as_str()))
+fn manifest_has_session_key(
+    manifest: &AgentManifest,
+    root_obj: &Map<String, Value>,
+    table: &HookDialectTable,
+) -> bool {
+    let generic_keys = field_keys(table, SESSION_SLOT, true);
+    manifest.hook.payload_session_keys.iter().any(|key| {
+        !generic_keys.iter().any(|generic| generic == key) && root_obj.contains_key(key.as_str())
+    })
 }
 
 fn manifest_matches_event(manifest: &AgentManifest, ev: &str) -> bool {
@@ -113,16 +119,55 @@ fn sole(
     found.next().is_none().then_some(first)
 }
 
+fn infer_dialect_manifest<'a>(
+    tool: Option<&str>,
+    event: Option<&str>,
+    root_obj: &Map<String, Value>,
+    catalogue: &'a AgentCatalogue,
+    table: &HookDialectTable,
+) -> Option<&'a AgentManifest> {
+    if let Some(t) = tool
+        && let Some(matched) = sole(catalogue, |a| {
+            declares_hint(a, t, |f| f.tool_hints.as_slice())
+        })
+    {
+        return Some(matched);
+    }
+    if let Some(ev) = event {
+        let no_other_supported = |matched: &AgentManifest| {
+            !catalogue.agents().iter().any(|other| {
+                other.hook.supported && other.id != matched.id && manifest_matches_event(other, ev)
+            })
+        };
+        if let Some(matched) = sole(catalogue, |a| {
+            declares_hint(a, ev, |f| f.event_hints.as_slice())
+        })
+        .filter(|matched| no_other_supported(matched))
+        {
+            return Some(matched);
+        }
+        if let Some(matched) = sole(catalogue, |a| {
+            manifest_matches_event(a, ev) && manifest_has_session_key(a, root_obj, table)
+        }) {
+            return Some(matched);
+        }
+        return sole(catalogue, |a| manifest_matches_event(a, ev))
+            .filter(|matched| no_other_supported(matched));
+    }
+    sole(catalogue, |a| manifest_has_session_key(a, root_obj, table))
+}
+
 /// Names the agent whose hook sent the payload. An explicit name wins; otherwise the most specific
 /// declared hint that only one agent carries decides (tool hint, uncontested event hint, event
-/// with session key, unique event, unique session key), and a payload no single agent claims
-/// stays unattributed rather than being credited to whichever agent sorts first.
+/// with dialect session key, unique event, or dialect session key when no event is present), and a
+/// payload no single agent claims stays unattributed.
 fn resolve_dialect_label<'a>(
     dialect: &str,
     tool: Option<&str>,
     event: Option<&str>,
     root_obj: &Map<String, Value>,
     catalogue: &'a AgentCatalogue,
+    table: &HookDialectTable,
 ) -> (String, Option<&'a AgentManifest>) {
     let trimmed = dialect.trim();
     if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(AUTO_DETECT_NAME) {
@@ -132,37 +177,7 @@ fn resolve_dialect_label<'a>(
         return (trimmed.to_ascii_lowercase(), None);
     }
 
-    let no_other_supported_event = |matched: &AgentManifest, ev: &str| {
-        !catalogue.agents().iter().any(|other| {
-            other.hook.supported && other.id != matched.id && manifest_matches_event(other, ev)
-        })
-    };
-
-    let found = tool
-        .and_then(|t| {
-            sole(catalogue, |a| {
-                declares_hint(a, t, |f| f.tool_hints.as_slice())
-            })
-        })
-        .or_else(|| {
-            event.and_then(|ev| {
-                sole(catalogue, |a| {
-                    declares_hint(a, ev, |f| f.event_hints.as_slice())
-                })
-                .filter(|matched| no_other_supported_event(matched, ev))
-                .or_else(|| {
-                    sole(catalogue, |a| {
-                        manifest_matches_event(a, ev) && manifest_has_session_key(a, root_obj)
-                    })
-                    .or_else(|| {
-                        sole(catalogue, |a| manifest_matches_event(a, ev))
-                            .filter(|matched| no_other_supported_event(matched, ev))
-                    })
-                })
-            })
-        })
-        .or_else(|| sole(catalogue, |a| manifest_has_session_key(a, root_obj)));
-    match found {
+    match infer_dialect_manifest(tool, event, root_obj, catalogue, table) {
         Some(manifest) => (manifest.id.clone(), Some(manifest)),
         None => (UNATTRIBUTED_AGENT.to_owned(), None),
     }
@@ -584,5 +599,61 @@ mod tests {
         .unwrap();
         assert_eq!(with_bom.session_id, "s-bom");
         assert_eq!(with_bom.target, "git status");
+    }
+
+    #[test]
+    fn generic_session_id_and_incompatible_events_stay_unattributed_under_auto() {
+        let copilot_camel = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(copilot_camel.agent_name, UNATTRIBUTED_AGENT);
+        assert_eq!(copilot_camel.session_id, "cp-1");
+        assert_eq!(copilot_camel.action_class, ActionClass::Exec);
+        assert_eq!(copilot_camel.target, "Get-ChildItem");
+
+        let shared_pre_camelcase = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"sessionId":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(shared_pre_camelcase.agent_name, UNATTRIBUTED_AGENT);
+        assert_eq!(shared_pre_camelcase.session_id, "s-1");
+
+        let eventless_session_id = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"sessionId":"s-2","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(eventless_session_id.agent_name, UNATTRIBUTED_AGENT);
+
+        let mismatched_thread_event = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"thread_id":"th-9","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(mismatched_thread_event.agent_name, UNATTRIBUTED_AGENT);
+
+        let mismatched_cursor_event = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"conversation_id":"cur-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(mismatched_cursor_event.agent_name, UNATTRIBUTED_AGENT);
+
+        let eventless_codex = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"thread_id":"th-9","command":"git status"}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(eventless_codex.agent_name, "codex");
+        assert_eq!(eventless_codex.session_id, "th-9");
     }
 }
