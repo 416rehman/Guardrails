@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use grdr_core::detect::types::{
     DeploymentScope, EventView, HostProfile, SigmaStatus, VerifiedDetectionContent,
 };
-use grdr_model::error::CODE_UNAUTHORIZED;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_UNAUTHORIZED};
 use grdr_model::{ActionClass, LayerKind, LayerLock, LayerModeSetting, Mode};
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
@@ -230,9 +230,13 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     assert_eq!(promoted.effective_mode, Mode::Block);
 
     // Weakening the locked rule in a child layer is refused.
+    let step_up_approver = AuthContext {
+        confirmation: ConfirmAssertion::StepUpVerified,
+        ..approver.clone()
+    };
     let lock_err = state
         .set_detection_rule_mode(
-            &approver,
+            &step_up_approver,
             DetectionRuleModeChange {
                 org_id: org,
                 pack_id: "org.det.suite",
@@ -454,4 +458,303 @@ async fn experimental_and_deprecated_rules_refuse_block_promotion_and_unknown_pa
         .await
         .expect_err("deprecated cannot enter Block");
     assert_eq!(dep_err.code, grdr_model::error::CODE_CONFLICT);
+}
+
+#[tokio::test]
+async fn pack_and_rule_mode_changes_require_policy_write_scope() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("init mem");
+    let org = "org-scope";
+    let approver = approver_ctx(org);
+    let t0 = Timestamp::from_second(1_700_000_000).expect("t0");
+    let stable_yaml = "title: \"Scope test detector\"\nid: 66666666-6666-4666-8666-666666666666\nstatus: stable\nauthor: \"SecOps\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel:\n    action_class: \"exec\"\n  condition: sel\nx_grdr:\n  row: 105\n  rule_id: org.det.scope.rule\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: contain\n  mode_default: Block\n".to_owned();
+
+    state
+        .install_detection_pack(
+            &approver,
+            org,
+            &VerifiedDetectionContent {
+                pack_id: "org.det.scope".to_owned(),
+                version: "1.0.0".to_owned(),
+                raw_rules_yaml: vec![stable_yaml],
+                pack_mode: Mode::Watch,
+            },
+            None,
+            t0,
+        )
+        .await
+        .expect("install pack");
+
+    let reader_only = AuthContext {
+        principal_id: "reader@acme.example".to_owned(),
+        tenant_id: org.to_owned(),
+        plane: AuthPlane::Console,
+        scopes: vec!["policy:read".to_owned()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    let approver_without_write = AuthContext {
+        principal_id: "approver-no-write@acme.example".to_owned(),
+        tenant_id: org.to_owned(),
+        plane: AuthPlane::Console,
+        scopes: vec!["policy:read".to_owned(), "policy:approve".to_owned()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+
+    for (ctx, target_mode) in [
+        (&reader_only, Mode::Watch),
+        (&approver_without_write, Mode::Watch),
+        (&approver_without_write, Mode::Block),
+    ] {
+        let pack_err = state
+            .set_detection_pack_mode(
+                ctx,
+                org,
+                "org.det.scope",
+                LayerKind::Org,
+                LayerModeSetting {
+                    mode: target_mode,
+                    lock: LayerLock::Default,
+                },
+                t0,
+            )
+            .await
+            .expect_err("missing policy:write on set_detection_pack_mode must fail");
+        assert_eq!(pack_err.code, CODE_UNAUTHORIZED);
+        assert!(pack_err.message.contains("policy:write"));
+
+        let rule_err = state
+            .set_detection_rule_mode(
+                ctx,
+                DetectionRuleModeChange {
+                    org_id: org,
+                    pack_id: "org.det.scope",
+                    rule_id: "org.det.scope.rule",
+                    layer: LayerKind::Org,
+                    setting: LayerModeSetting {
+                        mode: target_mode,
+                        lock: LayerLock::Default,
+                    },
+                },
+                t0,
+            )
+            .await
+            .expect_err("missing policy:write on set_detection_rule_mode must fail");
+        assert_eq!(rule_err.code, CODE_UNAUTHORIZED);
+        assert!(rule_err.message.contains("policy:write"));
+    }
+}
+
+#[tokio::test]
+async fn weakening_pack_or_rule_mode_requires_approver_and_step_up_and_allows_unlocked_step_up() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("init mem");
+    let org = "org-weaken";
+    let approver = approver_ctx(org);
+    let step_up_approver = AuthContext {
+        confirmation: ConfirmAssertion::StepUpVerified,
+        ..approver.clone()
+    };
+    let writer_with_step_up = AuthContext {
+        confirmation: ConfirmAssertion::StepUpVerified,
+        ..writer_without_approver_ctx(org)
+    };
+    let t0 = Timestamp::from_second(1_700_000_000).expect("t0");
+    let rule_yaml = "title: \"Weaken test detector\"\nid: 77777777-7777-4777-8777-777777777777\nstatus: stable\nauthor: \"SecOps\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel:\n    action_class: \"exec\"\n  condition: sel\nx_grdr:\n  row: 106\n  rule_id: org.det.weaken.rule\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: contain\n  mode_default: Block\n".to_owned();
+
+    state
+        .install_detection_pack(
+            &approver,
+            org,
+            &VerifiedDetectionContent {
+                pack_id: "org.det.weaken".to_owned(),
+                version: "1.0.0".to_owned(),
+                raw_rules_yaml: vec![rule_yaml],
+                pack_mode: Mode::Watch,
+            },
+            None,
+            t0,
+        )
+        .await
+        .expect("install pack");
+
+    // Promote unlocked pack and rule to Block first.
+    let pack_block = state
+        .set_detection_pack_mode(
+            &approver,
+            org,
+            "org.det.weaken",
+            LayerKind::Org,
+            LayerModeSetting {
+                mode: Mode::Block,
+                lock: LayerLock::Default,
+            },
+            t0,
+        )
+        .await
+        .expect("promote pack to Block");
+    assert_eq!(pack_block.pack_mode, Mode::Block);
+
+    let rule_block = state
+        .set_detection_rule_mode(
+            &approver,
+            DetectionRuleModeChange {
+                org_id: org,
+                pack_id: "org.det.weaken",
+                rule_id: "org.det.weaken.rule",
+                layer: LayerKind::Org,
+                setting: LayerModeSetting {
+                    mode: Mode::Block,
+                    lock: LayerLock::Default,
+                },
+            },
+            t0,
+        )
+        .await
+        .expect("promote rule to Block");
+    assert_eq!(rule_block.effective_mode, Mode::Block);
+
+    // 1. Writer with policy:write + StepUpVerified but without policy:approve cannot weaken pack or rule.
+    for target_mode in [Mode::Ask, Mode::Watch, Mode::Off] {
+        let pack_err = state
+            .set_detection_pack_mode(
+                &writer_with_step_up,
+                org,
+                "org.det.weaken",
+                LayerKind::Org,
+                LayerModeSetting {
+                    mode: target_mode,
+                    lock: LayerLock::Default,
+                },
+                t0,
+            )
+            .await
+            .expect_err("writer without policy:approve cannot weaken pack");
+        assert_eq!(pack_err.code, CODE_UNAUTHORIZED);
+
+        let rule_err = state
+            .set_detection_rule_mode(
+                &writer_with_step_up,
+                DetectionRuleModeChange {
+                    org_id: org,
+                    pack_id: "org.det.weaken",
+                    rule_id: "org.det.weaken.rule",
+                    layer: LayerKind::Org,
+                    setting: LayerModeSetting {
+                        mode: target_mode,
+                        lock: LayerLock::Default,
+                    },
+                },
+                t0,
+            )
+            .await
+            .expect_err("writer without policy:approve cannot weaken rule");
+        assert_eq!(rule_err.code, CODE_UNAUTHORIZED);
+    }
+
+    // 2. Approver without StepUpVerified (ConfirmedIntent) cannot weaken pack or rule.
+    for target_mode in [Mode::Ask, Mode::Watch, Mode::Off] {
+        let pack_err = state
+            .set_detection_pack_mode(
+                &approver,
+                org,
+                "org.det.weaken",
+                LayerKind::Org,
+                LayerModeSetting {
+                    mode: target_mode,
+                    lock: LayerLock::Default,
+                },
+                t0,
+            )
+            .await
+            .expect_err("approver without step-up cannot weaken pack");
+        assert_eq!(pack_err.code, CODE_INVALID_INPUT);
+
+        let rule_err = state
+            .set_detection_rule_mode(
+                &approver,
+                DetectionRuleModeChange {
+                    org_id: org,
+                    pack_id: "org.det.weaken",
+                    rule_id: "org.det.weaken.rule",
+                    layer: LayerKind::Org,
+                    setting: LayerModeSetting {
+                        mode: target_mode,
+                        lock: LayerLock::Default,
+                    },
+                },
+                t0,
+            )
+            .await
+            .expect_err("approver without step-up cannot weaken rule");
+        assert_eq!(rule_err.code, CODE_INVALID_INPUT);
+    }
+
+    // 3. Approver with policy:approve + StepUpVerified weakens unlocked rule and pack cleanly.
+    let rule_watch = state
+        .set_detection_rule_mode(
+            &step_up_approver,
+            DetectionRuleModeChange {
+                org_id: org,
+                pack_id: "org.det.weaken",
+                rule_id: "org.det.weaken.rule",
+                layer: LayerKind::Org,
+                setting: LayerModeSetting {
+                    mode: Mode::Watch,
+                    lock: LayerLock::Default,
+                },
+            },
+            t0,
+        )
+        .await
+        .expect("step-up approver weakens unlocked rule to Watch");
+    assert_eq!(rule_watch.effective_mode, Mode::Watch);
+
+    let rule_off = state
+        .set_detection_rule_mode(
+            &step_up_approver,
+            DetectionRuleModeChange {
+                org_id: org,
+                pack_id: "org.det.weaken",
+                rule_id: "org.det.weaken.rule",
+                layer: LayerKind::Org,
+                setting: LayerModeSetting {
+                    mode: Mode::Off,
+                    lock: LayerLock::Default,
+                },
+            },
+            t0,
+        )
+        .await
+        .expect("step-up approver weakens unlocked rule from Watch to Off");
+    assert_eq!(rule_off.effective_mode, Mode::Off);
+
+    let pack_watch = state
+        .set_detection_pack_mode(
+            &step_up_approver,
+            org,
+            "org.det.weaken",
+            LayerKind::Org,
+            LayerModeSetting {
+                mode: Mode::Watch,
+                lock: LayerLock::Default,
+            },
+            t0,
+        )
+        .await
+        .expect("step-up approver weakens unlocked pack to Watch");
+    assert_eq!(pack_watch.pack_mode, Mode::Watch);
+
+    let pack_off = state
+        .set_detection_pack_mode(
+            &step_up_approver,
+            org,
+            "org.det.weaken",
+            LayerKind::Org,
+            LayerModeSetting {
+                mode: Mode::Off,
+                lock: LayerLock::Default,
+            },
+            t0,
+        )
+        .await
+        .expect("step-up approver weakens unlocked pack from Watch to Off");
+    assert_eq!(pack_off.pack_mode, Mode::Off);
 }

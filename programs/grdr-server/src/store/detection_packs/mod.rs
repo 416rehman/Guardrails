@@ -40,6 +40,7 @@ use super::AppState;
 use crate::auth::{AuthContext, AuthPlane};
 
 const APPROVER_SCOPE: &str = "policy:approve";
+const WRITER_SCOPE: &str = "policy:write";
 
 #[cfg_attr(
     not(test),
@@ -59,13 +60,7 @@ impl AppState {
         now: Timestamp,
     ) -> Result<InstalledDetectionPackSummary, CodedError> {
         require_console_tenant(auth, org_id)?;
-        if !auth.allows_scope("policy:write") {
-            return Err(CodedError::new(
-                CODE_UNAUTHORIZED,
-                "Installing a detection pack requires `policy:write`.",
-                "Authenticate with a principal authorized to install detection packs.",
-            ));
-        }
+        require_policy_write(auth, "Installing a detection pack")?;
         if content.pack_id.trim().is_empty() || content.raw_rules_yaml.is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -294,6 +289,7 @@ impl AppState {
         now: Timestamp,
     ) -> Result<ResolvedDetectionPackModes, CodedError> {
         require_console_tenant(auth, org_id)?;
+        require_policy_write(auth, "Updating detection pack mode")?;
         let mut guard = self.inner.write().await;
         let _ = get_stored_pack(&guard.detections, org_id, pack_id)?;
         let prev = resolve_pack_modes(&guard.detections, org_id, pack_id)?;
@@ -352,6 +348,7 @@ impl AppState {
             setting,
         } = change;
         require_console_tenant(auth, org_id)?;
+        require_policy_write(auth, "Updating detection rule mode")?;
         let mut guard = self.inner.write().await;
         let rule = get_stored_rule(&guard.detections, org_id, pack_id, rule_id)?.clone();
         if rule.status == SigmaStatus::Deprecated {
@@ -451,14 +448,27 @@ fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedE
     Ok(())
 }
 
+fn require_policy_write(auth: &AuthContext, action: &str) -> Result<(), CodedError> {
+    if !auth.allows_scope(WRITER_SCOPE) {
+        return Err(CodedError::new(
+            CODE_UNAUTHORIZED,
+            format!("{action} requires `{WRITER_SCOPE}`."),
+            "Authenticate with a principal authorized to modify detection pack policy.",
+        ));
+    }
+    Ok(())
+}
+
 fn enforce_approver_for_transition(
     auth: &AuthContext,
     previous: Mode,
     next: Mode,
 ) -> Result<(), CodedError> {
+    let is_weakening = next < previous;
     let needs_approver = matches!(next, Mode::Ask | Mode::Block)
         || (previous == Mode::Watch && next != Mode::Watch)
-        || next > previous;
+        || next > previous
+        || is_weakening;
     if needs_approver && !auth.allows_scope(APPROVER_SCOPE) {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
@@ -467,7 +477,18 @@ fn enforce_approver_for_transition(
                 previous.label(),
                 next.label()
             ),
-            "Authenticate with a principal carrying `policy:approve` before promoting out of Watch or to Block.",
+            "Authenticate with a principal carrying `policy:approve` before promoting out of Watch or weakening enforcement.",
+        ));
+    }
+    if is_weakening && !auth.confirmation.is_step_up() {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            format!(
+                "Weakening detection mode from {} to {} requires step-up verification.",
+                previous.label(),
+                next.label()
+            ),
+            "Send a step-up proof signed with your registered approval key before weakening.",
         ));
     }
     Ok(())
