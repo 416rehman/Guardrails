@@ -516,6 +516,7 @@ async fn main() -> ExitCode {
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
+    federation.start_prune_worker();
     let console_router = routes::build_tenant_listener(
         state.clone(),
         boot.api.web_dir.clone(),

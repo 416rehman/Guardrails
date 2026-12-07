@@ -30,6 +30,7 @@ enum KvBackend {
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
+        token_uses: Arc<grdr_rel_sqlite::SqliteRelationalStore>,
     },
 }
 
@@ -57,6 +58,61 @@ struct VersionOnly {
     version: u64,
 }
 
+struct OperatorTokenUseRepo;
+
+fn operator_token_use_unavailable() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "The one-time token ledger belongs to tenant storage and is unavailable on the operator realm.",
+        "Call federation token endpoints through a console listener with tenant storage.",
+    )
+}
+
+impl grdr_ports::TokenUseRepo for OperatorTokenUseRepo {
+    fn consume_token_use(
+        &self,
+        _ctx: &grdr_ports::SingleCtx,
+        _kind: grdr_ports::TokenUseKind,
+        _jti: &str,
+        _expires_at_secs: i64,
+        _now_secs: i64,
+    ) -> Result<grdr_ports::TokenConsumeOutcome, CodedError> {
+        Err(operator_token_use_unavailable())
+    }
+
+    fn release_token_use(
+        &self,
+        _ctx: &grdr_ports::SingleCtx,
+        _kind: grdr_ports::TokenUseKind,
+        _jti: &str,
+        _expires_at_secs: i64,
+    ) -> Result<bool, CodedError> {
+        Err(operator_token_use_unavailable())
+    }
+
+    fn record_token_revocations(
+        &self,
+        _ctx: &grdr_ports::SingleCtx,
+        _revocations: &[(grdr_ports::TokenUseKind, &str, i64)],
+    ) -> Result<(), CodedError> {
+        Err(operator_token_use_unavailable())
+    }
+
+    fn is_token_use_active(
+        &self,
+        _ctx: &grdr_ports::SingleCtx,
+        _kind: grdr_ports::TokenUseKind,
+        _jti: &str,
+        _now_secs: i64,
+    ) -> Result<bool, CodedError> {
+        Err(operator_token_use_unavailable())
+    }
+
+    fn prune_expired_token_uses(&self, _now_secs: i64) -> Result<u64, CodedError> {
+        Err(operator_token_use_unavailable())
+    }
+}
+
 /// Handle to durable state. Every read goes to the shared store, so a replica never serves a
 /// cached copy; `gate` serialises read-modify-write sequences inside one process.
 #[derive(Clone)]
@@ -73,6 +129,7 @@ impl DurableKv {
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
+                token_uses: Arc::new(grdr_rel_sqlite::SqliteRelationalStore::open_in_memory()?),
             },
         };
         Ok(Self {
@@ -106,6 +163,25 @@ impl DurableKv {
         match &self.backend {
             KvBackend::Relational(store) => store.jobs(),
             KvBackend::Operator { jobs, .. } | KvBackend::Process { jobs, .. } => jobs.as_ref(),
+        }
+    }
+
+    pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
+        match &self.backend {
+            KvBackend::Relational(store) => store.token_use_repo(),
+            KvBackend::Operator { .. } => Arc::new(OperatorTokenUseRepo),
+            KvBackend::Process { token_uses, .. } => {
+                Arc::clone(token_uses) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+        }
+    }
+
+    pub(crate) fn jobs_port(&self) -> Arc<dyn grdr_ports::JobPort + Send + Sync> {
+        match &self.backend {
+            KvBackend::Relational(store) => store.jobs_port(),
+            KvBackend::Operator { jobs, .. } | KvBackend::Process { jobs, .. } => {
+                Arc::clone(jobs) as Arc<dyn grdr_ports::JobPort + Send + Sync>
+            }
         }
     }
 

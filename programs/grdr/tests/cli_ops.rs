@@ -1357,10 +1357,9 @@ fn spawn_mock_local_approvals_server(
         use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 
         let pipe_name = format!(r"\\.\pipe\grdr-user-cliaprv-{}-{seq}", std::process::id());
-        let mut acceptor = WindowsNamedPipeAcceptor::bind(
-            &pipe_name,
-            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
-        )?;
+        let owner_sid = grdr_peer_os::win_peer::current_process_sid()?;
+        let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl)?;
         let handle = std::thread::spawn(move || -> Result<(), String> {
             for _ in 0..expected_calls {
                 let link = acceptor

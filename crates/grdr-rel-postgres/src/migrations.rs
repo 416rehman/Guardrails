@@ -3,8 +3,8 @@
 
 use grdr_ports::{
     DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_OPERATOR_KV_SQL,
-    STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
-    STEP_OPERATOR_KV,
+    SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
+    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, STEP_TOKEN_USE_LEDGER,
 };
 
 const CORE_TABLES_SQL: &str = r#"
@@ -322,6 +322,41 @@ CREATE POLICY entity_search_tenant_delete_rls ON entity_search_index FOR DELETE
 const OFFLINE_JOBS_AND_OUTBOX_SQL: &str =
     "SELECT 1; -- Jobs and outbox live in outbox-jobs.sqlite3 for embedded installs";
 
+const TOKEN_USE_LEDGER_PG_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS token_use_ledger (
+    organisation_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    jti TEXT NOT NULL,
+    expires_at_secs BIGINT NOT NULL,
+    PRIMARY KEY (organisation_id, kind, jti)
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_use_ledger_expiry
+    ON token_use_ledger (expires_at_secs);
+
+CREATE TABLE IF NOT EXISTS token_use_schedule (
+    organisation_id TEXT PRIMARY KEY
+);
+
+ALTER TABLE token_use_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE token_use_ledger FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS token_use_ledger_tenant_select_rls ON token_use_ledger;
+CREATE POLICY token_use_ledger_tenant_select_rls ON token_use_ledger FOR SELECT USING (
+    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+);
+DROP POLICY IF EXISTS token_use_ledger_tenant_insert_rls ON token_use_ledger;
+CREATE POLICY token_use_ledger_tenant_insert_rls ON token_use_ledger FOR INSERT WITH CHECK (
+    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+);
+DROP POLICY IF EXISTS token_use_ledger_tenant_update_rls ON token_use_ledger;
+CREATE POLICY token_use_ledger_tenant_update_rls ON token_use_ledger FOR UPDATE
+    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+DROP POLICY IF EXISTS token_use_ledger_tenant_delete_rls ON token_use_ledger;
+CREATE POLICY token_use_ledger_tenant_delete_rls ON token_use_ledger FOR DELETE
+    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+"#;
+
 const OFFLINE_ENTITY_SEARCH_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS entity_search_index (
     organisation_id TEXT NOT NULL,
@@ -384,6 +419,10 @@ pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
         step: &STEP_OPERATOR_KV,
         sql: OPERATOR_KV_POSTGRES_SQL,
     },
+    DialectMigration {
+        step: &STEP_TOKEN_USE_LEDGER,
+        sql: TOKEN_USE_LEDGER_PG_SQL,
+    },
 ];
 
 pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
@@ -406,5 +445,9 @@ pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV,
         sql: SQLITE_OPERATOR_KV_SQL,
+    },
+    DialectMigration {
+        step: &STEP_TOKEN_USE_LEDGER,
+        sql: SQLITE_TOKEN_USE_LEDGER_SQL,
     },
 ];

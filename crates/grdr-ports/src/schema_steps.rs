@@ -94,6 +94,19 @@ CREATE INDEX IF NOT EXISTS idx_device_last_seen
     ON device (organisation_id, last_seen DESC, device_id ASC);
 "#;
 
+pub const SQLITE_TOKEN_USE_LEDGER_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS token_use_ledger (
+    organisation_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    jti TEXT NOT NULL,
+    expires_at_secs INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, kind, jti)
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_use_ledger_expiry
+    ON token_use_ledger (expires_at_secs);
+"#;
+
 pub const STEP_CORE_TABLES: MigrationStep = MigrationStep {
     version: 1,
     name: "0001_expand_organisation_scoped_tables",
@@ -134,10 +147,19 @@ pub const STEP_OPERATOR_KV: MigrationStep = MigrationStep {
     requires: 0,
 };
 
+pub const STEP_TOKEN_USE_LEDGER: MigrationStep = MigrationStep {
+    version: 6,
+    name: "0006_expand_token_use_ledger",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
 pub const RELATIONAL_SCHEMA_STEPS: &[MigrationStep] = &[
     STEP_CORE_TABLES,
     STEP_ENTITY_SEARCH,
     STEP_DEVICE_LAST_SEEN_INDEX,
     STEP_JOBS_AND_OUTBOX,
     STEP_OPERATOR_KV,
+    STEP_TOKEN_USE_LEDGER,
 ];

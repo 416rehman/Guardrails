@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Parity, scoping, and fail-closed tests for `audit.access` recording on Console REST reads.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use grdr_core::policy;
+use grdr_model::{ActionAttempt, ActionClass, AuditEntry, ControlPoint, KillSwitchState};
+use jiff::Timestamp;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::routes;
+use crate::store::access_audit::{AccessChannel, AccessRecord};
+use crate::store::users::DirectoryUserRecord;
+use crate::store::{AppState, MAX_RETAINED_EVENTS, StorageBackend};
+
+const ALPHA_TOK: &str = "rest-alpha-admin";
+const ALPHA_TENANT: &str = "org-default";
+const ALPHA_PRINCIPAL: &str = "admin@alpha.example";
+const BETA_TOK: &str = "rest-beta-admin";
+const BETA_TENANT: &str = "org-beta";
+const BETA_PRINCIPAL: &str = "admin@beta.example";
+const NARROW_TOK: &str = "rest-narrow-reader";
+const OPERATOR_TOK: &str = "rest-operator-token";
+const SESSION_ID: &str = "sess-rest-audit-1";
+const USER_ID: &str = "usr_rest_audit";
+
+struct RestReply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+fn scratch_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("grdr-rest-audit-{name}-{}", Uuid::now_v7()))
+}
+
+fn console_app(state: AppState) -> Router {
+    let mut principal_tokens = BTreeMap::new();
+    for (token, principal, tenant, scopes) in [
+        (ALPHA_TOK, ALPHA_PRINCIPAL, ALPHA_TENANT, vec!["*".into()]),
+        (BETA_TOK, BETA_PRINCIPAL, BETA_TENANT, vec!["*".into()]),
+        (
+            NARROW_TOK,
+            "narrow@alpha.example",
+            ALPHA_TENANT,
+            vec!["overview:read".into()],
+        ),
+    ] {
+        principal_tokens.insert(
+            token.to_owned(),
+            PrincipalIdentity {
+                principal_id: principal.to_owned(),
+                tenant_id: tenant.to_owned(),
+                plane: AuthPlane::Console,
+                scopes,
+                assurance: ConfirmAssertion::ConfirmedIntent,
+            },
+        );
+    }
+    routes::build_router_with_security(
+        state,
+        None,
+        ServerSecurityConfig {
+            api_token: Some("rest-default-console".into()),
+            operator_token: Some(OPERATOR_TOK.into()),
+            principal_tokens,
+            ..Default::default()
+        },
+    )
+}
+
+async fn seed_user_and_session(state: &AppState) {
+    let now = Timestamp::now();
+    let attempt = ActionAttempt {
+        id: "att-rest-audit-1".into(),
+        session_id: SESSION_ID.into(),
+        device_id: "dev-rest-audit-1".into(),
+        device_name: "laptop-rest".into(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::Exec,
+        control_point: ControlPoint::Hook,
+        target: "git status".into(),
+        summary: "Inspect status".into(),
+        timestamp: now,
+        user_id: Some(USER_ID.into()),
+        user_display: Some("Rest Audit User".into()),
+        turn_index: 1,
+        ..Default::default()
+    };
+    let receipt = policy::evaluate(
+        &attempt,
+        &[policy::essentials_pack()],
+        &[],
+        &KillSwitchState::Inactive,
+        now,
+    );
+    let mut guard = state.inner.write().await;
+    guard.user_directory.push(DirectoryUserRecord {
+        id: USER_ID.into(),
+        display_name: "Rest Audit User".into(),
+        email: "rest-audit@alpha.example".into(),
+        department: "Platform".into(),
+        idp_source: "scim".into(),
+        pseudonym_id: "prn_rest_audit".into(),
+    });
+    guard.attempts.push(attempt);
+    guard.receipts.push(receipt);
+    guard.audit.push(AuditEntry {
+        organisation: Some(ALPHA_TENANT.into()),
+        id: "aud-rest-seed-1".into(),
+        timestamp: now,
+        kind: "policy.pack.loaded".into(),
+        actor: "system".into(),
+        summary: "Seeded admin audit event".into(),
+        target: "pack-essentials-slice0".into(),
+    });
+}
+
+async fn rest_get(
+    app: &Router,
+    token: Option<&str>,
+    uri: &str,
+    extra: &[(&str, &str)],
+) -> RestReply {
+    let mut builder = Request::builder().method(Method::GET).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    for (name, value) in extra {
+        builder = builder.header(*name, *value);
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    RestReply {
+        status,
+        headers,
+        body,
+    }
+}
+
+async fn connect_post(app: &Router, token: &str, path: &str, payload: Value) -> RestReply {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post(path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("connect-protocol-version", "1")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    RestReply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn access_records(state: &AppState, tenant: &str) -> Vec<AccessRecord> {
+    state.access_records(tenant).unwrap()
+}
+
+fn install_access_audit_failure_trigger(dir: &std::path::Path) {
+    let db_path = dir.join(grdr_server_config::state_layout::RELATIONAL_FILE);
+    let conn = Connection::open(db_path).expect("open relational sqlite");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_audit_access BEFORE INSERT ON tenant_kv
+         WHEN NEW.namespace = 'audit.access'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected access audit write failure');
+         END;",
+    )
+    .expect("create fail_audit_access trigger");
+}
+
+fn drop_access_audit_failure_trigger(dir: &std::path::Path) {
+    let db_path = dir.join(grdr_server_config::state_layout::RELATIONAL_FILE);
+    let conn = Connection::open(db_path).expect("open relational sqlite");
+    conn.execute_batch("DROP TRIGGER fail_audit_access;")
+        .expect("drop fail_audit_access trigger");
+}
+
+#[tokio::test]
+async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed_user_and_session(&state).await;
+    let app = console_app(state.clone());
+    assert!(access_records(&state, ALPHA_TENANT).is_empty());
+
+    let users = rest_get(&app, Some(ALPHA_TOK), "/v1/users", &[]).await;
+    assert_eq!(users.status, StatusCode::OK, "{}", users.body);
+    let users_len = users.body["users"].as_array().unwrap().len() as u64;
+    assert!(users_len >= 1);
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].principal, ALPHA_PRINCIPAL);
+    assert_eq!(records[0].organisation, ALPHA_TENANT);
+    assert_eq!(records[0].channel, AccessChannel::Api);
+    assert_eq!(records[0].method, "UserService/ListUsers");
+    assert_eq!(
+        records[0].target,
+        "/grdr.api.tenancy.v1alpha1.UserService/ListUsers"
+    );
+    assert_eq!(records[0].rows, users_len);
+    assert_eq!(
+        records[0].request_id.as_deref(),
+        users.headers["grdr-request-id"].to_str().ok()
+    );
+
+    let users_paged = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        "/v1/users?page_size=1",
+        &[("grdr-request-id", "req_rest_users_query")],
+    )
+    .await;
+    assert_eq!(users_paged.status, StatusCode::OK, "{}", users_paged.body);
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), 2);
+    assert!(records[0].target.starts_with("sha256:"));
+    assert_eq!(records[0].rows, 1);
+    assert_eq!(
+        records[0].request_id.as_deref(),
+        Some("req_rest_users_query")
+    );
+    assert_eq!(
+        users_paged.headers["grdr-request-id"].to_str().ok(),
+        Some("req_rest_users_query")
+    );
+
+    let sessions = rest_get(&app, Some(ALPHA_TOK), "/v1/sessions", &[]).await;
+    assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
+    let sessions_len = sessions.body["sessions"].as_array().unwrap().len() as u64;
+    assert!(sessions_len >= 1);
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].method, "SessionService/ListSessions");
+    assert_eq!(
+        records[0].target,
+        "/grdr.api.activity.v1alpha1.SessionService/ListSessions"
+    );
+    assert_eq!(records[0].rows, sessions_len);
+    assert_eq!(records[0].channel, AccessChannel::Api);
+    assert_eq!(
+        records[0].request_id.as_deref(),
+        sessions.headers["grdr-request-id"].to_str().ok()
+    );
+
+    let detail = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        &format!("/v1/sessions/{SESSION_ID}"),
+        &[],
+    )
+    .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let connect_detail = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        json!({ "id": SESSION_ID }),
+    )
+    .await;
+    assert_eq!(
+        connect_detail.status,
+        StatusCode::OK,
+        "{}",
+        connect_detail.body
+    );
+
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), 5);
+    let connect_record = &records[0];
+    let rest_record = &records[1];
+    assert_eq!(rest_record.method, "SessionService/GetSession");
+    assert_eq!(rest_record.target, SESSION_ID);
+    assert_eq!(rest_record.channel, AccessChannel::Api);
+    assert_eq!(rest_record.principal, ALPHA_PRINCIPAL);
+    assert_eq!(rest_record.organisation, ALPHA_TENANT);
+    assert_eq!(
+        rest_record.request_id.as_deref(),
+        detail.headers["grdr-request-id"].to_str().ok()
+    );
+    assert_eq!(rest_record.method, connect_record.method);
+    assert_eq!(rest_record.target, connect_record.target);
+    assert_eq!(rest_record.rows, connect_record.rows);
+    assert_eq!(rest_record.channel, connect_record.channel);
+
+    assert!(
+        access_records(&state, BETA_TENANT).is_empty(),
+        "sensitive reads stay isolated to the caller's organisation"
+    );
+    let cross_org = rest_get(&app, Some(BETA_TOK), "/v1/users", &[]).await;
+    assert_eq!(cross_org.status, StatusCode::FORBIDDEN);
+    assert!(access_records(&state, BETA_TENANT).is_empty());
+
+    let beta_state =
+        crate::store::organisation_tests::tenant_with_id("Beta", BETA_PRINCIPAL, BETA_TENANT);
+    let beta_app = console_app(beta_state.clone());
+    let beta_users = rest_get(&beta_app, Some(BETA_TOK), "/v1/users", &[]).await;
+    assert_eq!(beta_users.status, StatusCode::OK);
+    let beta_records = access_records(&beta_state, BETA_TENANT);
+    assert_eq!(beta_records.len(), 1);
+    assert_eq!(beta_records[0].principal, BETA_PRINCIPAL);
+    assert_eq!(beta_records[0].organisation, BETA_TENANT);
+    assert!(access_records(&state, BETA_TENANT).is_empty());
+    assert_eq!(access_records(&state, ALPHA_TENANT).len(), 5);
+
+    let missing_session = rest_get(&app, Some(ALPHA_TOK), "/v1/sessions/sess_absent", &[]).await;
+    assert_eq!(missing_session.status, StatusCode::NOT_FOUND);
+    let bad_filter = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        "/v1/users?filter=nope%3D%22x%22",
+        &[],
+    )
+    .await;
+    assert_eq!(bad_filter.status, StatusCode::BAD_REQUEST);
+    let forbidden_users = rest_get(&app, Some(NARROW_TOK), "/v1/users", &[]).await;
+    assert_eq!(forbidden_users.status, StatusCode::FORBIDDEN);
+    let forbidden_sessions = rest_get(&app, Some(NARROW_TOK), "/v1/sessions", &[]).await;
+    assert_eq!(forbidden_sessions.status, StatusCode::FORBIDDEN);
+    let unauth = rest_get(&app, None, "/v1/users", &[]).await;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+    let op_on_console = rest_get(&app, Some(OPERATOR_TOK), "/v1/users", &[]).await;
+    assert_eq!(op_on_console.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        access_records(&state, ALPHA_TENANT).len(),
+        5,
+        "refused or failed reads never write audit.access"
+    );
+
+    for (tok, non_sensitive) in [
+        (ALPHA_TOK, "/v1/overview"),
+        (ALPHA_TOK, "/v1/findings"),
+        (ALPHA_TOK, "/v1/incidents"),
+        (ALPHA_TOK, "/v1/approvals"),
+        ("rest-default-console", "/v1/devices"),
+        ("rest-default-console", "/v1/audit-events"),
+    ] {
+        let resp = rest_get(&app, Some(tok), non_sensitive, &[]).await;
+        assert_eq!(
+            resp.status,
+            StatusCode::OK,
+            "{non_sensitive}: {}",
+            resp.body
+        );
+    }
+    assert_eq!(
+        access_records(&state, ALPHA_TENANT).len(),
+        5,
+        "non-sensitive Read endpoints write no audit.access entry"
+    );
+    assert!(
+        access_records(&state, BETA_TENANT).is_empty(),
+        "non-sensitive org-scoped Read endpoints write no audit.access entry"
+    );
+}
+
+#[tokio::test]
+async fn rest_sensitive_reads_fail_closed_when_audit_recording_fails() {
+    let dir = scratch_dir("fail-closed");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    seed_user_and_session(&state).await;
+    let app = console_app(state.clone());
+
+    install_access_audit_failure_trigger(&dir);
+
+    for (idx, uri) in [
+        "/v1/users".to_owned(),
+        "/v1/sessions".to_owned(),
+        format!("/v1/sessions/{SESSION_ID}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let req_id = format!("req_fail_closed_{idx}");
+        let reply = rest_get(&app, Some(ALPHA_TOK), &uri, &[("grdr-request-id", &req_id)]).await;
+        assert!(
+            !reply.status.is_success(),
+            "{uri} must fail closed when audit recording fails: {} {}",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(
+            reply.headers["grdr-request-id"].to_str().ok(),
+            Some(req_id.as_str())
+        );
+        assert!(reply.body.get("users").is_none());
+        assert!(reply.body.get("sessions").is_none());
+        assert!(reply.body.get("session").is_none());
+        assert!(reply.body.get("attempts").is_none());
+        assert!(reply.body.get("receipts").is_none());
+        assert!(reply.body.get("turns").is_none());
+    }
+
+    let connect_fail = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
+        json!({}),
+    )
+    .await;
+    assert!(!connect_fail.status.is_success());
+    assert!(connect_fail.body.get("users").is_none());
+    assert!(access_records(&state, ALPHA_TENANT).is_empty());
+
+    drop_access_audit_failure_trigger(&dir);
+
+    for uri in [
+        "/v1/users".to_owned(),
+        "/v1/sessions".to_owned(),
+        format!("/v1/sessions/{SESSION_ID}"),
+    ] {
+        let reply = rest_get(&app, Some(ALPHA_TOK), &uri, &[]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+    }
+    assert_eq!(access_records(&state, ALPHA_TENANT).len(), 3);
+
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn rest_sensitive_reads_work_on_standby_and_never_evict_admin_audit() {
+    let dir = scratch_dir("standby-retention");
+    let mut state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let mut limits = (*state.limits).clone();
+    limits.server.rest.rate_limit_default_per_min = 2000;
+    state.limits = std::sync::Arc::new(limits);
+    seed_user_and_session(&state).await;
+    state
+        .audit_endpoint(
+            "operation.cancelled",
+            ALPHA_PRINCIPAL,
+            "operations/job_1",
+            "Admin event that must outlive reads",
+        )
+        .await
+        .unwrap();
+    state.storage.as_ref().unwrap().force_standby_for_test();
+    let app = console_app(state.clone());
+
+    let detail = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        &format!("/v1/sessions/{SESSION_ID}"),
+        &[],
+    )
+    .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].method, "SessionService/GetSession");
+    assert_eq!(records[0].target, SESSION_ID);
+
+    let extra_reads = MAX_RETAINED_EVENTS + 20;
+    for i in 0..extra_reads {
+        let uri = if i % 2 == 0 {
+            "/v1/users"
+        } else {
+            "/v1/sessions"
+        };
+        let listed = rest_get(&app, Some(ALPHA_TOK), uri, &[]).await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    }
+    assert_eq!(access_records(&state, ALPHA_TENANT).len(), extra_reads + 1);
+    let admin_kinds: Vec<String> = {
+        let store = state.inner.read().await;
+        state
+            .audit_snapshot(&store)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect()
+    };
+    assert!(
+        admin_kinds.contains(&"operation.cancelled".to_owned()),
+        "REST audit.access records never evict audit.admin entries"
+    );
+
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}

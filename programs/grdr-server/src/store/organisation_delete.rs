@@ -297,11 +297,11 @@ impl OperatorPlaneState {
         interval: std::time::Duration,
         work: impl Future<Output = Result<T, ApiError>>,
     ) -> (Result<T, ApiError>, u64) {
-        let mut renew = tokio::time::interval(interval);
-        renew.tick().await;
+        let mut renew = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         tokio::pin!(work);
         loop {
             tokio::select! {
+                biased;
                 output = &mut work => return (output, version),
                 _ = renew.tick() => {
                     let renewed = after(self.organisation_directory.now(), self.fence(), 1)

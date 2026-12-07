@@ -427,7 +427,7 @@ async fn shred_stops_and_cancels_work_when_claim_renewal_fails() {
         .while_claimed_every(
             &org,
             version,
-            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(50),
             async move {
                 started_ref.store(true, std::sync::atomic::Ordering::SeqCst);
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;

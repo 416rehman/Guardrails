@@ -294,11 +294,19 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 }
 
 fn percent_decode(raw: &str) -> String {
+    percent_decode_with_plus(raw, true)
+}
+
+pub(crate) fn percent_decode_segment(raw: &str) -> String {
+    percent_decode_with_plus(raw, false)
+}
+
+fn percent_decode_with_plus(raw: &str, plus_as_space: bool) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     while let Some(b) = bytes.get(i).copied() {
-        if b == b'+' {
+        if plus_as_space && b == b'+' {
             out.push(b' ');
             i = i.saturating_add(1);
         } else if b == b'%'

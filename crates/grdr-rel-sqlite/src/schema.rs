@@ -12,9 +12,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use grdr_model::CodedError;
 use grdr_ports::{
     DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, MigrationRecord, MigrationStep,
-    SQLITE_CORE_TABLES_SQL, SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX,
-    STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, SchemaApply, SchemaLedger,
-    SchemaReport, SchemaStatus, run_schema,
+    SQLITE_CORE_TABLES_SQL, SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
+    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
+    STEP_TOKEN_USE_LEDGER, SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema,
 };
 
 use crate::store::SqliteRelationalStore;
@@ -69,6 +69,10 @@ pub const SQLITE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV,
         sql: SQLITE_OPERATOR_KV_SQL,
+    },
+    DialectMigration {
+        step: &STEP_TOKEN_USE_LEDGER,
+        sql: SQLITE_TOKEN_USE_LEDGER_SQL,
     },
 ];
 
