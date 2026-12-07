@@ -98,8 +98,6 @@ forbid (
   resource is Grdr::Console::PolicyChange
 )
 unless {
-  principal in Grdr::Console::Permission::"policy.draft.write" ||
-  principal in Grdr::Console::Permission::"policy.change.approve" ||
   (resource has author && resource.author == principal.subject) ||
   (resource has author_sponsor && resource.author_sponsor == principal.subject)
 }

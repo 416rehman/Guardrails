@@ -82,6 +82,17 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
+    tokens.insert(
+        "mixed-writer-responder".into(),
+        PrincipalIdentity {
+            principal_id: "mixed-eve".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-author".into(), "responder".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     for (token, principal, assurance) in [
         ("op-alice", "op-alice", ConfirmAssertion::StepUpVerified),
         ("op-bob", "op-bob", ConfirmAssertion::StepUpVerified),
@@ -1259,4 +1270,19 @@ async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts
     .await;
     assert_eq!(st_alice_halt, StatusCode::OK);
     assert_eq!(halted["change"]["state"], "HALTED");
+
+    let (st_mixed_cancel, mixed_err) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:cancel"),
+        "mixed-writer-responder",
+        Some("idem-pc-mixed-cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_mixed_cancel, StatusCode::FORBIDDEN);
+    assert_eq!(
+        mixed_err["details"][0]["debug"]["reason"],
+        "SEPARATION_OF_DUTIES"
+    );
 }

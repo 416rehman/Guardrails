@@ -38,6 +38,11 @@ import {
   type RoleDraft,
 } from "./RoleEditor";
 
+type RolePanelAction =
+  | { kind: "idle" }
+  | { kind: "edit"; draft: RoleDraft }
+  | { kind: "confirmDelete"; roleId: string };
+
 function createDraftFrom(role: RoleEntry): RoleDraft {
   return {
     mode: "create",
@@ -121,8 +126,10 @@ export function RolesSection() {
     enabled: bffQuery.data?.status === "authenticated",
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<RoleDraft | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [action, setAction] = useState<RolePanelAction>({ kind: "idle" });
+
+  const draft = action.kind === "edit" ? action.draft : null;
+  const pendingDelete = action.kind === "confirmDelete" ? action.roleId : null;
 
   const isBrowserSession = !usesBearerToken && bffQuery.data?.status === "authenticated";
   const hasPasskey = (passkeysQuery.data?.length ?? 0) > 0;
@@ -173,7 +180,7 @@ export function RolesSection() {
       });
     },
     onSuccess: (role) => {
-      setDraft(null);
+      setAction({ kind: "idle" });
       setSelectedId(role.id);
       return refresh();
     },
@@ -181,7 +188,7 @@ export function RolesSection() {
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteRole(id),
     onSuccess: () => {
-      setPendingDelete(null);
+      setAction({ kind: "idle" });
       setSelectedId(null);
       return refresh();
     },
@@ -222,7 +229,7 @@ export function RolesSection() {
               label={`New role from ${selected.name}`}
               onClick={() => {
                 save.reset();
-                setDraft(createDraftFrom(selected));
+                setAction({ kind: "edit", draft: createDraftFrom(selected) });
               }}
             />
           ) : null}
@@ -237,10 +244,10 @@ export function RolesSection() {
             hasPasskey={hasPasskey}
             busy={save.isPending}
             error={save.isError ? errorText(save.error) : null}
-            onChange={setDraft}
+            onChange={(next) => setAction({ kind: "edit", draft: next })}
             onCancel={() => {
               save.reset();
-              setDraft(null);
+              setAction({ kind: "idle" });
             }}
             onSave={() => save.mutate(draft)}
           />
@@ -258,7 +265,9 @@ export function RolesSection() {
                 aria-current={role.id === selected?.id ? "true" : undefined}
                 onClick={() => {
                   setSelectedId(role.id);
-                  setPendingDelete(null);
+                  if (action.kind === "confirmDelete") {
+                    setAction({ kind: "idle" });
+                  }
                 }}
               >
                 <VStack gap={1}>
@@ -288,13 +297,12 @@ export function RolesSection() {
               deleteError={remove.isError ? errorText(remove.error) : null}
               onEdit={() => {
                 save.reset();
-                setPendingDelete(null);
-                setDraft(editDraftFrom(selected));
+                setAction({ kind: "edit", draft: editDraftFrom(selected) });
               }}
               onDelete={() =>
                 pendingDelete === selected.id
                   ? remove.mutate(selected.id)
-                  : setPendingDelete(selected.id)
+                  : setAction({ kind: "confirmDelete", roleId: selected.id })
               }
             />
           ) : (

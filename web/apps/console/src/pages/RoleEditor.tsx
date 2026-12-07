@@ -169,6 +169,8 @@ export function RoleEditor({
         ) : (
           <TextInput
             label="Fresh step-up verification credential"
+            type="password"
+            autoComplete="off"
             value={draft.stepUpToken}
             onChange={(stepUpToken) => onChange({ ...draft, stepUpToken })}
             placeholder="Enter step-up verification token"

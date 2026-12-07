@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 
 type Key = (String, String);
 
-const MAX_RELOAD_ATTEMPTS: usize = 8;
-
 struct CacheState {
     epoch: u64,
     entries: HashMap<Key, Entry>,
@@ -60,48 +58,59 @@ impl RoleCache {
         load: impl Fn() -> Option<Vec<String>>,
     ) -> Option<Arc<Vec<String>>> {
         let key = (tenant.to_owned(), id.to_owned());
-        for _ in 0..MAX_RELOAD_ATTEMPTS {
-            let start_epoch = match self.state.lock() {
-                Ok(state) => {
-                    if let Some(entry) = state.entries.get(&key)
-                        && entry.fetched.elapsed() < self.ttl
-                    {
-                        return entry.permissions.clone();
-                    }
-                    Some(state.epoch)
-                }
-                Err(_) => None,
-            };
-            let permissions = load().map(Arc::new);
-            let Some(start_epoch) = start_epoch else {
-                return permissions;
-            };
-            let Ok(mut state) = self.state.lock() else {
-                return permissions;
-            };
-            if state.epoch != start_epoch {
-                continue;
-            }
-            if self.capacity > 0 && !self.ttl.is_zero() {
-                if state.entries.len() >= self.capacity {
-                    state
-                        .entries
-                        .retain(|_, entry| entry.fetched.elapsed() < self.ttl);
-                }
-                if state.entries.len() >= self.capacity {
-                    state.entries.clear();
-                }
-                state.entries.insert(
-                    key,
-                    Entry {
-                        fetched: Instant::now(),
-                        permissions: permissions.clone(),
-                    },
-                );
-            }
+        if let Ok(permissions) = self.load_if_epoch_matches(&key, &load) {
+            return permissions;
+        }
+        if let Ok(permissions) = self.load_if_epoch_matches(&key, &load) {
             return permissions;
         }
         load().map(Arc::new)
+    }
+
+    fn load_if_epoch_matches(
+        &self,
+        key: &Key,
+        load: impl Fn() -> Option<Vec<String>>,
+    ) -> Result<Option<Arc<Vec<String>>>, ()> {
+        let start_epoch = match self.state.lock() {
+            Ok(state) => {
+                if let Some(entry) = state.entries.get(key)
+                    && entry.fetched.elapsed() < self.ttl
+                {
+                    return Ok(entry.permissions.clone());
+                }
+                Some(state.epoch)
+            }
+            Err(_) => None,
+        };
+        let permissions = load().map(Arc::new);
+        let Some(start_epoch) = start_epoch else {
+            return Ok(permissions);
+        };
+        let Ok(mut state) = self.state.lock() else {
+            return Ok(permissions);
+        };
+        if state.epoch != start_epoch {
+            return Err(());
+        }
+        if self.capacity > 0 && !self.ttl.is_zero() {
+            if state.entries.len() >= self.capacity {
+                state
+                    .entries
+                    .retain(|_, entry| entry.fetched.elapsed() < self.ttl);
+            }
+            if state.entries.len() >= self.capacity {
+                state.entries.clear();
+            }
+            state.entries.insert(
+                key.clone(),
+                Entry {
+                    fetched: Instant::now(),
+                    permissions: permissions.clone(),
+                },
+            );
+        }
+        Ok(permissions)
     }
 
     pub(crate) fn invalidate(&self, tenant: &str, id: &str) {
@@ -184,5 +193,29 @@ mod tests {
             .get_or_load("org", "narrowed", || Some(vec!["unexpected".to_owned()]))
             .unwrap();
         assert_eq!(subsequent.as_ref(), &vec!["overview.read".to_owned()]);
+    }
+
+    #[test]
+    fn repeated_invalidations_during_reload_never_poison_the_cache() {
+        let cache = Arc::new(RoleCache::new(60, 100));
+        let stored_perms = Arc::new(Mutex::new(vec!["v1".to_owned()]));
+        let load_calls = AtomicUsize::new(0);
+
+        let observed = cache
+            .get_or_load("org", "role", || {
+                let n = load_calls.fetch_add(1, Ordering::SeqCst);
+                let snapshot = stored_perms.lock().unwrap().clone();
+                if n < 2 {
+                    *stored_perms.lock().unwrap() = vec![format!("v{}", n + 2)];
+                    cache.invalidate("org", "role");
+                }
+                Some(snapshot)
+            })
+            .unwrap();
+        assert_eq!(observed.as_ref(), &vec!["v3".to_owned()]);
+        let next = cache
+            .get_or_load("org", "role", || Some(vec!["v3".to_owned()]))
+            .unwrap();
+        assert_eq!(next.as_ref(), &vec!["v3".to_owned()]);
     }
 }

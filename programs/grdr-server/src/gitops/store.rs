@@ -451,8 +451,11 @@ pub(crate) fn authorize_change_proposer(
     };
     match crate::access::require_on(roles, auth, PROPOSE_PERMISSION, target) {
         Ok(()) => Ok(()),
-        Err(_) if crate::access::require(roles, auth, ROLLOUT_PERMISSION).is_ok() => Ok(()),
-        Err(err) => Err(err),
+        Err(propose_err) => match crate::access::require(roles, auth, ROLLOUT_PERMISSION) {
+            Ok(()) => Ok(()),
+            Err(write_err) if write_err.reason() != "PERMISSION_DENIED" => Err(write_err),
+            Err(_) => Err(propose_err),
+        },
     }
 }
 

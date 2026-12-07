@@ -734,3 +734,70 @@ async fn the_person_an_agent_session_runs_for_never_approves_its_exception() {
             .is_ok()
     );
 }
+
+#[test]
+fn all_approval_permissions_require_record_targets() {
+    let kv = kv();
+    let admin = AuthContext {
+        principal_id: crate::auth::CONSOLE_ADMIN_ID.into(),
+        ..ctx(
+            AuthPlane::Console,
+            PrincipalKind::ServiceAccount,
+            &all_builtin_roles(Realm::Console)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        )
+    };
+    for permission in [
+        perm::POLICY_CHANGE_APPROVE,
+        perm::EXCEPTION_APPROVE,
+        perm::REIDENTIFY_APPROVE,
+    ] {
+        assert!(
+            cedar::requires_record(Realm::Console, permission),
+            "`{permission}` must require a record target"
+        );
+        assert_eq!(
+            forbidden_reason(decide(&kv, &admin, permission, Target::Collection)),
+            "RECORD_OWNER_REQUIRED"
+        );
+        assert_eq!(
+            forbidden_reason(decide(
+                &kv,
+                &admin,
+                permission,
+                Target::Named { id: "rec_1" }
+            )),
+            "RECORD_OWNER_REQUIRED"
+        );
+    }
+}
+
+#[test]
+fn agent_session_with_policy_author_cannot_mutate_others_policy_change() {
+    let kv = kv();
+    let agent = ctx(
+        AuthPlane::Console,
+        PrincipalKind::AgentSession,
+        &["policy-author"],
+    );
+    let own = Target::PolicyChange {
+        id: "chg_own",
+        author: "acc_person",
+        author_sponsor: None,
+    };
+    assert_eq!(
+        decide(&kv, &agent, perm::POLICY_CHANGE_PROPOSE, own),
+        Ok(())
+    );
+    let other = Target::PolicyChange {
+        id: "chg_other",
+        author: "acc_alice",
+        author_sponsor: None,
+    };
+    assert_eq!(
+        forbidden_reason(decide(&kv, &agent, perm::POLICY_CHANGE_PROPOSE, other)),
+        "POLICY_CHANGE_NOT_OWNED"
+    );
+}

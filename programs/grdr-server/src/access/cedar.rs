@@ -36,6 +36,11 @@ const PRINCIPAL_TYPES: &[(Realm, PrincipalKind, &str)] = &[
     ),
 ];
 
+static CONSOLE: LazyLock<Option<RealmCedar>> =
+    LazyLock::new(|| RealmCedar::load(CedarPlane::Console, "Grdr::Console"));
+static OPERATOR: LazyLock<Option<RealmCedar>> =
+    LazyLock::new(|| RealmCedar::load(CedarPlane::Operator, "Grdr::Operator"));
+
 /// The compiled Cedar of one realm, built once from the catalogue embedded in this build.
 struct RealmCedar {
     namespace: &'static str,
@@ -46,10 +51,49 @@ struct RealmCedar {
     requires_record_actions: BTreeSet<String>,
 }
 
-static CONSOLE: LazyLock<Option<RealmCedar>> =
-    LazyLock::new(|| RealmCedar::load(CedarPlane::Console, "Grdr::Console"));
-static OPERATOR: LazyLock<Option<RealmCedar>> =
-    LazyLock::new(|| RealmCedar::load(CedarPlane::Operator, "Grdr::Operator"));
+/// The resource of a request: the organisation or deployment itself, or a record inside it.
+struct Resource {
+    uid: Value,
+    /// The entity to add, unless the resource is the root already in the entity list.
+    entity: Option<Value>,
+}
+
+impl Resource {
+    fn of(cedar: &RealmCedar, entry: &Permission, auth: &AuthContext, target: Target<'_>) -> Self {
+        let root = cedar.root(entry.realm, auth);
+        if entry.resource == cedar.root_type(entry.realm) {
+            return Self {
+                uid: root,
+                entity: None,
+            };
+        }
+        let (id, mut attrs) = match target {
+            Target::Collection => (auth.tenant_id.as_str(), json!({})),
+            Target::Named { id } => (id, json!({})),
+            Target::PolicyChange {
+                id,
+                author,
+                author_sponsor,
+            } => (id, owner_attrs("author", author, author_sponsor)),
+            Target::Requested {
+                id,
+                requester,
+                requester_sponsor,
+            } => (id, owner_attrs("requester", requester, requester_sponsor)),
+        };
+        if PRINCIPAL_TYPES
+            .iter()
+            .any(|(_, _, name)| *name == entry.resource)
+        {
+            attrs = json!({ "subject": id });
+        }
+        let uid = cedar.uid(&entry.resource, id);
+        Self {
+            entity: Some(json!({ "uid": uid, "attrs": attrs, "parents": [root] })),
+            uid,
+        }
+    }
+}
 
 impl RealmCedar {
     fn load(plane: CedarPlane, namespace: &'static str) -> Option<Self> {
@@ -57,7 +101,7 @@ impl RealmCedar {
         let policies = grdr_schema::access_cedar::realm_policy_set(plane).ok()?;
         let mut requires_record_actions = BTreeSet::new();
         for policy in policies.policies() {
-            if policy.annotation("requires_record").is_some() {
+            if policy.annotation("requires_record") == Some("true") {
                 match policy.action_constraint() {
                     ActionConstraint::Eq(uid) => {
                         requires_record_actions.insert(uid.id().unescaped().to_owned());
@@ -235,50 +279,6 @@ fn evaluate_with(
             })
         })
         .unwrap_or(Denial::Missing))
-}
-
-/// The resource of a request: the organisation or deployment itself, or a record inside it.
-struct Resource {
-    uid: Value,
-    /// The entity to add, unless the resource is the root already in the entity list.
-    entity: Option<Value>,
-}
-
-impl Resource {
-    fn of(cedar: &RealmCedar, entry: &Permission, auth: &AuthContext, target: Target<'_>) -> Self {
-        let root = cedar.root(entry.realm, auth);
-        if entry.resource == cedar.root_type(entry.realm) {
-            return Self {
-                uid: root,
-                entity: None,
-            };
-        }
-        let (id, mut attrs) = match target {
-            Target::Collection => (auth.tenant_id.as_str(), json!({})),
-            Target::Named { id } => (id, json!({})),
-            Target::PolicyChange {
-                id,
-                author,
-                author_sponsor,
-            } => (id, owner_attrs("author", author, author_sponsor)),
-            Target::Requested {
-                id,
-                requester,
-                requester_sponsor,
-            } => (id, owner_attrs("requester", requester, requester_sponsor)),
-        };
-        if PRINCIPAL_TYPES
-            .iter()
-            .any(|(_, _, name)| *name == entry.resource)
-        {
-            attrs = json!({ "subject": id });
-        }
-        let uid = cedar.uid(&entry.resource, id);
-        Self {
-            entity: Some(json!({ "uid": uid, "attrs": attrs, "parents": [root] })),
-            uid,
-        }
-    }
 }
 
 /// `{owner: id}`, plus `{owner_sponsor: person}` when an agent session stands for that person.

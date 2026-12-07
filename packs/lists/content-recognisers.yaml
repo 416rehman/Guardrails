@@ -86,6 +86,42 @@ recognisers:
     regex: '(?i)(?:aws_secret_access_key|aws_secret_key|secret_access_key|secretaccesskey)["'']?\s*[:=]\s*["'']?([A-Za-z0-9/+=]{40})(?:["''\s,;\}\]\)]|$)'
     capture_group: 1
     post_validator: none
+  - id: pypi_token
+    detector_kind: secret
+    rule_kind: pypi_token
+    regex: '\bpypi-[A-Za-z0-9_-]{50,}'
+    capture_group: 0
+    post_validator: none
+  - id: hashicorp_vault_token
+    detector_kind: secret
+    rule_kind: hashicorp_vault_token
+    regex: '\bhv[sbr]\.[A-Za-z0-9_-]{24,}'
+    capture_group: 0
+    post_validator: none
+  - id: docker_pat
+    detector_kind: secret
+    rule_kind: docker_pat
+    regex: '\bdckr_pat_[A-Za-z0-9_-]{20,}'
+    capture_group: 0
+    post_validator: none
+  - id: pulumi_token
+    detector_kind: secret
+    rule_kind: pulumi_token
+    regex: '\bpul-[a-f0-9]{40}\b'
+    capture_group: 0
+    post_validator: none
+  - id: grdr_ephemeral_credential
+    detector_kind: secret
+    rule_kind: grdr_ephemeral_credential
+    regex: '\bgrdr_ephem_[A-Za-z0-9+/=_-]{16,}'
+    capture_group: 0
+    post_validator: none
+  - id: grdr_honeytoken
+    detector_kind: secret
+    rule_kind: grdr_honeytoken
+    regex: '\bGRDR_HONEY_[A-Z0-9_]{4,}'
+    capture_group: 0
+    post_validator: none
   - id: credit_card_pan
     detector_kind: pii
     rule_kind: credit_card_pan
