@@ -16,6 +16,7 @@ import {
 import { CONSOLE_ROUTES } from "@grdr/i18n";
 import { App } from "@grdr/console";
 import { OperatorApp } from "@grdr/operator";
+import { RELEASE_CHANNEL_OPTIONS } from "../apps/operator/src/operatorFormat";
 
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -347,6 +348,14 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     await waitFor(() => {
       expect(screen.getByText("Runtime configuration revisions")).toBeTruthy();
     });
+    expect(RELEASE_CHANNEL_OPTIONS.map((o) => o.value)).toEqual([
+      "nightly",
+      "canary",
+      "beta",
+      "stable",
+      "lts",
+      "airgap",
+    ]);
     settings.unmount();
 
     window.history.replaceState(null, "", "/backups");
