@@ -45,7 +45,7 @@ Agent harnesses, detection fingerprints, compliance controls, and integrations a
 
 Endpoints report an explicit **Assurance level** (`AL0` discovery-only through `AL4` signed OS/kernel enforcement with verified binary floor) derived from observed sensor, hook, and hardware key attestation evidence.
 
-<!-- source: docs/product/embed/port-contracts.md sha256:60f444ffc539527ff6779add1ae7aba4b351486a60107a5b97862989fd064396 -->
+<!-- source: docs/product/embed/port-contracts.md sha256:c19a9ae4e890e1383c398bf0eb11846d13f1a29d71e8c146c6e47c636ad9c8ca -->
 ---
 id: port-contracts
 type: reference
@@ -69,12 +69,16 @@ All storage, message bus, blob store, relational metadata, job journal, sandbox,
 
 ## Layer Ordering (`contracts/architecture.toml`)
 
-- **Layer 0 (Contracts & Wire):** `grdr-proto`, `grdr-schema`.
-- **Layer 1 (Pure Core, Crypto & FFI):** `grdr-compat`, `grdr-core`, `grdr-crypto`, `grdr-fastpath`, `grdr-fastpath-ffi`, `grdr-ffi`, `grdr-intel`, `grdr-llm-proto`, `grdr-mcp-proto`, `grdr-model`, `grdr-review`, `grdr-wasm`.
-- **Layer 2 (Ports & Messaging):** `grdr-messages`, `grdr-ports`, `grdr-ports-testkit`, `grdr-strings`, `grdr-wire`.
-- **Layer 3 (Adapters & Operations):** `grdr-agents`, `grdr-blob`, `grdr-broker`, `grdr-bus-log`, `grdr-bus-nats`, `grdr-comply`, `grdr-export`, `grdr-identity`, `grdr-integrations`, `grdr-ipc-os`, `grdr-jobs`, `grdr-lake`, `grdr-os-clock`, `grdr-os-service`, `grdr-peer-os`, `grdr-rel-postgres`, `grdr-rel-sqlite`, `grdr-saas`, `grdr-sandbox-engine`, `grdr-sensor-linux`, `grdr-sensor-macos`, `grdr-sensor-windows`, `grdr-store-local`, `grdr-ui-model`, `grdr-update`.
-- **Layer 4 (Executables under `programs/`):** `grdr`, `grdr-acp`, `grdr-approve`, `grdr-daemon`, `grdr-engine`, `grdr-hook`, `grdr-infer`, `grdr-interface-gen`, `grdr-mcp`, `grdr-proxy`, `grdr-run`, `grdr-server`, `grdr-tray`, `grdr-updater`, `grdr-uplink`.
-- **Tooling (`tools/`):** `grdr-conformance`, `grdr-policy-ref`, `grdr-schema-lint`.
+- **Layer 0 (Contracts, Wire & Kit Schema):** `grdr-kit-schema` (telemetry kit event codecs), `grdr-proto`, `grdr-schema`.
+- **Layer 1 (Pure Core & Crypto):** `grdr-compat`, `grdr-core`, `grdr-crypto`, `grdr-discover`, `grdr-fastpath`, `grdr-intel`, `grdr-llm-proto`, `grdr-mcp-proto`, `grdr-model`, `grdr-review`, `grdr-session-join`.
+- **Layer 2 (Ports, Capture & Messaging):** `grdr-hook-capture`, `grdr-mcp-relay`, `grdr-messages`, `grdr-ports`, `grdr-ports-testkit`, `grdr-strings`, `grdr-wire`.
+- **Layer 3 (Adapters, Telemetry Kit & Operations):** `grdr-agents`, `grdr-blob`, `grdr-broker`, `grdr-bus-log`, `grdr-bus-nats`, `grdr-comply`, `grdr-export`, `grdr-identity`, `grdr-integrations`, `grdr-ipc-os`, `grdr-jobs`, `grdr-kit`, `grdr-lake`, `grdr-os-clock`, `grdr-os-service`, `grdr-peer-os`, `grdr-rel-postgres`, `grdr-rel-sqlite`, `grdr-saas`, `grdr-sandbox-engine`, `grdr-sensor-host`, `grdr-sensor-linux`, `grdr-sensor-macos`, `grdr-sensor-windows`, `grdr-store-local`, `grdr-ui-model`, `grdr-update`.
+- **Layer 4 (Executables under `programs/`):** `grdr`, `grdr-acp`, `grdr-approve`, `grdr-daemon`, `grdr-engine`, `grdr-hook`, `grdr-infer`, `grdr-interface-gen`, `grdr-kit-hook`, `grdr-kit-mcp`, `grdr-kit-service`, `grdr-mcp`, `grdr-proxy`, `grdr-run`, `grdr-server`, `grdr-tray`, `grdr-updater`, `grdr-uplink`.
+- **Tooling (`tools/`):** `grdr-cabi-testkit`, `grdr-conformance`, `grdr-policy-ref`, `grdr-schema-lint`.
+
+## Telemetry Kit Boundary
+
+External security and EDR vendors integrate through the output-only Agent Telemetry Kit (`grdr-kit`, `grdr-kit-service`, `grdr-kit-hook`, `grdr-kit-mcp`, and generated `contracts/abi/grdr_kit.h`) specified under [`docs/spec/telemetry-kit/`](../../spec/telemetry-kit/README.md). The kit closure rule in `contracts/architecture.toml` (`[kit]`) prevents `grdr-kit` from depending on `grdr-daemon`, `grdr-server`, `grdr-uplink`, `grdr-store-local`, `grdr-broker`, `grdr-sandbox-engine`, or `grdr-core` policy decisions.
 
 ## Sole Cryptography Boundary
 
@@ -1262,7 +1266,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:7e9799a56fb21ce2e5eb49338613ec18848b2fbc94ae78a8367bad26120f5473 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:5972c5005f5749c7e5f4a0bfbebdebe7133f3f9b5a93de8027293ff0e9096be5 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1284,7 +1288,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (670 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1568,6 +1572,9 @@ Generated automatically from `contracts/codes/registry.toml` (667 registered cod
 | `GRDR-EXT-0909` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
 | `GRDR-EXT-0910` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
 | `GRDR-EXT-0911` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0912` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0913` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0914` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
