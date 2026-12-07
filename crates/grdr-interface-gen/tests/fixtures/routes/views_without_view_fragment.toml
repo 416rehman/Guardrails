@@ -1,0 +1,13 @@
+# expect: lists views without the 'view' search fragment
+
+[[route]]
+id = "protect.viewy"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+views = ["table", "map"]

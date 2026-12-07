@@ -1,0 +1,12 @@
+# expect: names language token 'route.nowhere'
+
+[[route]]
+id = "protect.untitled"
+parent = "protect"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.nowhere"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"

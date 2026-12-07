@@ -1014,9 +1014,12 @@ fn nats_jetstream_dotted_org_header_stripping_set_ctx_and_no_downgrade() {
             .write_all(b"INFO {\"server_id\":\"nojs\",\"jetstream\":false,\"headers\":true}\r\n");
         let _ = sock.flush();
     });
-    let no_js_bus =
-        NatsJetStreamBus::connect(NatsConfig::parse_url(&format!("nats://{addr}")).unwrap())
-            .unwrap();
+    let no_js_bus = NatsJetStreamBus::connect(
+        NatsConfig::parse_url(&format!("nats://{addr}"))
+            .unwrap()
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault),
+    )
+    .unwrap();
     let downgrade_err = no_js_bus
         .append(
             &SingleCtx::new(org_evil),

@@ -22,7 +22,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     const targetToken = `e2e-vault-${uniqueSuffix}`;
 
     await page.goto("/protect/rules");
-    await expect(page.getByRole("heading", { name: "Protect" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Rules", exact: true })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Protect rules initial");
 
     await page.getByRole("radio", { name: "Code" }).click();
@@ -73,7 +73,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await expect(page.getByRole("heading", { name: /Replay impact before promoting/ })).toHaveCount(0);
     await waitRpcsSettled();
 
-    await page.goto("/tester");
+    await page.goto("/protect/test");
     await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");
 

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_federation::ServerFederationLimits;
 pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
@@ -163,6 +164,7 @@ pub struct EndpointWindowsSensorLimits {
     pub wfp_weight_block_all: u64,
     pub wfp_weight_allow_proxy: u64,
     pub wfp_weight_block_console_loopback: u64,
+    pub wfp_bfe_lag_rearm_max_attempts: u32,
     pub wsl_enroll_token_ttl_s: u64,
     pub wsl_max_pending_tokens: usize,
     pub wsl_guest_io_timeout_ms: u32,
@@ -354,22 +356,6 @@ pub struct ServerLimits {
     pub rpc: ServerRpcLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
-}
-
-/// Token service bounds and defaults.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerFederationLimits {
-    pub allowed_oidc_scopes: Vec<String>,
-    pub default_oidc_scopes: Vec<String>,
-    pub ssf_events_requested: Vec<String>,
-    pub max_snapshot_bytes: usize,
-    pub device_expires_secs: u32,
-    pub device_poll_interval_secs: u32,
-    pub max_device_codes: usize,
-    pub max_ssf_events: usize,
-    pub max_leases: usize,
-    pub max_workload_issuers: usize,
-    pub jwks_cache_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

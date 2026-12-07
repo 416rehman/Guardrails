@@ -136,7 +136,7 @@ impl AppVm {
                         id: "claude-code".to_owned(),
                         harness_id: "claude-code".to_owned(),
                         name: "Claude Code".to_owned(),
-                        icon_key: "nav.tester".to_owned(),
+                        icon_key: "nav.test".to_owned(),
                         assurance_level: "AL3".to_owned(),
                         hook_health: "Hooks and sandbox active".to_owned(),
                         control_mode: ControlMode::Boundary,

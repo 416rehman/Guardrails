@@ -14,7 +14,10 @@ const DEST: &str = "capacity";
 
 fn runtime_store() -> Result<PostgresRelationalStore, Box<dyn std::error::Error>> {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN")?;
-    let db = PostgresRelationalStore::connect(PostgresConfig::parse_dsn(&dsn)?)?;
+    let db = PostgresRelationalStore::connect(
+        PostgresConfig::parse_dsn(&dsn)?
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault),
+    )?;
     db.check_runtime_schema()?;
     Ok(db)
 }

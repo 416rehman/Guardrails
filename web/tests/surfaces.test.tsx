@@ -13,6 +13,7 @@ import {
   setPendingCsrfToken,
   setStepUpToken,
 } from "@grdr/api";
+import { CONSOLE_ROUTES } from "@grdr/i18n";
 import { App } from "@grdr/console";
 import { OperatorApp } from "@grdr/operator";
 
@@ -314,14 +315,14 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     });
     unmount();
 
-    for (const [routePath, expectedText] of [
-      ["/first-run", "First run setup"],
-      ["/review", "Review queue"],
-      ["/compliance", "Compliance & integrations"],
-      ["/settings", "Settings, privacy & disclosure"],
-      ["/provider", "Provider workbench"],
+    for (const [routeId, expectedText] of [
+      ["setup", "First run setup"],
+      ["respond.review_queue", "Review queue"],
+      ["settings.frameworks", "Compliance & integrations"],
+      ["settings.privacy", "Settings, privacy & disclosure"],
+      ["workbench", "Provider workbench"],
     ] as const) {
-      window.history.replaceState(null, "", routePath);
+      window.history.replaceState(null, "", CONSOLE_ROUTES[routeId].path);
       const r = render(<App />);
       await waitFor(() => {
         expect(screen.getByRole("heading", { name: expectedText })).toBeTruthy();
@@ -417,7 +418,7 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     render(<App />);
 
     expect(await screen.findByRole("heading", { name: "Ready to protect your first endpoint" })).toBeTruthy();
-    expect(within(screen.getByRole("main")).getByRole("button", { name: "Connect & MDM" })).toBeTruthy();
+    expect(within(screen.getByRole("main")).getByRole("button", { name: "Add devices" })).toBeTruthy();
   });
 
   it("keeps bearer and step-up tokens in memory without writing to Web Storage", () => {

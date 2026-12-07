@@ -11,6 +11,8 @@ Developers and IT staff, on each machine where agents run, and server operators 
 ```sh
 cargo run -p grdr -- scan                  # find agents and Model Context Protocol (MCP) servers (read-only); add --json
 cargo run -p grdr -- doctor                # check readiness of this machine; add --strict or --json
+cargo run -p grdr -- doctor net            # one section; fails when the machine is not protected
+cargo run -p grdr -- --version             # installed version; `version --json` lists every component
 cargo run -p grdr -- check --action file.write --target .claude/settings.json
 cargo run -p grdr -- hook status --agent claude-code
 cargo run -p grdr -- hook install --agent claude-code           # preview only

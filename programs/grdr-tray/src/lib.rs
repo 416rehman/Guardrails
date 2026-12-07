@@ -9,13 +9,14 @@ mod shell_os;
 #[cfg(windows)]
 mod tray_host;
 
-use grdr_ui_model::{RenderTier, Screen};
+use grdr_ui_model::{RenderTier, RouteId, Screen};
 
 use crate::ipc::TrayError;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeepLinkTarget {
-    Screen(Screen),
+    /// A route-registry destination the desktop can show.
+    Route(RouteId),
     Approval(String),
 }
 
@@ -44,18 +45,17 @@ pub fn parse_deep_link(url: &str) -> Result<DeepLinkTarget, TrayError> {
         }
         return Ok(DeepLinkTarget::Approval(id.to_owned()));
     }
-    if let Some(route) = trimmed.strip_prefix("grdr://open/") {
-        let route_root = route.split('/').next().unwrap_or("");
-        let screen = match route_root {
-            "home" | "" => Screen::Home,
-            "first-run" => Screen::FirstRun,
-            "activity" | "sessions" => Screen::MyActivity,
-            "rules" => Screen::Rules,
-            "privacy" => Screen::Privacy,
-            "settings" => Screen::Settings,
-            _ => return Err(TrayError::InvalidDeepLink(trimmed.to_owned())),
+    if let Some(rest) = trimmed.strip_prefix("grdr://open/") {
+        let id = rest.split('/').next().unwrap_or_default();
+        let route = if id.is_empty() {
+            Some(RouteId::Home)
+        } else {
+            RouteId::from_id(id)
         };
-        return Ok(DeepLinkTarget::Screen(screen));
+        return match route {
+            Some(route) if Screen::for_route(route).is_some() => Ok(DeepLinkTarget::Route(route)),
+            _ => Err(TrayError::InvalidDeepLink(trimmed.to_owned())),
+        };
     }
     Err(TrayError::InvalidDeepLink(trimmed.to_owned()))
 }

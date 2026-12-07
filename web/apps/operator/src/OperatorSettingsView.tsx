@@ -24,7 +24,7 @@ import {
   formatReleaseChannel,
   formatRetentionPreset,
 } from "./operatorFormat";
-import type { ExtendedOperatorRouteId } from "./operatorRoutes";
+import type { OperatorRouteId } from "@grdr/i18n";
 import type { OperatorSnapshot } from "./queries";
 
 type IdpProtocol = "oidc" | "saml";
@@ -33,7 +33,7 @@ type ScimCadence = "30d" | "90d" | "180d";
 
 interface OperatorSettingsViewProps {
   snapshot: OperatorSnapshot;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
   onMutated: () => Promise<void>;
 }
 
@@ -357,7 +357,7 @@ export function OperatorSettingsView({ snapshot, onNavigate, onMutated }: Operat
               variant="secondary"
               label="Open key ceremony"
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-keys")}
+              onClick={() => onNavigate("op.keys")}
             />
           </div>
           {snapshot.keys.length === 0 ? (

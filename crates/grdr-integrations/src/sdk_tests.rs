@@ -554,6 +554,48 @@ async fn wasm_runtime_extender_sdk_cassettes_and_fault_suite_pass() {
     assert!(faults.iter().all(|f| f.passed));
 }
 
+#[test]
+fn cassette_scrubbing_masks_spaced_json_and_quoted_secrets() {
+    let markers = grdr_export::default_secret_markers().expect("markers");
+    let cassette = HttpCassette {
+        integration_id: "oauth-app".to_owned(),
+        recorded_at_secs: 1_700_000_000,
+        interactions: vec![CassetteInteraction {
+            method: "POST".to_owned(),
+            path: "/oauth/token".to_owned(),
+            request_headers: BTreeMap::from([(
+                "X-Config".to_owned(),
+                "password = header-secret value".to_owned(),
+            )]),
+            request_body: r#"token="a b" password = body-secret-val"#.to_owned(),
+            http_status: 200,
+            response_headers: BTreeMap::new(),
+            response_body: r#"{"access_token":"opaque-access-val","client_secret":"two words","expires_in":3600}"#.to_owned(),
+        }],
+    };
+
+    let scrubbed = record_and_scrub_cassette(cassette, markers);
+    let ix = &scrubbed.interactions[0];
+    assert_eq!(
+        ix.request_headers.get("X-Config").map(String::as_str),
+        Some(format!("password = {} value", markers.replacement).as_str())
+    );
+    assert_eq!(
+        ix.request_body,
+        format!(
+            "token=\"{}\" password = {}",
+            markers.replacement, markers.replacement
+        )
+    );
+    assert_eq!(
+        ix.response_body,
+        format!(
+            r#"{{"access_token":"{}","client_secret":"{}","expires_in":3600}}"#,
+            markers.replacement, markers.replacement
+        )
+    );
+}
+
 fn vpa_attempt(target: &str) -> ActionAttempt {
     ActionAttempt {
         id: "att-vpa-neg".to_owned(),

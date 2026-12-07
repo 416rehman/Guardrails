@@ -143,3 +143,30 @@ pub(crate) fn build_rustls_client_config_with_ssl(
             .with_no_client_auth())
     }
 }
+
+pub(crate) fn connect_tls_on_tcp(
+    host: &str,
+    mut tcp: std::net::TcpStream,
+    trust: crate::server_preflight::probe_types::TlsTrust<'_>,
+    thresholds: &PreflightThresholds,
+) -> Result<(), String> {
+    let read_timeout = std::time::Duration::from_millis(thresholds.tcp_probe_timeout_ms);
+    tcp.set_read_timeout(Some(read_timeout))
+        .map_err(|e| format!("Failed setting TLS read timeout: {e}"))?;
+    tcp.set_write_timeout(Some(read_timeout))
+        .map_err(|e| format!("Failed setting TLS write timeout: {e}"))?;
+    let cfg = Arc::new(build_rustls_client_config_with_ssl(
+        trust.cert_files,
+        trust.ssl_cert_file,
+        thresholds,
+    )?);
+    let sni = rustls_pki_types::ServerName::try_from(host.to_owned())
+        .map_err(|_| format!("Invalid TLS server name `{host}`."))?;
+    let mut conn = rustls::ClientConnection::new(cfg, sni)
+        .map_err(|e| format!("TLS connection setup failed: {e}"))?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut tcp)
+            .map_err(|e| format!("TLS handshake failed: {e}"))?;
+    }
+    Ok(())
+}

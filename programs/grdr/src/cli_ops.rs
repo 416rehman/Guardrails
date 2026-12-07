@@ -4,6 +4,7 @@
 use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::Subcommand;
+use grdr_ui_model::{RouteId, RouteRenderer, Screen};
 use serde::Serialize;
 
 use crate::cli_commands::{CliModeArg, RuleModeAppliedPayload};
@@ -87,13 +88,23 @@ pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
     }
 }
 
+/// Route ids the desktop app renders, for the usage error.
+fn desktop_route_ids() -> String {
+    RouteId::ALL
+        .iter()
+        .filter(|id| id.renders_on(RouteRenderer::Desktop))
+        .map(|id| id.as_id())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn handle_console(cmd: ConsoleCommand) -> ExitCode {
     match cmd {
         ConsoleCommand::Open { route, json } => {
-            if !matches!(
-                route.as_str(),
-                "home" | "first-run" | "activity" | "sessions" | "rules" | "privacy" | "settings"
-            ) {
+            let Some(route_id) =
+                RouteId::from_id(&route).filter(|id| Screen::for_route(*id).is_some())
+            else {
+                let known = desktop_route_ids();
                 if json {
                     return emit_json_error(
                         "console.open",
@@ -101,23 +112,25 @@ pub fn handle_console(cmd: ConsoleCommand) -> ExitCode {
                             code: "GRDR-CLI-0002",
                             reason: "INVALID_ROUTE",
                             class: "INVALID_ARGUMENT",
-                            message: format!("Unknown desktop route `{route}`."),
+                            message: format!(
+                                "Unknown desktop route `{route}`; expected one of: {known}."
+                            ),
                             message_id: "INVALID_ROUTE",
-                            fix: "Use one of: home, first-run, activity, sessions, rules, privacy, settings.",
+                            fix: "Pass a route id the desktop app shows, such as home or settings.privacy.",
                         },
                         None,
                         ExitStatusCode::Usage,
                     );
                 }
                 eprintln!(
-                    "GRDR-CLI-0002: unknown desktop route `{route}` (expected home, first-run, activity, sessions, rules, privacy, or settings)"
+                    "GRDR-CLI-0002: unknown desktop route `{route}` (expected one of: {known})"
                 );
                 return ExitStatusCode::Usage.into_exit_code();
-            }
+            };
             let launch_res =
                 crate::cli_term::resolve_sibling_binary("grdr-desktop").and_then(|bin| {
                     ProcessCommand::new(bin)
-                        .args(["--route", &route])
+                        .args(["--route", route_id.as_id()])
                         .spawn()
                         .map(|_| ())
                         .map_err(|e| format!("failed launching grdr-desktop: {e}"))

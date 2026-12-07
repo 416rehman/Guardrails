@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@grdr/api";
 import { Banner, Button, EmptyState, GrdrIcon, VStack } from "@grdr/ui";
 import { OperatorUpgradePreflight } from "./OperatorUpgradePreflight";
-import type { ExtendedOperatorRouteId } from "./operatorRoutes";
+import type { OperatorRouteId } from "@grdr/i18n";
 import type { OperatorSnapshot } from "./queries";
 
 type PreflightPhase =
@@ -19,7 +19,7 @@ export function OperatorUpgradesView({
   onMutated,
 }: {
   snapshot: OperatorSnapshot;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
   onMutated: () => Promise<void>;
 }) {
   const opState = snapshot.operatorState;
@@ -63,7 +63,7 @@ export function OperatorUpgradesView({
             variant="primary"
             label="Open runtime settings"
             endContent={<GrdrIcon name="arrow-right" size={13} />}
-            onClick={() => onNavigate("op-settings")}
+            onClick={() => onNavigate("op.settings")}
           />
         }
       />

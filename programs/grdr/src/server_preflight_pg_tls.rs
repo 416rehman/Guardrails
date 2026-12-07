@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_rel_postgres::{
     CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport,
     inspect_postgres_runtime_schema, tls_server_end_point_binding,
@@ -59,16 +60,20 @@ pub(super) fn probe_postgres(
         return;
     };
 
-    if cfg.ssl_mode != PostgresSslMode::VerifyFull {
+    if cfg.ssl_mode == PostgresSslMode::Disable {
+        let (outcome, code) = match cfg.transport_policy {
+            BackendTransportPolicy::RequireVerifiedTls => {
+                (ProbeOutcomeKind::Fail, ErrCodeSlot::PgConfig)
+            }
+            BackendTransportPolicy::AdapterDefault => (ProbeOutcomeKind::Warn, ErrCodeSlot::None),
+        };
         checks.push(raw_to_check(pg_res(
             "PF-07",
             "postgres_tls_negotiation",
-            ProbeOutcomeKind::Fail,
-            ErrCodeSlot::PgConfig,
-            format!(
-                "PostgreSQL sslmode={} rejected; docs/design/24 section 6 requires verify-full TLS.",
-                cfg.ssl_mode.as_str()
-            ),
+            outcome,
+            code,
+            "PostgreSQL sslmode=disable: TLS negotiation and authentication were not probed."
+                .into(),
             Some("Set sslmode=verify-full on GRDR_POSTGRES_DSN."),
         )));
         return;
@@ -287,7 +292,7 @@ fn upgrade_pg_ssl_and_tls(
             continue;
         }
         match byte {
-            [b'S'] => return config.connect_verified_tls(tcp).map_err(|err| err.message),
+            [b'S'] => return config.connect_tls(tcp).map_err(|err| err.message),
             [b'N'] => {
                 return Err(format!(
                     "PostgreSQL `{endpoint}` refused TLS SSLRequest ('N') while sslmode requires TLS."

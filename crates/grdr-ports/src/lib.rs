@@ -23,6 +23,7 @@ mod schema_steps;
 pub mod seal;
 pub mod server_boot;
 pub mod tenant;
+pub mod transport;
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,8 @@ pub use jobs::{
     JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
     cancellation_refusal,
 };
+mod token_use;
+
 pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
     KeyError, KeyFailure, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
@@ -89,14 +92,22 @@ pub use schema_migration::{
 };
 pub use schema_steps::{
     DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL,
-    SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
-    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
+    SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
+    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
+    STEP_TOKEN_USE_LEDGER,
 };
 pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{
     CODE_BLOB_INVALID_PATH, CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH,
     CODE_TENANT_WRITE_FORBIDDEN, FencingToken, OrgId, ProfileKind, SetCtx, SingleCtx, TenantCtx,
     TenantPath, TenantRelPath,
+};
+pub use token_use::{
+    CODE_TOKEN_USE_WINDOW, TOKEN_USE_SQLITE_ACTIVE_SQL, TOKEN_USE_SQLITE_CONSUME_SQL,
+    TOKEN_USE_SQLITE_PRUNE_SQL, TOKEN_USE_SQLITE_RELEASE_SQL, TOKEN_USE_SQLITE_REVOKE_SQL,
+    TokenConsumeOutcome, TokenRevocationQuery, TokenUseKind, TokenUseRepo,
+    is_token_revoked_by_reads, validate_token_revocation_query, validate_token_revocations,
+    validate_token_use_consume, validate_token_use_jti,
 };
 
 use grdr_model::{

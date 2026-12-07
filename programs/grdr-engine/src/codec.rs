@@ -346,20 +346,23 @@ pub(crate) fn scrub_grants_bundle(
     )
 }
 
-pub(crate) fn resolve_bundle_detect_mode(default_mode: Mode, packs: &[PolicyPack]) -> Mode {
-    let mut matched: Option<Mode> = None;
+pub(crate) fn resolve_bundle_detect_modes(
+    default_mode: Mode,
+    packs: &[PolicyPack],
+) -> (Mode, std::collections::BTreeMap<String, Mode>) {
+    let mut pack_mode: Option<Mode> = None;
+    let mut overrides = std::collections::BTreeMap::new();
     for pack in packs {
         for rule in &pack.rules {
-            if rule.enabled
-                && (rule.id == "grdr.det.core"
-                    || rule.id.starts_with("grdr.det.")
-                    || rule.id.starts_with("detect."))
-            {
-                matched = Some(matched.map_or(rule.mode, |prev| prev.max(rule.mode)));
+            let effective = if rule.enabled { rule.mode } else { Mode::Off };
+            if rule.id == "grdr.det.core" || rule.id == "detect.core" {
+                pack_mode = Some(pack_mode.map_or(effective, |prev| prev.max(effective)));
+            } else if rule.id.starts_with("grdr.det.") || rule.id.starts_with("detect.") {
+                overrides.insert(rule.id.clone(), effective);
             }
         }
     }
-    matched.unwrap_or(default_mode)
+    (pack_mode.unwrap_or(default_mode), overrides)
 }
 
 pub(crate) fn build_compiled_down_payload(
@@ -481,5 +484,30 @@ mod tests {
         assert!(decode(&[KeyPurpose::Grant, KeyPurpose::OrgIntel]).is_err());
         assert!(decode(&[]).is_err());
         assert!(decode(&[KeyPurpose::PolicyBundle]).is_ok());
+    }
+
+    #[test]
+    fn bundle_detect_modes_keeps_pack_mode_separate_from_per_rule_overrides() {
+        let mut pack = essentials_pack();
+        let mut per_rule = pack.rules.first().expect("seed rule").clone();
+        per_rule.id = "grdr.det.core.r01.agent-control-write".to_owned();
+        per_rule.mode = Mode::Block;
+        per_rule.enabled = true;
+        let mut disabled_rule = per_rule.clone();
+        disabled_rule.id = "grdr.det.core.r02.grdr-control-tamper".to_owned();
+        disabled_rule.enabled = false;
+        disabled_rule.mode = Mode::Watch;
+        pack.rules = vec![per_rule, disabled_rule];
+
+        let (pack_mode, overrides) = resolve_bundle_detect_modes(Mode::Watch, &[pack]);
+        assert_eq!(pack_mode, Mode::Watch);
+        assert_eq!(
+            overrides.get("grdr.det.core.r01.agent-control-write"),
+            Some(&Mode::Block)
+        );
+        assert_eq!(
+            overrides.get("grdr.det.core.r02.grdr-control-tamper"),
+            Some(&Mode::Off)
+        );
     }
 }

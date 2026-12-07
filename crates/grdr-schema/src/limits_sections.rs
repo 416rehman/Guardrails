@@ -3,6 +3,7 @@
 
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
+use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
@@ -166,52 +167,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_pending_handoff_paths",
         ],
     ),
-    (
-        "endpoint.windows_sensor",
-        &[
-            "etw_buffer_size_kb",
-            "etw_min_buffers",
-            "etw_max_buffers",
-            "etw_flush_timer_secs",
-            "etw_channel_cap",
-            "etw_agent_keys_max",
-            "etw_member_handles_max",
-            "etw_delivery_horizon_s",
-            "amsi_client_timeout_ms",
-            "amsi_server_io_timeout_ms",
-            "amsi_server_max_clients",
-            "amsi_fault_trip_count",
-            "amsi_fault_window_s",
-            "amsi_max_stream_bytes",
-            "amsi_stream_overlap_bytes",
-            "amsi_lineage_max_processes",
-            "driver_reply_deadline_ms",
-            "driver_reply_deadline_max_ms",
-            "driver_clean_uptime_reset_s",
-            "driver_max_early_bugchecks",
-            "driver_tracked_pids_max",
-            "driver_floor_patterns_max",
-            "driver_floor_pattern_max_chars",
-            "driver_max_payload_bytes",
-            "max_buffered_findings",
-            "wfp_sublayer_weight",
-            "wfp_weight_block_all",
-            "wfp_weight_allow_proxy",
-            "wfp_weight_block_console_loopback",
-            "wsl_enroll_token_ttl_s",
-            "wsl_max_pending_tokens",
-            "wsl_guest_io_timeout_ms",
-            "wsl_guest_max_connections",
-            "wsl_guest_max_connections_per_vm",
-            "wsl_pipe_poll_ms",
-            "eventlog_xml_queue_max",
-            "ai_payload_max_chars",
-            "odr_output_max_bytes",
-            "odr_timeout_ms",
-            "odr_dollar_accounts_max",
-            "process_snapshot_max",
-        ],
-    ),
+    crate::limits_validate_windows::WINDOWS_SENSOR_ALLOWED_SECTION,
     (
         "endpoint.sandbox",
         &[
@@ -352,22 +308,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_drill_marker_bytes",
         ],
     ),
-    (
-        "server.federation",
-        &[
-            "allowed_oidc_scopes",
-            "default_oidc_scopes",
-            "ssf_events_requested",
-            "max_snapshot_bytes",
-            "device_expires_secs",
-            "device_poll_interval_secs",
-            "max_device_codes",
-            "max_ssf_events",
-            "max_leases",
-            "max_workload_issuers",
-            "jwks_cache_secs",
-        ],
-    ),
+    (FEDERATION_SECTION, FEDERATION_KEYS),
     (
         "server.enrolment",
         &[

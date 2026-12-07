@@ -12,6 +12,7 @@ mod js_wire;
 mod listener_probe;
 pub mod nkey;
 mod tls;
+mod transport_policy;
 pub mod wire;
 pub mod wire_codec;
 
@@ -38,15 +39,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn distributed_server_storage_requires_nats_tls_even_on_loopback() {
-        let config = NatsConfig::parse_url("nats://127.0.0.1:4222").unwrap();
-        assert!(config.validate().is_ok());
-        assert_eq!(
-            config.validate_for_server().unwrap_err().code,
-            CODE_NATS_CONFIG
-        );
-        let config = NatsConfig::parse_url("tls://127.0.0.1:4222").unwrap();
-        assert!(config.validate_for_server().is_ok());
+    fn required_policy_refuses_plain_nats_even_on_loopback() {
+        use grdr_ports::transport::{BackendTransportPolicy, CODE_BACKEND_TLS};
+
+        let required = BackendTransportPolicy::RequireVerifiedTls;
+        let err =
+            NatsConfig::for_policy("nats://127.0.0.1:4222", None, None, required).unwrap_err();
+        assert_eq!(err.code, CODE_BACKEND_TLS);
+        let err =
+            NatsJetStreamBus::connect(NatsConfig::parse_url("nats://127.0.0.1:4222").unwrap())
+                .unwrap_err();
+        assert_eq!(err.code, CODE_BACKEND_TLS);
+        assert!(NatsConfig::for_policy("tls://127.0.0.1:4222", None, None, required).is_ok());
+
+        let relaxed = BackendTransportPolicy::AdapterDefault;
+        let config = NatsConfig::for_policy("nats://127.0.0.1:4222", None, None, relaxed).unwrap();
+        assert!(NatsJetStreamBus::connect(config).is_ok());
     }
 
     #[test]
@@ -80,7 +88,9 @@ mod tests {
                 .code,
             CODE_NATS_CONFIG
         );
-        let mut mutated_url = NatsConfig::parse_url("tls://nats.prod.internal:4222").unwrap();
+        let mut mutated_url = NatsConfig::parse_url("tls://nats.prod.internal:4222")
+            .unwrap()
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         mutated_url.transport = NatsTransportMode::JetStreamTcp {
             server_url: "nats://10.0.0.8:4222".into(),
         };
@@ -183,7 +193,9 @@ mod tests {
             }
         });
 
-        let cfg = NatsConfig::parse_url(&format!("nats://{addr}")).unwrap();
+        let cfg = NatsConfig::parse_url(&format!("nats://{addr}"))
+            .unwrap()
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         let bus = NatsJetStreamBus::connect(cfg).unwrap();
         let org = OrgId::new("org-wire").unwrap();
         let ctx = SingleCtx::new(org);
@@ -269,7 +281,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(crlf_key_err.code, CODE_BUS_INVALID_INPUT);
 
-        let mut cap_cfg = NatsConfig::parse_url("nats://127.0.0.1:1").unwrap();
+        let mut cap_cfg = NatsConfig::parse_url("nats://127.0.0.1:1")
+            .unwrap()
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         cap_cfg.max_bytes_per_stream = 4;
         let cap_bus = NatsJetStreamBus::connect(cap_cfg).unwrap();
         let full_err = cap_bus

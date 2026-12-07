@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
 import { deletePasskey, registerPasskey } from "@grdr/api";
-import { formatTimestamp } from "@grdr/i18n";
+import { formatTimestamp, type OperatorRouteId } from "@grdr/i18n";
 import {
   Badge,
   Banner,
@@ -22,7 +22,6 @@ import {
   VStack,
 } from "@grdr/ui";
 import { detectPlatformPasskeyLabel } from "./operatorFormat";
-import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import type { OperatorSnapshot } from "./queries";
 
 type CustodyMode = "ed25519-host" | "kms-envelope";
@@ -30,7 +29,7 @@ type GraceWindow = "14d" | "30d" | "90d";
 
 interface OperatorKeysViewProps {
   snapshot: OperatorSnapshot;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
   onMutated: () => Promise<void>;
 }
 
@@ -257,7 +256,7 @@ export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKe
               variant="secondary"
               label="Deployment settings"
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-settings")}
+              onClick={() => onNavigate("op.settings")}
             />
           </HStack>
         </div>
@@ -272,7 +271,7 @@ export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKe
                 size="sm"
                 variant="secondary"
                 label={isBrowserSession ? "Deployment settings" : "Review backup state"}
-                onClick={() => onNavigate(isBrowserSession ? "op-settings" : "op-backups")}
+                onClick={() => onNavigate(isBrowserSession ? "op.settings" : "op.backups")}
               />
             }
           />

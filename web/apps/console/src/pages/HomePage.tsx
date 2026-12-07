@@ -6,11 +6,10 @@ import type {
   Device,
   Finding,
   GrantScope,
-  NavRoute,
   OverviewResponse,
   PolicyPack,
 } from "@grdr/api";
-import { pluralize, presentFindingTitle } from "@grdr/i18n";
+import { pluralize, presentFindingTitle, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
 import {
   Banner,
@@ -43,7 +42,7 @@ export function HomePage({
   packs: PolicyPack[];
   approvals: ApprovalRequest[];
   findings: Finding[];
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: ConsoleRouteId) => void;
   onOpenEntity: (target: EntityTarget) => void;
   onDecideApproval: (id: string, approve: boolean, scope: GrantScope) => Promise<void>;
   onExplainReceipt?: (reference: string) => void;
@@ -149,12 +148,12 @@ export function HomePage({
               variant="primary"
               label={pending.length > 0 ? "Review waiting actions" : "Test a live call"}
               endContent={<GrdrIcon name="arrow-right" size={14} />}
-              onClick={() => onNavigate(pending.length > 0 ? "respond" : "tester")}
+              onClick={() => onNavigate(pending.length > 0 ? "respond" : "protect.test")}
             />
             <Button
               variant="secondary"
               label="Inspect sessions"
-              onClick={() => onNavigate("sessions")}
+              onClick={() => onNavigate("activity.sessions")}
             />
           </HStack>
 

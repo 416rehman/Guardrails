@@ -4,11 +4,12 @@
 use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
+use crate::limits_federation::parse_federation;
 use crate::limits_model::parse_model;
 pub use crate::limits_model::{ModelLimits, ModelRepeatedItemLimits};
 use crate::limits_parse::{
-    SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_str, req_u16,
-    req_u32, req_u64, req_usize,
+    SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
+    req_u64, req_usize,
 };
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
@@ -44,7 +45,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, en, p, ls, ms, ws, sb) = (
+    let (m, d, l, en, p, ls, ms, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
@@ -52,7 +53,6 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         "endpoint.prompts",
         "endpoint.linux_sensor",
         "endpoint.macos_sensor",
-        "endpoint.windows_sensor",
         "endpoint.sandbox",
     );
     Ok(EndpointLimits {
@@ -202,61 +202,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             fsevents_latency_ms: req_u64(sections, ms, "fsevents_latency_ms")?,
             max_pending_handoff_paths: req_usize(sections, ms, "max_pending_handoff_paths")?,
         },
-        windows_sensor: EndpointWindowsSensorLimits {
-            etw_buffer_size_kb: req_u32(sections, ws, "etw_buffer_size_kb")?,
-            etw_min_buffers: req_u32(sections, ws, "etw_min_buffers")?,
-            etw_max_buffers: req_u32(sections, ws, "etw_max_buffers")?,
-            etw_flush_timer_secs: req_u32(sections, ws, "etw_flush_timer_secs")?,
-            etw_channel_cap: req_usize(sections, ws, "etw_channel_cap")?,
-            etw_agent_keys_max: req_usize(sections, ws, "etw_agent_keys_max")?,
-            etw_member_handles_max: req_usize(sections, ws, "etw_member_handles_max")?,
-            etw_delivery_horizon_s: req_u64(sections, ws, "etw_delivery_horizon_s")?,
-            amsi_client_timeout_ms: req_u32(sections, ws, "amsi_client_timeout_ms")?,
-            amsi_server_io_timeout_ms: req_u32(sections, ws, "amsi_server_io_timeout_ms")?,
-            amsi_server_max_clients: req_u32(sections, ws, "amsi_server_max_clients")?,
-            amsi_fault_trip_count: req_u32(sections, ws, "amsi_fault_trip_count")?,
-            amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
-            amsi_max_stream_bytes: req_usize(sections, ws, "amsi_max_stream_bytes")?,
-            amsi_stream_overlap_bytes: req_usize(sections, ws, "amsi_stream_overlap_bytes")?,
-            amsi_lineage_max_processes: req_usize(sections, ws, "amsi_lineage_max_processes")?,
-            driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
-            driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
-            driver_clean_uptime_reset_s: req_u64(sections, ws, "driver_clean_uptime_reset_s")?,
-            driver_max_early_bugchecks: req_u32(sections, ws, "driver_max_early_bugchecks")?,
-            driver_tracked_pids_max: req_usize(sections, ws, "driver_tracked_pids_max")?,
-            driver_floor_patterns_max: req_usize(sections, ws, "driver_floor_patterns_max")?,
-            driver_floor_pattern_max_chars: req_usize(
-                sections,
-                ws,
-                "driver_floor_pattern_max_chars",
-            )?,
-            driver_max_payload_bytes: req_u32(sections, ws, "driver_max_payload_bytes")?,
-            max_buffered_findings: req_usize(sections, ws, "max_buffered_findings")?,
-            wfp_sublayer_weight: req_u16(sections, ws, "wfp_sublayer_weight")?,
-            wfp_weight_block_all: req_u64(sections, ws, "wfp_weight_block_all")?,
-            wfp_weight_allow_proxy: req_u64(sections, ws, "wfp_weight_allow_proxy")?,
-            wfp_weight_block_console_loopback: req_u64(
-                sections,
-                ws,
-                "wfp_weight_block_console_loopback",
-            )?,
-            wsl_enroll_token_ttl_s: req_u64(sections, ws, "wsl_enroll_token_ttl_s")?,
-            wsl_max_pending_tokens: req_usize(sections, ws, "wsl_max_pending_tokens")?,
-            wsl_guest_io_timeout_ms: req_u32(sections, ws, "wsl_guest_io_timeout_ms")?,
-            wsl_guest_max_connections: req_usize(sections, ws, "wsl_guest_max_connections")?,
-            wsl_guest_max_connections_per_vm: req_usize(
-                sections,
-                ws,
-                "wsl_guest_max_connections_per_vm",
-            )?,
-            wsl_pipe_poll_ms: req_u32(sections, ws, "wsl_pipe_poll_ms")?,
-            eventlog_xml_queue_max: req_usize(sections, ws, "eventlog_xml_queue_max")?,
-            ai_payload_max_chars: req_usize(sections, ws, "ai_payload_max_chars")?,
-            odr_output_max_bytes: req_usize(sections, ws, "odr_output_max_bytes")?,
-            odr_timeout_ms: req_u32(sections, ws, "odr_timeout_ms")?,
-            odr_dollar_accounts_max: req_usize(sections, ws, "odr_dollar_accounts_max")?,
-            process_snapshot_max: req_usize(sections, ws, "process_snapshot_max")?,
-        },
+        windows_sensor: crate::limits_validate_windows::parse_windows_sensor(sections)?,
         sandbox: EndpointSandboxLimits {
             floor_pubkey_max_bytes: req_usize(sections, sb, "floor_pubkey_max_bytes")?,
             seccomp_denied_rules_max: req_usize(sections, sb, "seccomp_denied_rules_max")?,
@@ -347,30 +293,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         "server.outbox",
         "server.integrations",
     );
-    let f = "server.federation";
     Ok(ServerLimits {
-        federation: ServerFederationLimits {
-            allowed_oidc_scopes: req_str(sections, f, "allowed_oidc_scopes")?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            default_oidc_scopes: req_str(sections, f, "default_oidc_scopes")?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            ssf_events_requested: req_str(sections, f, "ssf_events_requested")?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            max_snapshot_bytes: req_usize(sections, f, "max_snapshot_bytes")?,
-            device_expires_secs: req_u32(sections, f, "device_expires_secs")?,
-            device_poll_interval_secs: req_u32(sections, f, "device_poll_interval_secs")?,
-            max_device_codes: req_usize(sections, f, "max_device_codes")?,
-            max_ssf_events: req_usize(sections, f, "max_ssf_events")?,
-            max_leases: req_usize(sections, f, "max_leases")?,
-            max_workload_issuers: req_usize(sections, f, "max_workload_issuers")?,
-            jwks_cache_secs: req_u32(sections, f, "jwks_cache_secs")?,
-        },
+        federation: parse_federation(sections)?,
         ingest: ServerIngestLimits {
             max_body_bytes: req_usize(sections, i, "max_body_bytes")?,
             max_skew_seconds: req_u64(sections, i, "max_skew_seconds")?,
@@ -875,6 +799,10 @@ mod tests {
                 "driver_max_payload_bytes = 65536",
                 "driver_max_payload_bytes = 0",
             ),
+            (
+                "wfp_bfe_lag_rearm_max_attempts = 3",
+                "wfp_bfe_lag_rearm_max_attempts = 0",
+            ),
         ] {
             let bad = EMBEDDED_LIMITS_TOML.replace(needle, bad_val);
             assert!(
@@ -907,6 +835,7 @@ mod tests {
             "driver_floor_patterns_max = 32\n",
             "driver_floor_pattern_max_chars = 64\n",
             "driver_max_payload_bytes = 65536\n",
+            "wfp_bfe_lag_rearm_max_attempts = 3\n",
         ] {
             let missing = EMBEDDED_LIMITS_TOML.replace(preflight_line, "");
             assert!(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
+import { capitalizeLabel, formatTimestamp, type OperatorRouteId } from "@grdr/i18n";
 import {
   Banner,
   Button,
@@ -23,12 +23,11 @@ import {
   formatReleaseChannel,
   formatRetentionPreset,
 } from "./operatorFormat";
-import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import type { OperatorSnapshot } from "./queries";
 
 interface OperatorOrgsViewProps {
   snapshot: OperatorSnapshot;
-  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onNavigate: (route: OperatorRouteId) => void;
 }
 
 type DraftFeedback =
@@ -201,7 +200,7 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
               variant="secondary"
               label="Manage release channel"
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-settings")}
+              onClick={() => onNavigate("op.settings")}
             />
           </HStack>
         </div>

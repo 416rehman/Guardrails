@@ -205,14 +205,20 @@ impl AppState {
                     summary: receipt.reason.clone(),
                 },
                 None,
-                format!("/sessions/trace?sessionId={}", receipt.session_id),
+                format!(
+                    "/activity/sessions?view=trace&sessionId={}",
+                    receipt.session_id
+                ),
             ),
             Verdict::Defer => (
                 AgentVerb::Delayed,
                 "GRDR-DEC-DEFER",
                 NextStepKind::RetryLater { seconds: 30 },
                 None,
-                format!("/sessions/trace?sessionId={}", receipt.session_id),
+                format!(
+                    "/activity/sessions?view=trace&sessionId={}",
+                    receipt.session_id
+                ),
             ),
             Verdict::Allow => (
                 AgentVerb::Changed,
@@ -221,7 +227,10 @@ impl AppState {
                     steer: "This action matched current policy and proceeded cleanly.".to_owned(),
                 },
                 None,
-                format!("/sessions/trace?sessionId={}", receipt.session_id),
+                format!(
+                    "/activity/sessions?view=trace&sessionId={}",
+                    receipt.session_id
+                ),
             ),
         };
 

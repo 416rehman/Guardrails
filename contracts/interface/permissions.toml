@@ -1,0 +1,186 @@
+# Permission catalogue (design/21 sections 7 and 17). Route and action rows name one of
+# these; grdr-interface-gen refuses a row whose permission is missing or belongs to the
+# other realm. Permissions are added only by RFC.
+
+# Console realm, organisation scope.
+[[permission]]
+id = "inventory.read"
+realm = "console"
+
+[[permission]]
+id = "session.metadata.read"
+realm = "console"
+
+[[permission]]
+id = "session.content.read"
+realm = "console"
+
+[[permission]]
+id = "finding.read"
+realm = "console"
+
+[[permission]]
+id = "finding.update"
+realm = "console"
+
+[[permission]]
+id = "suppression.write"
+realm = "console"
+
+[[permission]]
+id = "policy.read"
+realm = "console"
+
+[[permission]]
+id = "policy.draft.write"
+realm = "console"
+
+[[permission]]
+id = "policy.change.approve"
+realm = "console"
+
+[[permission]]
+id = "policy.rollout.manage"
+realm = "console"
+
+[[permission]]
+id = "exception.approve"
+realm = "console"
+
+[[permission]]
+id = "response.execute"
+realm = "console"
+
+[[permission]]
+id = "response.execute.wide"
+realm = "console"
+
+[[permission]]
+id = "detection.write"
+realm = "console"
+
+[[permission]]
+id = "device.enrol"
+realm = "console"
+
+[[permission]]
+id = "device.manage"
+realm = "console"
+
+[[permission]]
+id = "integration.write"
+realm = "console"
+
+[[permission]]
+id = "export.manage"
+realm = "console"
+
+[[permission]]
+id = "privacy.settings.write"
+realm = "console"
+
+[[permission]]
+id = "content.grant.approve"
+realm = "console"
+
+[[permission]]
+id = "reidentify.approve"
+realm = "console"
+
+[[permission]]
+id = "role.assign"
+realm = "console"
+
+[[permission]]
+id = "idp.manage"
+realm = "console"
+
+[[permission]]
+id = "keys.manage"
+realm = "console"
+
+[[permission]]
+id = "roster.manage"
+realm = "console"
+
+[[permission]]
+id = "delegation.approve"
+realm = "console"
+
+[[permission]]
+id = "audit.read"
+realm = "console"
+
+[[permission]]
+id = "usage.read"
+realm = "console"
+
+[[permission]]
+id = "branding.write"
+realm = "console"
+
+[[permission]]
+id = "organisation.export"
+realm = "console"
+
+[[permission]]
+id = "organisation.delete"
+realm = "console"
+
+# Console realm, provider scope.
+[[permission]]
+id = "organisation.create"
+realm = "console"
+
+[[permission]]
+id = "delegation.request"
+realm = "console"
+
+[[permission]]
+id = "baseline.write"
+realm = "console"
+
+[[permission]]
+id = "baseline.assign"
+realm = "console"
+
+[[permission]]
+id = "organisation_set.write"
+realm = "console"
+
+[[permission]]
+id = "report.read"
+realm = "console"
+
+# Operator realm (D-70), one per operator role's duty.
+[[permission]]
+id = "operator.health.read"
+realm = "operator"
+
+[[permission]]
+id = "operator.audit.read"
+realm = "operator"
+
+[[permission]]
+id = "operator.settings.read"
+realm = "operator"
+
+[[permission]]
+id = "operator.settings.write"
+realm = "operator"
+
+[[permission]]
+id = "operator.organisations.manage"
+realm = "operator"
+
+[[permission]]
+id = "operator.upgrades.manage"
+realm = "operator"
+
+[[permission]]
+id = "operator.keys.manage"
+realm = "operator"
+
+[[permission]]
+id = "operator.backups.manage"
+realm = "operator"

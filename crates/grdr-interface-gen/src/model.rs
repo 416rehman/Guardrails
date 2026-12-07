@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::route_model::RouteTree;
 use crate::toml_doc::TomlParseError;
 
 /// Typed errors emitted by `grdr-interface-gen` (`GRDR-GEN-*`).
@@ -101,18 +102,6 @@ pub struct PresentationSpec {
     pub description: Option<String>,
     pub icon: String,
     pub tone: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RouteSpec {
-    pub id: String,
-    pub title: String,
-    pub icon: String,
-    pub area: String,
-    pub scopes: Vec<String>,
-    pub requires: String,
-    pub path: String,
-    pub shell_nav: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,7 +316,7 @@ pub struct InterfaceBundle {
     pub harness_icons: Vec<HarnessIconSpec>,
     pub os_icons: Vec<OsIconSpec>,
     pub presentations: Vec<PresentationSpec>,
-    pub routes: Vec<RouteSpec>,
+    pub routes: RouteTree,
     pub cli: Option<CliSpec>,
     pub shortcuts: Vec<ShortcutSpec>,
     pub notifications: Vec<NotificationSpec>,
