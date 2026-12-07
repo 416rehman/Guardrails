@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -23,6 +24,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
 mod overview;
@@ -117,6 +119,7 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
 pub(crate) mod users;
+mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
@@ -204,6 +207,8 @@ pub struct AppState {
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
@@ -364,13 +369,24 @@ impl AppState {
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
-        Ok(Self {
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
+        #[cfg(any(test, feature = "demo-seed"))]
+        let demo_devices = if matches!(seed, SeedMode::Demo) {
+            data.devices.clone()
+        } else {
+            Vec::new()
+        };
+        let state = Self {
             limits: Arc::new(limits),
             kv,
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -389,7 +405,12 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
             device_endpoint: DeviceEndpoint::default(),
-        })
+        };
+        #[cfg(any(test, feature = "demo-seed"))]
+        if matches!(seed, SeedMode::Demo) {
+            state.seed_demo_credentials(&demo_devices)?;
+        }
+        Ok(state)
     }
 
     pub(crate) fn issue_live_ticket(

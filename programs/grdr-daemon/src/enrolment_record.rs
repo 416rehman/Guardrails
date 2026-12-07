@@ -603,4 +603,63 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn protected_service_ignores_enrolment_record_in_user_home_dir() {
+        use grdr_wire::data_dirs::{DirEnv, brand_data_dirs, resolve_data_dirs};
+        use grdr_wire::endpoint::PlatformKind;
+
+        let home = TestDir::new();
+        let names = brand_data_dirs().expect("brand data dirs");
+        let env = DirEnv {
+            home: Some(home.0.clone()),
+            local_app_data: Some(home.0.join("local-app-data")),
+            program_data: Some(home.0.join("program-data")),
+            ..DirEnv::default()
+        };
+        let user_dirs = resolve_data_dirs(Profile::User, PlatformKind::Linux, &env, &names);
+        if let Some(parent) = user_dirs.state_dir.parent() {
+            std::fs::create_dir_all(parent).expect("user data dir");
+        }
+        ensure_dir_secure(
+            &user_dirs.state_dir,
+            false,
+            crate::dir_guard::DirTrust::UserOwned,
+        )
+        .expect("user state dir");
+        atomic_write_private_in_verified_dir(
+            &user_dirs.state_dir.join(ENROLMENT_RECORD_FILE),
+            record_json(&enrolled(SERVER, trusted()), &SERVICE_KEY).as_bytes(),
+        )
+        .expect("write user home enrolment record");
+
+        // Protected resolves its system dir without consulting HOME or LOCALAPPDATA.
+        let linux_protected =
+            resolve_data_dirs(Profile::Protected, PlatformKind::Linux, &env, &names);
+        assert_ne!(linux_protected.state_dir, user_dirs.state_dir);
+        let mac_protected =
+            resolve_data_dirs(Profile::Protected, PlatformKind::MacOs, &env, &names);
+        assert_ne!(mac_protected.state_dir, user_dirs.state_dir);
+        let win_protected =
+            resolve_data_dirs(Profile::Protected, PlatformKind::Windows, &env, &names);
+        assert_ne!(
+            win_protected.state_dir,
+            resolve_data_dirs(Profile::User, PlatformKind::Windows, &env, &names).state_dir
+        );
+
+        let protected_state = home.0.join("protected-state");
+        ensure_dir_secure(
+            &protected_state,
+            false,
+            crate::dir_guard::DirTrust::UserOwned,
+        )
+        .expect("protected state dir");
+        let loaded = read_signed_record(&protected_state, &SERVICE_KEY, false)
+            .map_err(|reason| refusal(&reason));
+        assert_eq!(
+            resolve_fleet_link(Profile::Protected, loaded, &UplinkOverrides::default())
+                .expect("resolve"),
+            FleetLink::NotEnrolled
+        );
+    }
 }

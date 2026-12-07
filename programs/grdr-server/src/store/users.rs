@@ -342,19 +342,7 @@ impl AppState {
 
     pub async fn artifacts(&self) -> Vec<ArtifactEntry> {
         let guard = self.inner.read().await;
-        let mut list: Vec<ArtifactEntry> = guard
-            .devices
-            .iter()
-            .flat_map(|d| d.artifacts.iter().cloned())
-            .collect();
-        list.sort_by(|a, b| {
-            b.risk_flags
-                .len()
-                .cmp(&a.risk_flags.len())
-                .then_with(|| b.usage_count.cmp(&a.usage_count))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        list
+        collect_sorted_artifacts(&guard.devices)
     }
 
     pub async fn privacy_config(&self) -> OrgPrivacyConfig {
@@ -424,6 +412,21 @@ impl AppState {
         );
         Ok(effective)
     }
+}
+
+pub(super) fn collect_sorted_artifacts(devices: &[grdr_model::Device]) -> Vec<ArtifactEntry> {
+    let mut list: Vec<ArtifactEntry> = devices
+        .iter()
+        .flat_map(|d| d.artifacts.iter().cloned())
+        .collect();
+    list.sort_by(|a, b| {
+        b.risk_flags
+            .len()
+            .cmp(&a.risk_flags.len())
+            .then_with(|| b.usage_count.cmp(&a.usage_count))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    list
 }
 
 fn fallback_record(user_id: &str, display: Option<&str>) -> DirectoryUserRecord {

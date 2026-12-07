@@ -226,7 +226,8 @@ pub fn send_daemon_ipc(
     const MAX_CREDIT_SKIPS: usize = 8;
 
     let profile = detect_wire_profile();
-    let addr = crate::brand::resolve_service_address(EndpointServiceKind::Local, profile, None)?;
+    let addr = crate::brand::resolve_service_address(EndpointServiceKind::Local, profile, None)
+        .map_err(crate::brand::IpcCallError::into_message)?;
 
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {

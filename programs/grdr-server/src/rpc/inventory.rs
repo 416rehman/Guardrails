@@ -30,8 +30,8 @@ use jiff::Timestamp;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
-    MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{
@@ -147,19 +147,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, req: ListAgentsRequest| async move {
             require_tenant_console(&auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for agent in &dev.agents {
-                    rows.push(AgentInventoryRow {
-                        composite_id: format!("{}:{}", dev.id, agent.id),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        agent: agent.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.agent_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -206,19 +194,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, req: ListMcpServersRequest| async move {
             require_tenant_console(&auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for server in &dev.mcp_servers {
-                    rows.push(McpInventoryRow {
-                        composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        server: server.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.mcp_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -265,7 +241,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&auth)?;
-            let artifacts = state.artifacts().await;
+            let artifacts = state.artifacts_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,

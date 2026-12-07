@@ -60,6 +60,18 @@ pub(crate) fn validate_enrolment(e: &EndpointEnrolmentLimits) -> Result<(), Limi
             64,
             4_096,
         ),
+        (
+            "endpoint.enrolment.state_reset_request_ttl_s",
+            e.state_reset_request_ttl_s,
+            60,
+            604_800,
+        ),
+        (
+            "endpoint.enrolment.state_reset_request_max_future_s",
+            e.state_reset_request_max_future_s,
+            0,
+            3_600,
+        ),
     ] {
         if !(min..=max).contains(&value) {
             return Err(LimitsError::InvalidBound {

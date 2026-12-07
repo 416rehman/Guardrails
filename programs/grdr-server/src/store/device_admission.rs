@@ -246,6 +246,90 @@ impl AppState {
             .collect())
     }
 
+    pub(crate) async fn agent_rows_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<crate::aip::collections::AgentInventoryRow>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        let mut rows = Vec::new();
+        for dev in &devices {
+            for agent in &dev.agents {
+                rows.push(crate::aip::collections::AgentInventoryRow {
+                    composite_id: format!("{}:{}", dev.id, agent.id),
+                    device_id: dev.id.clone(),
+                    device_name: dev.hostname.clone(),
+                    agent: agent.clone(),
+                });
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(crate) async fn mcp_rows_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<crate::aip::collections::McpInventoryRow>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        let mut rows = Vec::new();
+        for dev in &devices {
+            for server in &dev.mcp_servers {
+                rows.push(crate::aip::collections::McpInventoryRow {
+                    composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
+                    device_id: dev.id.clone(),
+                    device_name: dev.hostname.clone(),
+                    server: server.clone(),
+                });
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(crate) async fn artifacts_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<grdr_model::ArtifactEntry>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(super::users::collect_sorted_artifacts(&devices))
+    }
+
+    #[cfg(any(test, feature = "demo-seed"))]
+    pub(super) fn seed_demo_credentials(&self, devices: &[Device]) -> Result<(), CodedError> {
+        use grdr_crypto::SigningKeypair;
+        use grdr_model::{TrustedKeyInfo, error::CODE_STORE_IO};
+
+        use super::device_credentials::{CredentialStatus, DeviceCredential};
+
+        self.update_credentials(|credentials| {
+            for device in devices {
+                if credentials.devices.contains_key(&device.id) {
+                    continue;
+                }
+                let pair = SigningKeypair::generate().map_err(|err| {
+                    CodedError::new(
+                        CODE_STORE_IO,
+                        format!("Failed creating demo device credential: {err}"),
+                        "Check OS entropy availability.",
+                    )
+                })?;
+                credentials.devices.insert(
+                    device.id.clone(),
+                    DeviceCredential {
+                        key: TrustedKeyInfo::device_key(
+                            format!("kid_demo_{}", device.id),
+                            pair.public_key_b64(),
+                        ),
+                        previous_keys: Vec::new(),
+                        deployment_key_id: "dk_demo".into(),
+                        status: CredentialStatus::Active,
+                        org_id: crate::auth::DEFAULT_TENANT.into(),
+                        admission: DeviceAdmission::Admitted,
+                    },
+                );
+            }
+            Ok(())
+        })
+    }
+
     /// Devices in `org_id` that wait for an administrator's approval.
     pub(crate) async fn waiting_devices(
         &self,

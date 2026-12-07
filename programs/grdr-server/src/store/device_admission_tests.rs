@@ -140,6 +140,28 @@ impl Fleet {
         )
     }
 
+    async fn rest_get(&self, path: &str) -> (StatusCode, Value) {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {CONSOLE_TOKEN}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
     async fn verified_packs(&self) -> usize {
         let trusted = self.state.trusted_keys();
         self.state
@@ -656,7 +678,15 @@ async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_or
 #[tokio::test]
 async fn a_device_without_an_enrolment_is_listed_to_no_organisation() {
     let fleet = Fleet::new();
-    let unenrolled = grdr_model::Device {
+    let sample = AppState::init(StorageBackend::Memory, true)
+        .expect("demo state")
+        .devices_in(DEFAULT_TENANT)
+        .await
+        .expect("demo devices")
+        .into_iter()
+        .find(|d| !d.agents.is_empty() && !d.mcp_servers.is_empty() && !d.artifacts.is_empty())
+        .expect("seeded sample device");
+    let mut unenrolled = grdr_model::Device {
         id: "dev-unenrolled".into(),
         hostname: "unenrolled".into(),
         os: "linux".into(),
@@ -665,21 +695,90 @@ async fn a_device_without_an_enrolment_is_listed_to_no_organisation() {
         daemon_version: "0.1.0".into(),
         online: true,
         hook_effective: true,
-        agents: Vec::new(),
-        mcp_servers: Vec::new(),
-        artifacts: Vec::new(),
+        agents: sample.agents,
+        mcp_servers: sample.mcp_servers,
+        artifacts: sample.artifacts,
         user_id: None,
         user_display: None,
         last_seen: jiff::Timestamp::UNIX_EPOCH,
         public_key: None,
         last_refusal: None,
     };
+    for art in &mut unenrolled.artifacts {
+        art.device_id = "dev-unenrolled".into();
+        art.device_name = "unenrolled".into();
+    }
     fleet.state.inner.write().await.devices.push(unenrolled);
     for org in [DEFAULT_TENANT, "org-b"] {
-        let listed = fleet.state.devices_in(org).await.expect("list");
         assert!(
-            listed.iter().all(|device| device.id != "dev-unenrolled"),
+            fleet.state.devices_in(org).await.expect("list").is_empty(),
+            "{org}"
+        );
+        assert!(
+            fleet
+                .state
+                .agent_rows_in(org)
+                .await
+                .expect("agents")
+                .is_empty(),
+            "{org}"
+        );
+        assert!(
+            fleet.state.mcp_rows_in(org).await.expect("mcps").is_empty(),
+            "{org}"
+        );
+        assert!(
+            fleet
+                .state
+                .artifacts_in(org)
+                .await
+                .expect("artifacts")
+                .is_empty(),
             "{org}"
         );
     }
+    for method in [
+        "ListDevices",
+        "ListAgents",
+        "ListMcpServers",
+        "ListArtifacts",
+    ] {
+        let (status, body) = fleet.console(method, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {body}");
+        assert!(
+            !body.to_string().contains("dev-unenrolled"),
+            "{method} leaked unenrolled device: {body}"
+        );
+    }
+    for path in [
+        "/v1/devices",
+        "/v1/agents",
+        "/v1/mcp-servers",
+        "/v1/artifacts",
+    ] {
+        let (status, body) = fleet.rest_get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert!(
+            !body.to_string().contains("dev-unenrolled"),
+            "{path} leaked unenrolled device: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn demo_seed_registers_default_org_credentials_without_leaking_to_other_orgs() {
+    let demo = AppState::init(StorageBackend::Memory, true).expect("demo state");
+    let default_devices = demo.devices_in(DEFAULT_TENANT).await.expect("default list");
+    assert!(
+        default_devices.len() >= 3,
+        "demo seed must expose seeded devices to DEFAULT_TENANT (found {})",
+        default_devices.len()
+    );
+    assert!(
+        demo.devices_in("org-b")
+            .await
+            .expect("other list")
+            .is_empty(),
+        "demo-seeded devices must not appear in unrelated orgs"
+    );
 }
