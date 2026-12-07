@@ -2509,9 +2509,8 @@ dependencies = [
  "grdr-ports",
  "grdr-proto",
  "grdr-sandbox-engine",
+ "grdr-sensor-host",
  "grdr-sensor-linux",
- "grdr-sensor-macos",
- "grdr-sensor-windows",
  "grdr-store-local",
  "grdr-wire",
  "jiff 1.1.0",
@@ -3161,6 +3160,23 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grdr-sensor-host"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "grdr-sensor-linux",
+ "grdr-sensor-macos",
+ "grdr-sensor-windows",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

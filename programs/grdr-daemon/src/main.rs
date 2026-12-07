@@ -38,8 +38,6 @@ mod node_fronts;
 #[cfg(target_os = "linux")]
 mod node_sensor;
 #[cfg(target_os = "linux")]
-mod node_sensor_sync;
-#[cfg(target_os = "linux")]
 mod node_settings;
 mod p8_scrub;
 mod peer_lineage;
