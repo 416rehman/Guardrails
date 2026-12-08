@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_proto::api::operator as operator_rpc;
+use grdr_proto::api::operator_support;
 use grdr_proto::canonical::{
     bootstrap,
     common_types::{
@@ -918,6 +919,58 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.RunBackupDrillResponse",
             operator_rpc::RunBackupDrillResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RequestSupportAccessRequest",
+            operator_support::RequestSupportAccessRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RequestSupportAccessResponse",
+            operator_support::RequestSupportAccessResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveBreakGlassRequest",
+            operator_support::ApproveBreakGlassRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveBreakGlassResponse",
+            operator_support::ApproveBreakGlassResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.EndSupportAccessRequest",
+            operator_support::EndSupportAccessRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.EndSupportAccessResponse",
+            operator_support::EndSupportAccessResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RevokeBreakGlassRequest",
+            operator_support::RevokeBreakGlassRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RevokeBreakGlassResponse",
+            operator_support::RevokeBreakGlassResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListSupportGrantsRequest",
+            operator_support::ListSupportGrantsRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListSupportGrantsResponse",
+            operator_support::ListSupportGrantsResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationOverviewRequest",
+            operator_support::GetOrganisationOverviewRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest",
+            operator_support::ListOrganisationAuditEventsRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse",
+            operator_support::ListOrganisationAuditEventsResponse::KNOWN_TAGS,
         ),
         (
             "grdr.operator.v1alpha1.ServerCertificateRotation",

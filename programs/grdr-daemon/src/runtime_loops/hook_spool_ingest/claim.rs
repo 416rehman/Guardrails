@@ -10,13 +10,14 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, open_nofollow_file, sync_parent_dir, verify_open_file_trust,
-};
+use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, sync_parent_dir};
+use grdr_peer_os::hook_spool_fs::{claim_spool_dir_entries, verify_open_dropbox_claim_file_trust};
+use grdr_store_local::fs_hardening::is_symlink_or_reparse;
 use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
-    HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE, lock_spool_within,
+    HOOK_OFFLINE_SPOOL_FILE, offline_spool_root,
 };
+use grdr_wire::peer_auth::Profile;
 
 const PENDING_SUFFIX: &str = "ingest";
 const REJECTED_SUFFIX: &str = "rejected";
@@ -63,7 +64,7 @@ impl Rejection {
 /// now. A batch that cannot be trusted is quarantined so it never blocks the spool.
 pub(super) fn take_batch(state_dir: &Path, protected: bool, cap: u64) -> Result<Taken, String> {
     let pending_spool = pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE);
-    if !entry_exists(&pending_spool) && !claim_spool(state_dir)? {
+    if !entry_exists(&pending_spool) && !claim_spool(state_dir, protected)? {
         return Ok(Taken::Nothing);
     }
     match read_pending(state_dir, protected, cap) {
@@ -98,31 +99,88 @@ fn entry_exists(path: &Path) -> bool {
 
 /// Moves the live spool and its drop counter aside under the shim's lock, so a shim that runs
 /// meanwhile starts a fresh file.
-fn claim_spool(state_dir: &Path) -> Result<bool, String> {
-    let spool = state_dir.join(HOOK_OFFLINE_SPOOL_FILE);
-    if !entry_exists(&spool) {
-        return Ok(false);
+fn claim_candidates(state_dir: &Path, protected: bool) -> Result<Vec<PathBuf>, String> {
+    if !protected {
+        return Ok(vec![offline_spool_root(Profile::User, state_dir)]);
     }
-    let lock = open_nofollow_file(
-        &state_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
-        OpenNofollowAccess::ReadWriteCreate,
-        0o600,
+    let root = offline_spool_root(Profile::Protected, state_dir);
+    let meta = match std::fs::symlink_metadata(&root) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(format!(
+                "GRDR-DAEM-0002: stat protected hook spool dropbox: {err}"
+            ));
+        }
+    };
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+        return Err(
+            "GRDR-DAEM-0002: protected hook spool dropbox is not a regular directory".into(),
+        );
+    }
+    let mut subdirs = Vec::new();
+    let entries = std::fs::read_dir(&root)
+        .map_err(|e| format!("GRDR-DAEM-0002: scan protected hook spool dropbox: {e}"))?;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(entry_meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_symlink_or_reparse(&entry_meta) || !entry_meta.file_type().is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.is_empty()
+            || name_str.starts_with('.')
+            || name_str.contains('/')
+            || name_str.contains('\\')
+        {
+            continue;
+        }
+        subdirs.push(path);
+    }
+    subdirs.sort();
+    subdirs.push(root);
+    Ok(subdirs)
+}
+
+fn claim_from_dir(source_dir: &Path, state_dir: &Path) -> Result<bool, String> {
+    claim_spool_dir_entries(
+        source_dir,
+        state_dir,
+        LOCK_WAIT,
+        &format!("{HOOK_OFFLINE_SPOOL_FILE}.{PENDING_SUFFIX}"),
+        &format!("{HOOK_OFFLINE_DROPS_FILE}.{PENDING_SUFFIX}"),
     )
-    .map_err(|e| format!("GRDR-DAEM-0002: open offline hook spool lock: {e}"))?;
-    if !lock_spool_within(&lock, LOCK_WAIT)
-        .map_err(|e| format!("GRDR-DAEM-0002: lock offline hook spool: {e}"))?
-    {
-        return Ok(false);
+    .map_err(|e| format!("GRDR-DAEM-0002: {e}"))
+}
+
+fn claim_spool(state_dir: &Path, protected: bool) -> Result<bool, String> {
+    let candidates = claim_candidates(state_dir, protected)?;
+    let mut deferred_error: Option<String> = None;
+    for source_dir in candidates {
+        match claim_from_dir(&source_dir, state_dir) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(err) => {
+                if !protected {
+                    return Err(err);
+                }
+                tracing::warn!(%err, "skipping protected hook spool bucket during claim scan");
+                if deferred_error.is_none() {
+                    deferred_error = Some(err);
+                }
+            }
+        }
     }
-    std::fs::rename(&spool, pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE))
-        .map_err(|e| format!("GRDR-DAEM-0002: claim offline hook spool: {e}"))?;
-    let drops = state_dir.join(HOOK_OFFLINE_DROPS_FILE);
-    if entry_exists(&drops) {
-        std::fs::rename(&drops, pending_path(state_dir, HOOK_OFFLINE_DROPS_FILE))
-            .map_err(|e| format!("GRDR-DAEM-0002: claim offline hook drop count: {e}"))?;
+    match deferred_error {
+        Some(err) => Err(err),
+        None => Ok(false),
     }
-    sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))?;
-    Ok(true)
 }
 
 fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBatch, ReadFailure> {
@@ -177,7 +235,8 @@ fn check_open_file(file: &File, protected: bool) -> Result<(), ReadFailure> {
     if !is_file {
         return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
     }
-    verify_open_file_trust(file, protected).map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))
+    verify_open_dropbox_claim_file_trust(file, protected)
+        .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))
 }
 
 /// Renames the pending batch to a unique quarantine name, never following a link.
