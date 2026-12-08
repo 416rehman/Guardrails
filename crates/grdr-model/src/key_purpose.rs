@@ -72,6 +72,8 @@ key_purposes! {
     ModelPack => "model-pack", DeviceLocal;
     /// Connector components approved by the operator of an integration host.
     ConnectorPlugin => "connector-plugin", DeviceLocal;
+    /// An operator's Windows event-source settings.
+    EtwSources => "etw-sources", DeviceLocal;
 }
 
 impl KeyPurpose {

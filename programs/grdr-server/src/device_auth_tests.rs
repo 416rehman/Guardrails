@@ -1906,7 +1906,7 @@ async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
 
     let stored = state
         .storage
@@ -2061,6 +2061,7 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
             actor: "console-admin".into(),
             summary: "concurrent in-memory mutation".into(),
             target: "rule-1".into(),
+            policy_change: None,
         },
     );
     state

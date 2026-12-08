@@ -25,6 +25,7 @@ const WIREMOCK_PORT: u16 = 8080;
 const WIREMOCK: ServiceSpec = ServiceSpec {
     name: "wiremock",
     image: "wiremock/wiremock:3.13.0",
+    entrypoint: None,
     ports: &[WIREMOCK_PORT],
     env: &[],
     args: &[],
