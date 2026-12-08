@@ -681,7 +681,7 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             rendered = out_file.read_text("utf-8")
             self.assertIn("class Grdr < Formula", rendered)
-            self.assertIn('version "0.4.2"', rendered)
+            self.assertNotIn('version "', rendered)
             self.assertIn(f'url "{arm_url}"', rendered)
             self.assertIn(f'sha256 "{arm_sha}"', rendered)
             self.assertIn(f'url "{x64_url}"', rendered)

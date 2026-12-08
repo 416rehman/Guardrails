@@ -869,8 +869,17 @@ jobs:
           mkdir -p "${tap_dir}/Formula"
           cp rendered-tap/formula.rb "${tap_dir}/Formula/${formula_name}.rb"
 
+          trusted_formula=0
+          if brew command trust >/dev/null 2>&1; then
+            brew trust --formula "${tap_slug}/${formula_name}"
+            trusted_formula=1
+          fi
           brew style "${tap_dir}/Formula/${formula_name}.rb"
           brew audit --strict --formula "${tap_slug}/${formula_name}"
+          if [ "$trusted_formula" -eq 1 ]; then
+            brew untrust --formula "${tap_slug}/${formula_name}" || true
+          fi
+          brew untap --force "$tap_slug" || true
 
           if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
             echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping push to ${tap_repo}"

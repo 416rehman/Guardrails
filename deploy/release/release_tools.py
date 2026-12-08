@@ -883,7 +883,6 @@ def render_homebrew_formula(
         "@PRODUCT_NAME@": product_name,
         "@DESCRIPTION@": _escape_ruby_string(description, "identity.description"),
         "@HOMEPAGE@": _escape_ruby_string(homepage, "links.homepage"),
-        "@VERSION@": _escape_ruby_string(bundle_version, "bundle_version"),
         "@LICENSE@": _escape_ruby_string(licence, "legal.licence"),
         "@ARM64_URL@": _escape_ruby_string(arm64_url, "aarch64.uri"),
         "@ARM64_SHA256@": arm64_sha256,

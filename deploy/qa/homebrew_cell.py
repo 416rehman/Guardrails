@@ -174,6 +174,27 @@ def _run(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = Tru
     return proc
 
 
+def trust_ephemeral_formula(
+    formula_ref: str,
+    *,
+    env: dict[str, str] | None = None,
+    run_fn: Any = _run,
+) -> bool:
+    if run_fn(["brew", "command", "trust"], env=env, check=False).returncode != 0:
+        return False
+    run_fn(["brew", "trust", "--formula", formula_ref], env=env)
+    return True
+
+
+def untrust_ephemeral_formula(
+    formula_ref: str,
+    *,
+    env: dict[str, str] | None = None,
+    run_fn: Any = _run,
+) -> None:
+    run_fn(["brew", "untrust", "--formula", formula_ref], env=env, check=False)
+
+
 def _wait_launchd_running(service_label: str, timeout_s: float = 20.0) -> str:
     uid = os.getuid()
     target = f"gui/{uid}/{service_label}"
@@ -266,6 +287,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
 
     created_user_data = not user_data_dir.exists()
     cached_download: pathlib.Path | None = None
+    trusted_formula = False
     try:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -276,6 +298,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
 
             _run(["brew", "tap-new", "--no-git", tap_slug], env=brew_env)
             rt.render_homebrew_formula(manifest_path, formula_path)
+            trusted_formula = trust_ephemeral_formula(formula_ref, env=brew_env)
 
             _run(["brew", "style", str(formula_path)], env=brew_env)
             _run(["brew", "audit", "--strict", "--formula", formula_ref], env=brew_env)
@@ -343,6 +366,8 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
     finally:
         _run(["brew", "services", "stop", formula_ref], env=brew_env, check=False)
         _run(["brew", "uninstall", "--force", formula_ref], env=brew_env, check=False)
+        if trusted_formula:
+            untrust_ephemeral_formula(formula_ref, env=brew_env)
         _run(["brew", "untap", "--force", tap_slug], env=brew_env, check=False)
         if cached_download and cached_download.exists():
             cached_download.unlink()

@@ -1252,9 +1252,48 @@ class DeployManifestTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             hc.validate_doctor_report_for_brew(bad_doctor, "grdr", "homebrew.mxcl.grdr")
 
+        seen_cmds: list[tuple[list[str], bool]] = []
+
+        def fake_run_supported(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+            seen_cmds.append((cmd, check))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        self.assertTrue(
+            hc.trust_ephemeral_formula(
+                "416rehman/guardrails/grdr",
+                env={"HOMEBREW_NO_AUTO_UPDATE": "1"},
+                run_fn=fake_run_supported,
+            )
+        )
+        hc.untrust_ephemeral_formula(
+            "416rehman/guardrails/grdr",
+            env={"HOMEBREW_NO_AUTO_UPDATE": "1"},
+            run_fn=fake_run_supported,
+        )
+        self.assertEqual(
+            seen_cmds,
+            [
+                (["brew", "command", "trust"], False),
+                (["brew", "trust", "--formula", "416rehman/guardrails/grdr"], True),
+                (["brew", "untrust", "--formula", "416rehman/guardrails/grdr"], False),
+            ],
+        )
+
+        unsupported_cmds: list[list[str]] = []
+
+        def fake_run_unsupported(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+            unsupported_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "Error: Unknown command: brew trust")
+
+        self.assertFalse(
+            hc.trust_ephemeral_formula("416rehman/guardrails/grdr", run_fn=fake_run_unsupported)
+        )
+        self.assertEqual(unsupported_cmds, [["brew", "command", "trust"]])
+
         release_yml = (ROOT / ".github/workflows/release.yml").read_text("utf-8")
         self.assertIn("publish-homebrew-tap:", release_yml)
         self.assertIn("brew style", release_yml)
+        self.assertIn("brew trust --formula", release_yml)
         self.assertIn("brew audit --strict --formula", release_yml)
         self.assertIn("HOMEBREW_TAP_TOKEN", release_yml)
 

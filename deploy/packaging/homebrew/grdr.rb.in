@@ -1,7 +1,6 @@
 class @FORMULA_CLASS@ < Formula
   desc "@DESCRIPTION@"
   homepage "@HOMEPAGE@"
-  version "@VERSION@"
   license "@LICENSE@"
 
   depends_on "zstd" => :build
