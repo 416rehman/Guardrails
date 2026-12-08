@@ -81,36 +81,6 @@ pub struct VerificationHints {
     pub cloud_verified: bool,
 }
 
-impl RequestBuildOptions {
-    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
-    /// proxy-mediated attributes over empty defaults.
-    #[must_use]
-    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
-        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
-    }
-
-    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
-    /// explicit proxy-mediated attributes over empty defaults.
-    #[must_use]
-    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
-        proxy_bool_attribute(attempt, "tenant.verified")
-            .unwrap_or(self.verification.llm_tenant_verified)
-    }
-}
-
-fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
-    if attempt.control_point != ControlPoint::Proxy
-        || attempt.provenance != ProvenanceSource::Mediated
-    {
-        return None;
-    }
-    match attempt.attributes.get(key).map(String::as_str) {
-        Some("true") => Some(true),
-        Some("false") => Some(false),
-        _ => None,
-    }
-}
-
 // grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha1.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestBuildOptions {
@@ -156,6 +126,12 @@ pub struct RequestBuildOptions {
     pub parent_session_id: Option<String>,
     /// Optional principal/logon isolation prefix applied to engine session-state lookup keys.
     pub state_scope_prefix: Option<String>,
+    /// Optional outbound payload bytes verified against `DigestDeclassificationGrant`.
+    pub egress_payload: Option<Vec<u8>>,
+    /// Optional content SHA-256 digest for written/read file label lookup and tracking.
+    pub content_sha256: Option<String>,
+    /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
+    pub extra_session_labels: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -212,11 +188,29 @@ impl Default for RequestBuildOptions {
             root_session_id: None,
             parent_session_id: None,
             state_scope_prefix: None,
+            egress_payload: None,
+            content_sha256: None,
+            extra_session_labels: BTreeSet::new(),
         }
     }
 }
 
 impl RequestBuildOptions {
+    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
+    /// proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
+    }
+
+    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
+    /// explicit proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "tenant.verified")
+            .unwrap_or(self.verification.llm_tenant_verified)
+    }
+
     #[must_use]
     pub fn scoped_session_key<'a>(&self, session_id: &'a str) -> std::borrow::Cow<'a, str> {
         match self.state_scope_prefix.as_deref() {
@@ -225,6 +219,19 @@ impl RequestBuildOptions {
             }
             _ => std::borrow::Cow::Borrowed(session_id),
         }
+    }
+}
+
+fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
+    if attempt.control_point != ControlPoint::Proxy
+        || attempt.provenance != ProvenanceSource::Mediated
+    {
+        return None;
+    }
+    match attempt.attributes.get(key).map(String::as_str) {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
     }
 }
 

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_core::analyze::{classify_target, normalize_attempt_target};
 use grdr_core::policy::{
-    ActorKind, CryptoEntropy, EngineInput, EngineOutput, EngineSnapshot, RequestBuildOptions,
-    VerificationHints,
+    ActorKind, CryptoEntropy, EngineInput, EngineOutput, RequestBuildOptions, VerificationHints,
 };
-use grdr_core::session::SessionRuleState;
-use grdr_model::{
-    ApprovalGrade, CommandParseStatus, ControlPoint, IdentityMode, Mode, ProvenanceSource, Verdict,
-};
+use grdr_model::{ApprovalGrade, ControlPoint, IdentityMode, ProvenanceSource, Verdict};
 use grdr_wire::messages::{EngineForwardFrame, EngineResultFrame};
 use jiff::Timestamp;
 
@@ -102,22 +97,6 @@ impl StatelessEngine {
             ..RequestBuildOptions::default()
         };
         let state_key = opts.scoped_session_key(&attempt.session_id).into_owned();
-        let parent_state_key = opts
-            .parent_session_id
-            .as_deref()
-            .map(|p| opts.scoped_session_key(p).into_owned());
-        let root_state_key = opts
-            .root_session_id
-            .as_deref()
-            .map(|r| opts.scoped_session_key(r).into_owned());
-        let prev_session = session_view_from_snapshot(
-            &self.latest_snapshot,
-            &state_key,
-            parent_state_key.as_deref(),
-            root_state_key.as_deref(),
-        );
-        let (_, command_status) = normalize_attempt_target(attempt.action_class, &attempt.target);
-        let target_analysis = classify_target(attempt.action_class, &attempt.target);
         let mut entropy = CryptoEntropy;
         let _ = self
             .policy
@@ -152,40 +131,14 @@ impl StatelessEngine {
             )));
         };
         let mut unsigned_receipt = *receipt;
-
         let mut min_grade = required_grade.unwrap_or(ApprovalGrade::G1);
-        if unsigned_receipt.verdict == Verdict::Allow {
-            if command_status == CommandParseStatus::Malformed {
-                unsigned_receipt.verdict = Verdict::Deny;
-                unsigned_receipt.rule_id = Some("session.malformed-command".to_owned());
-                unsigned_receipt.mode_applied = Some(Mode::Block);
-                unsigned_receipt.reason =
-                    "Malformed command syntax blocked by command normalizer.".to_owned();
-                unsigned_receipt.next_step =
-                    "Fix quoting or inspect the command before retrying.".to_owned();
-            } else if command_status == CommandParseStatus::Unresolved {
-                unsigned_receipt.verdict = Verdict::StepUp;
-                unsigned_receipt.rule_id = Some("session.opaque-command".to_owned());
-                unsigned_receipt.mode_applied = Some(Mode::Ask);
-                unsigned_receipt.reason = "Opaque shell construct requires approval.".to_owned();
-                unsigned_receipt.next_step =
-                    "Review the expanded command and approve before retrying.".to_owned();
-            } else if let Some(escalation) =
-                prev_session.pre_evaluate_escalation(&attempt, &target_analysis)
-            {
-                min_grade = min_grade.max(escalation.min_grade);
-                unsigned_receipt.verdict = escalation.verdict;
-                unsigned_receipt.rule_id = Some(escalation.rule_id.to_owned());
-                unsigned_receipt.mode_applied = Some(Mode::Ask);
-                unsigned_receipt.reason = escalation.reason.to_owned();
-                unsigned_receipt.next_step = escalation.next_step.to_owned();
-            }
-        }
 
         let det = self
             .detector
             .inspect_attempt(&attempt, fwd, unsigned_receipt.verdict, now_wall);
-        let policy_step_up = required_grade.is_some() && det.escalated_verdict.is_none();
+        let policy_step_up = unsigned_receipt.verdict == Verdict::StepUp
+            && required_grade.is_some()
+            && det.escalated_verdict.is_none();
         if let Some(escalated) = det.escalated_verdict {
             unsigned_receipt.verdict = escalated;
             min_grade = min_grade.max(ApprovalGrade::G1);
@@ -234,7 +187,8 @@ impl StatelessEngine {
             }
         }
 
-        let step_up = unsigned_receipt.verdict == Verdict::StepUp;
+        let show_grade = unsigned_receipt.verdict == Verdict::StepUp
+            || (unsigned_receipt.verdict == Verdict::Deny && required_grade.is_some());
 
         Ok(EngineResultFrame {
             request_id: fwd.request_id.clone(),
@@ -257,7 +211,7 @@ impl StatelessEngine {
             }),
             approval_context: (local_click_eligible && policy_step_up)
                 .then(|| self.policy.local_approval_context(&state_key)),
-            required_grade: step_up
+            required_grade: show_grade
                 .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
         })
     }
@@ -280,52 +234,10 @@ impl StatelessEngine {
     }
 }
 
-fn session_view_from_snapshot(
-    snap: &EngineSnapshot,
-    state_key: &str,
-    parent_state_key: Option<&str>,
-    root_state_key: Option<&str>,
-) -> SessionRuleState {
-    let mut view = SessionRuleState::new(state_key);
-    let apply_entry = |target: &mut SessionRuleState, key: &str| {
-        if let Some(entry) = snap.sessions.iter().find(|s| s.session_id == key) {
-            target.labels = entry.labels.clone();
-            target.inherited_labels = entry.inherited_labels.clone();
-            target.inherited_extra_labels = entry.inherited_extra_labels.clone();
-            target.parent_session_id = entry.parent_session_id.clone();
-            target.root_session_id = entry.root_session_id.clone();
-            target.denial_count = entry.denial_count;
-            target.step_up_count = entry.step_up_count;
-            target.event_seq = entry.event_seq;
-        }
-    };
-    apply_entry(&mut view, state_key);
-    let rules = grdr_core::session::rules::SessionRuleSet::load_default_dynamic();
-    if let Some(root_k) = root_state_key.filter(|r| *r != state_key)
-        && let Some(entry) = snap.sessions.iter().find(|s| s.session_id == root_k)
-    {
-        let mut root_view = SessionRuleState::new(root_k);
-        root_view.labels = entry.labels.clone();
-        root_view.inherited_labels = entry.inherited_labels.clone();
-        root_view.inherited_extra_labels = entry.inherited_extra_labels.clone();
-        view.inherit_lineage_labels_from(&root_view, &rules);
-    }
-    if let Some(parent_k) = parent_state_key.filter(|p| *p != state_key)
-        && let Some(entry) = snap.sessions.iter().find(|s| s.session_id == parent_k)
-    {
-        let mut parent_view = SessionRuleState::new(parent_k);
-        parent_view.labels = entry.labels.clone();
-        parent_view.inherited_labels = entry.inherited_labels.clone();
-        parent_view.inherited_extra_labels = entry.inherited_extra_labels.clone();
-        view.inherit_lineage_labels_from(&parent_view, &rules);
-    }
-    view
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_model::InstallProfile;
+    use grdr_model::{InstallProfile, Mode};
     use grdr_wire::messages::{WireActionClass, WireControlPoint, WireVerdict};
 
     #[allow(clippy::too_many_arguments)]
@@ -375,7 +287,7 @@ mod tests {
         )
         .unwrap();
 
-        // Caller A (uid:1000, logon:1) reads a credential store on shared claimed id.
+        // Caller A (uid:1000, logon:1) executes credential use on shared claimed id.
         let r_a1 = engine
             .evaluate_forward(
                 &forward_frame(
@@ -385,13 +297,17 @@ mod tests {
                     "",
                     "uid:1000",
                     Some(1),
-                    WireActionClass::FileRead,
-                    "/home/a/.ssh/id_rsa",
+                    WireActionClass::CredUse,
+                    "aws_sts_token",
                 ),
                 now,
             )
             .unwrap();
-        assert_ne!(r_a1.verdict, WireVerdict::Allow as i32);
+        assert_eq!(r_a1.verdict, WireVerdict::Allow as i32);
+        assert!(
+            r_a1.labels.iter().any(|l| l == "credential_accessed"),
+            "executed CredUse must taint Caller A: {r_a1:?}"
+        );
 
         // Caller B (uid:1001, logon:1) sends the exact same claimed id; stays isolated & untainted.
         let r_b1 = engine
@@ -486,7 +402,7 @@ mod tests {
         )
         .unwrap();
 
-        let _ = engine
+        let p1 = engine
             .evaluate_forward(
                 &forward_frame(
                     "r-p1",
@@ -495,12 +411,17 @@ mod tests {
                     "",
                     "uid:1000",
                     Some(7),
-                    WireActionClass::FileRead,
-                    "/home/u/.aws/credentials",
+                    WireActionClass::CredUse,
+                    "aws_sts_token",
                 ),
                 now,
             )
             .unwrap();
+        assert_eq!(p1.verdict, WireVerdict::Allow as i32);
+        assert!(
+            p1.labels.iter().any(|l| l == "credential_accessed"),
+            "parent executed CredUse must set credential_accessed: {p1:?}"
+        );
 
         let child_egress = engine
             .evaluate_forward(
@@ -521,6 +442,13 @@ mod tests {
             child_egress.verdict,
             WireVerdict::Allow as i32,
             "child session started from parent tree must inherit credential escalation: {child_egress:?}"
+        );
+        assert!(
+            child_egress
+                .labels
+                .iter()
+                .any(|l| l == "credential_accessed"),
+            "child session must carry inherited credential_accessed label: {child_egress:?}"
         );
     }
 

@@ -187,6 +187,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: AUDIT_KIND.to_owned(),
                 actor: actor.to_owned(),

@@ -25,14 +25,15 @@ impl Engine {
             return;
         }
         let rules = crate::session::rules::SessionRuleSet::load_default_dynamic();
-        self.lru_counter = self.lru_counter.saturating_add(1);
-        self.session_lru_seq
-            .insert(session_id.to_owned(), self.lru_counter);
+        if !self.allocate_session_slot(session_id, now) {
+            return;
+        }
         let child = self
             .sessions
             .entry(session_id.to_owned())
             .or_insert_with(|| SessionRuleState::new(session_id));
         let labels_before = child.effective_labels();
+        let extra_before = child.effective_extra_labels();
         let mut changed = false;
         if let Some(ref root) = root_state {
             changed |= child.inherit_lineage_labels_from(root, &rules);
@@ -40,19 +41,12 @@ impl Engine {
         if let Some(ref parent) = parent_state {
             changed |= child.inherit_lineage_labels_from(parent, &rules);
         }
-        if child.effective_labels() != labels_before || changed {
-            let next_epoch = self
-                .session_label_epochs
-                .get(session_id)
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(1);
-            self.session_label_epochs
-                .insert(session_id.to_owned(), next_epoch);
-            self.session_last_taint_at
-                .entry(session_id.to_owned())
-                .and_modify(|prev| *prev = (*prev).max(now))
-                .or_insert(now);
+        if child.effective_labels() != labels_before
+            || child.effective_extra_labels() != extra_before
+            || changed
+        {
+            self.bump_session_epoch(session_id, now);
+            self.verdict_cache.clear();
         }
     }
 }

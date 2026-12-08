@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Customer-approved, time-limited operator support access to organisation metadata (design/21 section 8, D-70).
+syntax = "proto3";
+
+package grdr.api.tenancy.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+
+// Time-limited operator access to one organisation's metadata, never its content.
+message SupportGrant {
+  // Grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation the grant reaches.
+  string org_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // `support` (the organisation approves) or `break_glass` (two operator staff approve).
+  string kind = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // `pending`, `active`, `expired`, `denied`, `withdrawn` (the operator cancelled before approval) or `revoked`.
+  string state = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // The operator's support ticket reference.
+  string ticket_ref = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Why the operator needs access.
+  string reason = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Operator staff member who asked for access and who uses it.
+  string requested_by = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // RFC 3339 time of the request.
+  string requested_at = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation owner or second operator who approved, empty while pending.
+  string approved_by = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // RFC 3339 approval time, empty while pending.
+  string approved_at = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time access ends, empty while pending.
+  string expires_at = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Who denied, revoked or ended the grant early.
+  string ended_by = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // RFC 3339 time the grant was denied, revoked or ended early.
+  string ended_at = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Hours of access from approval.
+  uint32 duration_hours = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Metadata reads made under the grant.
+  uint32 read_count = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the latest read, empty before the first.
+  string last_read_at = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for the organisation's support access history.
+message ListSupportAccessRequest {}
+
+// The organisation's support grants, newest first, and its break-glass setting.
+message ListSupportAccessResponse {
+  // Support grants for the calling organisation.
+  repeated SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether operator staff may open break-glass access to this organisation.
+  bool break_glass_allowed = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for the support access open on the calling organisation now.
+message ListActiveSupportAccessRequest {}
+
+// Support and break-glass grants that give operator staff access now, for the console banner.
+message ListActiveSupportAccessResponse {
+  // Active grants; the ticket reference and reason are left out.
+  repeated SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pending standard support grants awaiting owner decision, populated only when caller holds support:read.
+  uint32 pending_support_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Approves one support grant of the calling organisation.
+message ApproveSupportAccessRequest {
+  // Grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// The support grant after approval.
+message ApproveSupportAccessResponse {
+  // Updated grant.
+  SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Declines one support grant of the calling organisation.
+message DenySupportAccessRequest {
+  // Grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// The support grant after the decline.
+message DenySupportAccessResponse {
+  // Updated grant.
+  SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Ends one support grant of the calling organisation.
+message RevokeSupportAccessRequest {
+  // Grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// The support grant after revocation.
+message RevokeSupportAccessResponse {
+  // Updated grant.
+  SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Changes whether operator staff may open break-glass access to the calling organisation.
+message UpdateSupportAccessSettingsRequest {
+  // Allow operator break-glass.
+  bool break_glass_allowed = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The organisation's support access settings after the change.
+message UpdateSupportAccessSettingsResponse {
+  // Whether operator staff may open break-glass access.
+  bool break_glass_allowed = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The organisation's view and control of operator support access.
+service SupportAccessService {
+  // Lists support grants for the calling organisation.
+  rpc ListSupportAccess(ListSupportAccessRequest) returns (ListSupportAccessResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "support:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Lists the support access open now, so every console session can show the banner.
+  rpc ListActiveSupportAccess(ListActiveSupportAccessRequest) returns (ListActiveSupportAccessResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "overview:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Approves a pending support request after step-up; access starts now.
+  rpc ApproveSupportAccess(ApproveSupportAccessRequest) returns (ApproveSupportAccessResponse) {
+    option (grdr.common.v1alpha1.scope) = "support:approve";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Declines a pending support request.
+  rpc DenySupportAccess(DenySupportAccessRequest) returns (DenySupportAccessResponse) {
+    option (grdr.common.v1alpha1.scope) = "support:approve";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Ends an active support or break-glass grant now.
+  rpc RevokeSupportAccess(RevokeSupportAccessRequest) returns (RevokeSupportAccessResponse) {
+    option (grdr.common.v1alpha1.scope) = "support:approve";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Allows or blocks operator break-glass for the calling organisation; allowing needs step-up.
+  rpc UpdateSupportAccessSettings(UpdateSupportAccessSettingsRequest) returns (UpdateSupportAccessSettingsResponse) {
+    option (grdr.common.v1alpha1.scope) = "support:approve";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+}

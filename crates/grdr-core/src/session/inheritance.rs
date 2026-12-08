@@ -5,12 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_model::{ActionClass, ApprovalGrade, SessionLabel, Verdict};
+use grdr_model::SessionLabel;
 
 use crate::detect::types::DetectError;
 use crate::detect::yaml::{YamlValue, parse_yaml};
 
 use super::SessionRuleState;
+use super::baseline::MassChangeBreakerState;
+use super::file_labels::collect_enforcing_labels_from_parts;
 use super::rules::{DynamicLabelKey, SessionRuleSet};
 
 const EMBEDDED_SESSION_LABEL_SCOPES_YAML: &str =
@@ -111,6 +113,17 @@ impl SessionRuleState {
             if rules.is_lineage_scoped_named(name)
                 && self.inherited_extra_labels.insert(name.clone())
             {
+                changed = true;
+            }
+        }
+        let taint_labels = collect_enforcing_labels_from_parts(
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &parent.taint,
+            MassChangeBreakerState::Normal,
+        );
+        for name in taint_labels {
+            if rules.is_lineage_scoped_named(&name) && self.inherited_extra_labels.insert(name) {
                 changed = true;
             }
         }
@@ -251,68 +264,6 @@ fn merge_single_label_scope(
         Some(LabelScope::Session) | None => {
             target.insert(key, incoming);
         }
-    }
-}
-
-pub(super) fn parse_escalation_verdict(raw: &str) -> Result<Verdict, DetectError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "deny" | "block" => Ok(Verdict::Deny),
-        "step-up" | "step_up" => Ok(Verdict::StepUp),
-        "defer" => Ok(Verdict::Defer),
-        other => Err(DetectError::InvalidRule(format!(
-            "invalid session rule verdict `{other}`"
-        ))),
-    }
-}
-
-pub(super) fn parse_grade(raw: &str) -> Result<ApprovalGrade, DetectError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "g0" => Ok(ApprovalGrade::G0),
-        "g1" => Ok(ApprovalGrade::G1),
-        "g2" => Ok(ApprovalGrade::G2),
-        "g3" => Ok(ApprovalGrade::G3),
-        other => Err(DetectError::InvalidRule(format!(
-            "invalid session rule min_grade `{other}`"
-        ))),
-    }
-}
-
-pub(super) fn parse_dynamic_label(raw: &str) -> DynamicLabelKey {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "credential-accessed" | "credential_accessed" => {
-            DynamicLabelKey::Core(SessionLabel::CredentialAccessed)
-        }
-        "untrusted-web-fetched" | "untrusted_web_fetched" => {
-            DynamicLabelKey::Core(SessionLabel::UntrustedWebFetched)
-        }
-        "repeated-denials" | "repeated_denials" => {
-            DynamicLabelKey::Core(SessionLabel::RepeatedDenials)
-        }
-        "tainted-exfil-risk" | "tainted_exfil_risk" => {
-            DynamicLabelKey::Core(SessionLabel::TaintedExfilRisk)
-        }
-        other => DynamicLabelKey::Named(other.to_owned()),
-    }
-}
-
-pub(super) fn parse_action_class(raw: &str) -> Option<ActionClass> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "exec" => Some(ActionClass::Exec),
-        "file.read" => Some(ActionClass::FileRead),
-        "file.write" => Some(ActionClass::FileWrite),
-        "file.delete" => Some(ActionClass::FileDelete),
-        "net.connect" => Some(ActionClass::NetConnect),
-        "net.request" => Some(ActionClass::NetRequest),
-        "llm.request" => Some(ActionClass::LlmRequest),
-        "mcp.connect" => Some(ActionClass::McpConnect),
-        "mcp.call" => Some(ActionClass::McpCall),
-        "cred.use" => Some(ActionClass::CredUse),
-        "agent.spawn" => Some(ActionClass::AgentSpawn),
-        "config.change" => Some(ActionClass::ConfigChange),
-        "elevate" => Some(ActionClass::Elevate),
-        "ui.act" => Some(ActionClass::UiAct),
-        "data.flow" => Some(ActionClass::DataFlow),
-        _ => None,
     }
 }
 
@@ -516,7 +467,7 @@ rules: []
         let read_out = engine
             .step(
                 EngineInput::Evaluate {
-                    attempt: attempt("obs-parent", ActionClass::FileRead, "~/.ssh/id_ed25519"),
+                    attempt: attempt("obs-parent", ActionClass::CredUse, "aws_sts_token"),
                     options: Box::new(RequestBuildOptions {
                         claimed_session_id: Some("claim-parent".into()),
                         root_session_id: Some("obs-parent".into()),

@@ -23,7 +23,7 @@ pub use config::{
     DEFAULT_CGROUP_ROOT, DEFAULT_PIN_ROOT, DEFAULT_PROC_ROOT, DnsFrontConfig, FindingsSink,
     KERNEL_OBJECT_KEY_ID, LinuxKernelConfig, LinuxNodeConfig, LinuxSensorConfig, NoopFindingsSink,
     OpenDecider, OpenDecisionRequest, SensorHostConfig, SensorHostLimits, SensorMode,
-    select_kernel_object_key,
+    WindowsEtwConfig, WindowsEtwOverride, WindowsSensorConfig, select_kernel_object_key,
 };
 pub use coverage::{
     SensorCoverage, SensorReason, SensorReasonCode, SensorReport, degraded_reason, unrecorded_gaps,
@@ -172,7 +172,12 @@ fn os_sensor_setup(config: &SensorHostConfig) -> OsSensorSetup {
         )],
         polled_source: "windows-etw",
     };
-    let mut source = match grdr_sensor_windows::LiveWindowsEtwSource::with_default_descriptor() {
+    let mut source = match config
+        .windows
+        .etw
+        .resolve_descriptor()
+        .and_then(grdr_sensor_windows::LiveWindowsEtwSource::new)
+    {
         Ok(source) => source,
         Err(err) => return start_failed(err),
     };

@@ -1,8 +1,9 @@
 # Guardrails ADR Distribution Registry (D-58, D-66, P14, P16, docs/design/22, 24, 26)
 # Single source of truth for release origins, trust roots, OCI registries, and update sources.
+# Canonical release channels live in lifecycle.toml ([channels]).
 schema = "grdr.dist.v1alpha1"
 brand_manifest = "contracts/interface/brand/brand.toml"
-channel_default = "broad"
+channel_default = "stable"
 phone_home = false
 
 [endpoints]

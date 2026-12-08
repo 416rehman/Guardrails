@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { api, type Device } from "@grdr/api";
+import {
+  api,
+  ARTIFACT_KIND_VALUES,
+  ARTIFACT_SCOPE_VALUES,
+  enumProtoValue,
+  type Device,
+} from "@grdr/api";
 import {
   presentArtifactKind,
   presentArtifactRiskFlag,
@@ -105,8 +111,12 @@ export function SkillsAndRulesView({
         `(name:${aipQuote(combinedQuery)} OR source_agent:${aipQuote(combinedQuery)} OR device_name:${aipQuote(combinedQuery)})`,
       );
     }
-    if (kindFilter !== "all") clauses.push(`kind = ${aipQuote(kindFilter)}`);
-    if (scopeFilter !== "all") clauses.push(`scope = ${aipQuote(scopeFilter)}`);
+    if (kindFilter !== "all") {
+      clauses.push(`kind = ${aipQuote(enumProtoValue(ARTIFACT_KIND_VALUES, kindFilter))}`);
+    }
+    if (scopeFilter !== "all") {
+      clauses.push(`scope = ${aipQuote(enumProtoValue(ARTIFACT_SCOPE_VALUES, scopeFilter))}`);
+    }
     return clauses.join(" AND ");
   }, [combinedQuery, kindFilter, scopeFilter]);
 

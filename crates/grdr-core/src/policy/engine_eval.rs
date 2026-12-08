@@ -2,19 +2,19 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Evaluation loop, bounded MODIFY retries, caching, and grant consumption for `Engine`.
 
-use grdr_model::eval::{CacheScope, ObligationKind, add_seconds};
-use grdr_model::{ActionAttempt, Grant, GrantScope, Mode, TimelockAllowance, Verdict};
+use grdr_model::eval::{CacheScope, ObligationKind};
+use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict};
 use jiff::Timestamp;
 
-use super::caps::{
-    Entropy, Obligation, control_point_caps, control_point_caps_without_hold, control_point_hold,
-};
-use super::engine::{Engine, MAX_SPENT_TOMBSTONES};
+use super::caps::{Entropy, Obligation, control_point_caps, control_point_hold};
+use super::engine::Engine;
 use super::engine_snapshot::{build_receipt, parse_note_epoch};
 use super::engine_types::{EngineOutput, verdict_cache_key};
-use super::matrix::{MAX_MODIFY_RETRIES, degrade_verdict};
+use super::matrix::MAX_MODIFY_RETRIES;
 use super::request::{RequestBuildOptions, SessionFreezeState, build_cedar_request_with_options};
+use super::session_eval::merge_cedar_with_session;
 use super::verdict::{VerdictEvalConfig, resolve_verdict};
+use crate::analyze::{classify_target, normalize_attempt_target};
 
 impl Engine {
     pub(crate) fn step_evaluate(
@@ -34,6 +34,7 @@ impl Engine {
                     "system",
                     &err.to_string(),
                     "Install a build with valid policy limits.",
+                    &options,
                     now,
                 );
             }
@@ -84,6 +85,8 @@ impl Engine {
         } else {
             0
         };
+        let session_has_active_state =
+            self.prepare_session_cache_and_labels(&attempt, &mut options);
         let cache_key = verdict_cache_key(
             &self.compiled.effective_hash,
             label_epoch,
@@ -109,6 +112,7 @@ impl Engine {
         if !ks_active
             && !has_local_grant
             && !session_frozen
+            && !session_has_active_state
             && let Some(cached) = self.verdict_cache.get(&cache_key).cloned()
             && cached.expires_at > now
             && cached.scope != CacheScope::None
@@ -117,7 +121,14 @@ impl Engine {
             if let Some(entry) = self.verdict_cache.get_mut(&cache_key) {
                 entry.last_used_seq = self.cache_lru_counter;
             }
-            self.record_session_outcome(&state_key, &attempt, cached.verdict, label_epoch, now);
+            self.record_session_outcome(
+                &state_key,
+                &attempt,
+                options.content_sha256.as_deref(),
+                cached.verdict,
+                label_epoch,
+                now,
+            );
             let receipt = build_receipt(
                 &attempt,
                 cached.verdict,
@@ -161,6 +172,7 @@ impl Engine {
                         "system",
                         "Bundle compilation failed during evaluation (fail-closed).",
                         "Inspect policy rules and retry.",
+                        &options,
                         now,
                     );
                 }
@@ -174,7 +186,7 @@ impl Engine {
         let mut working_attempt = attempt.clone();
         let mut modify_attempts: u8 = 0;
         let mut first_modify_out: Option<super::verdict::VerdictEvalOutput> = None;
-        let mut resolved = loop {
+        let resolved = loop {
             let built = match build_cedar_request_with_options(
                 &working_attempt,
                 &self.effective_packs,
@@ -192,6 +204,7 @@ impl Engine {
                         "system",
                         "Policy request construction failed (fail-closed).",
                         "Inspect request attributes and retry.",
+                        &options,
                         now,
                     );
                 }
@@ -213,6 +226,7 @@ impl Engine {
                         "system",
                         "Policy evaluation failed (fail-closed).",
                         "Inspect rule diagnostics before retrying.",
+                        &options,
                         now,
                     );
                 }
@@ -250,6 +264,28 @@ impl Engine {
             break out;
         };
 
+        let (_, working_cmd_status) =
+            normalize_attempt_target(working_attempt.action_class, &working_attempt.target);
+        let working_analysis =
+            classify_target(working_attempt.action_class, &working_attempt.target);
+        let merged = merge_cedar_with_session(
+            &working_attempt,
+            working_cmd_status,
+            &working_analysis,
+            resolved,
+            self.sessions.get(&state_key),
+            Some(&self.shared_written_files),
+            options.content_sha256.as_deref(),
+            options.egress_payload.as_deref(),
+            &active_grants,
+            options.eligible_grant_ids.as_ref(),
+            &caps,
+            self.bundle.device_max_grade,
+            entropy,
+            now,
+        );
+        let mut resolved = merged.verdict_output;
+
         if session_frozen && resolved.verdict != Verdict::Deny {
             return self.finish_fail_closed(
                 attempt,
@@ -257,59 +293,51 @@ impl Engine {
                 "base",
                 "Session frozen after three consecutive denied or unanswered step-ups.",
                 "Ask a human operator to release the session freeze.",
+                &options,
                 now,
             );
         }
         if options.eligible_grant_ids.is_none()
-            && resolved.verdict != Verdict::Modify
+            && resolved.verdict == Verdict::Allow
             && !resolved.consumed_grant_ids.is_empty()
+            && self
+                .consume_evaluated_grants(&resolved.consumed_grant_ids, &attempt.session_id, now)
+                .is_err()
         {
-            self.spent_once_grants.retain(|_, exp| *exp > now);
-            let pending_once_spends = resolved
-                .consumed_grant_ids
-                .iter()
-                .filter(|gid| {
-                    self.grants.iter().any(|g| {
-                        g.grant_id == **gid
-                            && g.scope == GrantScope::Once
-                            && g.remaining_uses.is_none_or(|n| n <= 1)
-                    }) && !self.spent_once_grants.contains_key(*gid)
-                })
-                .count();
-            if self
-                .spent_once_grants
-                .len()
-                .saturating_add(pending_once_spends)
-                > MAX_SPENT_TOMBSTONES
-            {
-                return self.finish_fail_closed(
-                    attempt,
-                    "policy.tombstone-capacity",
-                    "system",
-                    "Spent once-grant tombstone capacity saturated (fail-closed).",
-                    "Wait for spent once-grant tombstones to expire before consuming new Once grants.",
-                    now,
-                );
-            }
-            for used_gid in &resolved.consumed_grant_ids {
-                if let Some(idx) = self.grants.iter().position(|g| g.grant_id == *used_gid)
-                    && let Some(grant) = self.grants.get_mut(idx)
-                {
-                    grant.consume_use();
-                    let exhausted_once =
-                        grant.scope == GrantScope::Once && grant.remaining_uses == Some(0);
-                    if exhausted_once {
-                        let spent = self.grants.remove(idx);
-                        self.grant_label_epochs.remove(&spent.grant_id);
-                        let exp = spent
-                            .expires_at
-                            .unwrap_or_else(|| add_seconds(now, 86_400 * 365 * 10));
-                        self.spent_once_grants.insert(spent.grant_id, exp);
-                    }
-                }
-            }
+            return self.finish_fail_closed(
+                attempt,
+                "policy.tombstone-capacity",
+                "system",
+                "Spent once-grant tombstone capacity saturated (fail-closed).",
+                "Wait for spent once-grant tombstones to expire before consuming new Once grants.",
+                &options,
+                now,
+            );
         }
-        self.record_session_outcome(&state_key, &attempt, resolved.verdict, label_epoch, now);
+        if merged.declassification_consumed
+            && resolved.verdict == Verdict::Allow
+            && let Some(sess) = self.sessions.get_mut(&state_key)
+        {
+            let payload_bytes = options
+                .egress_payload
+                .as_deref()
+                .unwrap_or(working_attempt.target.as_bytes());
+            let _ = sess.taint.consume_egress_declassification(
+                &sess.session_id,
+                working_attempt.action_class,
+                payload_bytes,
+                working_attempt.target.trim(),
+                now.as_millisecond(),
+            );
+        }
+        self.record_session_outcome(
+            &state_key,
+            &attempt,
+            options.content_sha256.as_deref(),
+            resolved.verdict,
+            label_epoch,
+            now,
+        );
 
         let modified_attempt = if resolved.verdict == Verdict::Modify {
             resolved.transform.take().map(|t| {
@@ -346,6 +374,8 @@ impl Engine {
             && resolved.consumed_grant_ids.is_empty()
             && !has_extra_obligations
             && !resolved.hit_session_rule
+            && !session_has_active_state
+            && !merged.matched_session_rule
             && !ks_active;
         if cacheable {
             self.insert_cache_entry(cache_key, &receipt, resolved.executed_verb, now);
@@ -425,61 +455,5 @@ impl Engine {
             })
             .cloned()
             .collect()
-    }
-
-    fn finish_fail_closed(
-        &mut self,
-        attempt: ActionAttempt,
-        rule_id: &str,
-        pack_id: &str,
-        reason: &str,
-        next_step: &str,
-        now: Timestamp,
-    ) -> EngineOutput {
-        let label_epoch = self
-            .session_label_epochs
-            .get(&attempt.session_id)
-            .copied()
-            .unwrap_or(0);
-        self.record_session_outcome(
-            &attempt.session_id,
-            &attempt,
-            Verdict::Deny,
-            label_epoch,
-            now,
-        );
-        let caps = control_point_caps_without_hold(attempt.control_point);
-        let executed_verb =
-            degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
-        let receipt = build_receipt(
-            &attempt,
-            Verdict::Deny,
-            None,
-            Some(rule_id.into()),
-            Some(pack_id.into()),
-            Some(Mode::Block),
-            None,
-            None,
-            None,
-            reason.into(),
-            next_step.into(),
-            now,
-        );
-        EngineOutput::Evaluated {
-            receipt: Box::new(receipt),
-            consumed_grant_ids: Vec::new(),
-            executed_verb,
-            obligations: vec![Obligation {
-                kind: ObligationKind::Receipt,
-                rule_id: Some(rule_id.into()),
-                detail: "Record fail-closed DecisionReceipt.".into(),
-            }],
-            retry_token: None,
-            required_grade: None,
-            local_click_eligible: false,
-            modified_attempt: None,
-            cache_hit: false,
-            session_state_seq: self.session_state_seq,
-        }
     }
 }

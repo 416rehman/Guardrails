@@ -71,7 +71,16 @@ pub(crate) fn session_labels_from_snapshot(
         .map(|entry| {
             let mut labels = entry.labels.clone();
             labels.extend(entry.inherited_labels.iter().copied());
-            labels.iter().map(|lbl| lbl.as_str().to_owned()).collect()
+            let mut extra_labels = entry.extra_labels.clone();
+            extra_labels.extend(entry.inherited_extra_labels.iter().cloned());
+            grdr_core::session::file_labels::collect_enforcing_labels_from_parts(
+                &labels,
+                &extra_labels,
+                &entry.taint,
+                entry.breaker_state,
+            )
+            .into_iter()
+            .collect()
         })
         .unwrap_or_default()
 }

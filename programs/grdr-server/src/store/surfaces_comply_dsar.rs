@@ -142,6 +142,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.exclusion_recorded".to_owned(),
@@ -168,6 +169,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),
@@ -283,6 +285,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),

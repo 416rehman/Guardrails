@@ -19,8 +19,8 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | `server-boot.toml` | Default server boot configuration keys and their environment variable overrides, shared by `grdr-server`, `grdr server preflight`, and every install shape |
 | `architecture.toml` | Which crate sits in which layer, and which layer may depend on which |
 | `surfaces.toml` | The stability of each public crate and interface (all `experimental` today except one `internal`) |
-| `support.toml` | The support promise: release cadence, supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |
-| `upgrade-path.json` | Which version upgrades are allowed directly and which need an intermediate step |
+| `support.toml` | The support promise: supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |
+| `upgrade-path.json` | Generated from `lifecycle.toml`: which version upgrades are allowed directly and which need intermediate hops |
 | `plans.toml` | Quotas, retention, regions and support terms of the Free, Team, Enterprise, Provider wholesale and Self-hosted support plans. No plan switches a feature on or off |
 
 ## Use it

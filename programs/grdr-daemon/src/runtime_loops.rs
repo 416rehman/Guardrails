@@ -37,6 +37,7 @@ const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
+const MAX_HOOK_SPOOL_BATCHES_PER_TICK: usize = 32;
 
 #[derive(Debug, Serialize)]
 struct FlushRecordWire {
@@ -216,20 +217,30 @@ fn hook_spool_ingest_cadence_secs() -> u64 {
         .map_or(u64::MAX, |limits| limits.hook_offline_ingest_cadence_s)
 }
 
-/// Seals the hook shim's offline spool on the first tick after start and then on a cadence; a
+/// Seals pending offline hook spool batches on the first tick after start and then on a cadence; a
 /// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
 fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
-    match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
-        Ok(report) if report.is_quiet() => {}
-        Ok(report) => tracing::info!(
-            sealed = report.sealed,
-            remaining = report.remaining,
-            malformed = report.malformed,
-            dropped_by_shim = report.dropped_by_shim,
-            rejected = report.rejected.map(|r| r.as_str()),
-            "offline hook spool sealed into the audit spool"
-        ),
-        Err(error) => tracing::warn!(%error, "offline hook spool ingest deferred"),
+    for _ in 0..MAX_HOOK_SPOOL_BATCHES_PER_TICK {
+        match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
+            Ok(report) if report.is_quiet() => break,
+            Ok(report) => {
+                tracing::info!(
+                    sealed = report.sealed,
+                    remaining = report.remaining,
+                    malformed = report.malformed,
+                    dropped_by_shim = report.dropped_by_shim,
+                    rejected = report.rejected.map(|r| r.as_str()),
+                    "offline hook spool sealed into the audit spool"
+                );
+                if report.remaining > 0 {
+                    break;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "offline hook spool ingest deferred");
+                break;
+            }
+        }
     }
 }
 

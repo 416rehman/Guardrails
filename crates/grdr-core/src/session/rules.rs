@@ -9,6 +9,10 @@ use std::sync::OnceLock;
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
+use super::rules_parse::{
+    fail_closed_fallback_ruleset, parse_action_class, parse_dynamic_label,
+    parse_escalation_verdict, parse_grade,
+};
 use crate::analyze::TargetAnalysis;
 use crate::detect::types::DetectError;
 use crate::detect::yaml::{YamlValue, parse_yaml};
@@ -17,7 +21,6 @@ const EMBEDDED_ESSENTIALS_SESSION_YAML: &str =
     include_str!("../../../../packs/essentials/session-rules.yaml");
 const EMBEDDED_EXTENDED_SESSION_YAML: &str =
     include_str!("../../../../packs/detections/session-rules.yaml");
-const FALLBACK_FAIL_CLOSED_RULE_ID: &str = "session.fail-closed-parse-error";
 const MAX_SESSION_RULE_WINDOW_SECS: u64 = 86_400;
 const MAX_SESSION_RULE_THRESHOLD: u32 = 10_000;
 
@@ -25,8 +28,7 @@ static DEFAULT_RULES_CACHE: OnceLock<Result<SessionRuleSet, DetectError>> = Once
 
 pub use super::inheritance::LabelScope;
 use super::inheritance::{
-    load_embedded_label_scopes, merge_label_scope_map, parse_action_class, parse_dynamic_label,
-    parse_escalation_verdict, parse_grade, parse_label_scope, parse_label_scopes_value,
+    load_embedded_label_scopes, merge_label_scope_map, parse_label_scope, parse_label_scopes_value,
     record_rule_label_scope,
 };
 
@@ -406,10 +408,26 @@ fn label_is_active(
 ) -> bool {
     match key {
         DynamicLabelKey::Always => true,
-        DynamicLabelKey::Core(lbl) => labels.contains(lbl),
+        DynamicLabelKey::Core(lbl) => {
+            labels.contains(lbl)
+                || extra_labels.contains(lbl.as_str())
+                || match lbl {
+                    SessionLabel::CredentialAccessed => {
+                        extra_labels.contains("credential-accessed")
+                            || extra_labels.contains("secret-read")
+                    }
+                    SessionLabel::UntrustedWebFetched => {
+                        extra_labels.contains("untrusted-web-fetched")
+                    }
+                    SessionLabel::RepeatedDenials => extra_labels.contains("repeated-denials"),
+                    SessionLabel::TaintedExfilRisk => extra_labels.contains("tainted-exfil-risk"),
+                }
+        }
         DynamicLabelKey::Named(name) => match name.as_str() {
             "secret-read" => {
-                labels.contains(&SessionLabel::CredentialAccessed) || extra_labels.contains(name)
+                labels.contains(&SessionLabel::CredentialAccessed)
+                    || extra_labels.contains(name)
+                    || extra_labels.contains("credential-accessed")
             }
             "untrusted-input" => {
                 labels.contains(&SessionLabel::UntrustedWebFetched)
@@ -417,6 +435,7 @@ fn label_is_active(
                     || extra_labels.contains("untrusted-mcp")
                     || extra_labels.contains("untrusted-repo")
                     || extra_labels.contains("untrusted-paste")
+                    || extra_labels.contains("untrusted-web")
             }
             _ => extra_labels.contains(name),
         },
@@ -437,36 +456,4 @@ fn escalation_rank(esc: &DynamicSessionEscalation) -> (u8, u8) {
         ApprovalGrade::G0 => 1,
     };
     (v_rank, g_rank)
-}
-
-fn fail_closed_fallback_ruleset() -> SessionRuleSet {
-    SessionRuleSet {
-        pack_id: "grdr.fail-closed".into(),
-        rules: vec![SessionRuleSpec {
-            id: FALLBACK_FAIL_CLOSED_RULE_ID.into(),
-            when_label: DynamicLabelKey::Always,
-            label_scope: None,
-            action_classes: vec![
-                ActionClass::Exec,
-                ActionClass::FileWrite,
-                ActionClass::FileDelete,
-                ActionClass::NetRequest,
-                ActionClass::NetConnect,
-                ActionClass::DataFlow,
-                ActionClass::LlmRequest,
-                ActionClass::McpCall,
-                ActionClass::CredUse,
-                ActionClass::ConfigChange,
-                ActionClass::Elevate,
-            ],
-            min_risk_score: None,
-            count_threshold: None,
-            window_secs: None,
-            verdict: Verdict::Deny,
-            min_grade: ApprovalGrade::G3,
-            reason: "Session rules failed validation; failing closed on sensitive actions.".into(),
-            next_step: "Inspect embedded session-rules pack integrity.".into(),
-        }],
-        label_scopes: BTreeMap::new(),
-    }
 }
