@@ -1340,7 +1340,7 @@ async fn active_peer_auth_failure_fails_closed_even_when_floor_exists() {
 fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
     use grdr_run::linux_probe::AgentCataloguePolicy;
 
-    let embedded = AgentCataloguePolicy::embedded();
+    let embedded = AgentCataloguePolicy::embedded().unwrap();
     assert!(embedded.supports_delegation("codex", true));
     assert!(embedded.supports_delegation("claude", true));
     assert!(embedded.supports_delegation("cursor", true));
@@ -1348,8 +1348,9 @@ fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
     assert!(!embedded.supports_delegation("codex", false));
 
     let custom_yaml = "\
-agents:\n  - id: custom-sandbox-agent\n    aliases: [csa]\n    catalogue_tier: A\n    containment_default: guided\n    hook:\n      supported: true\n";
-    let custom = AgentCataloguePolicy::from_yaml_str(custom_yaml);
+schema: grdr.catalogue/v1alpha1\nid: custom-sandbox-agent\naliases: [csa]\nname: Custom Sandbox Agent\ncatalogue_tier: A\ncontainment_default: guided\nroutes:\n  binaries: [csa]\nhook:\n  supported: true\n  config_rel: .csa/hooks.json\n";
+    let catalogue = grdr_agents::AgentCatalogue::from_agent_yamls([custom_yaml]).unwrap();
+    let custom = AgentCataloguePolicy::from_catalogue(&catalogue);
     assert!(custom.supports_delegation("csa", true));
     assert!(!custom.supports_delegation("codex", true));
 

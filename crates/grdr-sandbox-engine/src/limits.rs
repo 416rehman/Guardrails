@@ -32,12 +32,6 @@ pub(crate) fn seccomp_denied_rules_max() -> usize {
         .map_or(0, |limits| limits.endpoint.sandbox.seccomp_denied_rules_max)
 }
 
-pub(crate) fn catalogue_file_max_bytes() -> u64 {
-    EMBEDDED.as_ref().map_or(0, |limits| {
-        limits.endpoint.linux_sensor.catalogue_file_max_bytes
-    })
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
@@ -48,7 +42,6 @@ mod tests {
     fn the_embedded_file_names_the_bridge_bounds() {
         assert!(sandbox(|limits| limits.bridge_io_timeout_s) > 0);
         assert!(sandbox(|limits| limits.bridge_connections_max) > 0);
-        assert!(catalogue_file_max_bytes() > 0);
         assert!(!helper_exec_wait().is_zero());
     }
 }

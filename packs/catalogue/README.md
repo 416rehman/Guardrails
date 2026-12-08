@@ -1,12 +1,11 @@
 # catalogue
 
-The list of AI agents Guardrails knows about, written as data. Discovery, hook installation and the hook program read it, so support for an agent is a file here and not a code change.
+The list of AI agents Guardrails knows about, written as data. Each agent is described once, in one file, and everything else that names agents comes from that file: discovery, hook installation, the hook program's answer format, the folders every Mode protects, the program names the SIEM exports match, macOS containment, the console and desktop icons, and the support tier. Support for a new agent is one new file here.
 
 ## What it contains
 
-- `agents/<name>.yaml`: one file per agent. Each gives the name, vendor, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`) and where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders). 17 agents are described: Aider, Amazon Q, Antigravity, Claude Code, Cline, Codex, Continue, Cursor, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
-- `catalogue.yaml`: all of the agent entries in one file. The build embeds this one, and a test fails if it drifts from `agents/`.
-- `hook-dialects.yaml`: how to read each agent's hook event and how to answer it, including `fields`, the payload keys that name each fact (a key may name only one).
+- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders) and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
+- `hook-classification.yaml`: the agent-agnostic rules that sort a hook call's tool and event names into action classes, and `fields`, the payload keys that name each fact (a key may name only one, and no agent's session key may name another fact).
 - `model-endpoints.yaml`: the environment variables that set an agent's model base URL, and the prefix of decoy credentials.
 - `attribution-hops.yaml`: helper programs (container runtimes and similar) that sit between an agent and what it runs, used to keep an action attributed to the right agent.
 
@@ -17,9 +16,14 @@ cargo run -p grdr -- scan
 cargo test -p grdr-agents --locked
 ```
 
-To add an agent, follow [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md).
+To add an agent, follow [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md). Every list that names agents is generated from these files: the agent control paths ([`agents/lists/agent-control-files.yaml`](../agents/lists/agent-control-files.yaml)), the L0 agent images ([`lists/l0-agent-images.yaml`](../lists/l0-agent-images.yaml)) and the `packs/l0/` exports, the fast-floor tables, the WASM Essentials pack, the launcher and macOS sensor tables and the agent support list. After changing an agent, regenerate them all with one command; CI fails when a checked-in copy is stale:
+
+```sh
+cargo run -p grdr-interface-gen
+cargo run -p grdr-interface-gen -- --check
+```
 
 ## Related
 
-- [`grdr-agents`](../../crates/grdr-agents/): reads the catalogue.
-- [`grdr-hook`](../../programs/grdr-hook/): reads the hook dialects.
+- [`grdr-agents`](../../crates/grdr-agents/): reads the catalogue and writes the derived lists.
+- [`grdr-hook`](../../programs/grdr-hook/): compiles the hook formats in at build time.
