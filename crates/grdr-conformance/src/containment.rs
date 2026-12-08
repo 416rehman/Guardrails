@@ -306,6 +306,12 @@ fn verify_compile_down_soundness_d12(now: Timestamp) -> Result<(), ConformanceEr
                 continue;
             }
             for pattern in &native.deny_patterns {
+                // A folder pattern is probed with a file inside it; a file pattern names the file.
+                let target = if pattern.ends_with('/') {
+                    format!("{pattern}settings.json")
+                } else {
+                    pattern.clone()
+                };
                 let probe = ActionAttempt {
                     id: "probe-d12".into(),
                     session_id: "ses_d12".into(),
@@ -314,7 +320,7 @@ fn verify_compile_down_soundness_d12(now: Timestamp) -> Result<(), ConformanceEr
                     agent_name: "claude-code".into(),
                     action_class: *class,
                     control_point: ControlPoint::Hook,
-                    target: format!("{pattern}settings.json"),
+                    target,
                     summary: "compile-down soundness probe".into(),
                     timestamp: now,
                     ..Default::default()

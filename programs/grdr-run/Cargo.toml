@@ -12,6 +12,7 @@ renders = "none"
 
 [dependencies]
 clap = { workspace = true }
+grdr-agents = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }

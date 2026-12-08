@@ -1289,15 +1289,44 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
     );
 
     let reg = DialectRegistry::embedded();
-    let gemini = reg.resolve("antigravity").expect("alias resolves");
-    assert_eq!(gemini.id, "gemini");
+    let gemini = reg.resolve("gemini").expect("alias resolves");
+    assert_eq!(gemini.id, "gemini-cli");
     assert_eq!(gemini.response_format, ResponseEnvelope::DecisionReason);
+    let agy = reg.resolve("agy").expect("alias resolves");
+    assert_eq!(agy.id, "antigravity");
+    let copilot = reg
+        .resolve("copilot-cli")
+        .expect("catalogue alias resolves");
+    assert_eq!(copilot.id, "github-copilot");
     assert!(reg.resolve("roo-code").is_none(), "no format declared");
     assert!(reg.resolve("auto").is_none());
     assert!(reg.infer("NoSuchEvent", "no_such_tool", "").is_none());
     assert_eq!(
         reg.infer("BeforeTool", "", "").map(|d| d.id),
-        Some("gemini")
+        Some("gemini-cli")
+    );
+    assert_eq!(
+        reg.infer("TaskStart", "", "").map(|d| d.id),
+        Some("cline"),
+        "unique all_events fallback should attribute TaskStart without session key"
+    );
+    assert_eq!(
+        reg.infer("afterShellExecution", "", "").map(|d| d.id),
+        Some("cursor"),
+        "unique all_events fallback should attribute afterShellExecution without session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "").is_none(),
+        "shared PreToolUse must stay unattributed without dialect session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "sessionId").is_none(),
+        "generic sessionId must not break tie on shared PreToolUse"
+    );
+    assert!(
+        reg.unformatted_supported_events.contains(&"PreToolUse")
+            && reg.unformatted_supported_events.contains(&"PostToolUse"),
+        "unformatted hook-supported agents should contribute supported events"
     );
 
     let dialect_retry_token = format!("rty_{:032x}", 5u128);
