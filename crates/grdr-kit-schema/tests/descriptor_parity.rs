@@ -25,6 +25,31 @@ const FORBIDDEN_MESSAGES: &[&str] = &[
     "grdr.event.v1alpha1.Event",
 ];
 const FIELD_TYPE_MESSAGE: i32 = 11;
+const FIELD_TYPE_ENUM: i32 = 14;
+const FORBIDDEN_ENUMS: &[&str] = &[
+    "grdr.common.v1alpha1.Mode",
+    "grdr.common.v1alpha1.Verdict",
+    "grdr.common.v1alpha1.AssuranceLevel",
+    "grdr.common.v1alpha1.ApprovalGrade",
+    "grdr.common.v1alpha1.ApprovalStatus",
+    "grdr.common.v1alpha1.GrantScope",
+    "grdr.common.v1alpha1.KillScope",
+    "grdr.common.v1alpha1.KillAction",
+    "grdr.common.v1alpha1.KillState",
+    "grdr.common.v1alpha1.FindingClass",
+    "grdr.common.v1alpha1.FindingSeverity",
+    "grdr.common.v1alpha1.FindingLifecycle",
+    "grdr.common.v1alpha1.EvidenceKind",
+    "grdr.common.v1alpha1.ControlStrength",
+    "grdr.common.v1alpha1.OnFailure",
+    "grdr.common.v1alpha1.TamperGrade",
+    "grdr.common.v1alpha1.Disposition",
+    "grdr.common.v1alpha1.ContainmentMode",
+    "grdr.common.v1alpha1.CredentialMode",
+    "grdr.common.v1alpha1.RiskTier",
+];
+const FORBIDDEN_IMPORT_PREFIXES: &[&str] = &["grdr/decision/", "grdr/finding/", "grdr/assurance/"];
+const FORBIDDEN_PROTO_FILES: &[&str] = &["grdr/event/v1alpha1/event.proto"];
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 struct RawFileDescriptorSet {
@@ -391,6 +416,27 @@ fn check_enum_parity<E: WireEnumCodec + TryFrom<i32>>(
     Ok(())
 }
 
+fn check_forbidden_type_name(normalized: &str, kind: &str, root: &str) -> Result<(), String> {
+    for pkg in FORBIDDEN_PACKAGES {
+        if normalized.starts_with(pkg) {
+            return Err(format!(
+                "forbidden package {kind} reachable from {root}: {normalized}"
+            ));
+        }
+    }
+    if FORBIDDEN_MESSAGES.contains(&normalized) {
+        return Err(format!(
+            "forbidden envelope/action message reachable from {root}: {normalized}"
+        ));
+    }
+    if FORBIDDEN_ENUMS.contains(&normalized) {
+        return Err(format!(
+            "forbidden verdict/assurance/finding enum reachable from {root}: {normalized}"
+        ));
+    }
+    Ok(())
+}
+
 fn check_reachable_verdict_isolation(
     root: &str,
     msgs: &BTreeMap<String, &RawDescriptor>,
@@ -402,26 +448,65 @@ fn check_reachable_verdict_isolation(
         if !visited.insert(normalized.to_owned()) {
             continue;
         }
-        for pkg in FORBIDDEN_PACKAGES {
-            if normalized.starts_with(pkg) {
-                return Err(format!(
-                    "forbidden package message reachable from {root}: {normalized}"
-                ));
-            }
-        }
-        if FORBIDDEN_MESSAGES.contains(&normalized) {
-            return Err(format!(
-                "forbidden envelope/action message reachable from {root}: {normalized}"
-            ));
-        }
+        check_forbidden_type_name(normalized, "message", root)?;
         let desc = msgs
             .get(normalized)
             .ok_or_else(|| format!("missing reachable message descriptor: {normalized}"))?;
         for field in &desc.field {
-            if field.r#type == Some(FIELD_TYPE_MESSAGE)
-                && let Some(target) = field.type_name.as_deref()
-            {
+            let Some(target) = field.type_name.as_deref() else {
+                continue;
+            };
+            if field.r#type == Some(FIELD_TYPE_MESSAGE) {
                 queue.push(target.to_owned());
+            } else if field.r#type == Some(FIELD_TYPE_ENUM) {
+                check_forbidden_type_name(target.trim_start_matches('.'), "enum", root)?;
+            }
+        }
+    }
+    Ok(visited)
+}
+
+fn check_transitive_proto_imports(set: &RawFileDescriptorSet) -> Result<BTreeSet<String>, String> {
+    let mut files_by_name = BTreeMap::new();
+    let mut queue = Vec::new();
+    for file in &set.file {
+        if let Some(name) = file.name.as_deref() {
+            files_by_name.insert(name, file);
+            if file.package.as_deref() == Some("grdr.kit.v1alpha1") {
+                queue.push(name.to_owned());
+            }
+        }
+    }
+    ensure(
+        !queue.is_empty(),
+        "descriptor set missing grdr.kit.v1alpha1 files".to_owned(),
+    )?;
+    let mut visited = BTreeSet::new();
+    while let Some(file_name) = queue.pop() {
+        if !visited.insert(file_name.clone()) {
+            continue;
+        }
+        if let Some(file) = files_by_name.get(file_name.as_str()) {
+            if let Some(pkg) = file.package.as_deref() {
+                for forbidden_pkg in FORBIDDEN_PACKAGES {
+                    if pkg.starts_with(forbidden_pkg) {
+                        return Err(format!(
+                            "forbidden package {pkg} reachable via transitive proto import {file_name}"
+                        ));
+                    }
+                }
+            }
+            for dep in &file.dependency {
+                ensure(
+                    FORBIDDEN_IMPORT_PREFIXES
+                        .iter()
+                        .all(|prefix| !dep.starts_with(prefix))
+                        && !FORBIDDEN_PROTO_FILES.contains(&dep.as_str()),
+                    format!("kit file {file_name} transitively imports forbidden proto {dep}"),
+                )?;
+                if files_by_name.contains_key(dep.as_str()) {
+                    queue.push(dep.clone());
+                }
             }
         }
     }
@@ -909,26 +994,67 @@ fn kit_event_cannot_reach_decision_finding_assurance_or_action() -> Result<(), S
         "expected ExecAction in reachable set",
     )?;
 
-    // Verify no kit file imports decision, finding, or assurance packages.
-    for file in &set.file {
-        if file.package.as_deref() == Some("grdr.kit.v1alpha1") {
-            for dep in &file.dependency {
-                ensure(
-                    !dep.starts_with("grdr/decision/")
-                        && !dep.starts_with("grdr/finding/")
-                        && !dep.starts_with("grdr/assurance/"),
-                    format!("kit file {:?} imports forbidden package {dep}", file.name),
-                )?;
-            }
-        }
-    }
+    // Verify kit files and all transitive .proto dependencies exclude decision, finding, assurance, and raw Event.
+    let imported_files = check_transitive_proto_imports(&set)?;
+    ensure(
+        imported_files.contains("grdr/event/v1alpha1/envelope.proto")
+            && imported_files.contains("grdr/event/v1alpha1/action.proto"),
+        format!("expected transitive envelope/action imports, got {imported_files:?}"),
+    )?;
 
-    // Negative test: injecting any forbidden package reference fails the reachability gate.
-    for (label, forbidden_target) in [
-        ("decision", ".grdr.decision.v1alpha1.DecisionRecord"),
-        ("finding", ".grdr.finding.v1alpha1.Finding"),
-        ("assurance", ".grdr.assurance.v1alpha1.AssuranceRecord"),
-        ("action", ".grdr.event.v1alpha1.Action"),
+    // Negative test: injecting any forbidden message or enum reference fails the reachability gate.
+    for (label, field_type, forbidden_target) in [
+        (
+            "decision_msg",
+            FIELD_TYPE_MESSAGE,
+            ".grdr.decision.v1alpha1.DecisionRecord",
+        ),
+        (
+            "finding_msg",
+            FIELD_TYPE_MESSAGE,
+            ".grdr.finding.v1alpha1.Finding",
+        ),
+        (
+            "assurance_msg",
+            FIELD_TYPE_MESSAGE,
+            ".grdr.assurance.v1alpha1.AssuranceRecord",
+        ),
+        (
+            "action_msg",
+            FIELD_TYPE_MESSAGE,
+            ".grdr.event.v1alpha1.Action",
+        ),
+        (
+            "decision_enum",
+            FIELD_TYPE_ENUM,
+            ".grdr.decision.v1alpha1.DecisionKind",
+        ),
+        (
+            "finding_enum",
+            FIELD_TYPE_ENUM,
+            ".grdr.finding.v1alpha1.FindingRule",
+        ),
+        (
+            "assurance_enum",
+            FIELD_TYPE_ENUM,
+            ".grdr.assurance.v1alpha1.AssuranceTier",
+        ),
+        (
+            "common_verdict",
+            FIELD_TYPE_ENUM,
+            ".grdr.common.v1alpha1.Verdict",
+        ),
+        ("common_mode", FIELD_TYPE_ENUM, ".grdr.common.v1alpha1.Mode"),
+        (
+            "common_assurance",
+            FIELD_TYPE_ENUM,
+            ".grdr.common.v1alpha1.AssuranceLevel",
+        ),
+        (
+            "common_finding_class",
+            FIELD_TYPE_ENUM,
+            ".grdr.common.v1alpha1.FindingClass",
+        ),
     ] {
         let mut mutated = set.clone();
         mutated.file.push(RawFileDescriptor {
@@ -940,7 +1066,7 @@ fn kit_event_cannot_reach_decision_finding_assurance_or_action() -> Result<(), S
                 field: vec![RawFieldDescriptor {
                     name: Some(label.into()),
                     number: Some(1),
-                    r#type: Some(FIELD_TYPE_MESSAGE),
+                    r#type: Some(field_type),
                     type_name: Some(forbidden_target.into()),
                     raw_options: None,
                 }],
@@ -958,6 +1084,43 @@ fn kit_event_cannot_reach_decision_finding_assurance_or_action() -> Result<(), S
         ensure(
             err.contains("forbidden"),
             format!("unexpected error for {label}: {err}"),
+        )?;
+    }
+
+    // Negative test: injecting a forbidden transitive import on an indirect dependency fails.
+    for (target_file, forbidden_dep) in [
+        (
+            "grdr/event/v1alpha1/action.proto",
+            "grdr/decision/v1alpha1/decision.proto",
+        ),
+        (
+            "grdr/event/v1alpha1/envelope.proto",
+            "grdr/finding/v1alpha1/finding.proto",
+        ),
+        (
+            "grdr/entity/v1alpha1/entity.proto",
+            "grdr/assurance/v1alpha1/assurance.proto",
+        ),
+        (
+            "grdr/event/v1alpha1/envelope.proto",
+            "grdr/event/v1alpha1/event.proto",
+        ),
+    ] {
+        let mut mutated = set.clone();
+        let file = mutated
+            .file
+            .iter_mut()
+            .find(|f| f.name.as_deref() == Some(target_file))
+            .ok_or_else(|| format!("missing expected transitive dependency {target_file}"))?;
+        file.dependency.push(forbidden_dep.into());
+        let err = check_transitive_proto_imports(&mutated)
+            .err()
+            .ok_or_else(|| {
+                format!("expected transitive import isolation failure for {target_file} -> {forbidden_dep}")
+            })?;
+        ensure(
+            err.contains("forbidden"),
+            format!("unexpected transitive import error for {forbidden_dep}: {err}"),
         )?;
     }
     Ok(())

@@ -7,11 +7,27 @@
 
 use std::fmt;
 
-use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::kit::{KitEnvelope, KitEvent, KitIdentity, kit_event};
+
+const KNOWN_FIELDS: &[&str] = &[
+    "envelope",
+    "identity",
+    "agentDetected",
+    "agentRemoved",
+    "sessionStarted",
+    "sessionEnded",
+    "promptSubmitted",
+    "toolCall",
+    "mcpCall",
+    "fileAccess",
+    "secretAccess",
+    "networkEgress",
+    "kitHealth",
+];
 
 struct KitEventVisitor;
 
@@ -131,8 +147,8 @@ impl<'de> Visitor<'de> for KitEventVisitor {
                     let v = map.next_value()?;
                     set_payload(&mut payload, "kitHealth", kit_event::Payload::KitHealth(v))?;
                 }
-                _ => {
-                    let _ = map.next_value::<IgnoredAny>()?;
+                other => {
+                    return Err(de::Error::unknown_field(other, KNOWN_FIELDS));
                 }
             }
         }

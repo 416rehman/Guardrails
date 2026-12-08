@@ -21,12 +21,12 @@ pub struct ProtoTimestamp {
     pub nanos: i32,
 }
 
+struct TsVisitor;
+
 impl ProtoTimestamp {
     /// Known protobuf wire field tags for `google.protobuf.Timestamp`.
     pub const KNOWN_TAGS: &'static [u32] = &[1, 2];
 }
-
-struct TsVisitor;
 
 impl<'de> Visitor<'de> for TsVisitor {
     type Value = ProtoTimestamp;

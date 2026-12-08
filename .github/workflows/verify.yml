@@ -554,10 +554,9 @@ jobs:
           tar -xf "$base_dir/base.tar" -C "$base_dir"
           (cd "$base_dir/contracts/proto" && "$BUF_FOLDER/buf" build --exclude-source-info -o "../../base.binpb")
           (cd contracts/proto && "$BUF_FOLDER/buf" lint --path grdr/kit)
+          (cd contracts/proto && "$BUF_FOLDER/buf" breaking --against "../../$base_dir/base.binpb")
           if [ -n "$(git ls-tree -r --name-only "$merge_base" -- contracts/proto/grdr/kit)" ]; then
-            (cd contracts/proto && "$BUF_FOLDER/buf" breaking --against "../../$base_dir/base.binpb" --path grdr/kit)
-          else
-            (cd contracts/proto && "$BUF_FOLDER/buf" breaking --against "../../$base_dir/base.binpb")
+            (cd contracts/proto && "$BUF_FOLDER/buf" breaking --config '{"version":"v2","modules":[{"path":"."}],"breaking":{"use":["FILE"]}}' --against "../../$base_dir/base.binpb" --path grdr/kit)
           fi
 
   qa-e2e:

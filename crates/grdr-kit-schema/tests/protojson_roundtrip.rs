@@ -468,6 +468,27 @@ fn protojson_accepts_canonical_proto_names_and_rejects_invalid_inputs() -> Resul
         format!("expected ProtoJson error for duplicate oneof arms, got {res_dup:?}"),
     )?;
 
+    for (label, bad_json) in [
+        (
+            "unknown oneof arm",
+            r#"{"unknownArm":{"agentSlug":"codex"}}"#,
+        ),
+        (
+            "unknown top-level key with envelope",
+            r#"{"envelope":{"eventId":"evt_1"},"unknownArm":{}}"#,
+        ),
+        (
+            "duplicate envelope field",
+            r#"{"envelope":{"eventId":"evt_1"},"envelope":{"eventId":"evt_2"}}"#,
+        ),
+    ] {
+        let res = KitEvent::from_proto_json(bad_json);
+        ensure(
+            matches!(res, Err(KitSchemaError::ProtoJson(_))),
+            format!("expected ProtoJson error for {label}, got {res:?}"),
+        )?;
+    }
+
     let res_bad_proto = KitEvent::decode_proto(&[0xff, 0xff, 0xff]);
     ensure(
         matches!(res_bad_proto, Err(KitSchemaError::DecodeProto(_))),
