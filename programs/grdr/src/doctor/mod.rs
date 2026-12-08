@@ -6,6 +6,7 @@
 //! exit-code policy, and read-only probe orchestration (`D-59`).
 
 pub mod codes;
+mod daemon_probe;
 pub mod model;
 mod probes_core;
 mod probes_crypto;
@@ -30,12 +31,12 @@ use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_inspect::OutputFlags;
 use crate::cli_term::{ExitStatusCode, detect_install_profile};
 use crate::doctor::codes::{CODE_DOC_SERIALIZE, CODE_DOC_UNKNOWN_SECTION};
+use crate::doctor::daemon_probe::SystemDaemonProbe;
 use crate::doctor::model::{
     DOCTOR_SCHEMA_VERSION, DaemonProbePort, DaemonProbeResult, DoctorProbeContext,
     DoctorProbeOptions, DoctorReport, DoctorSectionReport, DoctorSectionState, EnrolmentLoadResult,
     NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
 };
-use crate::doctor::probes_core::SystemDaemonProbe;
 use crate::doctor::probes_env::SystemServerTlsProbe;
 use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor_report_json};
 use crate::doctor::service_probe::SystemServiceProbe;
@@ -362,35 +363,14 @@ pub fn load_enrolment_readonly(
 }
 
 fn default_readonly_state_dir(profile: InstallProfile) -> PathBuf {
-    let ns = brand_paths().map_or("grdr", |p| p.namespace);
-    if profile == InstallProfile::Protected {
-        #[cfg(windows)]
-        {
-            let data_dir = brand_paths().map_or("grdr", |p| p.windows_data_dir);
-            let candidate = PathBuf::from(r"C:\ProgramData")
-                .join(data_dir)
-                .join("state");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let candidate = PathBuf::from("/Library/Application Support")
-                .join(ns)
-                .join("state");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let candidate = PathBuf::from("/var/lib").join(ns).join("state");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
+    let wire_profile = match profile {
+        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
+        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
+    };
+    if let Some(dirs) = grdr_wire::data_dirs::data_dirs(wire_profile) {
+        return dirs.state_dir;
     }
+    let ns = brand_paths().map_or("grdr", |p| p.namespace);
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)

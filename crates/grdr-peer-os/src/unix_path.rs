@@ -257,3 +257,77 @@ pub fn current_effective_ids() -> Option<(u32, u32)> {
 pub const fn current_effective_ids() -> Option<(u32, u32)> {
     None
 }
+
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "POSIX thread-safe getgrnam_r read-only group lookup"
+)]
+#[must_use]
+pub fn lookup_unix_group_gid(name: &std::ffi::CStr) -> Option<u32> {
+    const MIN_BUF_BYTES: usize = 1024;
+    const MAX_BUF_BYTES: usize = 65_536;
+    // SAFETY: `sysconf` is thread-safe and queries the standard POSIX group buffer hint.
+    let hinted = unsafe { libc::sysconf(libc::_SC_GETGR_R_SIZE_MAX) };
+    let mut buf_len = usize::try_from(hinted)
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(MIN_BUF_BYTES)
+        .clamp(MIN_BUF_BYTES, MAX_BUF_BYTES);
+    loop {
+        let mut buf = vec![0u8; buf_len];
+        let mut grp = std::mem::MaybeUninit::<libc::group>::zeroed();
+        let mut result: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: `name` is NUL-terminated; `grp`, `buf`, and `result` point to valid
+        // exclusive storage of `buf.len()` bytes for the `getgrnam_r` call.
+        let rc = unsafe {
+            libc::getgrnam_r(
+                name.as_ptr(),
+                grp.as_mut_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && buf_len < MAX_BUF_BYTES {
+            buf_len = buf_len.saturating_mul(2).min(MAX_BUF_BYTES);
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: `getgrnam_r` returned 0 with non-null `result` pointing to initialized `grp`.
+        let initialized = unsafe { grp.assume_init() };
+        let gid: u32 = initialized.gr_gid;
+        return Some(gid);
+    }
+}
+
+#[cfg(not(unix))]
+#[must_use]
+pub const fn lookup_unix_group_gid(_name: &std::ffi::CStr) -> Option<u32> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lookup_unix_group_gid;
+
+    #[test]
+    fn nonexistent_group_lookup_returns_none() {
+        assert_eq!(lookup_unix_group_gid(c"grdr-nonexistent-group-926"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_resolves_wheel_and_admin_gids() {
+        assert_eq!(lookup_unix_group_gid(c"wheel"), Some(0));
+        assert_eq!(lookup_unix_group_gid(c"admin"), Some(80));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_resolves_root_gid() {
+        assert_eq!(lookup_unix_group_gid(c"root"), Some(0));
+    }
+}

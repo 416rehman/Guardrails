@@ -639,6 +639,157 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertNotIn(".tar.gz", release_py)
         self.assertNotIn("github.com", release_py)
 
+    def test_homebrew_formula_renders_from_manifest_dist_and_brand(self) -> None:
+        brand = ct.load_brand_contract()
+        tpl_path = rt.ROOT / "deploy" / "packaging" / "homebrew" / "grdr.rb.in"
+        tpl = tpl_path.read_text("utf-8")
+        domain = str(brand["identity"]["domain"])
+        for forbidden in ("Guardrails", "grdr", 'sha256 "0', "0.4.2", "github.com", domain):
+            self.assertNotIn(forbidden, tpl, f"template must not hardcode {forbidden!r}")
+
+        arm_sha = "1" * 64
+        x64_sha = "2" * 64
+        arm_url = "https://github.com/416rehman/Guardrails/releases/download/v0.4.2/grdr-0.4.2-aarch64-apple-darwin-user.tar.zst"
+        x64_url = "https://github.com/416rehman/Guardrails/releases/download/v0.4.2/grdr-0.4.2-x86_64-apple-darwin-user.tar.zst"
+        base_manifest = {
+            "schema_version": "grdr.release-manifest.v1",
+            "bundle_version": "0.4.2",
+            "artefacts": [
+                {
+                    "name": "grdr-0.4.2-aarch64-apple-darwin-user.tar.zst",
+                    "kind": "user-archive",
+                    "os": "macos",
+                    "arch": "aarch64",
+                    "uri": arm_url,
+                    "sha256": arm_sha,
+                },
+                {
+                    "name": "grdr-0.4.2-x86_64-apple-darwin-user.tar.zst",
+                    "kind": "user-archive",
+                    "os": "macos",
+                    "arch": "x86_64",
+                    "uri": x64_url,
+                    "sha256": x64_sha,
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_file = tmp_path / "release-manifest.json"
+            manifest_file.write_text(json.dumps(base_manifest), "utf-8")
+            out_file = tmp_path / "tap" / "Formula" / "grdr.rb"
+
+            rc = rt.main(["homebrew-formula", "--manifest", str(manifest_file), "--out", str(out_file)])
+            self.assertEqual(rc, 0)
+            rendered = out_file.read_text("utf-8")
+            self.assertIn("class Grdr < Formula", rendered)
+            self.assertNotIn('version "', rendered)
+            self.assertIn(f'url "{arm_url}"', rendered)
+            self.assertIn(f'sha256 "{arm_sha}"', rendered)
+            self.assertIn(f'url "{x64_url}"', rendered)
+            self.assertIn(f'sha256 "{x64_sha}"', rendered)
+            self.assertIn(f'desc "{brand["identity"]["description"]}"', rendered)
+            self.assertIn(f'homepage "{brand["links"]["homepage"]}"', rendered)
+            self.assertIn('update_authority = "managed"', rendered)
+            self.assertIn('name macos: "homebrew.mxcl.grdr"', rendered)
+            self.assertIn('run [opt_bin/"grdr-daemon", "--profile", "user"]', rendered)
+            self.assertIn("run_at_load true", rendered)
+            self.assertIn("keep_alive successful_exit: false", rendered)
+            self.assertIn('log_path var/"log/grdr/daemon.log"', rendered)
+            self.assertIn('error_log_path var/"log/grdr/daemon.err.log"', rendered)
+            self.assertIn('working_dir "#{Dir.home}/Library/Application Support/grdr"', rendered)
+            self.assertIn("grdr uninstall", rendered)
+            self.assertNotIn("grdr install", rendered)
+            self.assertNotIn(".".join(("io", "guardrails")), rendered)
+
+            for missing_arch in ("aarch64", "x86_64"):
+                broken = {
+                    "schema_version": "grdr.release-manifest.v1",
+                    "bundle_version": "0.4.2",
+                    "artefacts": [a for a in base_manifest["artefacts"] if a["arch"] != missing_arch],
+                }
+                bad_file = tmp_path / f"missing-{missing_arch}.json"
+                bad_file.write_text(json.dumps(broken), "utf-8")
+                with self.assertRaisesRegex(ValueError, missing_arch):
+                    rt.render_homebrew_formula(bad_file)
+
+            alt_brand = tmp_path / "brand.toml"
+            alt_brand.write_text(
+                "\n".join(
+                    [
+                        "[identity]",
+                        'namespace = "acme-shield"',
+                        'product_name = "Acme Shield"',
+                        'description = "Enterprise endpoint guard for agentic workflows"',
+                        "[links]",
+                        'homepage = "https://acme-shield.example"',
+                        "[legal]",
+                        'licence = "Apache-2.0"',
+                    ]
+                )
+                + "\n",
+                "utf-8",
+            )
+            alt_dist = tmp_path / "dist.toml"
+            alt_dist.write_text(
+                "\n".join(
+                    [
+                        "[endpoints]",
+                        'release_origin = "https://downloads.acme-shield.example/releases"',
+                        "[registries]",
+                        'homebrew_tap = "acme/tools"',
+                    ]
+                )
+                + "\n",
+                "utf-8",
+            )
+            alt_manifest = {
+                "schema_version": "grdr.release-manifest.v1",
+                "bundle_version": "0.4.2",
+                "artefacts": [
+                    {
+                        "name": "acme-shield-0.4.2-aarch64-apple-darwin-user.tar.zst",
+                        "kind": "user-archive",
+                        "os": "macos",
+                        "arch": "aarch64",
+                        "uri": "v0.4.2/acme-shield-0.4.2-aarch64-apple-darwin-user.tar.zst",
+                        "sha256": arm_sha,
+                    },
+                    {
+                        "name": "acme-shield-0.4.2-x86_64-apple-darwin-user.tar.zst",
+                        "kind": "user-archive",
+                        "os": "macos",
+                        "arch": "x86_64",
+                        "uri": "v0.4.2/acme-shield-0.4.2-x86_64-apple-darwin-user.tar.zst",
+                        "sha256": x64_sha,
+                    },
+                ],
+            }
+            alt_manifest_file = tmp_path / "alt-manifest.json"
+            alt_manifest_file.write_text(json.dumps(alt_manifest), "utf-8")
+            alt_out = tmp_path / "Formula" / "acme-shield.rb"
+            alt_rendered = rt.render_homebrew_formula(
+                alt_manifest_file, alt_out, dist_path=alt_dist, brand_path=alt_brand
+            )
+            self.assertIn("class AcmeShield < Formula", alt_rendered)
+            self.assertIn('desc "Enterprise endpoint guard for agentic workflows"', alt_rendered)
+            self.assertIn('homepage "https://acme-shield.example"', alt_rendered)
+            self.assertIn(
+                'url "https://downloads.acme-shield.example/releases/v0.4.2/acme-shield-0.4.2-aarch64-apple-darwin-user.tar.zst"',
+                alt_rendered,
+            )
+            self.assertIn('run [opt_bin/"acme-shield-daemon", "--profile", "user"]', alt_rendered)
+            self.assertIn('name macos: "homebrew.mxcl.acme-shield"', alt_rendered)
+            self.assertIn('working_dir "#{Dir.home}/Library/Application Support/acme-shield"', alt_rendered)
+            self.assertIn('log_path var/"log/acme-shield/daemon.log"', alt_rendered)
+            self.assertIn("To start the Acme Shield user daemon", alt_rendered)
+            self.assertIn("acme-shield uninstall", alt_rendered)
+            self.assertEqual(rt.homebrew_tap_github_repo("acme/tools"), "acme/homebrew-tools")
+            self.assertEqual(rt.homebrew_tap_github_repo("416rehman/guardrails"), "416rehman/homebrew-guardrails")
+            self.assertNotIn("Guardrails", alt_rendered)
+            self.assertNotIn("grdr", alt_rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

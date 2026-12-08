@@ -292,12 +292,15 @@ pub fn autostart_spec_for_platform(
     }
     match os_target {
         "macos" => {
+            let brand =
+                grdr_schema::load_embedded_brand_display().map_err(TrayError::BrandMetadata)?;
+            let label = escape_plist_xml(&brand.macos_agent_label);
             let escaped = escape_plist_xml(binary_path);
             Ok(AutostartSpec {
                 os_target: "macos-launch-agent".to_owned(),
-                path_hint: "~/Library/LaunchAgents/io.guardrails.tray.plist".to_owned(),
+                path_hint: format!("~/Library/LaunchAgents/{}.plist", brand.macos_agent_label),
                 payload: format!(
-                    "<plist version=\"1.0\"><dict><key>Label</key><string>io.guardrails.tray</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--run-mode</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>"
+                    "<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--run-mode</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>"
                 ),
             })
         }

@@ -219,3 +219,56 @@ jobs:
           LINUX_FILES: ${{ needs.unit-lint-linux.outputs.files }}
           MACOS_FILES: ${{ needs.unit-lint-macos.outputs.files }}
         run: echo "$((LINUX_FILES + MACOS_FILES)) files"
+
+  homebrew-smoke:
+    name: homebrew-smoke (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+            target: aarch64-apple-darwin
+          - arch: x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure zstd is installed for .tar.zst formula archives
+        run: command -v zstd >/dev/null || brew install zstd
+      - name: Build macOS user-profile programs for target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ws_pkgs=()
+          while IFS= read -r pkg; do
+            pkg="${pkg//$'\r'/}"
+            [ -n "$pkg" ] && ws_pkgs+=(-p "$pkg")
+          done < <(python3 -I -B deploy/release/release_tools.py list-packages --os macos --archive user --scope workspace)
+          cargo build --locked --target "$TARGET" "${ws_pkgs[@]}"
+      - name: Verify Homebrew formula, brew test, brew services start/restart/stop, and uninstall
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 -I -B deploy/qa/homebrew_cell.py --target "$TARGET" --profile debug

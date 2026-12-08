@@ -1300,3 +1300,51 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn managed_authority_worker_writes_no_slot_binaries_on_init_or_reopen() {
+    let dir = unique_test_dir("grdr-updater-managed-worker");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create managed dir");
+    let clock = grdr_os_clock::SystemClock::new();
+    let cfg = UpdaterWorkerConfig {
+        authority: UpdateAuthority::Managed,
+        install_profile: grdr_model::InstallProfile::User,
+        project_root: None,
+        deployment_root: None,
+        deployment_id: None,
+    };
+
+    let mut worker = UpdaterWorkerState::open_with_config(dir.clone(), cfg.clone(), &clock)
+        .expect("open managed worker");
+    assert!(dir.join("slots.journal.json").is_file());
+    assert!(
+        !dir.join("slot_a.bin").exists() && !dir.join("slot_b.bin").exists(),
+        "managed authority must create zero A/B binary slots on first start"
+    );
+
+    let queried = worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "q-managed".to_string(),
+            action: "query_slots".to_string(),
+            security_floor: 0,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    assert!(
+        queried.ok,
+        "query_slots should succeed under managed: {queried:?}"
+    );
+    drop(worker);
+
+    let reopened = UpdaterWorkerState::open_with_config(dir.clone(), cfg, &clock)
+        .expect("reopen managed worker without slot_a.bin");
+    drop(reopened);
+    assert!(
+        !dir.join("slot_a.bin").exists() && !dir.join("slot_b.bin").exists(),
+        "reopen under managed authority must still keep A/B binary slots absent"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

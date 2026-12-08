@@ -13,6 +13,9 @@ use grdr_wire::peer_auth::Profile;
 use crate::PeerError;
 use crate::fs_open::{OpenNofollowAccess, open_nofollow_file};
 
+#[cfg(any(target_os = "macos", test))]
+const DARWIN_ADMIN_GROUP_GID: u32 = 80;
+
 #[cfg(unix)]
 pub fn verify_open_file_trust(file: &File, protected: bool) -> Result<(), PeerError> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -165,6 +168,54 @@ pub fn verify_open_file_trust(_file: &File, _protected: bool) -> Result<(), Peer
     ))
 }
 
+#[cfg(target_os = "macos")]
+fn macos_admin_group_gid() -> u32 {
+    crate::unix_peer::lookup_unix_group_gid(c"admin").unwrap_or(DARWIN_ADMIN_GROUP_GID)
+}
+
+#[cfg(any(unix, test))]
+fn format_dir_path_error(err: &grdr_wire::peer_types::Refusal) -> PeerError {
+    match err {
+        grdr_wire::peer_types::Refusal::UnsafeEndpointPath(
+            grdr_wire::peer_types::Evidence::PathUnsafe { detail, .. },
+        ) => PeerError::PathUnsafe(format!("{err} ({detail})")),
+        other => PeerError::PathUnsafe(other.to_string()),
+    }
+}
+
+#[cfg(any(unix, test))]
+fn dir_trust_expectation(
+    protected: bool,
+    my_uid: u32,
+    my_gid: u32,
+    extra_user_gids: &[u32],
+) -> PathExpectation {
+    if protected {
+        return PathExpectation {
+            profile: Profile::Protected,
+            trusted_owner_uids: vec![0],
+            trusted_group_gids: vec![0],
+            allow_world_writable_socket_leaf: false,
+        };
+    }
+    let mut trusted_group_gids = Vec::with_capacity(2usize.saturating_add(extra_user_gids.len()));
+    trusted_group_gids.push(0);
+    if !trusted_group_gids.contains(&my_gid) {
+        trusted_group_gids.push(my_gid);
+    }
+    for &gid in extra_user_gids {
+        if !trusted_group_gids.contains(&gid) {
+            trusted_group_gids.push(gid);
+        }
+    }
+    PathExpectation {
+        profile: Profile::User,
+        trusted_owner_uids: vec![0, my_uid],
+        trusted_group_gids,
+        allow_world_writable_socket_leaf: false,
+    }
+}
+
 #[cfg(unix)]
 pub fn verify_open_dir_trust(
     dir: &File,
@@ -196,17 +247,12 @@ pub fn verify_open_dir_trust(
             dir_path.display()
         )));
     }
-    let exp = PathExpectation {
-        profile: if protected {
-            Profile::Protected
-        } else {
-            Profile::User
-        },
-        trusted_owner_uids: if protected { vec![0] } else { vec![0, my_uid] },
-        trusted_group_gids: if protected { vec![0] } else { vec![0, my_gid] },
-        allow_world_writable_socket_leaf: false,
-    };
-    check_directory_path(&facts, &exp).map_err(|e| PeerError::PathUnsafe(e.to_string()))
+    #[cfg(target_os = "macos")]
+    let extra_gids = [macos_admin_group_gid()];
+    #[cfg(not(target_os = "macos"))]
+    let extra_gids: [u32; 0] = [];
+    let exp = dir_trust_expectation(protected, my_uid, my_gid, &extra_gids);
+    check_directory_path(&facts, &exp).map_err(|err| format_dir_path_error(&err))
 }
 
 #[cfg(windows)]
@@ -280,4 +326,135 @@ pub fn verify_open_dir_trust(
     Err(PeerError::Unverifiable(
         "unsupported platform for directory trust check".to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_wire::endpoint::{PathComponentFact, PathNodeKind, check_directory_path};
+    use grdr_wire::peer_auth::{Evidence, Profile, Refusal};
+
+    use crate::PeerError;
+
+    use super::{DARWIN_ADMIN_GROUP_GID, dir_trust_expectation, format_dir_path_error};
+
+    fn dir_fact(
+        path: &str,
+        node_kind: PathNodeKind,
+        owner_uid: u32,
+        gid: u32,
+        posix_mode: u32,
+    ) -> PathComponentFact {
+        PathComponentFact {
+            path: path.to_string(),
+            is_leaf: false,
+            node_kind,
+            owner_uid,
+            gid,
+            posix_mode,
+            dev: 1,
+            ino: 1,
+            post_dev: 1,
+            post_ino: 1,
+        }
+    }
+
+    #[test]
+    fn dir_trust_expectation_keeps_protected_strict_and_deduplicates_user_gids() {
+        let protected = dir_trust_expectation(true, 501, 20, &[DARWIN_ADMIN_GROUP_GID]);
+        assert_eq!(protected.profile, Profile::Protected);
+        assert_eq!(protected.trusted_owner_uids, vec![0]);
+        assert_eq!(protected.trusted_group_gids, vec![0]);
+
+        let user = dir_trust_expectation(false, 501, 20, &[0, 20, DARWIN_ADMIN_GROUP_GID]);
+        assert_eq!(user.profile, Profile::User);
+        assert_eq!(user.trusted_owner_uids, vec![0, 501]);
+        assert_eq!(user.trusted_group_gids, vec![0, 20, DARWIN_ADMIN_GROUP_GID]);
+    }
+
+    #[test]
+    fn homebrew_admin_group_chain_allowed_only_in_user_profile_with_trusted_gid() {
+        let homebrew_chain = vec![
+            dir_fact("/", PathNodeKind::Directory, 0, 0, 0o755),
+            dir_fact("/opt", PathNodeKind::Directory, 0, 0, 0o755),
+            dir_fact(
+                "/opt/homebrew",
+                PathNodeKind::Directory,
+                501,
+                DARWIN_ADMIN_GROUP_GID,
+                0o775,
+            ),
+            dir_fact(
+                "/opt/homebrew/Cellar",
+                PathNodeKind::Directory,
+                501,
+                DARWIN_ADMIN_GROUP_GID,
+                0o775,
+            ),
+            dir_fact(
+                "/opt/homebrew/Cellar/grdr",
+                PathNodeKind::Directory,
+                501,
+                DARWIN_ADMIN_GROUP_GID,
+                0o775,
+            ),
+            dir_fact(
+                "/opt/homebrew/Cellar/grdr/0.1.0",
+                PathNodeKind::Directory,
+                501,
+                DARWIN_ADMIN_GROUP_GID,
+                0o775,
+            ),
+            dir_fact(
+                "/opt/homebrew/Cellar/grdr/0.1.0/bin",
+                PathNodeKind::Directory,
+                501,
+                DARWIN_ADMIN_GROUP_GID,
+                0o775,
+            ),
+        ];
+
+        let user_with_admin = dir_trust_expectation(false, 501, 20, &[DARWIN_ADMIN_GROUP_GID]);
+        assert!(check_directory_path(&homebrew_chain, &user_with_admin).is_ok());
+
+        let user_without_admin = dir_trust_expectation(false, 501, 20, &[]);
+        assert!(check_directory_path(&homebrew_chain, &user_without_admin).is_err());
+
+        let protected = dir_trust_expectation(true, 501, 20, &[DARWIN_ADMIN_GROUP_GID]);
+        assert!(check_directory_path(&homebrew_chain, &protected).is_err());
+
+        let mut foreign_group = homebrew_chain.clone();
+        if let Some(cellar) = foreign_group.get_mut(3) {
+            cellar.gid = 999;
+        }
+        assert!(check_directory_path(&foreign_group, &user_with_admin).is_err());
+
+        let mut world_writable = homebrew_chain;
+        if let Some(bin_dir) = world_writable.last_mut() {
+            bin_dir.posix_mode = 0o777;
+        }
+        assert!(check_directory_path(&world_writable, &user_with_admin).is_err());
+    }
+
+    #[test]
+    fn format_dir_path_error_preserves_unsafe_path_detail_and_redacted_code() {
+        let unsafe_err = Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
+            path: "/opt/homebrew".to_string(),
+            detail: "group-writable ancestor gid not trusted".to_string(),
+        });
+        assert_eq!(
+            format_dir_path_error(&unsafe_err),
+            PeerError::PathUnsafe(format!(
+                "{unsafe_err} (group-writable ancestor gid not trusted)"
+            ))
+        );
+
+        let foreign_err = Refusal::ForeignPeerUid(Evidence::UidMismatch {
+            expected_uids: vec![0],
+            actual_uid: 501,
+        });
+        assert_eq!(
+            format_dir_path_error(&foreign_err),
+            PeerError::PathUnsafe(foreign_err.to_string())
+        );
+    }
 }

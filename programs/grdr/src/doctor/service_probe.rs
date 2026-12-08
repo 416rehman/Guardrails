@@ -175,6 +175,64 @@ fn probe_os_service(profile: InstallProfile) -> ServiceProbeResult {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_user_agent_labels(macos_agent_label: &str, namespace: &str) -> [String; 2] {
+    [
+        macos_agent_label.to_owned(),
+        format!("homebrew.mxcl.{namespace}"),
+    ]
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_user_agent_targets(uid: u32, label: &str) -> [String; 2] {
+    [format!("gui/{uid}/{label}"), format!("user/{uid}/{label}")]
+}
+
+#[cfg(target_os = "macos")]
+fn probe_macos_launchd_target(
+    manager: ServiceManagerKind,
+    label: &str,
+    plist_path: &std::path::Path,
+    target: &str,
+) -> ServiceProbeResult {
+    let installed = plist_path.is_file();
+    match std::process::Command::new("/bin/launchctl")
+        .args(["print", target])
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if stdout.contains("state = running") {
+                ServiceProbeResult::Running {
+                    manager,
+                    service_name: label.to_owned(),
+                    pid: None,
+                }
+            } else {
+                ServiceProbeResult::Stopped {
+                    manager,
+                    service_name: label.to_owned(),
+                    detail: "launchd job loaded but not running".to_owned(),
+                }
+            }
+        }
+        Ok(_) if installed => ServiceProbeResult::Stopped {
+            manager,
+            service_name: label.to_owned(),
+            detail: "plist present but launchd job not loaded".to_owned(),
+        },
+        Ok(_) => ServiceProbeResult::NotInstalled {
+            manager,
+            service_name: label.to_owned(),
+        },
+        Err(err) => ServiceProbeResult::Unavailable {
+            manager,
+            service_name: label.to_owned(),
+            detail: err.to_string(),
+        },
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn probe_os_service(profile: InstallProfile) -> ServiceProbeResult {
     let Ok(paths) = brand_paths() else {
@@ -184,72 +242,56 @@ fn probe_os_service(profile: InstallProfile) -> ServiceProbeResult {
             detail: "brand metadata unavailable".to_owned(),
         };
     };
-    let (manager, label, plist_path, target) = match profile {
-        InstallProfile::Protected => {
-            let label = paths.macos_daemon_label.to_owned();
-            (
-                ServiceManagerKind::LaunchdDaemon,
-                label.clone(),
-                std::path::PathBuf::from("/Library/LaunchDaemons").join(format!("{label}.plist")),
-                format!("system/{label}"),
-            )
-        }
-        InstallProfile::User => {
-            let label = paths.macos_agent_label.to_owned();
-            let plist = std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .map_or_else(
-                    || std::path::PathBuf::from(format!("{label}.plist")),
-                    |h| {
-                        h.join("Library/LaunchAgents")
-                            .join(format!("{label}.plist"))
-                    },
-                );
-            let uid = grdr_peer_os::unix_peer::current_effective_ids().map_or(0, |ids| ids.0);
-            (
+    if profile == InstallProfile::Protected {
+        let label = paths.macos_daemon_label.to_owned();
+        let plist =
+            std::path::PathBuf::from("/Library/LaunchDaemons").join(format!("{label}.plist"));
+        return probe_macos_launchd_target(
+            ServiceManagerKind::LaunchdDaemon,
+            &label,
+            &plist,
+            &format!("system/{label}"),
+        );
+    }
+
+    let uid = grdr_peer_os::unix_peer::current_effective_ids().map_or(0, |ids| ids.0);
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let labels = macos_user_agent_labels(paths.macos_agent_label, paths.namespace);
+    let mut first_stopped = None;
+    let mut first_unavailable = None;
+    for label in &labels {
+        let plist = home.as_ref().map_or_else(
+            || std::path::PathBuf::from(format!("{label}.plist")),
+            |h| {
+                h.join("Library/LaunchAgents")
+                    .join(format!("{label}.plist"))
+            },
+        );
+        for target in macos_user_agent_targets(uid, label) {
+            let result = probe_macos_launchd_target(
                 ServiceManagerKind::LaunchdAgent,
-                label.clone(),
-                plist,
-                format!("gui/{uid}/{label}"),
-            )
-        }
-    };
-    let installed = plist_path.is_file();
-    match std::process::Command::new("/bin/launchctl")
-        .args(["print", &target])
-        .output()
-    {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if stdout.contains("state = running") {
-                ServiceProbeResult::Running {
-                    manager,
-                    service_name: label,
-                    pid: None,
+                label,
+                &plist,
+                &target,
+            );
+            match &result {
+                ServiceProbeResult::Running { .. } => return result,
+                ServiceProbeResult::Stopped { .. } if first_stopped.is_none() => {
+                    first_stopped = Some(result);
                 }
-            } else {
-                ServiceProbeResult::Stopped {
-                    manager,
-                    service_name: label,
-                    detail: "launchd job loaded but not running".to_owned(),
+                ServiceProbeResult::Unavailable { .. } if first_unavailable.is_none() => {
+                    first_unavailable = Some(result);
                 }
+                _ => {}
             }
         }
-        Ok(_) if installed => ServiceProbeResult::Stopped {
-            manager,
-            service_name: label,
-            detail: "plist present but launchd job not loaded".to_owned(),
-        },
-        Ok(_) => ServiceProbeResult::NotInstalled {
-            manager,
-            service_name: label,
-        },
-        Err(err) => ServiceProbeResult::Unavailable {
-            manager,
-            service_name: label,
-            detail: err.to_string(),
-        },
     }
+    first_stopped
+        .or(first_unavailable)
+        .unwrap_or_else(|| ServiceProbeResult::NotInstalled {
+            manager: ServiceManagerKind::LaunchdAgent,
+            service_name: paths.macos_agent_label.to_owned(),
+        })
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -262,5 +304,26 @@ fn probe_os_service(profile: InstallProfile) -> ServiceProbeResult {
         manager,
         service_name: "daemon".to_owned(),
         detail: "unsupported OS service manager".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{macos_user_agent_labels, macos_user_agent_targets};
+
+    #[test]
+    fn macos_user_agent_candidates_include_brand_and_homebrew_labels() {
+        let labels = macos_user_agent_labels("com.guardrailshq.grdr.agent", "grdr");
+        assert_eq!(labels[0], "com.guardrailshq.grdr.agent");
+        assert_eq!(labels[1], "homebrew.mxcl.grdr");
+    }
+
+    #[test]
+    fn macos_user_agent_targets_cover_gui_and_user_domains() {
+        let targets = macos_user_agent_targets(501, "homebrew.mxcl.grdr");
+        assert_eq!(
+            targets,
+            ["gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"]
+        );
     }
 }

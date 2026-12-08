@@ -17,6 +17,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod cli;
 mod data_dir_lock;
 mod decision;
 mod decision_outcome;
@@ -75,8 +76,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use clap::{Parser, ValueEnum};
-use grdr_model::InstallProfile;
+use clap::Parser;
 use grdr_os_clock::SystemClock;
 use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
@@ -89,14 +89,16 @@ use thiserror::Error;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
+    UpdaterSpecConfig, build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child,
+    retire_slot, supervise_children,
 };
+use crate::cli::{Args, CliProfile, has_protected_override, profiles};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides, resolve_worker_bins,
+    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides,
+    resolve_effective_update_authority, resolve_worker_bins,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::SensorThread;
@@ -110,69 +112,6 @@ pub(crate) enum DaemonError {
     InitFailed(String),
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-enum CliProfile {
-    Protected,
-    User,
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "grdr-daemon",
-    about = "Guardrails ADR privileged endpoint daemon"
-)]
-// grdr:allow-s4 independent CLI boolean flags parsed by clap
-struct Args {
-    #[arg(long, value_enum, default_value = "user")]
-    profile: CliProfile,
-    #[arg(long)]
-    data_dir: Option<PathBuf>,
-    #[arg(long)]
-    state_dir: Option<PathBuf>,
-    #[arg(long)]
-    decide_endpoint: Option<String>,
-    #[arg(long)]
-    local_endpoint: Option<String>,
-    #[arg(long)]
-    sensor_ingest_endpoint: Option<String>,
-    #[arg(long)]
-    engine_bin: Option<PathBuf>,
-    #[arg(long)]
-    uplink_bin: Option<PathBuf>,
-    #[arg(long)]
-    updater_bin: Option<PathBuf>,
-    #[arg(long)]
-    proxy_bin: Option<PathBuf>,
-    #[arg(long)]
-    infer_bin: Option<PathBuf>,
-    #[arg(long)]
-    server: Option<String>,
-    /// Connect to the Windows Service Control Manager.
-    #[cfg(windows)]
-    #[arg(long, conflicts_with = "self_test")]
-    service: bool,
-    #[arg(long)]
-    isolated: bool,
-    #[arg(long)]
-    deployment_id: Option<String>,
-    #[arg(long)]
-    pinned_key: Vec<String>,
-    /// Register a public Windows Hello credential from an elevated terminal.
-    #[arg(long, value_name = "FILE", conflicts_with = "self_test")]
-    enrol_approver: Option<PathBuf>,
-    /// Device ID shown by the daemon whose Windows Hello key is being registered.
-    #[arg(long, requires = "enrol_approver")]
-    approval_device_id: Option<String>,
-    #[arg(long = "spki-pin")]
-    spki_pin: Vec<String>,
-    #[arg(long)]
-    self_test: bool,
-    /// Ask the daemon to move its saved state aside and seal an empty one at its next start; run
-    /// with the service stopped.
-    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
-    reset_state: bool,
 }
 
 fn main() -> ExitCode {
@@ -233,13 +172,6 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
     Ok(())
 }
 
-const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
-    match profile {
-        CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
-        CliProfile::User => (InstallProfile::User, Profile::User),
-    }
-}
-
 fn resolve_dirs(args: &Args, profile: Profile) -> Result<(PathBuf, PathBuf), DaemonError> {
     let defaults = data_dirs(profile).ok_or_else(|| {
         DaemonError::InitFailed("brand manifest names no data directory".to_string())
@@ -253,19 +185,6 @@ fn resolve_dirs(args: &Args, profile: Profile) -> Result<(PathBuf, PathBuf), Dae
     };
     let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
     Ok((data_dir, state_dir))
-}
-
-fn has_protected_override(args: &Args) -> bool {
-    args.decide_endpoint.is_some()
-        || args.local_endpoint.is_some()
-        || args.sensor_ingest_endpoint.is_some()
-        || args.engine_bin.is_some()
-        || args.uplink_bin.is_some()
-        || args.updater_bin.is_some()
-        || args.proxy_bin.is_some()
-        || args.infer_bin.is_some()
-        || args.server.is_some()
-        || args.deployment_id.is_some()
 }
 
 fn launch_daemon(args: Args) -> Result<(), DaemonError> {
@@ -331,6 +250,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
+    let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
         WorkerOverrides {
             uplink: args.uplink_bin.as_ref(),
@@ -340,6 +260,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             proxy: args.proxy_bin.as_ref(),
         },
         is_protected,
+        &data_dir,
         &state_dir,
     );
     let mut uplink = UplinkLauncher::new(
@@ -396,10 +317,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             .map(ToOwned::to_owned);
         let spec = build_updater_spec(
             updater_path,
-            &state_dir,
-            &data_dir,
-            updater_dep_id.as_deref(),
-            is_protected,
+            UpdaterSpecConfig {
+                state_dir: &state_dir,
+                data_dir: &data_dir,
+                deployment_id: updater_dep_id.as_deref(),
+                is_protected,
+                authority: update_authority,
+            },
         )?;
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
@@ -475,11 +399,14 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             Ok(dep_id) => {
                 reconcile_updater_child(
                     &state,
-                    &state_dir,
-                    &data_dir,
                     workers.updater.as_deref(),
-                    is_protected,
-                    dep_id,
+                    UpdaterSpecConfig {
+                        state_dir: &state_dir,
+                        data_dir: &data_dir,
+                        deployment_id: dep_id,
+                        is_protected,
+                        authority: update_authority,
+                    },
                     now_wall(),
                 );
             }

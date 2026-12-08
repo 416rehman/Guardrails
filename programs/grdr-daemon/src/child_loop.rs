@@ -16,6 +16,7 @@ use grdr_peer_os::fs_open::create_private_dir_all;
 use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
 use grdr_sandbox_engine::worker::engine_worker_spec;
 use grdr_store_local::fs_hardening::redact_path_label;
+use grdr_wire::install_layout::UpdateAuthorityKind;
 use jiff::Timestamp;
 
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
@@ -54,6 +55,15 @@ pub(crate) struct UplinkArgSpec<'a> {
     pub pinned_keys: &'a [String],
     pub spki_pins: &'a [String],
     pub tls_ca_file: Option<&'a Path>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UpdaterSpecConfig<'a> {
+    pub state_dir: &'a Path,
+    pub data_dir: &'a Path,
+    pub deployment_id: Option<&'a str>,
+    pub is_protected: bool,
+    pub authority: UpdateAuthorityKind,
 }
 
 /// A child command ready to start, with the checked binary handle it must be started from and,
@@ -408,6 +418,7 @@ pub(crate) fn build_updater_args(
     data_dir: &Path,
     deployment_id: Option<&str>,
     install_profile: InstallProfile,
+    authority: UpdateAuthorityKind,
 ) -> Result<Vec<String>, DaemonError> {
     let updater_root = state_dir.join("updater-slots");
     let mut args = vec![
@@ -415,7 +426,7 @@ pub(crate) fn build_updater_args(
         "--state-root".to_string(),
         updater_root.display().to_string(),
         "--authority".to_string(),
-        "self".to_string(),
+        authority.as_str().to_string(),
         "--install-profile".to_string(),
         install_profile.as_str().to_string(),
     ];
@@ -444,54 +455,49 @@ pub(crate) fn build_updater_args(
 
 pub(crate) fn build_updater_spec(
     updater_bin: &Path,
-    state_dir: &Path,
-    data_dir: &Path,
-    deployment_id: Option<&str>,
-    is_protected: bool,
+    cfg: UpdaterSpecConfig<'_>,
 ) -> Result<RestartSpec, DaemonError> {
+    let profile = if cfg.is_protected {
+        InstallProfile::Protected
+    } else {
+        InstallProfile::User
+    };
     Ok(RestartSpec {
         role: ChildRole::Updater,
         uplink_origin: None,
         bin_path: updater_bin.to_path_buf(),
         extra_args: build_updater_args(
-            state_dir,
-            data_dir,
-            deployment_id,
-            if is_protected {
-                InstallProfile::Protected
-            } else {
-                InstallProfile::User
-            },
+            cfg.state_dir,
+            cfg.data_dir,
+            cfg.deployment_id,
+            profile,
+            cfg.authority,
         )?,
-        work_dir: state_dir.to_path_buf(),
-        ladder_path: data_dir.join("updater-ladder.bin"),
-        protected_profile: is_protected,
+        work_dir: cfg.state_dir.to_path_buf(),
+        ladder_path: cfg.data_dir.join("updater-ladder.bin"),
+        protected_profile: cfg.is_protected,
         helper_bins: Vec::new(),
     })
 }
 
 pub(crate) fn reconcile_updater_child(
     state: &DaemonState,
-    state_dir: &Path,
-    data_dir: &Path,
     updater_bin: Option<&Path>,
-    is_protected: bool,
-    deployment_id: Option<&str>,
+    cfg: UpdaterSpecConfig<'_>,
     now: Timestamp,
 ) {
     let Some(bin_path) = updater_bin else {
         retire_slot(&state.updater_child);
         return;
     };
-    let new_spec =
-        match build_updater_spec(bin_path, state_dir, data_dir, deployment_id, is_protected) {
-            Ok(spec) => spec,
-            Err(err) => {
-                tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
-                retire_slot(&state.updater_child);
-                return;
-            }
-        };
+    let new_spec = match build_updater_spec(bin_path, cfg) {
+        Ok(spec) => spec,
+        Err(err) => {
+            tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
+            retire_slot(&state.updater_child);
+            return;
+        }
+    };
     let updated_spec = {
         let Ok(mut slot) = state.updater_child.lock() else {
             return;
@@ -539,20 +545,28 @@ mod tests {
             &data_dir,
             Some("dep-prod-1"),
             InstallProfile::User,
+            UpdateAuthorityKind::Managed,
         )
         .unwrap();
         assert!(args.windows(2).any(|w| w == ["--install-profile", "user"]));
+        assert!(args.windows(2).any(|w| w == ["--authority", "managed"]));
         let protected_args = build_updater_args(
             &state_dir,
             &data_dir,
             Some("dep-prod-1"),
             InstallProfile::Protected,
+            UpdateAuthorityKind::SelfManaged,
         )
         .unwrap();
         assert!(
             protected_args
                 .windows(2)
                 .any(|w| w == ["--install-profile", "protected"])
+        );
+        assert!(
+            protected_args
+                .windows(2)
+                .any(|w| w == ["--authority", "self"])
         );
         assert!(args.windows(2).any(|w| w
             == [
@@ -570,7 +584,14 @@ mod tests {
         );
         for bad in ["", "   ", " dep-1", "dep 1", "dep\t1"] {
             assert!(
-                build_updater_args(&state_dir, &data_dir, Some(bad), InstallProfile::User).is_err(),
+                build_updater_args(
+                    &state_dir,
+                    &data_dir,
+                    Some(bad),
+                    InstallProfile::User,
+                    UpdateAuthorityKind::Managed,
+                )
+                .is_err(),
                 "invalid deployment_id `{bad}` must fail closed instead of being ignored"
             );
         }
@@ -597,18 +618,30 @@ mod tests {
         {
             let mut slot = state.updater_child.lock().expect("slot lock");
             slot.spec = Some(
-                build_updater_spec(&fake_bin, &state_dir, &data_dir, Some("dep-initial"), true)
-                    .expect("initial spec"),
+                build_updater_spec(
+                    &fake_bin,
+                    UpdaterSpecConfig {
+                        state_dir: &state_dir,
+                        data_dir: &data_dir,
+                        deployment_id: Some("dep-initial"),
+                        is_protected: true,
+                        authority: UpdateAuthorityKind::SelfManaged,
+                    },
+                )
+                .expect("initial spec"),
             );
         }
 
         reconcile_updater_child(
             &state,
-            &state_dir,
-            &data_dir,
             Some(&fake_bin),
-            true,
-            Some("dep invalid"),
+            UpdaterSpecConfig {
+                state_dir: &state_dir,
+                data_dir: &data_dir,
+                deployment_id: Some("dep invalid"),
+                is_protected: true,
+                authority: UpdateAuthorityKind::SelfManaged,
+            },
             now,
         );
         {
@@ -622,11 +655,14 @@ mod tests {
 
         reconcile_updater_child(
             &state,
-            &state_dir,
-            &data_dir,
             Some(&fake_bin),
-            true,
-            Some("dep-recovered"),
+            UpdaterSpecConfig {
+                state_dir: &state_dir,
+                data_dir: &data_dir,
+                deployment_id: Some("dep-recovered"),
+                is_protected: true,
+                authority: UpdateAuthorityKind::SelfManaged,
+            },
             now,
         );
         {

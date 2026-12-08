@@ -437,6 +437,15 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_path.rs"
+symbol = "lookup_unix_group_gid"
+lines = "261-304"
+invariant = "Calls thread-safe sysconf(_SC_GETGR_R_SIZE_MAX) and POSIX getgrnam_r into exclusively owned stack MaybeUninit<libc::group> and clamped Vec<u8> buffer, doubling up to MAX_BUF_BYTES on ERANGE and only calling assume_init when rc == 0 and result is non-null."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_at_sys.rs"
 symbol = "DirStream::drop"
 lines = "30-37"
