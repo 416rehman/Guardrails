@@ -259,6 +259,76 @@ class RootsConfigTest(unittest.TestCase):
             records,
         )
 
+    def test_walk_registry_key_prunes_containers_with_only_ignored_descendants(self) -> None:
+        class FakeHandle:
+            def __init__(self, subkey: str) -> None:
+                self.subkey = subkey
+
+            def __enter__(self) -> "FakeHandle":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        root = "Software\\Classes\\Extensions\\ContractId"
+        feedback_pkg = "Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe"
+        narrator_pkg = "Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe"
+
+        def run_walk(tree: dict[str, tuple[list[str], list[tuple[str, object, int]]]]) -> dict[str, snapshot.SnapshotEntry]:
+            fake_winreg = unittest.mock.Mock()
+            fake_winreg.KEY_READ = 1
+            fake_winreg.OpenKey.side_effect = lambda _h, subkey, _res, _acc: FakeHandle(subkey)
+            fake_winreg.QueryInfoKey.side_effect = lambda h: (len(tree[h.subkey][0]), len(tree[h.subkey][1]), 0)
+            fake_winreg.EnumKey.side_effect = lambda h, idx: tree[h.subkey][0][idx]
+            fake_winreg.EnumValue.side_effect = lambda h, idx: tree[h.subkey][1][idx]
+            ignored = [
+                snapshot.normalize_for_match(p, snapshot.OsName.WINDOWS)
+                for p in self.cfg["os"]["windows"]["ignore_paths"]
+            ]
+            records: dict[str, snapshot.SnapshotEntry] = {}
+            with unittest.mock.patch.object(snapshot, "winreg", fake_winreg):
+                snapshot._walk_registry_key(1, "HKCU", root, records, ignored=ignored)
+            return records
+
+        only_ignored_tree = {
+            root: (["Windows.ShareTarget", "Windows.UpdateTask"], []),
+            f"{root}\\Windows.ShareTarget": (["PackageId"], []),
+            f"{root}\\Windows.ShareTarget\\PackageId": ([feedback_pkg], []),
+            f"{root}\\Windows.UpdateTask": (["PackageId"], []),
+            f"{root}\\Windows.UpdateTask\\PackageId": ([feedback_pkg], []),
+        }
+        self.assertEqual(run_walk(only_ignored_tree), {})
+
+        mixed_tree = {
+            root: (["Windows.ShareTarget", "Windows.UpdateTask", "Windows.Launch", "ThirdParty.Empty"], []),
+            f"{root}\\Windows.ShareTarget": (["PackageId"], []),
+            f"{root}\\Windows.ShareTarget\\PackageId": ([feedback_pkg], []),
+            f"{root}\\Windows.UpdateTask": (["PackageId"], []),
+            f"{root}\\Windows.UpdateTask\\PackageId": ([feedback_pkg], []),
+            f"{root}\\Windows.Launch": (["PackageId"], []),
+            f"{root}\\Windows.Launch\\PackageId": ([narrator_pkg, "ThirdParty.App_1.0"], []),
+            f"{root}\\Windows.Launch\\PackageId\\ThirdParty.App_1.0": ([], [("DisplayName", "Third Party", 1)]),
+            f"{root}\\ThirdParty.Empty": ([], []),
+        }
+        records = run_walk(mixed_tree)
+        for pruned in (
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.ShareTarget",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.ShareTarget/PackageId",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.UpdateTask",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.UpdateTask/PackageId",
+            f"reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch/PackageId/{narrator_pkg}",
+        ):
+            self.assertNotIn(pruned, records)
+        for kept in (
+            "reg://HKCU/Software/Classes/Extensions/ContractId",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch/PackageId",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch/PackageId/ThirdParty.App_1.0",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/Windows.Launch/PackageId/ThirdParty.App_1.0::DisplayName",
+            "reg://HKCU/Software/Classes/Extensions/ContractId/ThirdParty.Empty",
+        ):
+            self.assertIn(kept, records)
+
     def test_windows_non_symlink_reparse_point_records_unreadable(self) -> None:
         fake_stat = unittest.mock.Mock(
             st_mode=0o100666,

@@ -556,6 +556,37 @@ def _scan_windows_registry(
         _walk_registry_key(hive, prefix.upper(), subkey, records, ignored)
 
 
+def _read_registry_key(
+    hive: int,
+    current: str,
+    key_uri: str,
+    records: dict[str, SnapshotEntry],
+    ignored: list[str] | None,
+) -> tuple[bool, int, list[str]]:
+    with winreg.OpenKey(hive, current, 0, winreg.KEY_READ) as handle:
+        nkeys, nvals, _ = winreg.QueryInfoKey(handle)
+        records[key_uri] = SnapshotEntry(key_uri, EntryKind.REG_KEY, "", "", "")
+        kept_vals = 0
+        for idx in range(nvals):
+            name, value, vtype = winreg.EnumValue(handle, idx)
+            payload = json.dumps({"type": vtype, "value": repr(value)}, sort_keys=True).encode("utf-8")
+            val_uri = f"{key_uri}::{name or '(Default)'}"
+            if ignored and _is_ignored(normalize_for_match(val_uri, OsName.WINDOWS), ignored, OsName.WINDOWS):
+                continue
+            records[val_uri] = SnapshotEntry(val_uri, EntryKind.REG_VALUE, str(vtype), "", sha256_bytes(payload))
+            kept_vals += 1
+        children: list[str] = []
+        for idx in range(nkeys):
+            child = winreg.EnumKey(handle, idx)
+            children.append(f"{current}\\{child}" if current else child)
+    return nkeys == 0 and nvals == 0, kept_vals, children
+
+
+def _record_kept_child(kept_children: dict[str, int], parent_uri: str | None) -> None:
+    if parent_uri is not None:
+        kept_children[parent_uri] = kept_children.get(parent_uri, 0) + 1
+
+
 def _walk_registry_key(
     hive: int,
     hive_label: str,
@@ -563,28 +594,31 @@ def _walk_registry_key(
     records: dict[str, SnapshotEntry],
     ignored: list[str] | None = None,
 ) -> None:
-    stack = [subkey]
+    stack: list[tuple[str, str | None]] = [(subkey, None)]
+    non_empty_keys: list[tuple[str, str | None, int]] = []
+    kept_children: dict[str, int] = {}
     while stack:
-        current = stack.pop()
+        current, parent_uri = stack.pop()
         key_uri = f"reg://{hive_label}/{current.replace(chr(92), '/')}"
         if ignored and _is_ignored(normalize_for_match(key_uri, OsName.WINDOWS), ignored, OsName.WINDOWS):
             continue
         try:
-            with winreg.OpenKey(hive, current, 0, winreg.KEY_READ) as handle:
-                nkeys, nvals, _ = winreg.QueryInfoKey(handle)
-                records[key_uri] = SnapshotEntry(key_uri, EntryKind.REG_KEY, "", "", "")
-                for idx in range(nvals):
-                    name, value, vtype = winreg.EnumValue(handle, idx)
-                    payload = json.dumps({"type": vtype, "value": repr(value)}, sort_keys=True).encode("utf-8")
-                    val_uri = f"{key_uri}::{name or '(Default)'}"
-                    if ignored and _is_ignored(normalize_for_match(val_uri, OsName.WINDOWS), ignored, OsName.WINDOWS):
-                        continue
-                    records[val_uri] = SnapshotEntry(val_uri, EntryKind.REG_VALUE, str(vtype), "", sha256_bytes(payload))
-                for idx in range(nkeys):
-                    child = winreg.EnumKey(handle, idx)
-                    stack.append(f"{current}\\{child}" if current else child)
+            is_empty, kept_vals, children = _read_registry_key(hive, current, key_uri, records, ignored)
         except OSError:
             records[key_uri] = SnapshotEntry(key_uri, EntryKind.REG_KEY, "", "", "<unreadable>")
+            _record_kept_child(kept_children, parent_uri)
+            continue
+        for child_subkey in children:
+            stack.append((child_subkey, key_uri))
+        if is_empty:
+            _record_kept_child(kept_children, parent_uri)
+        else:
+            non_empty_keys.append((key_uri, parent_uri, kept_vals))
+    for key_uri, parent_uri, kept_vals in reversed(non_empty_keys):
+        if kept_vals == 0 and kept_children.get(key_uri, 0) == 0:
+            records.pop(key_uri, None)
+        else:
+            _record_kept_child(kept_children, parent_uri)
 
 
 def _scan_windows_tasks(records: dict[str, SnapshotEntry]) -> None:
