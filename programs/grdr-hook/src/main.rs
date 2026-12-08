@@ -26,7 +26,8 @@ use grdr_hook::json_scan::{
     HookCodecError, ScannedHookInput, max_hook_stdin_bytes, scan_hook_json,
 };
 use grdr_hook::offline_spool::{
-    enqueue_offline_metadata, resolve_offline_spool_dir, resolve_protected_state_dir,
+    OfflineSpoolEntry, enqueue_offline_entry, resolve_offline_spool_dir,
+    resolve_protected_state_dir,
 };
 use grdr_hook::provider_exec::read_native_messaging_frame_bounded;
 use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
@@ -283,17 +284,20 @@ fn main() -> ExitCode {
             );
             if !cli_strict {
                 let spool_dir = resolve_offline_spool_dir(protected, &state_dir);
-                if let Err(err) = enqueue_offline_metadata(
+                if let Err(err) = enqueue_offline_entry(
+                    protected,
                     &spool_dir,
-                    cli_dialect.map_or(
-                        grdr_hook::dialect_pack::AUTO_AGENT,
-                        HookDialect::as_agent_str,
-                    ),
-                    cli_session.as_deref().unwrap_or_default(),
-                    "watchdog-timeout",
-                    "hook-timeout-open",
-                    timeout_reason,
-                    now_wall.as_millisecond(),
+                    OfflineSpoolEntry {
+                        agent: cli_dialect.map_or(
+                            grdr_hook::dialect_pack::AUTO_AGENT,
+                            HookDialect::as_agent_str,
+                        ),
+                        session_id: cli_session.as_deref().unwrap_or_default(),
+                        target: "watchdog-timeout",
+                        verdict: "hook-timeout-open",
+                        reason: timeout_reason,
+                        ts_unix_ms: now_wall.as_millisecond(),
+                    },
                 ) {
                     eprintln!("hook timeout offline spool write failed: {}", err.kind());
                 }
@@ -318,7 +322,7 @@ fn finish_evaluated(
     let code = emit_evaluated(native_messaging, input, outcome);
     if outcome.floor_fallback || !outcome.degraded_reason.is_empty() {
         let spool_dir = resolve_offline_spool_dir(protected, state_dir);
-        record_offline(&spool_dir, input, outcome);
+        record_offline(protected, &spool_dir, input, outcome);
     }
     code
 }

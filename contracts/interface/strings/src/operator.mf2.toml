@@ -287,3 +287,15 @@ desc = "Route purpose (settings page op.settings.verification_keys): the questio
 max = 96
 risk = "normal"
 msg = "Which keys verify signed receipts here?"
+
+["operator.route.support"]
+desc = "Route title (operator area): Support access"
+max = 32
+risk = "normal"
+msg = "Support access"
+
+["operator.route.support.purpose"]
+desc = "Route purpose (operator area op.support): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Who has temporary access to customer metadata?"

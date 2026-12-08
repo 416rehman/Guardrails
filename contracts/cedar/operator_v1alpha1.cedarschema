@@ -36,4 +36,52 @@ namespace Grdr::Operator {
     resource: [SigningKey],
     context: OperatorContext,
   };
+
+  // Support access to one organisation's metadata (design/21 sections 7, 8 and 17). The resource
+  // is the organisation the grant names; ids are compared exactly, except `requester` and
+  // `approver`, which are lowercased so one person cannot count twice by changing case.
+  type SupportContext = {
+    token_scopes: Set<String>,
+    // Seconds since the caller proved a second factor in this request; -1 without one.
+    person_proof_age_s: Long,
+    // "passkey", "approval_key", "totp" or "none".
+    second_factor: String,
+    // The caller is the account the one-time bootstrap token created.
+    bootstrap: Bool,
+    caller: String,
+    grant_kind: String,
+    grant_org: String,
+    grant_active: Bool,
+    grant_holder: String,
+    grant_approver: String,
+    break_glass_allowed: Bool,
+    // The organisation whose records the request reaches.
+    target_org: String,
+    requester: String,
+    approver: String,
+  };
+
+  action "support.request" appliesTo {
+    principal: [OperatorUser, OperatorServiceAccount],
+    resource: [Organisation],
+    context: SupportContext,
+  };
+
+  action "support.read" appliesTo {
+    principal: [OperatorUser, OperatorServiceAccount],
+    resource: [Organisation],
+    context: SupportContext,
+  };
+
+  action "support.end" appliesTo {
+    principal: [OperatorUser, OperatorServiceAccount],
+    resource: [Organisation],
+    context: SupportContext,
+  };
+
+  action "support.break_glass.approve" appliesTo {
+    principal: [OperatorUser],
+    resource: [Organisation],
+    context: SupportContext,
+  };
 }

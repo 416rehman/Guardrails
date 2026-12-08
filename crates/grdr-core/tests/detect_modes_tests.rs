@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use grdr_core::detect::engine::SigmaDetectionEngine;
 use grdr_core::detect::modes::{
     DetectionLayerSetting, FindingNotificationTier, resolve_detection_layer_modes,
+    resolve_mode_with_default,
 };
 use grdr_core::detect::sigma::{parse_sigma_rule, parse_sigma_rule_for_pack};
 use grdr_core::detect::types::{
@@ -330,4 +331,151 @@ fn watch_ask_block_off_and_sigma_statuses_enforce_exact_semantics() {
             .expect("load for replay");
     assert_eq!(replay_rep.loaded_rules.len(), 5);
     assert!(replay_eng.loaded_rules().any(|r| r.rule_id == "r.depr"));
+}
+
+#[test]
+fn locked_pack_floor_rejects_child_weakening_and_same_layer_below_floor() {
+    let locked_org_with_default_rule = vec![
+        DetectionLayerSetting {
+            layer: LayerKind::Org,
+            pack_mode: Some(LayerModeSetting {
+                mode: Mode::Block,
+                lock: LayerLock::Locked,
+            }),
+            rule_modes: BTreeMap::from([(
+                "rule.a".to_owned(),
+                LayerModeSetting {
+                    mode: Mode::Block,
+                    lock: LayerLock::Default,
+                },
+            )]),
+        },
+        DetectionLayerSetting {
+            layer: LayerKind::Group,
+            pack_mode: None,
+            rule_modes: BTreeMap::from([(
+                "rule.a".to_owned(),
+                LayerModeSetting {
+                    mode: Mode::Watch,
+                    lock: LayerLock::Default,
+                },
+            )]),
+        },
+    ];
+    let child_err = resolve_detection_layer_modes(Mode::Watch, &locked_org_with_default_rule)
+        .expect_err("child Group cannot weaken default rule below locked Org Block pack floor");
+    assert!(matches!(child_err, DetectError::LayerViolation(_)));
+
+    let child_same_as_floor = vec![
+        locked_org_with_default_rule[0].clone(),
+        DetectionLayerSetting {
+            layer: LayerKind::Group,
+            pack_mode: None,
+            rule_modes: BTreeMap::from([(
+                "rule.a".to_owned(),
+                LayerModeSetting {
+                    mode: Mode::Block,
+                    lock: LayerLock::Default,
+                },
+            )]),
+        },
+    ];
+    let ok_floor = resolve_detection_layer_modes(Mode::Watch, &child_same_as_floor)
+        .expect("child keeping rule at locked pack floor succeeds");
+    assert_eq!(ok_floor.rule_modes.get("rule.a"), Some(&Mode::Block));
+
+    let same_layer_below_floor = vec![DetectionLayerSetting {
+        layer: LayerKind::Org,
+        pack_mode: Some(LayerModeSetting {
+            mode: Mode::Block,
+            lock: LayerLock::Locked,
+        }),
+        rule_modes: BTreeMap::from([(
+            "rule.b".to_owned(),
+            LayerModeSetting {
+                mode: Mode::Watch,
+                lock: LayerLock::Default,
+            },
+        )]),
+    }];
+    let same_layer_err = resolve_detection_layer_modes(Mode::Watch, &same_layer_below_floor)
+        .expect_err("same-layer rule override below locked Block pack floor must fail");
+    assert!(matches!(same_layer_err, DetectError::LayerViolation(_)));
+}
+
+#[test]
+fn locked_org_pack_floor_lifts_earlier_provider_rule_and_keeps_mode_default_behavior() {
+    let layers = vec![
+        DetectionLayerSetting {
+            layer: LayerKind::Provider,
+            pack_mode: Some(LayerModeSetting {
+                mode: Mode::Watch,
+                lock: LayerLock::Default,
+            }),
+            rule_modes: BTreeMap::from([
+                (
+                    "rule.a".to_owned(),
+                    LayerModeSetting {
+                        mode: Mode::Watch,
+                        lock: LayerLock::Default,
+                    },
+                ),
+                (
+                    "rule.high".to_owned(),
+                    LayerModeSetting {
+                        mode: Mode::Block,
+                        lock: LayerLock::Default,
+                    },
+                ),
+            ]),
+        },
+        DetectionLayerSetting {
+            layer: LayerKind::Org,
+            pack_mode: Some(LayerModeSetting {
+                mode: Mode::Block,
+                lock: LayerLock::Locked,
+            }),
+            rule_modes: BTreeMap::new(),
+        },
+    ];
+    let resolved = resolve_detection_layer_modes(Mode::Watch, &layers)
+        .expect("locked Org Block pack floor lifts earlier Provider Watch rule");
+    assert_eq!(resolved.pack_mode, Mode::Block);
+    assert_eq!(resolved.pack_lock, LayerLock::Locked);
+    assert_eq!(resolved.rule_modes.get("rule.a"), Some(&Mode::Block));
+    assert_eq!(resolved.rule_locks.get("rule.a"), Some(&LayerLock::Locked));
+    assert_eq!(resolved.rule_modes.get("rule.high"), Some(&Mode::Block));
+
+    let mut with_child_weaken = layers;
+    with_child_weaken.push(DetectionLayerSetting {
+        layer: LayerKind::Group,
+        pack_mode: None,
+        rule_modes: BTreeMap::from([(
+            "rule.a".to_owned(),
+            LayerModeSetting {
+                mode: Mode::Watch,
+                lock: LayerLock::Default,
+            },
+        )]),
+    });
+    let err = resolve_detection_layer_modes(Mode::Watch, &with_child_weaken)
+        .expect_err("child cannot weaken lifted locked rule");
+    assert!(matches!(err, DetectError::LayerViolation(_)));
+
+    assert_eq!(
+        resolve_mode_with_default(Mode::Block, Some(Mode::Watch), None),
+        Mode::Watch
+    );
+    assert_eq!(
+        resolve_mode_with_default(Mode::Ask, Some(Mode::Block), None),
+        Mode::Ask
+    );
+    assert_eq!(
+        resolve_mode_with_default(Mode::Block, None, None),
+        Mode::Block
+    );
+    assert_eq!(
+        resolve_mode_with_default(Mode::Watch, Some(Mode::Block), Some(Mode::Ask)),
+        Mode::Ask
+    );
 }
