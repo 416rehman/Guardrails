@@ -973,3 +973,175 @@ fn forced_leave_sheds_org_state_and_clears_join_even_on_early_return() {
     );
     assert_org_state_shed_and_local_kept(&edited);
 }
+
+fn epoch_counter_path(fixture: &Fixture) -> PathBuf {
+    fixture
+        .base
+        .join("data")
+        .join("snapshot-store")
+        .join("store.epoch")
+}
+
+fn assert_org_policy_retained(fixture: &Fixture) {
+    let guard = fixture.state.inner.lock().expect("lock");
+    assert_eq!(guard.fleet, crate::state::FleetEnrollment::Enrolled);
+    assert_ne!(guard.kill_switch, grdr_model::KillSwitchState::Inactive);
+    assert!(guard.packs.iter().any(|p| p.id == "pack-org-custom"));
+    assert!(guard.grants.iter().any(|g| g.grant_id == "gr-org-1"));
+    assert!(
+        guard
+            .floor
+            .doc
+            .rules
+            .iter()
+            .any(|r| r.rule_id == "org.custom.block-curl"),
+        "org rules must stay in compiled floor until shedding succeeds"
+    );
+}
+
+#[test]
+fn release_keeps_enrolled_record_when_bundle_prepare_fails_and_recovers_on_retry() {
+    let fixture = Fixture::new("release-prepare-fail");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_freeze = grdr_model::KillSwitchState::Frozen {
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org freeze".into(),
+        issued_at: now,
+        expires_at: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("exp"),
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_freeze);
+
+    let epoch_path = epoch_counter_path(&fixture);
+    let saved_epoch = std::fs::read(&epoch_path).expect("read epoch");
+    std::fs::write(&epoch_path, b"corrupt\n").expect("corrupt epoch");
+
+    fixture.server_says(DeviceAdmission::Released);
+    drive(&fixture.state);
+
+    assert!(
+        matches!(
+            fixture.record(),
+            Some(DeviceLifecycleState::Enrolled { .. })
+        ),
+        "enrolment-state.json must not move to Standalone if shedding failed"
+    );
+    assert!(matches!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Unapplied(_)
+    ));
+    assert_org_policy_retained(&fixture);
+
+    std::fs::write(&epoch_path, saved_epoch).expect("restore epoch");
+    drive(&fixture.state);
+    assert_org_state_shed_and_local_kept(&fixture);
+}
+
+#[test]
+fn forced_leave_keeps_enrolled_record_when_bundle_prepare_fails_and_recovers_on_retry() {
+    let fixture = Fixture::new("force-prepare-fail");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_kill = grdr_model::KillSwitchState::Killed {
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org kill".into(),
+        issued_at: now,
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_kill);
+    {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        guard.join = Some(JoinAttempt {
+            progress: JoinProgress::Pending {
+                attempt: 1,
+                server_url: SERVER.into(),
+            },
+            started_at: now,
+            deadline_ms: 0,
+            next_checkin_ms: 0,
+        });
+        guard.server_enrolment = ServerEnrolment::Applied(terms(DeviceAdmission::Admitted));
+    }
+
+    let epoch_path = epoch_counter_path(&fixture);
+    let saved_epoch = std::fs::read(&epoch_path).expect("read epoch");
+    std::fs::write(&epoch_path, b"corrupt\n").expect("corrupt epoch");
+
+    let failed = fixture.leave(true);
+    assert!(
+        refused(&failed),
+        "forced leave must report shedding failure"
+    );
+    assert_eq!(failed.error_code, CODE_STATE);
+    assert!(
+        matches!(
+            fixture.record(),
+            Some(DeviceLifecycleState::Enrolled { .. })
+        ),
+        "enrolment-state.json must remain Enrolled on shedding failure"
+    );
+    {
+        let guard = fixture.state.inner.lock().expect("lock");
+        assert!(guard.join.is_some());
+        assert!(matches!(
+            guard.server_enrolment,
+            ServerEnrolment::Applied(_)
+        ));
+    }
+    assert_org_policy_retained(&fixture);
+
+    std::fs::write(&epoch_path, saved_epoch).expect("restore epoch");
+    let retried = fixture.leave(true);
+    assert!(!refused(&retried), "{}", retried.message);
+    assert_eq!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Unknown
+    );
+    assert_org_state_shed_and_local_kept(&fixture);
+}
+
+#[test]
+fn forced_leave_when_already_standalone_sheds_lingering_org_policy() {
+    let fixture = Fixture::new("standalone-lingering-org");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_kill = grdr_model::KillSwitchState::Killed {
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org kill".into(),
+        issued_at: now,
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_kill);
+    {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        guard.join = Some(JoinAttempt {
+            progress: JoinProgress::Pending {
+                attempt: 1,
+                server_url: SERVER.into(),
+            },
+            started_at: now,
+            deadline_ms: 0,
+            next_checkin_ms: 0,
+        });
+        guard.server_enrolment = ServerEnrolment::Applied(terms(DeviceAdmission::Released));
+    }
+    let standalone_local = DeviceLifecycleState::Standalone {
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_id: LOCAL_ORG_ID.into(),
+        history_preserved_entries: 0,
+        updated_at: now,
+    };
+    fixture.seed(&standalone_local);
+
+    let forced = fixture.leave(true);
+    assert!(!refused(&forced), "{}", forced.message);
+    assert_eq!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Unknown
+    );
+    assert_org_state_shed_and_local_kept(&fixture);
+}

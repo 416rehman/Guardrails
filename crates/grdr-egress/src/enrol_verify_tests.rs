@@ -204,3 +204,25 @@ fn the_fingerprint_hashes_the_certificate_public_key() {
         "pin-only verifier must reject trailing bytes on the certificate"
     );
 }
+
+#[test]
+fn enrolment_anchors_reuse_tls_ca_validation_and_size_bounds() {
+    let max_pem_bytes = usize::try_from(
+        crate::policy::embedded_limits_config()
+            .expect("limits")
+            .server
+            .tls
+            .max_pem_bytes,
+    )
+    .expect("max_pem_bytes");
+    let oversized = "A".repeat(max_pem_bytes.saturating_add(1));
+
+    for bad_pem in ["", "not a pem block", &oversized] {
+        let err = enrolment_tls_config(EnrolmentTlsTrust {
+            anchors: Some(bad_pem),
+            spki_pins: &[],
+        })
+        .expect_err("invalid or oversized CA bundle must be rejected");
+        assert!(matches!(err, EgressError::Settings(_)), "{err:?}");
+    }
+}

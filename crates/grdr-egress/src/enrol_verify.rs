@@ -12,15 +12,13 @@ use std::time::Duration;
 use grdr_wire::enrolment_file::{
     ENROLMENT_CREDENTIAL_HEADER, ENROLMENT_VERIFY_PATH, SignedEnrolmentOffer,
 };
-use grdr_wire::x509_ca::{parse_x509_ca_constraints_der, x509_spki_sha256_hex};
+use grdr_wire::x509_ca::x509_spki_sha256_hex;
 use reqwest::header::HeaderValue;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject as _};
-use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
-};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 use crate::EgressError;
 use crate::http::{classify_send_error, client_setup_error, enrolment_client, read_bounded_body};
@@ -197,18 +195,8 @@ fn chain_verifier(
             .map_err(|e| EgressError::Settings(format!("platform TLS verifier failed: {e}")))?;
         return Ok(Arc::new(platform));
     };
-    let mut roots = RootCertStore::empty();
-    for item in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-        let cert = item.map_err(|_| EgressError::Settings("invalid enrolment CA bundle".into()))?;
-        parse_x509_ca_constraints_der(cert.as_ref())
-            .map_err(|_| EgressError::Settings("invalid enrolment CA anchor".into()))?;
-        roots
-            .add(cert)
-            .map_err(|_| EgressError::Settings("invalid enrolment CA root".into()))?;
-    }
-    if roots.is_empty() {
-        return Err(EgressError::Settings("empty enrolment CA bundle".into()));
-    }
+    let certs = crate::tls::parse_pem_ca_roots(pem.as_bytes())?;
+    let roots = crate::tls::root_store_from_certs(&certs)?;
     let verifier =
         WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(provider))
             .build()

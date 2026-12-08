@@ -115,6 +115,10 @@ pub(crate) fn apply_server_terms(
         )
     };
     let current = current_record(state)?;
+    let is_standalone_or_none = matches!(
+        current,
+        None | Some(DeviceLifecycleState::Standalone { .. })
+    );
     let joining = match &current {
         Some(DeviceLifecycleState::Enrolling { started_at, .. }) => Some(*started_at),
         _ => None,
@@ -136,12 +140,24 @@ pub(crate) fn apply_server_terms(
             return Ok(None);
         }
         None | Some(Next::Nothing) => {
+            if is_standalone_or_none && has_non_local_policy_for_standalone(state) {
+                shed_org_policy_for_standalone(state)?;
+            }
             mark_applied(state, &terms);
             return Ok(None);
         }
     };
     let became_standalone = matches!(next, DeviceLifecycleState::Standalone { .. });
+    let order = became_standalone.then(|| state.bundle_order());
+    if let Some(ref order) = order {
+        shed_org_policy_locally(state, order)?;
+    }
     if let Err(err) = write_record(state, &next) {
+        if let Some(ref order) = order
+            && let Err(push_err) = state.push_bundle_in_order(order)
+        {
+            tracing::warn!(error = %push_err, "the standalone bundle could not be pushed to the engine");
+        }
         if joining.is_some()
             && let Some(attempt) = joining_attempt(state)
         {
@@ -155,10 +171,75 @@ pub(crate) fn apply_server_terms(
     mark_applied(state, &terms);
     advance_join(state, terms.admission);
     clear_enrolment_auth(state);
-    if became_standalone {
-        shed_org_policy_for_standalone(state)?;
+    if let Some(ref order) = order {
+        state.push_bundle_in_order(order)?;
     }
     Ok(Some(next))
+}
+
+pub(crate) fn has_non_local_policy_for_standalone(state: &DaemonState) -> bool {
+    let Ok(guard) = state.inner.lock() else {
+        return true;
+    };
+    let local_key_id = guard.signing_key.key_id();
+    let essentials = grdr_model::eval::essentials_pack();
+    let has_non_local_pack = guard
+        .packs
+        .iter()
+        .any(|pack| !is_local_pack(pack, local_key_id));
+    let has_non_local_grant = guard
+        .grants
+        .iter()
+        .any(|grant| !is_local_grant(&guard.local_grant_owners, grant));
+    let has_org_kill_switch = matches!(
+        guard.kill_switch,
+        KillSwitchState::Frozen {
+            scope: grdr_model::KillScope::Session | grdr_model::KillScope::Organisation,
+            ..
+        } | KillSwitchState::Killed { .. }
+    );
+    let has_non_local_floor_rule = guard.floor.doc.rules.iter().any(|rule| {
+        !essentials.rules.iter().any(|e| e.id == rule.rule_id)
+            && !guard
+                .packs
+                .iter()
+                .filter(|pack| is_local_pack(pack, local_key_id))
+                .any(|pack| pack.rules.iter().any(|r| r.id == rule.rule_id))
+    });
+    has_non_local_pack
+        || has_non_local_grant
+        || has_org_kill_switch
+        || has_non_local_floor_rule
+        || guard.fleet != crate::state::FleetEnrollment::Unenrolled
+        || !matches!(guard.uplink, crate::state::UplinkState::LocalOnly)
+}
+
+/// Sheds organisation policy in memory and persists the standalone snapshot while holding
+/// `order`, before `enrolment-state.json` or the running engine is updated.
+pub(crate) fn shed_org_policy_locally(
+    state: &DaemonState,
+    _order: &crate::engine_bundle::BundleOrder<'_>,
+) -> Result<(), String> {
+    let now = crate::receipt_audit::now_wall_checked()?;
+    let mut guard = state
+        .inner
+        .lock()
+        .map_err(|_| "daemon state lock poisoned".to_owned())?;
+    if guard.lifecycle.is_recovery() {
+        retain_local_policy_for_standalone(&mut guard, now);
+        guard.fleet = crate::state::FleetEnrollment::Unenrolled;
+        guard.uplink = crate::state::UplinkState::LocalOnly;
+        return Ok(());
+    }
+    let backup = crate::state::RuleStateBackup::capture(&guard);
+    retain_local_policy_for_standalone(&mut guard, now);
+    if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
+        backup.restore(&mut guard);
+        return Err(err);
+    }
+    guard.fleet = crate::state::FleetEnrollment::Unenrolled;
+    guard.uplink = crate::state::UplinkState::LocalOnly;
+    Ok(())
 }
 
 /// Drops organisation packs, grants, kill switches, and compiled org floor rules when returning
@@ -166,28 +247,20 @@ pub(crate) fn apply_server_terms(
 /// the standalone bundle to the engine.
 pub(crate) fn shed_org_policy_for_standalone(state: &DaemonState) -> Result<(), String> {
     let order = state.bundle_order();
-    let now = crate::receipt_audit::now_wall_checked()?;
-    {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "daemon state lock poisoned".to_owned())?;
-        if guard.lifecycle.is_recovery() {
-            retain_local_policy_for_standalone(&mut guard, now);
-            guard.fleet = crate::state::FleetEnrollment::Unenrolled;
-            guard.uplink = crate::state::UplinkState::LocalOnly;
-            return Ok(());
-        }
-        let backup = crate::state::RuleStateBackup::capture(&guard);
-        retain_local_policy_for_standalone(&mut guard, now);
-        if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
-            backup.restore(&mut guard);
-            return Err(err);
-        }
-        guard.fleet = crate::state::FleetEnrollment::Unenrolled;
-        guard.uplink = crate::state::UplinkState::LocalOnly;
-    }
+    shed_org_policy_locally(state, &order)?;
     state.push_bundle_in_order(&order)
+}
+
+fn is_local_pack(pack: &grdr_model::PolicyPack, local_key_id: &str) -> bool {
+    pack.key_id.as_deref() == Some(local_key_id)
+}
+
+fn is_local_grant(
+    local_grant_owners: &std::collections::HashMap<String, crate::state::CallerPrincipal>,
+    grant: &Grant,
+) -> bool {
+    local_grant_owners.contains_key(&grant.grant_id)
+        || grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
 }
 
 fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now: jiff::Timestamp) {
@@ -195,12 +268,12 @@ fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now:
     if guard
         .packs
         .iter()
-        .any(|pack| pack.key_id.as_deref() != Some(local_key_id.as_str()))
+        .any(|pack| !is_local_pack(pack, &local_key_id))
     {
         let previous_packs = std::mem::take(&mut guard.packs);
         guard.packs = previous_packs
             .iter()
-            .filter(|pack| pack.key_id.as_deref() == Some(local_key_id.as_str()))
+            .filter(|pack| is_local_pack(pack, &local_key_id))
             .cloned()
             .collect();
         crate::approval_mutations::invalidate_approvals_for_rule_changes(
@@ -209,10 +282,10 @@ fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now:
             now,
         );
     }
-    guard.grants.retain(|grant| {
-        guard.local_grant_owners.contains_key(&grant.grant_id)
-            || grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
-    });
+    let local_grant_owners = &guard.local_grant_owners;
+    guard
+        .grants
+        .retain(|grant| is_local_grant(local_grant_owners, grant));
     if guard.kill_switch != KillSwitchState::Inactive {
         crate::approval_ops::invalidate_kill_switch_approvals(guard);
         guard.kill_switch = KillSwitchState::Inactive;
@@ -400,6 +473,15 @@ pub(crate) fn fail_join(
     let remove_res = remove_enrolment_key(&data_dir);
     if let Err(err) = rollback_res.and(remove_res) {
         tracing::warn!(error = %err, "restoring the record after a failed join failed");
+    } else if !matches!(
+        current_record(state),
+        Ok(Some(
+            DeviceLifecycleState::Enrolled { .. } | DeviceLifecycleState::Enrolling { .. }
+        ))
+    ) && has_non_local_policy_for_standalone(state)
+        && let Err(err) = shed_org_policy_for_standalone(state)
+    {
+        tracing::warn!(error = %err, "shedding org policy after failed join failed");
     }
     if let Ok(mut guard) = state.inner.lock()
         && let Some(join) = guard.join.as_mut()

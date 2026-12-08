@@ -57,7 +57,10 @@ pub async fn send_pinned(
     let headers = header_map(&req.content_type, &req.headers)?;
     let mut builder = pinned_client(target, policy.request_timeout());
     if target.url.scheme() == "https" {
-        let cfg = crate::tls::default_tls_client_config()?;
+        let cfg = match policy.tls_client_config()? {
+            Some(custom) => custom,
+            None => crate::tls::default_tls_client_config()?,
+        };
         builder = builder.tls_backend_preconfigured((*cfg).clone());
     }
     let resp = builder

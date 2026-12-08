@@ -22,7 +22,10 @@ use crate::dir_guard::DirTrust;
 use crate::enrol_files::{
     current_record, remove_enrolment_key, rollback_join, write_enrolment_key, write_record,
 };
-use crate::enrol_settle::{apply_server_terms, fail_join, shed_org_policy_for_standalone};
+use crate::enrol_settle::{
+    apply_server_terms, fail_join, has_non_local_policy_for_standalone,
+    shed_org_policy_for_standalone, shed_org_policy_locally,
+};
 use crate::enrolment_record::CODE_ENROLMENT;
 use crate::local_dispatch::{local_err, local_err_for_message, local_ok};
 use crate::p8_scrub::scrub_p8_text;
@@ -309,13 +312,22 @@ fn leave(state: &DaemonState, request: LeaveRequest) -> Result<DeviceLifecycleSt
             let remove_res = remove_enrolment_key(&data_dir);
             clear_enrolment_auth(state);
             rollback_res.and(remove_res).map_err(|e| (CODE_STATE, e))?;
-            return Ok(current_record(state)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| standalone(state)));
+            let current = current_record(state).ok().flatten();
+            if !matches!(current, Some(DeviceLifecycleState::Enrolled { .. })) {
+                shed_lingering_org_policy(state)?;
+            }
+            return Ok(current.unwrap_or_else(|| standalone(state)));
         }
-        Some(record @ DeviceLifecycleState::Standalone { .. }) => return Ok(record),
-        None => return Ok(standalone(state)),
+        Some(record @ DeviceLifecycleState::Standalone { .. }) => {
+            shed_lingering_org_policy(state)?;
+            clear_stale_join_state(state, &data_dir)?;
+            return Ok(record);
+        }
+        None => {
+            shed_lingering_org_policy(state)?;
+            clear_stale_join_state(state, &data_dir)?;
+            return Ok(standalone(state));
+        }
     }
     let record = match release_by_server(state) {
         Ok(record) => Ok(record),
@@ -365,21 +377,52 @@ fn leave_locally(
     state: &DaemonState,
     data_dir: &std::path::Path,
 ) -> Result<DeviceLifecycleState, Refusal> {
+    let order = state.bundle_order();
+    shed_org_policy_locally(state, &order).map_err(|e| (CODE_STATE, e))?;
     let record = standalone(state);
-    write_record(state, &record).map_err(|e| (CODE_STATE, e))?;
-    let remove_res = remove_enrolment_key(data_dir);
-    clear_enrolment_auth(state);
-    remove_res.map_err(|e| (CODE_STATE, e))?;
-    if let Ok(mut guard) = state.inner.lock() {
-        guard.join = None;
-        guard.server_enrolment = crate::types::ServerEnrolment::Unknown;
-    }
-    shed_org_policy_for_standalone(state).map_err(|e| (CODE_STATE, e))?;
+    let persist = (|| -> Result<(), Refusal> {
+        write_record(state, &record).map_err(|e| (CODE_STATE, e))?;
+        let remove_res = remove_enrolment_key(data_dir);
+        clear_enrolment_auth(state);
+        if let Ok(mut guard) = state.inner.lock() {
+            guard.join = None;
+            guard.server_enrolment = ServerEnrolment::Unknown;
+        }
+        remove_res.map_err(|e| (CODE_STATE, e))
+    })();
+    let push = state
+        .push_bundle_in_order(&order)
+        .map_err(|e| (CODE_STATE, e));
+    persist?;
+    push?;
     tracing::warn!(
         code = CODE_LEAVE_REFUSED,
         "left without the server's confirmation; it lists this machine until an administrator releases it"
     );
     Ok(record)
+}
+
+fn shed_lingering_org_policy(state: &DaemonState) -> Result<(), Refusal> {
+    if has_non_local_policy_for_standalone(state) {
+        shed_org_policy_for_standalone(state).map_err(|e| (CODE_STATE, e))?;
+    }
+    Ok(())
+}
+
+fn clear_stale_join_state(state: &DaemonState, data_dir: &std::path::Path) -> Result<(), Refusal> {
+    let has_join_or_terms = state.inner.lock().ok().is_some_and(|guard| {
+        guard.join.is_some() || !matches!(guard.server_enrolment, ServerEnrolment::Unknown)
+    });
+    if has_join_or_terms {
+        let remove_res = remove_enrolment_key(data_dir);
+        clear_enrolment_auth(state);
+        if let Ok(mut guard) = state.inner.lock() {
+            guard.join = None;
+            guard.server_enrolment = ServerEnrolment::Unknown;
+        }
+        remove_res.map_err(|e| (CODE_STATE, e))?;
+    }
+    Ok(())
 }
 
 fn cancel_join(state: &DaemonState, started_at: Timestamp) {
