@@ -290,3 +290,16 @@ proto_enum_codec!(KillState, kill_state_serde, [
     KillState::Frozen => "KILL_STATE_FROZEN" | "frozen",
     KillState::Killed => "KILL_STATE_KILLED" | "killed",
 ]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum OrgIntelSignerRole {
+    Unspecified = 0,
+    Deployment = 1,
+    Organisation = 2,
+}
+proto_enum_codec!(OrgIntelSignerRole, org_intel_signer_role_serde, [
+    OrgIntelSignerRole::Unspecified => "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+    OrgIntelSignerRole::Deployment => "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT" | "deployment",
+    OrgIntelSignerRole::Organisation => "ORG_INTEL_SIGNER_ROLE_ORGANISATION" | "organisation",
+]);

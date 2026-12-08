@@ -392,6 +392,7 @@ fn apply_validated_checkin_response(
 
     data.last_checkin_server_s = Some(server_s);
     data.server_pins.published = Some(resp.tls_pins);
+    data.org_intel_packs = resp.org_intel_packs;
     if let Some(adopted) = adopted {
         data.trusted_keys = adopted;
     }
@@ -605,6 +606,7 @@ mod tests {
             server_time: at,
             trusted_keys: Vec::new(),
             tls_pins: Vec::new(),
+            org_intel_packs: Vec::new(),
         }
     }
 

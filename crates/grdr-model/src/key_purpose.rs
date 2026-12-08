@@ -59,8 +59,10 @@ key_purposes! {
     PolicyBundle => "policy-bundle", FleetDelegable;
     Grant => "grant", FleetDelegable;
     Receipt => "receipt", FleetDelegable;
-    /// Organisation intel packs.
+    /// Deployment-role organisation intel packs (capped at Ask).
     OrgIntel => "org-intel", FleetDelegable;
+    /// Organisation-role organisation intel packs (up to Block, operator-pinned).
+    OrgIntelOrganisation => "org-intel-organisation", DeviceLocal;
     /// The certificate chain and signature of a fleet check-in reply.
     CheckinReply => "checkin-reply", FleetDelegable;
     /// The manifest of the kernel object the sensor loads.

@@ -231,6 +231,70 @@ message UpdateBrowserPolicyResponse {
   reserved 900 to 999;
 }
 
+// Request for ListOrgIntelPacks.
+message ListOrgIntelPacksRequest {}
+
+// Response for ListOrgIntelPacks.
+message ListOrgIntelPacksResponse {
+  // Active signed organisation intel packs.
+  repeated grdr.common.v1alpha1.SignedOrgIntelPack packs = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for UpsertOrgIntelPack. Accepts either a pre-signed envelope or server-drafted fields.
+message UpsertOrgIntelPackRequest {
+  // Optional pre-signed organisation intel pack envelope (validated against registered keys).
+  optional grdr.common.v1alpha1.SignedOrgIntelPack signed_pack = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pack identifier when signing with the server's deployment key.
+  string id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Monotonic positive pack version when signing with the server's deployment key.
+  uint64 version = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 expiration timestamp when signing with the server's deployment key.
+  string expires_at = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Declared enforcement mode when signing with the server's deployment key.
+  grdr.common.v1alpha1.Mode mode = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Raw JSON text of the inner intel pack when signing with the server's deployment key.
+  string pack = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for UpsertOrgIntelPack.
+message UpsertOrgIntelPackResponse {
+  // Stored signed organisation intel pack.
+  grdr.common.v1alpha1.SignedOrgIntelPack pack = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for DeleteOrgIntelPack.
+message DeleteOrgIntelPackRequest {
+  // Target organisation intel pack identifier.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for DeleteOrgIntelPack.
+message DeleteOrgIntelPackResponse {
+  // Deleted pack identifier.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for RegisterOrgIntelKey.
+message RegisterOrgIntelKeyRequest {
+  // Trusted public key registered to verify pre-signed organisation intel packs.
+  grdr.common.v1alpha1.TrustedKeyInfo key = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for RegisterOrgIntelKey.
+message RegisterOrgIntelKeyResponse {
+  // Registered public key record.
+  grdr.common.v1alpha1.TrustedKeyInfo key = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Policy packs, rule editing, mode promotion replay, and browser DLP policies.
 service PolicyService {
   // Lists all policy packs and rules. Never exposed to governed agent MCP callers.
@@ -305,6 +369,43 @@ service PolicyService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Lists active signed organisation threat-intelligence packs.
+  rpc ListOrgIntelPacks(ListOrgIntelPacksRequest) returns (ListOrgIntelPacksResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "policy:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Stores or updates a signed organisation threat-intelligence pack.
+  rpc UpsertOrgIntelPack(UpsertOrgIntelPackRequest) returns (UpsertOrgIntelPackResponse) {
+    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Removes an organisation threat-intelligence pack.
+  rpc DeleteOrgIntelPack(DeleteOrgIntelPackRequest) returns (DeleteOrgIntelPackResponse) {
+    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Registers a trusted public key for verifying pre-signed organisation intel packs.
+  rpc RegisterOrgIntelKey(RegisterOrgIntelKeyRequest) returns (RegisterOrgIntelKeyResponse) {
+    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
 }

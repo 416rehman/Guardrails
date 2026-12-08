@@ -44,6 +44,8 @@ pub struct EmbeddedLimits {
     pub essentials_max_bytes: usize,
     pub detections_max_bytes: usize,
     pub max_pack_bundle_bytes: usize,
+    pub org_intel_max_bytes: usize,
+    pub org_intel_max_files: usize,
     pub max_batch_bytes: usize,
     pub max_batch_events: usize,
     pub tuf_timestamp_stale_s: u64,
@@ -134,6 +136,19 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         .ok()
         .and_then(|v| v.checked_mul(MIB_USIZE))
         .ok_or_else(|| "packs.max_pack_bundle_mb overflow".to_string())?;
+    let org_intel_max_bytes = usize::try_from(cfg.packs.org_intel_max_kb)
+        .ok()
+        .and_then(|v| v.checked_mul(KIB_USIZE))
+        .ok_or_else(|| "packs.org_intel_max_kb overflow".to_string())?;
+    if org_intel_max_bytes > max_frame_bytes {
+        return Err(
+            "packs.org_intel_max_kb * 1024 exceeds endpoint.ipc.max_frame_bytes".to_string(),
+        );
+    }
+    let org_intel_max_files = usize::try_from(cfg.packs.org_intel_max_files)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| "packs.org_intel_max_files must fit usize and be > 0".to_string())?;
     let max_batch_bytes = cfg.uplink.schedule.max_batch_bytes;
     let max_batch_events = cfg.uplink.schedule.max_batch_events;
     let signature_ttl_s = cfg.uplink.schedule.fleet_response_signature_ttl_s;
@@ -171,6 +186,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         essentials_max_bytes,
         detections_max_bytes,
         max_pack_bundle_bytes,
+        org_intel_max_bytes,
+        org_intel_max_files,
         max_batch_bytes,
         max_batch_events,
         tuf_timestamp_stale_s: cfg.uplink.schedule.tuf_timestamp_stale_s,

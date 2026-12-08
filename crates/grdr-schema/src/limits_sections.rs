@@ -236,6 +236,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "intel_base_max_mb",
             "intel_daily_segment_max_kb",
             "max_pack_bundle_mb",
+            "org_intel_max_kb",
+            "org_intel_max_files",
         ],
     ),
     (

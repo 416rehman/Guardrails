@@ -121,6 +121,8 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+org_intel_max_kb = 512
+org_intel_max_files = 32
 
 [uplink.schedule]
 spine_interval_s = 10

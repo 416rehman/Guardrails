@@ -151,43 +151,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
             post(rpc::verdict::evaluate_browser),
         )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
-            get(rpc::policy::list_packs).post(rpc::policy::list_packs),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
-            post(rpc::policy::create_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
-            post(rpc::policy::update_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
-            post(rpc::policy::delete_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
-            post(rpc::policy::update_rule_mode)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
-            get(rpc::policy::replay_rule).post(rpc::policy::replay_rule),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
-            get(rpc::policy::list_browser_policies).post(rpc::policy::list_browser_policies),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
-            post(rpc::policy::update_browser_policy)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
+        .merge(rpc::policy_org_intel::policy_routes())
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
             get(rpc::inventory::list_devices).post(rpc::inventory::list_devices),

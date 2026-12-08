@@ -85,6 +85,8 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         ),
         receipt_owners: crate::session_owners::receipt_owners_to_stored(&guard.receipt_owners),
         last_state_reset_id: guard.last_state_reset_id.clone(),
+        org_intel_packs: guard.org_intel_packs.clone(),
+        org_intel_watermarks: guard.org_intel_watermarks.clone(),
     };
     guard
         .local_store

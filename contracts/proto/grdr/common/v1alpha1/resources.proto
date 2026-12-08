@@ -15,9 +15,10 @@ message TrustedKeyInfo {
   string key_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Base64-encoded 32-byte Ed25519 verifying key.
   string public_key_b64 = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-  // kernel-object, envelope, evidence or model-pack. A name a reader does not know
-  // grants nothing, and a key with no purposes is trusted for nothing.
+  // What the key may verify: policy-bundle, grant, receipt, org-intel,
+  // org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+  // model-pack. A name a reader does not know grants nothing, and a key with no
+  // purposes is trusted for nothing.
   repeated string purposes = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
@@ -630,5 +631,28 @@ message OrgPrivacyConfig {
   IdentityMode identity_mode = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Whether additive user risk scoring is enabled.
   bool user_risk_scoring = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Signed organisation threat-intelligence pack envelope.
+message SignedOrgIntelPack {
+  // Envelope kind tag ("org-intel").
+  string kind = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Stable organisation intel pack identifier.
+  string id = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Monotonic positive pack version for rollback protection.
+  uint64 version = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 expiration timestamp after which the pack stops loading.
+  string expires_at = 4 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Declared enforcement mode (watch, ask, or block) within signer authority.
+  Mode mode = 5 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Signer role whose key signed the envelope.
+  OrgIntelSignerRole signer_role = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Trusted key identifier of the signer.
+  string key_id = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64 Ed25519 signature over the canonical envelope and pack payload.
+  string signature = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Exact UTF-8 JSON text of the inner intel pack.
+  string pack = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }

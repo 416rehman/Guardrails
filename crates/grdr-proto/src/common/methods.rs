@@ -254,6 +254,54 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         Some(CollectionKind::BrowserPolicies)
     ),
     rpc!(
+        POLICY_SVC,
+        "ListOrgIntelPacks",
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        IdempotencyLevel::NoSideEffects,
+        "policy:read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        Some(CollectionKind::Packs)
+    ),
+    rpc!(
+        POLICY_SVC,
+        "UpsertOrgIntelPack",
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        IdempotencyLevel::Unknown,
+        "policy:write",
+        AuditClass::Mutation,
+        RateClass::Interactive,
+        ConfirmClass::Consequence,
+        false,
+        Some(CollectionKind::Packs)
+    ),
+    rpc!(
+        POLICY_SVC,
+        "DeleteOrgIntelPack",
+        "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+        IdempotencyLevel::Unknown,
+        "policy:write",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Typed,
+        false,
+        Some(CollectionKind::Packs)
+    ),
+    rpc!(
+        POLICY_SVC,
+        "RegisterOrgIntelKey",
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        IdempotencyLevel::Unknown,
+        "policy:write",
+        AuditClass::CriticalMutation,
+        RateClass::Critical,
+        ConfirmClass::Typed,
+        false,
+        Some(CollectionKind::Packs)
+    ),
+    rpc!(
         INVENTORY_SVC,
         "ListDevices",
         "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",

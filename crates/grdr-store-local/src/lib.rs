@@ -117,6 +117,12 @@ pub struct PersistedDaemonSnapshot {
     /// Id of the last `grdr-daemon --reset-state` request carried out, so it cannot be replayed.
     #[serde(default)]
     pub last_state_reset_id: Option<String>,
+    /// Server-delivered signed organisation intel packs for offline continuity.
+    #[serde(default)]
+    pub org_intel_packs: Vec<grdr_model::SignedOrgIntelPack>,
+    /// Persisted highest accepted version and signer role per organisation intel pack id.
+    #[serde(default)]
+    pub org_intel_watermarks: BTreeMap<String, grdr_model::OrgIntelWatermark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +447,8 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             receipt_owners: Vec::new(),
             last_checkin_server_s: None,
             last_state_reset_id: None,
+            org_intel_packs: Vec::new(),
+            org_intel_watermarks: BTreeMap::new(),
         }
     }
 }
@@ -549,6 +557,8 @@ mod tests {
             receipt_owners: Vec::new(),
             last_checkin_server_s: Some(1_760_000_000),
             last_state_reset_id: None,
+            org_intel_packs: Vec::new(),
+            org_intel_watermarks: BTreeMap::new(),
         };
         store.save_snapshot(&snapshot).unwrap();
         store.append_receipt_wal(&receipt).unwrap();
@@ -597,6 +607,8 @@ mod tests {
             receipt_owners: Vec::new(),
             last_checkin_server_s: None,
             last_state_reset_id: None,
+            org_intel_packs: Vec::new(),
+            org_intel_watermarks: BTreeMap::new(),
         }
     }
 

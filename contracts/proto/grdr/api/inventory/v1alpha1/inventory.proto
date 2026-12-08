@@ -226,6 +226,8 @@ message DeviceCheckinResponse {
   repeated grdr.common.v1alpha1.TrustedKeyInfo trusted_keys = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.
   repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Signed organisation threat-intelligence packs delivered to this device.
+  repeated grdr.common.v1alpha1.SignedOrgIntelPack org_intel_packs = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

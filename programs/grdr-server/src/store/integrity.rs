@@ -24,9 +24,11 @@ const RECEIPT_KEY_DOMAIN: &str = "grdr.store.receipt_key_pin.v1";
 
 #[derive(Serialize)]
 #[serde(tag = "kind", content = "record", rename_all = "snake_case")]
-enum Artifact<'a> {
+pub(super) enum Artifact<'a> {
     PolicyPack(&'a str),
     DecisionReceipt(&'a Value),
+    OrgIntelPack(&'a str),
+    OrgIntelKey(&'a str),
 }
 
 #[derive(Serialize)]
@@ -151,10 +153,11 @@ impl EmbeddedStorage {
             }
         }
         super::session_evidence::resolve_stored_provenance(&mut data, &device_receipt_ids);
+        super::org_intel_ops::verify_org_intel_storage(self, signing_key, &mut data.findings, now)?;
         Ok(data)
     }
 
-    fn quarantine(
+    pub(super) fn quarantine(
         &self,
         row_id: &str,
         artifact: Artifact<'_>,
@@ -164,6 +167,8 @@ impl EmbeddedStorage {
         let title = match artifact {
             Artifact::PolicyPack(_) => "Policy pack set aside",
             Artifact::DecisionReceipt(_) => "Decision receipt set aside",
+            Artifact::OrgIntelPack(_) => "Organisation intel pack set aside",
+            Artifact::OrgIntelKey(_) => "Organisation intel key record set aside",
         };
         let record = QuarantineRecord {
             code: CODE_STORE_CORRUPT,

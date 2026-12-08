@@ -62,6 +62,7 @@ pub(crate) struct RuleStateBackup {
     pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     kill_switch: grdr_model::KillSwitchState,
     trusted_keys: Vec<grdr_model::TrustedKeyInfo>,
+    org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
     last_checkin_server_s: Option<i64>,
     epoch: u64,
     prior_floor_rules: Vec<grdr_wire::floor_bin::FloorRuleRecord>,
@@ -81,6 +82,7 @@ impl RuleStateBackup {
             pending_approvals: guard.pending_approvals.clone(),
             kill_switch: guard.kill_switch.clone(),
             trusted_keys: guard.trusted_keys.clone(),
+            org_intel_packs: guard.org_intel_packs.clone(),
             last_checkin_server_s: guard.last_checkin_server_s,
             epoch: guard.epoch,
             prior_floor_rules: guard.prior_floor_rules.clone(),
@@ -99,6 +101,7 @@ impl RuleStateBackup {
         guard.pending_approvals = self.pending_approvals;
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
+        guard.org_intel_packs = self.org_intel_packs;
         guard.last_checkin_server_s = self.last_checkin_server_s;
         guard.epoch = self.epoch;
         guard.prior_floor_rules = self.prior_floor_rules;
@@ -179,6 +182,10 @@ impl DaemonState {
         let (approvals, approval_streaks) = snap
             .as_ref()
             .map(|s| (s.approvals.clone(), s.approval_streaks.clone()))
+            .unwrap_or_default();
+        let (org_intel_packs, org_intel_watermarks) = snap
+            .as_ref()
+            .map(|s| (s.org_intel_packs.clone(), s.org_intel_watermarks.clone()))
             .unwrap_or_default();
         let (
             device_id,
@@ -295,6 +302,10 @@ impl DaemonState {
             degraded_reason,
             sandbox_partial_reason: None,
             org_intel_degraded_reason: String::new(),
+            org_intel_packs,
+            org_intel_watermarks,
+            org_intel_finding_keys: Default::default(),
+            org_intel_active_on_engine: false,
             discovery,
             packs,
             grants,

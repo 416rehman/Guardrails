@@ -11,9 +11,11 @@ use tower::ServiceExt as _;
 
 use grdr_model::proto_conv::{
     action_class_to_proto, browser_dlp_to_proto, grant_scope_to_proto, identity_mode_to_proto,
-    mdm_format_to_proto, mode_to_proto,
+    key_to_proto, mdm_format_to_proto, mode_to_proto, signed_org_intel_pack_to_proto,
 };
-use grdr_model::{BrowserDlpClass, GrantScope, IdentityMode, MdmFormat, Mode};
+use grdr_model::{
+    BrowserDlpClass, GrantScope, IdentityMode, KeyPurpose, MdmFormat, Mode, SigningKeypairExt as _,
+};
 use grdr_ports::ProfileKind;
 use grdr_proto::api::activity::{
     GetQueryEntitiesResponse, GetQuerySchemaResponse, GetQueryUserIntentResponse,
@@ -31,9 +33,12 @@ use grdr_proto::api::overview::{
     ListKeysResponse,
 };
 use grdr_proto::api::policy::{
-    CreateRuleRequest, CreateRuleResponse, DeleteRuleRequest, ListBrowserPoliciesResponse,
-    ListPacksResponse, ReplayRuleRequest, ReplayRuleResponse, UpdateBrowserPolicyRequest,
-    UpdateBrowserPolicyResponse, UpdateRuleModeRequest, UpdateRuleModeResponse, UpdateRuleRequest,
+    CreateRuleRequest, CreateRuleResponse, DeleteOrgIntelPackRequest, DeleteRuleRequest,
+    ListBrowserPoliciesResponse, ListOrgIntelPacksResponse, ListPacksResponse,
+    RegisterOrgIntelKeyRequest, RegisterOrgIntelKeyResponse, ReplayRuleRequest, ReplayRuleResponse,
+    UpdateBrowserPolicyRequest, UpdateBrowserPolicyResponse, UpdateRuleModeRequest,
+    UpdateRuleModeResponse, UpdateRuleRequest, UpsertOrgIntelPackRequest,
+    UpsertOrgIntelPackResponse,
 };
 use grdr_proto::api::response::{
     DecideApprovalRequest, DecideApprovalResponse, ListApprovalsRequest, ListApprovalsResponse,
@@ -1490,4 +1495,162 @@ async fn assert_bad_request_model_code<Req: Serialize>(app: &Router, path: &str,
             .contains(grdr_model::error::CODE_INVALID_INPUT),
         "expected coded model error in {body}"
     );
+}
+
+#[tokio::test]
+async fn org_intel_rpc_lifecycle_role_ceiling_watermark_and_checkin() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "dev-org-intel");
+    endpoint.enrol(&app, &state, "intel-host").await;
+
+    let sample = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap()
+        .to_string();
+
+    // 1. Draft UpsertOrgIntelPack enforces Deployment ceiling (Ask ok, Block rejected) & P7 mode check.
+    let (st, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        &UpsertOrgIntelPackRequest {
+            signed_pack: None,
+            id: "org.dep".into(),
+            version: 1,
+            expires_at: exp.clone(),
+            mode: mode_to_proto(Mode::Block),
+            pack: sample.into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let p7_sample = sample.replacen("{", r#"{"mode":"block","#, 1);
+    let (st, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        &UpsertOrgIntelPackRequest {
+            signed_pack: None,
+            id: "org.dep".into(),
+            version: 1,
+            expires_at: exp.clone(),
+            mode: mode_to_proto(Mode::Ask),
+            pack: p7_sample,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, up_dep): (_, UpsertOrgIntelPackResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        &UpsertOrgIntelPackRequest {
+            signed_pack: None,
+            id: "org.dep".into(),
+            version: 1,
+            expires_at: exp.clone(),
+            mode: mode_to_proto(Mode::Ask),
+            pack: sample.into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(up_dep.pack.is_some());
+
+    // 2. RegisterOrgIntelKey rejects unrelated purposes and registers OrgIntelOrganisation key.
+    let org_key = grdr_crypto::SigningKeypair::generate().unwrap();
+    let (st, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        &RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(&org_key.public_info_for(&[KeyPurpose::Grant]))),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, reg_resp): (_, RegisterOrgIntelKeyResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        &RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &org_key.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(reg_resp.key.is_some());
+
+    // 3. Organisation-signed Block pack upserts cleanly, and check-in delivers both active packs.
+    let signed_block = grdr_intel::sign_org_intel_pack(
+        &org_key,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.block",
+            version: 2,
+            expires_at: exp.parse().unwrap(),
+            mode: Mode::Block,
+            signer_role: grdr_intel::OrgIntelSignerRole::Organisation,
+            pack: sample,
+        },
+    )
+    .unwrap();
+    let (st, _): (_, UpsertOrgIntelPackResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        &UpsertOrgIntelPackRequest {
+            signed_pack: Some(signed_org_intel_pack_to_proto(&signed_block)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, listed): (_, ListOrgIntelPacksResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        &serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(listed.packs.len(), 2);
+
+    // 4. Device check-in response carries the active signed org-intel packs.
+    let checkin_body = serde_json::json!({ "hostname": "intel-host" });
+    let (st, reply_val) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reply_val}");
+    let reply_bytes = serde_json::to_vec(&reply_val).unwrap();
+    let decoded = grdr_wire::checkin_reply::decode_checkin_reply(&reply_bytes).unwrap();
+    assert_eq!(decoded.org_intel_packs.len(), 2);
+
+    // 5. Deleting a pack removes it while preserving its watermark floor against rollback.
+    let (st, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+        &DeleteOrgIntelPackRequest {
+            id: "org.block".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        &UpsertOrgIntelPackRequest {
+            signed_pack: None,
+            id: "org.block".into(),
+            version: 1,
+            expires_at: exp,
+            mode: mode_to_proto(Mode::Ask),
+            pack: sample.into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }

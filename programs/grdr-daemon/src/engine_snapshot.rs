@@ -232,19 +232,7 @@ pub(crate) fn initialize_engine_child(
     child: &ChildLink,
     state: &DaemonState,
 ) -> Result<(), String> {
-    let (
-        data_dir,
-        state_dir,
-        signing_key,
-        device_id,
-        epoch,
-        dir_trust,
-        pack_blobs,
-        trusted_keys,
-        engine_keys,
-        bundle,
-        in_recovery,
-    ) = {
+    let (signing_key, device_id, epoch, dir_trust, pack_blobs, engine_keys, bundle, in_recovery) = {
         let guard = state
             .inner
             .lock()
@@ -256,18 +244,11 @@ pub(crate) fn initialize_engine_child(
         }
         let bundle = crate::receipt_audit::build_bundle_frame(&guard)?;
         (
-            guard.data_dir.clone(),
-            guard.state_dir.clone(),
             guard.signing_key.clone(),
             guard.device_id.clone(),
             guard.epoch,
             guard.dir_trust,
             pack_blobs,
-            if in_recovery {
-                Vec::new()
-            } else {
-                keys_without_kernel_object(&guard.trusted_keys)
-            },
             if in_recovery {
                 Vec::new()
             } else {
@@ -293,8 +274,15 @@ pub(crate) fn initialize_engine_child(
         return Ok(());
     }
 
-    sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
+    sync_org_intel_packs(child, state);
 
+    let (data_dir, state_dir) = {
+        let guard = state
+            .inner
+            .lock()
+            .map_err(|_| "daemon state lock poisoned".to_string())?;
+        (guard.data_dir.clone(), guard.state_dir.clone())
+    };
     let snapshot = load_encrypted_engine_snapshot(&data_dir, &state_dir, &signing_key, &device_id)?;
     let restore_env = SnapshotRestoreWire {
         snapshot_key_hex: derive_snapshot_mac_key_hex(&signing_key),
@@ -362,7 +350,9 @@ pub(crate) fn sync_child_trust_keys(child: &ChildLink, state: &DaemonState) -> R
     child
         .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    crate::intel_packs::maybe_sync_org_intel_after_trust_update(child, state);
+    Ok(())
 }
 
 pub(crate) fn sync_engine_trust_keys(

@@ -3228,6 +3228,34 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListOrgIntelPacks",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpsertOrgIntelPack",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "DeleteOrgIntelPack",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "RegisterOrgIntelKey",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListDevices",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",

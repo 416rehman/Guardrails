@@ -34,7 +34,6 @@ use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile
 use jiff::Timestamp;
 use prost::Message;
 
-const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 const DAEMON_LOG_TAIL_LINES: usize = 40;
@@ -112,14 +111,54 @@ impl Drop for RunRoot {
     }
 }
 
-fn signed_org_intel(key: &SigningKeypair, pack: &str) -> String {
-    serde_json::json!({
-        "kind": "org-intel",
-        "key_id": key.key_id(),
-        "signature": key.sign_bytes(ORG_INTEL_SIGNATURE_DOMAIN, pack.as_bytes()),
-        "pack": pack,
-    })
-    .to_string()
+fn signed_org_intel(
+    key: &SigningKeypair,
+    id: &str,
+    version: u64,
+    mode: grdr_model::Mode,
+    role: grdr_intel::OrgIntelSignerRole,
+    pack: &str,
+) -> Result<String, Box<dyn Error>> {
+    let expires_at = Timestamp::now().checked_add(jiff::SignedDuration::from_secs(3600))?;
+    let env = grdr_intel::sign_org_intel_pack(
+        key,
+        grdr_intel::OrgIntelPackDraft {
+            id,
+            version,
+            expires_at,
+            mode,
+            signer_role: role,
+            pack,
+        },
+    )?;
+    Ok(serde_json::to_string(&env)?)
+}
+
+fn craft_signed_org_intel(
+    key: &SigningKeypair,
+    id: &str,
+    version: u64,
+    mode: grdr_model::Mode,
+    role: grdr_intel::OrgIntelSignerRole,
+    pack: &str,
+) -> Result<String, Box<dyn Error>> {
+    let expires_at = Timestamp::now().checked_add(jiff::SignedDuration::from_secs(3600))?;
+    let mut env = grdr_intel::SignedOrgIntelPack {
+        kind: grdr_intel::ORG_INTEL_KIND.to_owned(),
+        id: id.to_owned(),
+        version,
+        expires_at,
+        mode,
+        signer_role: role,
+        key_id: key.key_id().to_owned(),
+        signature: String::new(),
+        pack: pack.to_owned(),
+    };
+    env.signature = key.sign_bytes(
+        grdr_intel::ORG_INTEL_SIGNATURE_DOMAIN,
+        &env.signing_payload(),
+    );
+    Ok(serde_json::to_string(&env)?)
 }
 
 fn open_daemon_sealed_snapshot_store(
@@ -334,6 +373,8 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id: None,
+        org_intel_packs: Vec::new(),
+        org_intel_watermarks: Default::default(),
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
@@ -942,6 +983,8 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id: None,
+        org_intel_packs: Vec::new(),
+        org_intel_watermarks: Default::default(),
     };
     let sealed_v3 = PersistedDaemonSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
@@ -1280,25 +1323,77 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let (d1, l1, s1) = test_endpoints(&root, base_id);
 
     let deployment_key = SigningKeypair::generate().expect("generate deployment key");
+    let org_key = SigningKeypair::generate().expect("generate organisation key");
     let deployment_pin = format!(
         "checkin-reply,org-intel:{}={}",
         deployment_key.key_id(),
         deployment_key.public_key_b64()
     );
+    let org_pin = format!(
+        "org-intel-organisation:{}={}",
+        org_key.key_id(),
+        org_key.public_key_b64()
+    );
     let intel_dir = data_dir.join("intel-packs");
     grdr_peer_os::fs_open::create_private_dir_all(&intel_dir).expect("create intel-packs dir");
     let unsigned_only_pack =
         SAMPLE_INTEL_PACK_JSON.replace("guardrails-fake-helper", "guardrails-unsigned-helper");
+    let ask_pack =
+        SAMPLE_INTEL_PACK_JSON.replace("guardrails-fake-helper", "guardrails-ask-helper");
+    let escalated_pack =
+        SAMPLE_INTEL_PACK_JSON.replace("guardrails-fake-helper", "guardrails-escalated-helper");
     std::fs::write(
         intel_dir.join("a-schema-invalid.json"),
-        signed_org_intel(&deployment_key, "{\"not\":\"an intel pack\"}"),
+        signed_org_intel(
+            &deployment_key,
+            "org.invalid",
+            1,
+            grdr_model::Mode::Ask,
+            grdr_intel::OrgIntelSignerRole::Deployment,
+            "{\"not\":\"UNTRUSTED_INNER_SECRET\"}",
+        )
+        .expect("sign invalid inner pack"),
     )
     .expect("stage signed but schema-invalid pack");
     std::fs::write(
         intel_dir.join("b-sample.json"),
-        signed_org_intel(&deployment_key, SAMPLE_INTEL_PACK_JSON),
+        signed_org_intel(
+            &org_key,
+            "org.block",
+            1,
+            grdr_model::Mode::Block,
+            grdr_intel::OrgIntelSignerRole::Organisation,
+            SAMPLE_INTEL_PACK_JSON,
+        )
+        .expect("sign sample org pack"),
     )
-    .expect("stage signed org-intel pack");
+    .expect("stage org-signed Block org-intel pack");
+    std::fs::write(
+        intel_dir.join("b2-deploy-ask.json"),
+        signed_org_intel(
+            &deployment_key,
+            "org.deploy-ask",
+            1,
+            grdr_model::Mode::Ask,
+            grdr_intel::OrgIntelSignerRole::Deployment,
+            &ask_pack,
+        )
+        .expect("sign deploy Ask pack"),
+    )
+    .expect("stage deployment-signed Ask org-intel pack");
+    std::fs::write(
+        intel_dir.join("b3-deploy-escalated.json"),
+        craft_signed_org_intel(
+            &deployment_key,
+            "org.deploy-escalated",
+            1,
+            grdr_model::Mode::Block,
+            grdr_intel::OrgIntelSignerRole::Deployment,
+            &escalated_pack,
+        )
+        .expect("craft escalated deploy pack"),
+    )
+    .expect("stage escalated deployment pack that must be refused");
     std::fs::write(intel_dir.join("c-unsigned.json"), &unsigned_only_pack)
         .expect("stage unsigned pack that must be refused");
 
@@ -1315,6 +1410,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .args(["--sensor-ingest-endpoint", &s1])
             .args(["--deployment-id", "test-deployment"])
             .args(["--pinned-key", &deployment_pin])
+            .args(["--pinned-key", &org_pin])
             .args(["--engine-bin"])
             .arg(&staged_engine)
             .stdout(Stdio::null())
@@ -1399,6 +1495,72 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     dchan
         .send_frame(WireFrame::with_payload(
             1,
+            3,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-intel-deploy-ask".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-eng-ask".into(),
+                target: "Bash".into(),
+                summary: "npm install".into(),
+                command_line: "npm install pkg:npm/guardrails-ask-helper@1.0.5".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 13,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send deployment Ask DecideRequest");
+    let _ack_ask = dchan.recv_frame().expect("recv ack ask");
+    let ask_frame = dchan.recv_frame().expect("recv verdict ask");
+    let Some(WirePayload::DecideVerdict(ask_verdict)) = ask_frame.payload else {
+        panic!("expected DecideVerdictFrame for deployment Ask");
+    };
+    assert_eq!(
+        ask_verdict.verdict,
+        WireVerdict::Ask as i32,
+        "deployment-signed Ask pack must trigger Ask: {ask_verdict:?}"
+    );
+
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            4,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-intel-deploy-escalated".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-eng-esc".into(),
+                target: "Bash".into(),
+                summary: "npm install".into(),
+                command_line: "npm install pkg:npm/guardrails-escalated-helper@1.0.5".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 14,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send deployment escalated DecideRequest");
+    let _ack_esc = dchan.recv_frame().expect("recv ack escalated");
+    let esc_frame = dchan.recv_frame().expect("recv verdict escalated");
+    let Some(WirePayload::DecideVerdict(esc_verdict)) = esc_frame.payload else {
+        panic!("expected DecideVerdictFrame for deployment escalated");
+    };
+    assert_eq!(
+        esc_verdict.verdict,
+        WireVerdict::Allow as i32,
+        "deployment-signed Block pack exceeds role cap and must be refused: {esc_verdict:?}"
+    );
+
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
             2,
             WirePayload::DecideRequest(DecideRequestFrame {
                 request_id: "eng-cred-2".into(),
@@ -1432,6 +1594,16 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     assert!(snapshot_path.is_file(), "expected AEAD engine.snapshot");
     assert!(compiled_down_path.is_file(), "expected compiled-down.json");
     assert!(findings_path.is_file(), "expected findings-spool.jsonl");
+    let findings_jsonl =
+        std::fs::read_to_string(&findings_path).expect("read findings-spool.jsonl");
+    assert!(
+        findings_jsonl.contains("GRDR-DAEM-0007"),
+        "expected GRDR-DAEM-0007 findings for refused packs: {findings_jsonl}"
+    );
+    assert!(
+        !findings_jsonl.contains("UNTRUSTED_INNER_SECRET"),
+        "findings must not echo untrusted inner pack content"
+    );
     let snapshot_token = std::fs::read_to_string(&snapshot_path).expect("read snapshot token");
     assert!(
         !snapshot_token.trim_start().starts_with('{'),
@@ -1539,6 +1711,103 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn org_intel_count_overflow_records_finding_and_keeps_daemon_and_engine_running() {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(engine_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    let run = RunRoot::create().expect("create run root");
+    let bin_dir = staged_bin_dir(run.id);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
+    let staged_engine = stage_trusted_test_bin(&bin_dir, &engine_exe)
+        .expect("stage trusted grdr-engine test binary");
+    let data_dir = run.path.join("data");
+    let state_dir = run.path.join("state");
+    let intel_dir = data_dir.join("intel-packs");
+    grdr_peer_os::fs_open::create_private_dir_all(&intel_dir).expect("create intel-packs dir");
+
+    let key = SigningKeypair::generate().expect("generate key");
+    let pin = format!(
+        "org-intel-organisation:{}={}",
+        key.key_id(),
+        key.public_key_b64()
+    );
+    let max_files = grdr_wire::limits::embedded_limits()
+        .expect("limits")
+        .org_intel_max_files;
+    let pack = signed_org_intel(
+        &key,
+        "org.overflow",
+        1,
+        grdr_model::Mode::Block,
+        grdr_intel::OrgIntelSignerRole::Organisation,
+        SAMPLE_INTEL_PACK_JSON,
+    )
+    .expect("sign overflow pack");
+    for idx in 0..=max_files {
+        std::fs::write(intel_dir.join(format!("p-{idx:02}.json")), &pack).expect("stage pack");
+    }
+
+    let (d1, l1, s1) = run.endpoints(0);
+    let _daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &d1])
+            .args(["--local-endpoint", &l1])
+            .args(["--sensor-ingest-endpoint", &s1])
+            .args(["--pinned-key", &pin])
+            .args(["--engine-bin"])
+            .arg(&staged_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon on oversized org-intel set"),
+    );
+
+    let mut dchan = connect_and_open(&endpoint_to_addr(&d1), EndpointServiceKind::Decide)
+        .expect("daemon and engine must still accept Decide connections");
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-overflow-1".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-ovf".into(),
+                target: "Bash".into(),
+                summary: "echo".into(),
+                command_line: "echo ok".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 10,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send DecideRequest");
+    let _ack = dchan.recv_frame().expect("recv ack");
+    let vframe = dchan.recv_frame().expect("recv verdict");
+    let Some(WirePayload::DecideVerdict(verdict)) = vframe.payload else {
+        panic!("expected DecideVerdict");
+    };
+    assert!(!verdict.floor_fallback, "engine must still run normally");
+
+    let findings_path = state_dir.join("engine-state").join("findings-spool.jsonl");
+    let findings = std::fs::read_to_string(&findings_path).expect("read findings-spool.jsonl");
+    assert!(findings.contains("GRDR-DAEM-0007"), "{findings}");
 }
 
 const FLEET_SERVER: &str = "https://fleet.guardrails.test";

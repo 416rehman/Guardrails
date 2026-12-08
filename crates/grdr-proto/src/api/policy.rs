@@ -265,3 +265,72 @@ pub struct UpdateBrowserPolicyResponse {
     #[prost(message, optional, tag = "1")]
     pub policy: Option<BrowserAppPolicy>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListOrgIntelPacksRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListOrgIntelPacksResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub packs: Vec<crate::common::SignedOrgIntelPack>,
+    #[prost(message, optional, tag = "2")]
+    pub revision: Option<RevisionMeta>,
+}
+
+// grdr:allow-s4 prost enumeration wire representation uses i32 backed by Mode enum codec
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsertOrgIntelPackRequest {
+    #[prost(message, optional, tag = "1")]
+    #[serde(alias = "signed_pack")]
+    pub signed_pack: Option<crate::common::SignedOrgIntelPack>,
+    #[prost(string, tag = "2")]
+    pub id: String,
+    #[prost(uint64, tag = "3")]
+    pub version: u64,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "expires_at")]
+    pub expires_at: String,
+    #[prost(enumeration = "crate::common::Mode", tag = "5")]
+    #[serde(with = "mode_serde")]
+    pub mode: i32,
+    #[prost(string, tag = "6")]
+    pub pack: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsertOrgIntelPackResponse {
+    #[prost(message, optional, tag = "1")]
+    pub pack: Option<crate::common::SignedOrgIntelPack>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOrgIntelPackRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOrgIntelPackResponse {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RegisterOrgIntelKeyRequest {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<crate::common::TrustedKeyInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RegisterOrgIntelKeyResponse {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<crate::common::TrustedKeyInfo>,
+}

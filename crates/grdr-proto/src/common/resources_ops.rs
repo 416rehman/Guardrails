@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::enums::{
     action_class_serde, approval_grade_serde, approval_status_serde, grant_scope_serde,
-    kill_scope_serde, kill_state_serde, mode_serde,
+    kill_scope_serde, kill_state_serde, mode_serde, org_intel_signer_role_serde,
 };
 use super::enums_ext::{
     finding_class_serde, finding_lifecycle_serde, finding_severity_serde, identity_mode_serde,
@@ -396,6 +396,34 @@ pub struct OrgPrivacyConfig {
     #[prost(bool, tag = "2")]
     #[serde(alias = "user_risk_scoring")]
     pub user_risk_scoring: bool,
+}
+
+// grdr:allow-s4 prost enumeration wire representation uses i32 backed by Mode enum codec
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SignedOrgIntelPack {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(string, tag = "2")]
+    pub id: String,
+    #[prost(uint64, tag = "3")]
+    pub version: u64,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "expires_at")]
+    pub expires_at: String,
+    #[prost(enumeration = "super::enums::Mode", tag = "5")]
+    #[serde(with = "mode_serde")]
+    pub mode: i32,
+    #[prost(enumeration = "super::enums::OrgIntelSignerRole", tag = "6")]
+    #[serde(with = "org_intel_signer_role_serde", alias = "signer_role")]
+    pub signer_role: i32,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "key_id")]
+    pub key_id: String,
+    #[prost(string, tag = "8")]
+    pub signature: String,
+    #[prost(string, tag = "9")]
+    pub pack: String,
 }
 
 #[cfg(test)]

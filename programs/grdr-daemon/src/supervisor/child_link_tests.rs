@@ -273,6 +273,12 @@ fn run_fake_engine(
                 ));
                 let payload = if !refused && req.argument == "snapshot_export" {
                     b"{}".to_vec()
+                } else if !refused && req.argument == "intel_packs_sync" {
+                    let loaded = serde_json::from_slice::<serde_json::Value>(&req.payload)
+                        .ok()
+                        .and_then(|v| v["packs"].as_array().map(|a| a.len()))
+                        .unwrap_or(0);
+                    format!(r#"{{"loaded":{loaded},"refused":[]}}"#).into_bytes()
                 } else {
                     Vec::new()
                 };
@@ -2050,6 +2056,7 @@ fn signed_checkin_fixture(
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: Vec::new(),
+            org_intel_packs: Vec::new(),
         };
         let bytes = serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply))
             .expect("json");
@@ -2741,6 +2748,125 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     state.uplink_child.lock().expect("slot").child = None;
     scheduler.finish_checkin();
     uplink_proc.thread.join().expect("uplink thread");
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn org_intel_live_key_reload_and_whole_set_health_summary_work_on_daemon_state() {
+    use grdr_crypto::SigningKeypair;
+    use grdr_intel::{OrgIntelPackDraft, OrgIntelSignerRole, sign_org_intel_pack};
+    use grdr_model::{KeyPurpose, Mode, SigningKeypairExt as _};
+
+    let (base, state) = test_state("org-intel-live");
+    let epoch = state.inner.lock().expect("state").epoch;
+    let (engine, link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: epoch,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+
+    let (data_dir, state_dir) = {
+        let guard = state.inner.lock().expect("state");
+        (guard.data_dir.clone(), guard.state_dir.clone())
+    };
+    let intel_dir = data_dir.join("intel-packs");
+    grdr_peer_os::fs_open::create_private_dir_all(&intel_dir).expect("intel dir");
+
+    let key = SigningKeypair::generate().expect("key");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .expect("future");
+    let env = sign_org_intel_pack(
+        &key,
+        OrgIntelPackDraft {
+            id: "org.live",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: OrgIntelSignerRole::Deployment,
+            pack: include_str!(
+                "../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json"
+            ),
+        },
+    )
+    .expect("sign");
+    let raw_env = serde_json::to_string(&env).expect("json");
+    let limit_files = grdr_wire::limits::embedded_limits()
+        .expect("limits")
+        .org_intel_max_files;
+    for idx in 0..=limit_files {
+        std::fs::write(intel_dir.join(format!("p-{idx:02}.json")), &raw_env).expect("write");
+    }
+    crate::intel_packs::sync_org_intel_packs(&link, &state);
+    assert_eq!(state.health_summary().degraded_reason, "org-intel-refused");
+    let findings =
+        std::fs::read_to_string(state_dir.join("engine-state").join("findings-spool.jsonl"))
+            .expect("findings log");
+    assert!(findings.contains("GRDR-DAEM-0007"), "{findings}");
+
+    let _ = std::fs::remove_dir_all(&intel_dir);
+    grdr_peer_os::fs_open::create_private_dir_all(&intel_dir).expect("recreate intel dir");
+    std::fs::write(intel_dir.join("live.json"), &raw_env).expect("write live pack");
+    crate::intel_packs::sync_org_intel_packs(&link, &state);
+    assert_eq!(state.health_summary().degraded_reason, "");
+    assert!(
+        !state
+            .inner
+            .lock()
+            .expect("state")
+            .org_intel_active_on_engine
+    );
+
+    while engine.events.try_recv().is_ok() {}
+
+    let enrolled = crate::enrolment_record::EnrolledLink {
+        server_url: "https://fleet.example.test".to_owned(),
+        trust: grdr_model::enrolment::FleetTrust {
+            deployment_id: Some("dep-live".to_owned()),
+            pinned_keys: vec![key.public_info_for(&[KeyPurpose::OrgIntel])],
+            ..Default::default()
+        },
+    };
+    crate::fleet_trust::reconcile_trusted_keys(&state, Some(&enrolled), &[])
+        .expect("reconcile trusts OrgIntel key and reloads engine org intel live");
+    assert!(
+        state
+            .inner
+            .lock()
+            .expect("state")
+            .org_intel_active_on_engine,
+        "org intel must activate on running engine when key becomes trusted"
+    );
+    let mut events = Vec::new();
+    while let Ok(ev) = engine.events.try_recv() {
+        events.push(ev);
+    }
+    assert_eq!(
+        events,
+        vec![
+            "ctl:trust_keys_sync:ok".to_owned(),
+            "ctl:intel_packs_sync:ok".to_owned(),
+        ]
+    );
+
+    crate::fleet_trust::reconcile_trusted_keys(&state, None, &[])
+        .expect("revoking trust reloads engine and unloads org intel live");
+    assert!(
+        !state
+            .inner
+            .lock()
+            .expect("state")
+            .org_intel_active_on_engine,
+        "org intel must unload from running engine when key is revoked"
+    );
+
+    state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }

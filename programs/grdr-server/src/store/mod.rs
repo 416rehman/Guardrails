@@ -25,6 +25,8 @@ pub(crate) mod kv;
 pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
+pub(crate) mod org_intel_ops;
+mod org_intel_store;
 mod overview;
 mod persistence;
 mod policy_ops;

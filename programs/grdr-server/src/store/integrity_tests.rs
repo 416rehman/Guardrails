@@ -356,3 +356,68 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
         "invalid"
     );
 }
+
+#[tokio::test]
+async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
+    let dir = StateDir::new();
+    let state = dir.open();
+    let sample =
+        include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+
+    state
+        .upsert_org_intel_pack(
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.quarantine.test".into(),
+                version: 1,
+                expires_at: exp,
+                mode: Mode::Ask,
+                pack: sample.to_owned(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+
+    // Tamper the persisted pack payload in tenant_kv behind the server's back.
+    let storage = state.storage.as_ref().unwrap();
+    let row_key = "pack:org.quarantine.test";
+    let raw = storage.kv_get("org_intel", row_key).unwrap().unwrap();
+    let mut ver: super::kv::Versioned<grdr_intel::SignedOrgIntelPack> =
+        serde_json::from_str(&raw).unwrap();
+    ver.value.version = 99;
+    let tampered = serde_json::to_string(&ver).unwrap();
+    assert!(
+        storage
+            .kv_put_if_unchanged("org_intel", row_key, Some(&raw), &tampered)
+            .unwrap()
+    );
+    drop(state);
+
+    let reopened = dir.open();
+    assert!(reopened.list_org_intel_packs().await.unwrap().is_empty());
+    let data = reopened.inner.read().await;
+    assert!(
+        data.findings.iter().any(|f| {
+            f.class == FindingClass::Tamper
+                && f.title.contains("Organisation intel pack")
+                && f.summary.contains(CODE_STORE_CORRUPT)
+        }),
+        "expected quarantine finding: {:?}",
+        data.findings
+    );
+    let quarantine = reopened
+        .storage
+        .as_ref()
+        .unwrap()
+        .kv_list("store_quarantine")
+        .unwrap();
+    assert!(
+        quarantine
+            .iter()
+            .any(|(_, row)| row.contains("org_intel_pack") && row.contains(row_key)),
+        "expected org_intel_pack record in quarantine: {quarantine:?}"
+    );
+}

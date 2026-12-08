@@ -265,6 +265,9 @@ pub struct DeviceCheckinResponse {
     /// SHA-256 hashes of the serving server certificate key, then the next one while it waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tls_pins: Vec<String>,
+    /// Signed organisation threat-intelligence packs distributed at check-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

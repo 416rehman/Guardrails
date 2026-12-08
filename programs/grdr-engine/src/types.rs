@@ -104,6 +104,7 @@ pub(crate) struct TrustKeysSyncEnvelope {
 pub(crate) struct IntelPackSource {
     pub(crate) name: String,
     pub(crate) pack_json: String,
+    pub(crate) mode: grdr_model::Mode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,9 +113,15 @@ pub(crate) struct IntelPacksSyncEnvelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RefusedOrgIntelPack {
+    pub(crate) name: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IntelPacksSyncReport {
     pub(crate) loaded: usize,
-    pub(crate) refused: Vec<String>,
+    pub(crate) refused: Vec<RefusedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

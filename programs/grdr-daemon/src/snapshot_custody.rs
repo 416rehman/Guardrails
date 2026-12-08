@@ -272,6 +272,8 @@ fn first_start_snapshot(
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id,
+        org_intel_packs: Vec::new(),
+        org_intel_watermarks: Default::default(),
     }
 }
 

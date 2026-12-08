@@ -18,12 +18,21 @@ pub mod fuse;
 pub(crate) mod gov_io;
 pub mod governance;
 pub mod index;
+pub mod org_intel;
 pub mod pack;
 pub mod record;
 pub mod semver;
 pub mod sightings;
 pub(crate) mod stix_pattern;
 pub(crate) mod validators;
+
+pub use org_intel::{
+    MAX_ORG_INTEL_ID_LEN, ORG_INTEL_KIND, ORG_INTEL_SIGNATURE_DOMAIN, OrgIntelPackDraft,
+    OrgIntelSignerRole, OrgIntelVerifyError, OrgIntelWatermark, SignedOrgIntelPack,
+    check_org_intel_watermark, parse_signed_org_intel_pack_json, sanitized_refusal_reason,
+    sign_org_intel_pack, validate_org_intel_id, validate_org_intel_mode_and_role,
+    validate_org_intel_pack_json, verify_org_intel_pack, verify_org_intel_pack_signature,
+};
 
 pub const CODE_INTEL_NON_RESTRICTIVE: &str = "GRDR-INTEL-0001";
 pub const CODE_INTEL_INVALID_RECORD: &str = "GRDR-INTEL-0002";
