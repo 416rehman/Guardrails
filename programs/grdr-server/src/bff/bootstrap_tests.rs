@@ -749,7 +749,23 @@ async fn the_worker_reissues_a_lost_token_and_stops_after_registration() {
     std::fs::remove_file(&path).unwrap();
 
     bff.start_bootstrap_worker();
-    assert!(eventually(|| path.exists()).await);
+    assert!(
+        eventually(|| {
+            let Ok(Some(bytes)) =
+                read_verified_key_bytes(&path, MAX_KEY_FILE_BYTES, KeyFileScope::User)
+            else {
+                return false;
+            };
+            matches!(
+                read(&bff),
+                Ok(Some(Versioned {
+                    value: Bootstrap::Available { digest, .. },
+                    ..
+                })) if digest == sha256_hex(&bytes)
+            )
+        })
+        .await
+    );
     let second = file_token(&path);
     assert_ne!(second, first);
 
