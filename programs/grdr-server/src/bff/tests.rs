@@ -774,7 +774,7 @@ async fn the_operator_bootstrap_credential_can_only_begin_first_passkey_enrollme
 }
 
 #[cfg(test)]
-mod security_audit_e2e {
+pub(super) mod security_audit_e2e {
     use std::collections::BTreeMap;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
@@ -1378,13 +1378,28 @@ mod security_audit_e2e {
             scopes: vec!["operator:write".into()],
             confirmation: ConfirmAssertion::StepUpVerified,
         };
-        assert!(crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(60)).is_ok());
+        assert!(
+            crate::bff::operator_policy::authorize_passkey_action(
+                &step_up_ctx,
+                OPERATOR_APPLY,
+                Some(60)
+            )
+            .is_ok()
+        );
         assert_eq!(
-            crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(301)),
+            crate::bff::operator_policy::authorize_passkey_action(
+                &step_up_ctx,
+                OPERATOR_APPLY,
+                Some(301)
+            ),
             Err(Error::Forbidden)
         );
         assert_eq!(
-            crate::bff::operator_policy::authorize_revision(&step_up_ctx, None),
+            crate::bff::operator_policy::authorize_passkey_action(
+                &step_up_ctx,
+                OPERATOR_APPLY,
+                None
+            ),
             Err(Error::Forbidden)
         );
 
