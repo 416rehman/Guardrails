@@ -26,6 +26,8 @@ mod device_auth;
 mod device_auth_hardening_tests;
 #[cfg(test)]
 mod device_auth_tests;
+#[cfg(test)]
+mod enum_filter_tests;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;

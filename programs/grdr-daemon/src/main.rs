@@ -206,9 +206,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let engine_bin =
         resolve_engine_bin(args.engine_bin.clone(), install_profile, Some(&state_dir))?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
-    crate::dir_guard::ensure_dir_secure(
+    crate::dir_guard::ensure_data_dir_for_state(
         &data_dir,
-        false,
+        &state_dir,
         crate::dir_guard::DirTrust::for_profile(install_profile),
     )
     .map_err(DaemonError::InitFailed)?;

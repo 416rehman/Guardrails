@@ -46,6 +46,79 @@ fn offline_hook_spool_is_sealed_on_daemon_startup_and_cleared() {
     assert_eq!(closed[0]["malformed"], 1);
 }
 
+#[test]
+fn protected_dropbox_prepares_claims_and_verifies_bucket_end_to_end() {
+    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+    use grdr_peer_os::hook_spool_fs::{
+        claim_spool_dir_entries, current_spool_principal_key, ensure_protected_spool_dropbox_dir,
+        prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+        verify_open_dropbox_claim_file_trust,
+    };
+    use grdr_wire::hook_spool::{HOOK_OFFLINE_DROPBOX_DIR, offline_spool_dir};
+    use grdr_wire::peer_auth::Profile;
+    use std::io::Write as _;
+
+    let id = std::process::id().saturating_add(871_000);
+    let root = test_root(id);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = data_dir.join("state");
+    let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    let principal = current_spool_principal_key().expect("principal key");
+    let bucket = offline_spool_dir(Profile::Protected, &state_dir, Some(&principal));
+    let _ = create_private_dir_all(&data_dir).expect("create data");
+    let _ = std::fs::create_dir_all(&state_dir);
+    ensure_protected_spool_dropbox_dir(&dropbox).expect("prepare dropbox");
+    let _dir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &bucket).expect("prep bucket");
+
+    let spool = bucket.join(HOOK_OFFLINE_SPOOL_FILE);
+    let mut file = open_nofollow_file(&spool, OpenNofollowAccess::AppendCreate, 0o600)
+        .expect("create protected spool");
+    set_offline_spool_file_mode(&file, true, Some(&dropbox)).expect("set spool acl");
+    writeln!(
+        file,
+        r#"{{"ts_ms":7,"agent":"claude-code","session_sha":"00aa","target_sha":"11bb","verdict":"block","reason":"protected offline"}}"#
+    )
+    .expect("write spool");
+    drop(file);
+
+    let drops = bucket.join(HOOK_OFFLINE_DROPS_FILE);
+    let mut drops_file = open_nofollow_file(&drops, OpenNofollowAccess::AppendCreate, 0o600)
+        .expect("create protected drops");
+    set_offline_spool_file_mode(&drops_file, true, Some(&dropbox)).expect("set drops acl");
+    write!(drops_file, "2").expect("write drops");
+    drop(drops_file);
+
+    let pending_spool = format!("{HOOK_OFFLINE_SPOOL_FILE}.ingest");
+    let pending_drops = format!("{HOOK_OFFLINE_DROPS_FILE}.ingest");
+    assert!(
+        claim_spool_dir_entries(&bucket, &state_dir, POLL, &pending_spool, &pending_drops)
+            .expect("claim protected spool")
+    );
+    assert!(!spool.exists());
+    assert!(!drops.exists());
+
+    let claimed_spool = open_nofollow_file(
+        &state_dir.join(&pending_spool),
+        OpenNofollowAccess::ReadOnly,
+        0o600,
+    )
+    .expect("open claimed spool");
+    verify_open_dropbox_claim_file_trust(&claimed_spool, true).expect("trust claimed spool");
+    drop(claimed_spool);
+
+    let claimed_drops = open_nofollow_file(
+        &state_dir.join(&pending_drops),
+        OpenNofollowAccess::ReadOnly,
+        0o600,
+    )
+    .expect("open claimed drops");
+    verify_open_dropbox_claim_file_trust(&claimed_drops, true).expect("trust claimed drops");
+    drop(claimed_drops);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Writes a spool while no daemon runs, starts one, waits until the spool is gone, stops it and
 /// returns the Spine lane it left behind.
 fn seal_spool_through_a_daemon_start() -> Result<Vec<serde_json::Value>, Box<dyn Error>> {

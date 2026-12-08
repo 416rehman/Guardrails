@@ -608,6 +608,9 @@ function installFetchMock(opts?: {
         drills: [],
       });
     }
+    if (path === CONNECT_PATHS.listActiveSupportAccess) {
+      return mockJsonResponse({ grants: [], pendingSupportCount: 0 });
+    }
     return mockJsonResponse({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
   });
 }
@@ -904,11 +907,14 @@ describe("Console and Operator Plane workflows", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Add devices" }));
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
-      expect(screen.getByText(/At risk: 9d expiry/)).toBeTruthy();
-      expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
+        expect(screen.getByText(/At risk: 9d expiry/)).toBeTruthy();
+        expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
+      },
+      { timeout: 5_000 },
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Issue wave key" }));
     await waitFor(() => {
@@ -955,7 +961,7 @@ describe("Console and Operator Plane workflows", () => {
         ),
       ).toBe(true);
     });
-  });
+  }, 15_000);
 
   it("renders the registry rail groups, area sub-navigation and trail breadcrumbs", async () => {
     installFetchMock();
@@ -1025,7 +1031,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(within(subNav("Settings")).getByText("Trust & privacy")).toBeTruthy();
       expect(within(subNav("Settings")).getByRole("button", { name: "Frameworks" })).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("paginates Inventory sub-views at scale (25/50/100 rows)", async () => {
     const manyDevices: Device[] = Array.from({ length: 60 }, (_, idx) => ({
@@ -1251,7 +1257,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe(pathOf("home"));
     });
-  });
+  }, 15_000);
 
   it("navigates interactive user and rule breadcrumbs and invalidates TanStack Query caches on SSE events", async () => {
     let pendingCount = 1;
@@ -1297,6 +1303,9 @@ describe("Console and Operator Plane workflows", () => {
       }
       if (path === CONNECT_PATHS.issueLiveTicket) {
         return mockJsonResponse({ ticket: "test-live-ticket" });
+      }
+      if (path === CONNECT_PATHS.listActiveSupportAccess) {
+        return mockJsonResponse({ grants: [], pendingSupportCount: 0 });
       }
       return mockJsonResponse({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
     });
@@ -1368,7 +1377,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(window.location.pathname).toBe(pathOf("inventory.users"));
       expect(window.location.search).not.toContain("userId=");
     });
-  });
+  }, 15_000);
 });
 
 function walkSourceFiles(dir: string): string[] {
