@@ -23,7 +23,7 @@ pub mod decode;
 mod decode_layers;
 mod decode_pipe;
 pub mod deflate;
-mod exec_tokenize;
+pub(crate) mod exec_tokenize;
 mod huffman;
 mod limits_schema;
 pub mod mcp_diff;

@@ -3,11 +3,15 @@
 
 //! CLI arguments, error types, and snapshot/authored-record envelopes for `grdr-engine`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::Parser;
+use grdr_core::analyze::path::{OsKind, VolumeCase};
 use grdr_core::detect::types::DetectState;
 use grdr_core::policy::EngineSnapshot;
+use grdr_core::session::baseline::WorkspaceBaselineFile;
+use grdr_core::session::taint::ReturnFieldSchema;
 use grdr_model::{InstallProfile, Mode, TrustedKeyInfo};
 use grdr_wire::defaults::{
     ResolvedDefaults, parse_detect_mode, parse_install_profile as parse_wire_profile,
@@ -25,6 +29,9 @@ pub(crate) const LOCAL_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 pub(crate) const LOCAL_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 pub(crate) const LOCAL_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
+pub(crate) const LOCAL_CMD_SPAWN_QUARANTINED_CHILD: &str = "spawn_quarantined_child";
+pub(crate) const LOCAL_CMD_BIND_BASELINE: &str = "bind_workspace_baseline";
+pub(crate) const LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT: &str = "issue_declassification_grant";
 
 pub(crate) const ERROR_CODE_INVALID_BUNDLE: &str = "GRDR-ENGINE-0003";
 
@@ -118,6 +125,27 @@ pub(crate) struct IntelPacksSyncEnvelope {
 pub(crate) struct IntelPacksSyncReport {
     pub(crate) loaded: usize,
     pub(crate) refused: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SpawnQuarantinedChildEnvelope {
+    pub(crate) parent_session_id: String,
+    pub(crate) child_session_id: String,
+    #[serde(default)]
+    pub(crate) allowed_return_fields: BTreeMap<String, ReturnFieldSchema>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BindWorkspaceBaselineEnvelope {
+    pub(crate) session_id: String,
+    pub(crate) snapshot_id: String,
+    pub(crate) workspace_root: String,
+    #[serde(default)]
+    pub(crate) os: Option<OsKind>,
+    #[serde(default)]
+    pub(crate) volume_case: Option<VolumeCase>,
+    #[serde(default)]
+    pub(crate) files: Vec<WorkspaceBaselineFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
