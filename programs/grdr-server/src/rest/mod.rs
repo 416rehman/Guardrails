@@ -65,7 +65,9 @@ pub fn device_v1_router() -> Router<AppState> {
 
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = attach_v1_layers(
-        route_table::mount_plane(EndpointPlane::Console),
+        route_table::mount_plane(EndpointPlane::Console).route_layer(
+            middleware::from_fn_with_state(auth_state.app.clone(), authz::rest_confirm_middleware),
+        ),
         &auth_state,
     )
     .route_layer(middleware::from_fn_with_state(
@@ -78,7 +80,9 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
 
 pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = attach_v1_layers(
-        route_table::mount_plane(EndpointPlane::Operator),
+        route_table::mount_plane(EndpointPlane::Operator).route_layer(
+            middleware::from_fn_with_state(auth_state.app.clone(), authz::rest_confirm_middleware),
+        ),
         &auth_state,
     )
     .route_layer(middleware::from_fn_with_state(
@@ -119,7 +123,9 @@ async fn if_match_middleware(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.method() == axum::http::Method::GET {
+    if request.method() == axum::http::Method::GET
+        || crate::confirm::is_preview_request(request.headers())
+    {
         return next.run(request).await;
     }
     let source = find_endpoint(request.method(), request.uri().path()).and_then(|e| e.etag);
@@ -187,7 +193,9 @@ async fn idempotency_middleware(
 ) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    if !requires_idempotency_key(&method, &path) {
+    if !requires_idempotency_key(&method, &path)
+        || crate::confirm::is_preview_request(request.headers())
+    {
         return next.run(request).await;
     }
 

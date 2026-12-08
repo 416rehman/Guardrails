@@ -41,12 +41,28 @@ pub enum AuthPlane {
     Device,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Explicit confirmation / proof assertion attached to a request context.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAssertion {
     None,
+    /// Caller sent only a plain `X-Grdr-Confirm` header, which carries no weight.
+    PlainHeaderOnly,
+    /// Configured identity intent (carries no weight for server-checked confirmation classes).
     ConfirmedIntent,
-    ApprovalKeyRegistered { confirmed: bool },
+    ApprovalKeyRegistered {
+        confirmed: bool,
+    },
+    #[cfg_attr(not(test), allow(dead_code))]
     StepUpVerified,
+    StepUpProof {
+        proof_ref: String,
+    },
+    ServerConfirmed {
+        nonce: String,
+        typed_name: Option<String>,
+        step_up_ref: Option<String>,
+        approval_key_registered: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,17 +174,23 @@ impl fmt::Debug for SecretToken {
 }
 
 impl ConfirmAssertion {
-    pub fn is_confirmed(self) -> bool {
+    pub fn is_confirmed(&self) -> bool {
         matches!(
             self,
-            Self::ConfirmedIntent
-                | Self::ApprovalKeyRegistered { confirmed: true }
-                | Self::StepUpVerified
+            Self::StepUpVerified | Self::StepUpProof { .. } | Self::ServerConfirmed { .. }
         )
     }
 
-    pub fn is_step_up(self) -> bool {
-        matches!(self, Self::StepUpVerified)
+    pub fn is_step_up(&self) -> bool {
+        matches!(
+            self,
+            Self::StepUpVerified
+                | Self::StepUpProof { .. }
+                | Self::ServerConfirmed {
+                    step_up_ref: Some(_),
+                    ..
+                }
+        )
     }
 }
 
@@ -290,7 +312,11 @@ fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
             header::HeaderName::from_static("connect-protocol-version"),
             header::HeaderName::from_static("connect-timeout-ms"),
             header::HeaderName::from_static("grdr-request-id"),
-            header::HeaderName::from_static("x-grdr-confirm"),
+            header::HeaderName::from_static(crate::confirm::CONFIRM_HEADER),
+            header::HeaderName::from_static(crate::confirm::PREVIEW_HEADER),
+            header::HeaderName::from_static(crate::confirm::NONCE_HEADER),
+            header::HeaderName::from_static(crate::confirm::TYPED_HEADER),
+            header::HeaderName::from_static("x-grdr-passkey-proof"),
             header::HeaderName::from_static(crate::step_up::CHALLENGE_HEADER),
             header::HeaderName::from_static(crate::step_up::PROOF_HEADER),
         ])

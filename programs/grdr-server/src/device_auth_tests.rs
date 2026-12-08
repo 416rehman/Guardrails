@@ -191,17 +191,27 @@ const REVOKE_DEVICE: &str = "/grdr.api.inventory.v1alpha1.InventoryService/Revok
 const REENROL_DEVICE: &str = "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment";
 
 async fn console(app: &Router, path: &str, token: &str, body: &Value) -> StatusCode {
-    post(
+    let auth_header = format!("Bearer {token}");
+    let raw = body.to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", &auth_header),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
         app,
-        Request::post(path)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {token}"))
-            .header("x-grdr-confirm", "confirmed")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
+        axum::http::Method::POST,
+        path,
+        &src,
+        raw.as_bytes(),
     )
-    .await
-    .0
+    .await;
+    let mut builder = Request::post(path)
+        .header("content-type", "application/json")
+        .header("authorization", auth_header);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
+    post(app, builder.body(Body::from(raw)).unwrap()).await.0
 }
 
 #[tokio::test]

@@ -1412,17 +1412,33 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     .await;
     assert_eq!(st_init, StatusCode::OK);
 
+    let accept_body = serde_json::json!({
+        "agi_id": "agi_worker_1",
+        "action": "accept",
+        "target_sponsor_id": "usr_alice"
+    });
+    let accept_bytes = serde_json::to_vec(&accept_body).unwrap();
+    let tok_auth = tok.map(|t| format!("Bearer {t}"));
+    let wrong_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", tok_auth.as_deref().unwrap_or("")),
+    ]);
+    let wrong_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        axum::http::Method::POST,
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        &wrong_src,
+        &accept_bytes,
+    )
+    .await;
+    let wrong_refs: Vec<(&str, &str)> = wrong_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (st_accept_wrong_caller, _) = send_json(
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
         tok,
-        &[("x-grdr-confirm", "confirmed")],
-        Some(serde_json::json!({
-            "agi_id": "agi_worker_1",
-            "action": "accept",
-            "target_sponsor_id": "usr_alice"
-        })),
+        &wrong_refs,
+        Some(accept_body.clone()),
     )
     .await;
     assert_eq!(st_accept_wrong_caller, StatusCode::FORBIDDEN);
@@ -1433,26 +1449,31 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
         Some("target-alice"),
         &[],
-        Some(serde_json::json!({
-            "agi_id": "agi_worker_1",
-            "action": "accept",
-            "target_sponsor_id": "usr_alice"
-        })),
+        Some(accept_body.clone()),
     )
     .await;
     assert_eq!(st_accept_unconfirmed, StatusCode::FORBIDDEN);
 
+    let alice_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", "Bearer target-alice"),
+    ]);
+    let alice_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        axum::http::Method::POST,
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        &alice_src,
+        &accept_bytes,
+    )
+    .await;
+    let alice_refs: Vec<(&str, &str)> = alice_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (st_accept_ok, accepted) = send_json(
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
         Some("target-alice"),
-        &[("x-grdr-confirm", "confirmed")],
-        Some(serde_json::json!({
-            "agi_id": "agi_worker_1",
-            "action": "accept",
-            "target_sponsor_id": "usr_alice"
-        })),
+        &alice_refs,
+        Some(accept_body),
     )
     .await;
     assert_eq!(st_accept_ok, StatusCode::OK);

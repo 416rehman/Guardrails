@@ -129,7 +129,23 @@ export function setStepUpToken(token: string): void {
   stepUpToken = token.trim();
 }
 
-export type ConfirmAssertion = "confirmed" | "step-up";
+export type ConfirmAssertion = "confirmed" | "step-up" | "quorum";
+
+export interface ConfirmPreview {
+  nonce?: string;
+  confirm_class: string;
+  method: string;
+  request_digest: string;
+  expected_typed_name?: string;
+  summary: string;
+  expires_in_secs?: number;
+}
+
+export interface ConfirmPostOptions {
+  typedText?: string;
+  stepUpToken?: string;
+  quorum?: boolean;
+}
 
 export function connectLiveUrl(): string {
   return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
@@ -280,9 +296,33 @@ async function postJson<T>(
   return (await resp.json()) as T;
 }
 
-export async function connectPasskeyPost<T>(path: string, body: unknown): Promise<T> {
+export async function previewAction(
+  path: string,
+  body: unknown = {},
+): Promise<ConfirmPreview> {
+  return postJson<ConfirmPreview>(path, JSON.stringify(body), {
+    "X-Grdr-Confirm-Preview": "true",
+  });
+}
+
+export async function connectPasskeyPost<T>(
+  path: string,
+  body: unknown = {},
+  opts?: ConfirmPostOptions,
+): Promise<T> {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) {
     throw new Error("This browser cannot confirm the action with a passkey.");
+  }
+  const confirmHeaders: Record<string, string> = {};
+  if (!opts?.quorum) {
+    const preview = await previewAction(path, body);
+    if (preview.nonce) {
+      confirmHeaders["X-Grdr-Confirm-Nonce"] = preview.nonce;
+    }
+  }
+  const typedText = opts?.typedText?.trim();
+  if (typedText) {
+    confirmHeaders["X-Grdr-Confirm-Typed"] = typedText;
   }
   const payload = JSON.stringify(body);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
@@ -306,20 +346,32 @@ export async function connectPasskeyPost<T>(path: string, body: unknown): Promis
     id: challenge.id,
     credential: credential.toJSON(),
   });
-  return postJson<T>(path, payload, { "X-Grdr-Passkey-Proof": proof });
+  return postJson<T>(path, payload, { ...confirmHeaders, "X-Grdr-Passkey-Proof": proof });
 }
 
 export async function connectConfirmedPost<T>(
   path: string,
   body: unknown = {},
   confirm: ConfirmAssertion = "confirmed",
-  stepUpToken?: string,
+  stepUpOrOpts?: string | ConfirmPostOptions,
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    "X-Grdr-Confirm": confirm === "step-up" ? "confirmed" : confirm,
-  };
-  if (confirm === "step-up") {
-    const resolved = stepUpToken?.trim() || getStepUpToken();
+  const opts: ConfirmPostOptions =
+    typeof stepUpOrOpts === "string"
+      ? { stepUpToken: stepUpOrOpts }
+      : (stepUpOrOpts ?? {});
+  const headers: Record<string, string> = {};
+  if (confirm !== "quorum" && !opts.quorum) {
+    const preview = await previewAction(path, body);
+    if (preview.nonce) {
+      headers["X-Grdr-Confirm-Nonce"] = preview.nonce;
+    }
+  }
+  const typedText = opts.typedText?.trim();
+  if (typedText) {
+    headers["X-Grdr-Confirm-Typed"] = typedText;
+  }
+  if (confirm === "step-up" || opts.stepUpToken) {
+    const resolved = opts.stepUpToken?.trim() || getStepUpToken();
     if (resolved) {
       headers["X-Grdr-Step-Up"] = resolved;
     }

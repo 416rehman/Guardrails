@@ -12,6 +12,10 @@ mod auth_principals;
 mod bff;
 mod boot_config;
 mod chat;
+mod confirm;
+mod confirm_targets;
+#[cfg(test)]
+mod confirm_tests;
 mod connect_codec;
 mod connect_error;
 #[cfg(test)]

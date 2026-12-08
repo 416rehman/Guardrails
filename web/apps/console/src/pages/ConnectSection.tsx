@@ -185,12 +185,12 @@ export function ConnectSection() {
     }
   }
 
-  async function handleRevokeKey(id: string) {
+  async function handleRevokeKey(id: string, typedText?: string) {
     setLoadState((prev) =>
       prev.kind === "ready" ? { kind: "ready", config: prev.config } : prev,
     );
     try {
-      await api.revokeDeploymentKey(id);
+      await api.revokeDeploymentKey(id, typedText);
       await loadConfig();
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed revoking deployment key.";
@@ -475,7 +475,7 @@ export function ConnectSection() {
         onChangeKeyTtlDays={setKeyTtlDays}
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
-        onRevokeKey={(id) => void handleRevokeKey(id)}
+        onRevokeKey={(id, typedText) => void handleRevokeKey(id, typedText)}
       />
 
       <ConnectMdmAndIntegrations

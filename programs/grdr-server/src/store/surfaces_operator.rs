@@ -242,10 +242,16 @@ impl AppState {
                 };
                 op.revisions.insert(0, entry.clone());
                 prune_revisions(&mut op.revisions, max_revisions);
+                let confirm_suffix = auth
+                    .confirmation
+                    .audit_note()
+                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: actor.clone(),
                     kind: "operator.config.staged".to_owned(),
-                    summary: format!("Staged operator revision {rev_id} (v{next_ver})"),
+                    summary: format!(
+                        "Staged operator revision {rev_id} (v{next_ver}){confirm_suffix}"
+                    ),
                     target: rev_id,
                 };
                 Ok((revision_to_proto(&entry), spec))
@@ -324,10 +330,16 @@ impl AppState {
                 slot.state = ConfigRevLifecycle::Applied;
                 slot.applied_at = Some(now.to_string());
                 op.current = slot.config.clone();
+                let confirm_suffix = auth
+                    .confirmation
+                    .audit_note()
+                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.config.applied".to_owned(),
-                    summary: format!("Applied operator configuration revision {target_id}"),
+                    summary: format!(
+                        "Applied operator configuration revision {target_id}{confirm_suffix}"
+                    ),
                     target: target_id.to_owned(),
                 };
                 Ok((slot.clone(), spec))
@@ -433,11 +445,15 @@ impl AppState {
                 slot.state = ConfigRevLifecycle::Applied;
                 slot.applied_at = Some(now.to_string());
                 op.current = slot.config.clone();
+                let confirm_suffix = auth
+                    .confirmation
+                    .audit_note()
+                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.config.rolled_back".to_owned(),
                     summary: format!(
-                        "Rolled back operator config to {}: {reason_clean}",
+                        "Rolled back operator config to {}: {reason_clean}{confirm_suffix}",
                         slot.revision_id
                     ),
                     target: slot.revision_id.clone(),

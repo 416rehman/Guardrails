@@ -36,7 +36,7 @@ interface ConnectWaveKeysSectionProps {
   onChangeKeyTtlDays: (v: string) => void;
   issuingKey: boolean;
   onIssueKey: () => void;
-  onRevokeKey: (id: string) => void;
+  onRevokeKey: (id: string, typedText: string) => void;
 }
 
 export function ConnectWaveKeysSection({
@@ -56,6 +56,7 @@ export function ConnectWaveKeysSection({
   onRevokeKey,
 }: ConnectWaveKeysSectionProps) {
   const [revokeTarget, setRevokeTarget] = useState<DeploymentKey | null>(null);
+  const [revokePhrase, setRevokePhrase] = useState("");
 
   return (
     <Card padding={3}>
@@ -166,7 +167,10 @@ export function ConnectWaveKeysSection({
                             size="sm"
                             variant="secondary"
                             label="Revoke"
-                            onClick={() => setRevokeTarget(key)}
+                            onClick={() => {
+                              setRevokePhrase("");
+                              setRevokeTarget(key);
+                            }}
                           />
                         ) : (
                           <Text size="sm" color="secondary">
@@ -186,7 +190,10 @@ export function ConnectWaveKeysSection({
       <Dialog
         isOpen={revokeTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null);
+          if (!open) {
+            setRevokeTarget(null);
+            setRevokePhrase("");
+          }
         }}
         purpose="required"
         width={480}
@@ -205,22 +212,44 @@ export function ConnectWaveKeysSection({
                 icon={<GrdrIcon name="x" size={14} />}
                 variant="ghost"
                 size="sm"
-                onClick={() => setRevokeTarget(null)}
+                onClick={() => {
+                  setRevokeTarget(null);
+                  setRevokePhrase("");
+                }}
               />
             </HStack>
             <Text size="sm" color="secondary">
-              {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected.`}
+              {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected. Type the key ID to confirm:`}
             </Text>
+            <Quoted text={revokeTarget.id} />
+            <TextInput
+              label="Type key ID to confirm"
+              placeholder="Enter key ID"
+              value={revokePhrase}
+              onChange={setRevokePhrase}
+              width="100%"
+            />
             <HStack justify="end" gap={2}>
-              <Button variant="secondary" size="sm" label="Cancel" onClick={() => setRevokeTarget(null)} />
+              <Button
+                variant="secondary"
+                size="sm"
+                label="Cancel"
+                onClick={() => {
+                  setRevokeTarget(null);
+                  setRevokePhrase("");
+                }}
+              />
               <Button
                 variant="destructive"
                 size="sm"
                 label="Revoke deployment key"
+                isDisabled={revokePhrase.trim() === ""}
                 onClick={() => {
                   const targetId = revokeTarget.id;
+                  const phrase = revokePhrase.trim();
                   setRevokeTarget(null);
-                  onRevokeKey(targetId);
+                  setRevokePhrase("");
+                  onRevokeKey(targetId, phrase);
                 }}
               />
             </HStack>

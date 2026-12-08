@@ -142,24 +142,47 @@ pub(super) async fn send_req_with(
     body: Option<Value>,
     extra_headers: &[(&str, String)],
 ) -> (StatusCode, Value) {
+    let auth_header = format!("Bearer {token}");
+    let bytes = match &body {
+        Some(v) => serde_json::to_vec(v).unwrap(),
+        None => Vec::new(),
+    };
+    let parsed_method = axum::http::Method::from_bytes(method.as_bytes()).unwrap();
+    let has_explicit_confirm = extra_headers.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("x-grdr-confirm") || k.eq_ignore_ascii_case("x-grdr-confirm-nonce")
+    });
+    let confirm = if has_explicit_confirm || parsed_method == axum::http::Method::GET {
+        Vec::new()
+    } else {
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_header),
+            ("content-type", "application/json"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            parsed_method,
+            path,
+            &src,
+            &bytes,
+        )
+        .await
+    };
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("x-grdr-confirm", "confirmed");
+        .header(header::AUTHORIZATION, auth_header);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     for (name, value) in extra_headers {
         builder = builder.header(*name, value);
     }
     if let Some(k) = idem {
         builder = builder.header("idempotency-key", k);
     }
-    let bytes = match body {
-        Some(v) => {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            serde_json::to_vec(&v).unwrap()
-        }
-        None => Vec::new(),
-    };
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
     let req = builder.body(Body::from(bytes)).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
@@ -457,20 +480,42 @@ async fn if_match_gates_policy_change_actions() {
     .await;
     let id = created["change"]["id"].as_str().unwrap().to_owned();
     let request = |if_match: &str| {
-        Request::builder()
-            .method("POST")
-            .uri(format!("/v1/policy-changes/{id}:cancel"))
-            .header(header::AUTHORIZATION, "Bearer human-admin")
-            .header("x-grdr-confirm", "confirmed")
-            .header("idempotency-key", format!("idem-etag-cancel-{if_match}"))
-            .header(header::IF_MATCH, if_match)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from("{}"))
-            .unwrap()
+        let app_ref = &app;
+        let path = format!("/v1/policy-changes/{id}:cancel");
+        let tag = if_match.to_owned();
+        async move {
+            let src = crate::confirm::test_support::pair_headers(&[
+                ("authorization", "Bearer human-admin"),
+                ("content-type", "application/json"),
+            ]);
+            let confirm = crate::confirm::test_support::preview_confirm_headers(
+                app_ref,
+                axum::http::Method::POST,
+                &path,
+                &src,
+                b"{}",
+            )
+            .await;
+            let mut b = Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("idempotency-key", format!("idem-etag-cancel-{tag}"))
+                .header(header::IF_MATCH, &tag)
+                .header(header::CONTENT_TYPE, "application/json");
+            for (k, v) in confirm {
+                b = b.header(k, v);
+            }
+            app_ref
+                .clone()
+                .oneshot(b.body(Body::from("{}")).unwrap())
+                .await
+                .unwrap()
+        }
     };
-    let stale = app.clone().oneshot(request("\"99\"")).await.unwrap();
+    let stale = request("\"99\"").await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
-    let current = app.clone().oneshot(request("\"1\"")).await.unwrap();
+    let current = request("\"1\"").await;
     assert_eq!(current.status(), StatusCode::OK);
     assert!(current.headers().get(header::ETAG).is_some());
 }

@@ -211,19 +211,34 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     )
     .await;
     assert_eq!(wrong_realm.status(), StatusCode::UNAUTHORIZED);
-    let cross_tenant = send(
+    let switch_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("cookie", &cookie),
+        ("x-grdr-csrf", csrf),
+        ("host", HOST),
+        ("origin", ORIGIN),
+        (FETCH_SITE, "same-origin"),
+    ]);
+    let switch_body = json!({"orgId":"org_other"}).to_string();
+    let switch_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(
-            Method::POST,
-            "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
-        )
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, &cookie)
-        .header("x-grdr-csrf", csrf)
-        .header("x-grdr-confirm", "confirmed"),
-        json!({"orgId":"org_other"}).to_string(),
+        Method::POST,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+        &switch_src,
+        switch_body.as_bytes(),
     )
     .await;
+    let mut switch_req = local_request(
+        Method::POST,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+    )
+    .header(header::CONTENT_TYPE, "application/json")
+    .header(header::COOKIE, &cookie)
+    .header("x-grdr-csrf", csrf);
+    for (k, v) in switch_confirm {
+        switch_req = switch_req.header(k, v);
+    }
+    let cross_tenant = send(&app, switch_req, switch_body).await;
     assert_eq!(cross_tenant.status(), StatusCode::FORBIDDEN);
     assert!(
         error_detail(cross_tenant).await["message"]
@@ -232,67 +247,103 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
             .contains("provider:act_as")
     );
 
-    let proposal = send(
+    let prop_body = json!({
+        "title": "Propose credential store policy",
+        "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "off"}]
+    })
+    .to_string();
+    let prop_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(Method::POST, "/v1/policy-changes")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::COOKIE, &cookie)
-            .header("x-grdr-csrf", csrf)
-            .header("x-grdr-confirm", "confirmed")
-            .header("idempotency-key", "launch-proposal"),
-        json!({
-            "title": "Propose credential store policy",
-            "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "off"}]
-        }).to_string(),
-    ).await;
+        Method::POST,
+        "/v1/policy-changes",
+        &switch_src,
+        prop_body.as_bytes(),
+    )
+    .await;
+    let mut prop_req = local_request(Method::POST, "/v1/policy-changes")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("idempotency-key", "launch-proposal");
+    for (k, v) in prop_confirm {
+        prop_req = prop_req.header(k, v);
+    }
+    let proposal = send(&app, prop_req, prop_body).await;
     assert_eq!(proposal.status(), StatusCode::OK);
     let change: Value =
         serde_json::from_slice(&to_bytes(proposal.into_body(), 32_768).await.unwrap()).unwrap();
     let change_id = change["change"]["id"].as_str().unwrap();
-    let forbidden = send(
+    let apply_path = format!("/v1/policy-changes/{change_id}:apply");
+    let apply_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(
-            Method::POST,
-            &format!("/v1/policy-changes/{change_id}:apply"),
-        )
+        Method::POST,
+        &apply_path,
+        &switch_src,
+        b"{}",
+    )
+    .await;
+    let mut apply_req = local_request(Method::POST, &apply_path)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &cookie)
         .header("x-grdr-csrf", csrf)
-        .header("x-grdr-confirm", "confirmed")
-        .header("idempotency-key", "launch-apply"),
-        "{}",
-    )
-    .await;
+        .header("idempotency-key", "launch-apply");
+    for (k, v) in apply_confirm {
+        apply_req = apply_req.header(k, v);
+    }
+    let forbidden = send(&app, apply_req, "{}").await;
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
+    let tok_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", "Bearer console-token"),
+    ]);
     let prior_mode = state_privacy(&app, &cookie).await;
-    let invalid = send(
+    let invalid_body = json!({
+        "identityMode": "IDENTITY_MODE_PSEUDONYMOUS",
+        "userRiskScoring": true
+    })
+    .to_string();
+    let inv_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(Method::POST, PRIVACY)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, "Bearer console-token")
-            .header("x-grdr-confirm", "typed"),
-        json!({
-            "identityMode": "IDENTITY_MODE_PSEUDONYMOUS",
-            "userRiskScoring": true
-        })
-        .to_string(),
+        Method::POST,
+        PRIVACY,
+        &tok_src,
+        invalid_body.as_bytes(),
     )
     .await;
+    let mut inv_req = local_request(Method::POST, PRIVACY)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer console-token");
+    for (k, v) in inv_confirm {
+        inv_req = inv_req.header(k, v);
+    }
+    let invalid = send(&app, inv_req, invalid_body).await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     assert_eq!(state_privacy(&app, &cookie).await, prior_mode);
 
     let privacy = |mode: &str| {
-        send(
-            &app,
-            local_request(Method::POST, PRIVACY)
+        let app_ref = &app;
+        let tok_ref = &tok_src;
+        let payload = json!({"identityMode": mode}).to_string();
+        async move {
+            let confirm = crate::confirm::test_support::preview_confirm_headers(
+                app_ref,
+                Method::POST,
+                PRIVACY,
+                tok_ref,
+                payload.as_bytes(),
+            )
+            .await;
+            let mut req = local_request(Method::POST, PRIVACY)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, "Bearer console-token")
-                .header("x-grdr-confirm", "typed")
                 .header("x-grdr-step-up", "any-legacy-token")
-                .header(crate::step_up::PROOF_HEADER, "forged"),
-            json!({"identityMode": mode}).to_string(),
-        )
+                .header(crate::step_up::PROOF_HEADER, "forged");
+            for (k, v) in confirm {
+                req = req.header(k, v);
+            }
+            send(app_ref, req, payload).await
+        }
     };
     assert_eq!(
         privacy("IDENTITY_MODE_PSEUDONYMOUS").await.status(),

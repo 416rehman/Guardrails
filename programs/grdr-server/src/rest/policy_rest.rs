@@ -226,7 +226,7 @@ pub async fn delete_rule(
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
+        RestPolicy::human_write("policy:write", AssuranceRule::Typed),
     ) {
         return api_error_json_response(&err);
     }

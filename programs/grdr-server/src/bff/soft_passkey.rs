@@ -7,14 +7,14 @@ use grdr_crypto::approver_test_keys::TestApproverKey;
 use grdr_crypto::sha256_digest;
 use serde_json::{Value, json};
 
-pub(super) struct SoftPasskey {
+pub(crate) struct SoftPasskey {
     cred_id: Vec<u8>,
     key: TestApproverKey,
     sign_count: u32,
 }
 
 impl SoftPasskey {
-    pub(super) fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         let mut cred_id = vec![0_u8; 16];
         grdr_crypto::fill_random(&mut cred_id).unwrap();
         Self {
@@ -28,7 +28,7 @@ impl SoftPasskey {
         B64_URL.encode(&self.cred_id)
     }
 
-    pub(super) fn registration_json(
+    pub(crate) fn registration_json(
         &self,
         challenge_b64: &str,
         rp_id: &str,
@@ -79,7 +79,7 @@ impl SoftPasskey {
         })
     }
 
-    pub(super) fn assertion_json(
+    pub(crate) fn assertion_json(
         &mut self,
         challenge_b64: &str,
         rp_id: &str,

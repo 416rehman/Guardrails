@@ -54,8 +54,17 @@ const TENANT_B_TOK: &str = "tenant-b-admin-tok";
 
 fn test_security() -> ServerSecurityConfig {
     let mut principal_tokens = BTreeMap::new();
+    principal_tokens.insert(
+        ALICE_TOK.to_owned(),
+        PrincipalIdentity {
+            principal_id: "alice@acme.example".to_owned(),
+            tenant_id: "org-default".to_owned(),
+            plane: AuthPlane::Console,
+            scopes: vec!["*".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     for (tok, id) in [
-        (ALICE_TOK, "alice@acme.example"),
         (BOB_TOK, "bob@acme.example"),
         (CHARLIE_TOK, "charlie@acme.example"),
     ] {
@@ -66,7 +75,7 @@ fn test_security() -> ServerSecurityConfig {
                 tenant_id: "org-default".to_owned(),
                 plane: AuthPlane::Console,
                 scopes: vec!["*".into()],
-                assurance: ConfirmAssertion::ConfirmedIntent,
+                assurance: ConfirmAssertion::StepUpVerified,
             },
         );
     }
@@ -97,7 +106,7 @@ fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-tenant-b".to_owned(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
+            assurance: ConfirmAssertion::StepUpVerified,
         },
     );
     ServerSecurityConfig {
@@ -151,20 +160,35 @@ async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
     confirm: bool,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let confirm_hdrs = if confirm {
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_header),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            &body_bytes,
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
-    if confirm {
-        builder = builder.header("x-grdr-confirm", "confirmed");
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
     }
     let resp = app
         .clone()
-        .oneshot(
-            builder
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -188,25 +212,40 @@ async fn post_raw_json_with_headers<Req: Serialize>(
     step_up_header: Option<&str>,
     req: &Req,
 ) -> (StatusCode, String) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let confirm_hdrs = if confirm {
+        let auth_str = token.map(|t| format!("Bearer {t}")).unwrap_or_default();
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_str),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            &body_bytes,
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let mut builder = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
     if let Some(tok) = token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
     }
-    if confirm {
-        builder = builder.header("x-grdr-confirm", "confirmed");
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
     }
     if let Some(su) = step_up_header {
         builder = builder.header("x-grdr-step-up", su);
     }
     let resp = app
         .clone()
-        .oneshot(
-            builder
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -365,7 +404,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(hold.lifecycle, "pending_quorum");
     assert_eq!(hold.created_by, "alice@acme.example");
 
-    let (st_self_hold, _) = post_raw_json(
+    let (st_unstepped_hold, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
         Some(ALICE_TOK),
@@ -376,12 +415,42 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_self_hold, StatusCode::BAD_REQUEST);
+    assert_eq!(st_unstepped_hold, StatusCode::PRECONDITION_FAILED);
+
+    let (st_bob_hold, pending_hold2): (_, ApproveLegalHoldResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        BOB_TOK,
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: hold.hold_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_bob_hold, StatusCode::OK);
+    assert_eq!(
+        pending_hold2.hold.expect("1/2 hold").lifecycle,
+        "pending_quorum"
+    );
+
+    let (st_dup_hold, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        Some(BOB_TOK),
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: hold.hold_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_dup_hold, StatusCode::BAD_REQUEST);
 
     let (st_cosign, active_hold): (_, ApproveLegalHoldResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
-        BOB_TOK,
+        CHARLIE_TOK,
         true,
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id,
@@ -391,6 +460,32 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     .await;
     assert_eq!(st_cosign, StatusCode::OK);
     assert_eq!(active_hold.hold.expect("active hold").lifecycle, "active");
+
+    let (st_dpo_hold, dpo_hold): (_, CreateLegalHoldResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
+        DPO_STEPUP_TOK,
+        true,
+        &CreateLegalHoldRequest {
+            matter_ref: "MATTER-SELF-CHECK".into(),
+            reason: "Creator self check".into(),
+            pseudonym_or_session: "prn_alice_01".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_dpo_hold, StatusCode::OK);
+    let (st_self_hold, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        Some(DPO_STEPUP_TOK),
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: dpo_hold.hold.expect("dpo hold").hold_id,
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_self_hold, StatusCode::BAD_REQUEST);
 
     // Re-identification 2-approver quorum enforced via authenticated principals
     let (st, reid_req): (_, RequestReidentificationResponse) = post_json(
@@ -408,7 +503,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     let reid_id = reid_req.request.expect("req").request_id;
 
-    let (st_self_reid, _) = post_raw_json(
+    let (st_unstepped_reid, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         Some(ALICE_TOK),
@@ -419,7 +514,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_self_reid, StatusCode::BAD_REQUEST);
+    assert_eq!(st_unstepped_reid, StatusCode::PRECONDITION_FAILED);
 
     let (st_bob, _) = post_raw_json(
         &console_app,
@@ -1644,13 +1739,29 @@ async fn post_signed_operator_raw<Req: Serialize>(
             },
         ),
     );
+    let auth_hdr = format!("Bearer {token}");
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_hdr),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        spec.path,
+        &src,
+        &body_bytes,
+    )
+    .await;
     let mut builder = Request::post(spec.path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_hdr)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed")
         .header(crate::step_up::CHALLENGE_HEADER, nonce)
         .header(crate::step_up::PROOF_HEADER, proof);
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
+    }
     if let Some(tag) = spec.if_match {
         builder = builder.header(header::IF_MATCH, tag);
     }
@@ -1703,11 +1814,26 @@ async fn send_rest_json(
     step_up: Option<(&str, &str)>,
     body: &[u8],
 ) -> (StatusCode, serde_json::Value) {
+    let auth_hdr = format!("Bearer {token}");
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_hdr),
+        ("content-type", "application/json"),
+    ]);
+    let confirm_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        body,
+    )
+    .await;
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_hdr)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-grdr-confirm", "confirmed")
         .header("idempotency-key", idem);
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
+    }
     if let Some((nonce, proof)) = step_up {
         builder = builder
             .header(crate::step_up::CHALLENGE_HEADER, nonce)
@@ -2526,17 +2652,28 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     assert!(rotated.len() <= state.limits.server.operator.max_audit_entries);
 
     // Drive operator GitOps binding, operator step-up challenge, and console state on disk.
+    let bind_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &format!("Bearer {OP_TOK}")),
+        ("content-type", "application/json"),
+    ]);
+    let bind_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator_app,
+        axum::http::Method::PUT,
+        "/v1/gitops-binding",
+        &bind_src,
+        br#"{"source":"none"}"#,
+    )
+    .await;
+    let mut bind_req = Request::put("/v1/gitops-binding")
+        .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+        .header("idempotency-key", "idem-sqlite-bind")
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in bind_confirm {
+        bind_req = bind_req.header(k, v);
+    }
     let bind_resp = operator_app
         .clone()
-        .oneshot(
-            Request::put("/v1/gitops-binding")
-                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
-                .header("x-grdr-confirm", "confirmed")
-                .header("idempotency-key", "idem-sqlite-bind")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"source":"none"}"#))
-                .unwrap(),
-        )
+        .oneshot(bind_req.body(Body::from(r#"{"source":"none"}"#)).unwrap())
         .await
         .unwrap();
     assert_eq!(bind_resp.status(), StatusCode::OK);
@@ -2644,28 +2781,39 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             .any(|r| r.summary == "Restart propagation check")
     );
 
+    let stage_req_bytes = serde_json::to_vec(&StageConfigRevisionRequest {
+        capture_level: "metadata-only".into(),
+        privacy_profile: "standard".into(),
+        retention_preset: "default".into(),
+        otlp_enabled: false,
+        release_channel: "stable".into(),
+        summary: "Stale replica ETag".into(),
+    })
+    .unwrap();
+    let op_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &format!("Bearer {OP_TOK}")),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let stage_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator_b,
+        axum::http::Method::POST,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        &op_src,
+        &stage_req_bytes,
+    )
+    .await;
+    let mut stage_b = Request::post("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
+        .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header(header::IF_MATCH, etag_a1.as_str());
+    for (k, v) in stage_confirm {
+        stage_b = stage_b.header(k, v);
+    }
     let stage_stale_on_b = operator_b
         .clone()
-        .oneshot(
-            Request::post("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
-                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::IF_MATCH, etag_a1.as_str())
-                .body(Body::from(
-                    serde_json::to_vec(&StageConfigRevisionRequest {
-                        capture_level: "metadata-only".into(),
-                        privacy_profile: "standard".into(),
-                        retention_preset: "default".into(),
-                        otlp_enabled: false,
-                        release_channel: "stable".into(),
-                        summary: "Stale replica ETag".into(),
-                    })
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(stage_b.body(Body::from(stage_req_bytes)).unwrap())
         .await
         .unwrap();
     assert!(matches!(
@@ -2673,24 +2821,30 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
     ));
 
+    let drill_req_bytes = serde_json::to_vec(&RunBackupDrillRequest {
+        kind: "backup".into(),
+        note: Some("HA replica drill".into()),
+    })
+    .unwrap();
+    let drill_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator_b,
+        axum::http::Method::POST,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        &op_src,
+        &drill_req_bytes,
+    )
+    .await;
+    let mut drill_b = Request::post("/grdr.operator.v1alpha1.OperatorService/RunBackupDrill")
+        .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header(header::IF_MATCH, etag_b2.as_str());
+    for (k, v) in drill_confirm {
+        drill_b = drill_b.header(k, v);
+    }
     let drill_fresh_on_b = operator_b
         .clone()
-        .oneshot(
-            Request::post("/grdr.operator.v1alpha1.OperatorService/RunBackupDrill")
-                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::IF_MATCH, etag_b2.as_str())
-                .body(Body::from(
-                    serde_json::to_vec(&RunBackupDrillRequest {
-                        kind: "backup".into(),
-                        note: Some("HA replica drill".into()),
-                    })
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(drill_b.body(Body::from(drill_req_bytes)).unwrap())
         .await
         .unwrap();
     assert_eq!(drill_fresh_on_b.status(), StatusCode::OK);

@@ -17,6 +17,97 @@ use crate::auth::{
     OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
 };
 
+impl ConfirmAssertion {
+    pub(crate) fn nonce(&self) -> Option<&str> {
+        match self {
+            Self::ServerConfirmed { nonce, .. } => Some(nonce.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn typed_name(&self) -> Option<&str> {
+        match self {
+            Self::ServerConfirmed { typed_name, .. } => typed_name.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn proof_ref(&self) -> Option<&str> {
+        match self {
+            Self::StepUpProof { proof_ref }
+            | Self::ServerConfirmed {
+                step_up_ref: Some(proof_ref),
+                ..
+            } => Some(proof_ref.as_str()),
+            Self::StepUpVerified => Some("step-up-verified"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_step_up_proof(self, proof_ref: String) -> Self {
+        match self {
+            Self::ServerConfirmed {
+                nonce,
+                typed_name,
+                approval_key_registered,
+                ..
+            } => Self::ServerConfirmed {
+                nonce,
+                typed_name,
+                step_up_ref: Some(proof_ref),
+                approval_key_registered,
+            },
+            _ => Self::StepUpProof { proof_ref },
+        }
+    }
+
+    pub(crate) fn with_approval_key_registered(self) -> Self {
+        match self {
+            Self::ServerConfirmed {
+                nonce,
+                typed_name,
+                step_up_ref,
+                ..
+            } => Self::ServerConfirmed {
+                nonce,
+                typed_name,
+                step_up_ref,
+                approval_key_registered: true,
+            },
+            Self::None
+            | Self::ConfirmedIntent
+            | Self::PlainHeaderOnly
+            | Self::ApprovalKeyRegistered { .. } => {
+                Self::ApprovalKeyRegistered { confirmed: false }
+            }
+            other => other,
+        }
+    }
+
+    pub(crate) fn audit_note(&self) -> Option<String> {
+        match self {
+            Self::ServerConfirmed {
+                nonce,
+                typed_name,
+                step_up_ref,
+                ..
+            } => {
+                let mut parts = vec![format!("nonce={nonce}")];
+                if let Some(typed) = typed_name {
+                    parts.push(format!("typed={typed}"));
+                }
+                if let Some(proof) = step_up_ref {
+                    parts.push(format!("proof={proof}"));
+                }
+                Some(parts.join(" "))
+            }
+            Self::StepUpProof { proof_ref } => Some(format!("proof={proof_ref}")),
+            Self::StepUpVerified => Some("proof=step-up-verified".to_owned()),
+            _ => None,
+        }
+    }
+}
+
 impl ServerSecurityConfig {
     pub(crate) fn is_admin_token(&self, token: &str) -> bool {
         [self.api_token.as_deref(), self.operator_token.as_deref()]
@@ -73,7 +164,7 @@ pub(crate) fn resolve_console_principal(
             tenant_id: id.tenant_id.clone(),
             plane: AuthPlane::Console,
             scopes: id.scopes.clone(),
-            confirmation: parse_confirm_assertion(headers, id.assurance),
+            confirmation: parse_confirm_assertion(headers, id.assurance.clone()),
         })
 }
 
@@ -106,7 +197,7 @@ pub(crate) fn resolve_operator_principal(
                 .filter(|scope| scope.starts_with("operator:"))
                 .cloned()
                 .collect(),
-            confirmation: parse_confirm_assertion(headers, id.assurance),
+            confirmation: parse_confirm_assertion(headers, id.assurance.clone()),
         })
 }
 
@@ -114,21 +205,49 @@ pub(crate) fn parse_confirm_assertion(
     headers: &HeaderMap,
     base: ConfirmAssertion,
 ) -> ConfirmAssertion {
-    let has_confirm = headers
-        .get("x-grdr-confirm")
+    let nonce = headers
+        .get(crate::confirm::NONCE_HEADER)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            matches!(
-                v.trim(),
-                "confirmed" | "consequence" | "typed" | "propose" | "quorum"
-            )
-        });
-    if base == ConfirmAssertion::StepUpVerified {
-        ConfirmAssertion::StepUpVerified
-    } else if base == ConfirmAssertion::ConfirmedIntent || has_confirm {
-        ConfirmAssertion::ConfirmedIntent
-    } else {
-        ConfirmAssertion::None
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let typed_name = headers
+        .get(crate::confirm::TYPED_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let has_plain_header = headers.contains_key(crate::confirm::CONFIRM_HEADER);
+
+    if let Some(nonce) = nonce {
+        let approval_key_registered =
+            matches!(base, ConfirmAssertion::ApprovalKeyRegistered { .. });
+        let step_up_ref = if base.is_step_up() {
+            base.proof_ref().map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        return ConfirmAssertion::ServerConfirmed {
+            nonce,
+            typed_name,
+            step_up_ref,
+            approval_key_registered,
+        };
+    }
+
+    if base.is_step_up() {
+        return base;
+    }
+
+    if matches!(base, ConfirmAssertion::ApprovalKeyRegistered { .. }) {
+        return ConfirmAssertion::ApprovalKeyRegistered { confirmed: false };
+    }
+
+    if has_plain_header {
+        return ConfirmAssertion::PlainHeaderOnly;
+    }
+
+    match base {
+        ConfirmAssertion::ConfirmedIntent => ConfirmAssertion::ConfirmedIntent,
+        _ => ConfirmAssertion::None,
     }
 }
 
@@ -146,12 +265,11 @@ pub(crate) async fn with_step_up_proof(
     else {
         return Ok((ctx, request));
     };
-    if !ctx.confirmation.is_step_up() {
-        ctx.confirmation = ConfirmAssertion::ApprovalKeyRegistered {
-            confirmed: ctx.confirmation.is_confirmed(),
-        };
-    }
-    if !request.headers().contains_key(crate::step_up::PROOF_HEADER) {
+    let existing = std::mem::replace(&mut ctx.confirmation, ConfirmAssertion::None);
+    ctx.confirmation = existing.with_approval_key_registered();
+    if crate::confirm::is_preview_request(request.headers())
+        || !request.headers().contains_key(crate::step_up::PROOF_HEADER)
+    {
         return Ok((ctx, request));
     }
     let (parts, body) = request.into_parts();
@@ -189,7 +307,14 @@ pub(crate) async fn with_step_up_proof(
         &auth_state.app.kv
     };
     if crate::step_up::proves_step_up(step_up_kv, &ctx, public_key, &parts.headers, scope) {
-        ctx.confirmation = ConfirmAssertion::StepUpVerified;
+        let chal = parts
+            .headers
+            .get(crate::step_up::CHALLENGE_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .unwrap_or("challenge");
+        let existing = std::mem::replace(&mut ctx.confirmation, ConfirmAssertion::None);
+        ctx.confirmation = existing.with_step_up_proof(format!("ed25519:{chal}"));
     }
     Ok((
         ctx,

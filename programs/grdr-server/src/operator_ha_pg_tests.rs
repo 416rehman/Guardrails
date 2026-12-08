@@ -44,17 +44,34 @@ async fn call(
     if_match: Option<&str>,
     body: Value,
 ) -> (StatusCode, Value) {
+    let auth_header = format!("Bearer {OPERATOR_TOKEN}");
+    let raw = body.to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        raw.as_bytes(),
+    )
+    .await;
     let mut request = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
+        .header(header::AUTHORIZATION, auth_header)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed");
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        request = request.header(k, v);
+    }
     if let Some(tag) = if_match {
         request = request.header(header::IF_MATCH, tag);
     }
     let response = app
         .clone()
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .oneshot(request.body(Body::from(raw)).unwrap())
         .await
         .unwrap();
     let status = response.status();

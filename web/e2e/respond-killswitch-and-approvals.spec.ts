@@ -6,6 +6,7 @@ import {
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
+  rpcConfirmedPost,
   rpcPost,
   test,
   trackRpcSettling,
@@ -144,6 +145,11 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       await captureVerifiedScreenshot(page, testInfo.project.name, "03-respond-killswitch");
 
       await releaseBtn.click();
+      const releaseDialog = page.getByRole("alertdialog", { name: "Confirm kill switch release" });
+      await expect(releaseDialog).toBeVisible();
+      await releaseDialog.getByLabel("Type release to confirm").fill("release");
+      await releaseDialog.getByRole("button", { name: "Confirm release" }).click();
+      await expect(releaseDialog).toHaveCount(0);
       await expect(releaseBtn).toHaveCount(0);
       await waitRpcsSettled();
 
@@ -203,7 +209,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       for (const item of approvalsList) {
         const rec = item as Record<string, unknown>;
         if (rec.target === liveTarget && typeof rec.id === "string") {
-          await rpcPost(request, "/grdr.api.response.v1alpha1.ResponseService/DecideApproval", {
+          await rpcConfirmedPost(request, "/grdr.api.response.v1alpha1.ResponseService/DecideApproval", {
             id: rec.id,
             approve: false,
             note: "Cleanup SSE test approval",
@@ -211,12 +217,12 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
         }
       }
     } finally {
-      await rpcPost(request, "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch", {
+      await rpcConfirmedPost(request, "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch", {
         action: "KILL_ACTION_RELEASE",
         scope: "KILL_SCOPE_SESSION",
         targetId: "sess-demo-refactor",
         reason: "E2E cleanup",
-      }).catch(() => {});
+      }, "release").catch(() => {});
     }
 
     await waitRpcsSettled();

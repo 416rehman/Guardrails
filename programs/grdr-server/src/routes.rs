@@ -379,9 +379,15 @@ pub fn build_console_router_with_federation(
     let rpc_contract = rpc::RpcContract::new(&state);
     let launch = security.console_launch.clone();
     let bff = security.bff.clone();
-    let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
-        middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
-    );
+    let fed_protected = crate::federation::protected_routes(fed_state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rest::authz::rest_confirm_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.clone(),
+            require_console_auth,
+        ));
 
     let api = Router::new()
         .merge(public_routes)

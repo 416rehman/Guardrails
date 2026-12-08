@@ -96,10 +96,14 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.goto("/protect/rules");
     await expect(page.getByText(updatedTitle)).toBeVisible();
     await page.getByRole("button", { name: `Delete rule ${updatedTitle}` }).click();
+    const deleteDialog = page.getByRole("alertdialog", { name: "Confirm rule deletion" });
+    await expect(deleteDialog).toBeVisible();
+    const targetRuleId = (await deleteDialog.getByText(/^custom\./).first().innerText()).trim();
+    await deleteDialog.getByLabel("Type rule ID to confirm").fill(targetRuleId);
     await waitRpcsSettled();
     diagnostics.assertClean();
 
-    await page.getByRole("button", { name: "Confirm delete" }).click();
+    await deleteDialog.getByRole("button", { name: "Confirm delete" }).click();
     await expect(page.getByText(/This policy edit requires approval/)).toBeVisible();
     await expect(ruleRow).toBeVisible();
     await assertNoHorizontalOverflow(page, "Protect rules approval required");

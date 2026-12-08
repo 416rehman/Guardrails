@@ -41,6 +41,7 @@ use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
 };
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
+use crate::confirm::{ConfirmRequestTarget, try_preview_rpc, verify_rpc_execution};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };
@@ -83,7 +84,7 @@ pub async fn run_rpc<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -104,7 +105,7 @@ pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -153,7 +154,7 @@ where
         );
     };
 
-    if let Err(err) = authorize_descriptor(desc, &auth) {
+    if let Err(err) = authorize_descriptor(desc, &auth, &parts.headers) {
         return encode_connect_error(encoding, &request_id, &err);
     }
 
@@ -197,6 +198,7 @@ struct Execution {
     parts: Parts,
     enc: WireEncoding,
     replay: Replay,
+    canonical_bytes: Vec<u8>,
 }
 
 impl Call {
@@ -208,7 +210,13 @@ impl Call {
         handler: F,
     ) -> Response
     where
-        Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+        Req: Message
+            + DeserializeOwned
+            + Serialize
+            + ConfirmRequestTarget
+            + Default
+            + Send
+            + 'static,
         Resp: Message + Serialize + Default + Send + 'static,
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -238,6 +246,18 @@ impl Call {
             Err(err) => return fail(&err),
         };
 
+        let canonical_bytes = req_msg.encode_to_vec();
+        if let Some(preview_res) = try_preview_rpc(
+            &state,
+            &self.auth,
+            self.desc,
+            &parts.headers,
+            &canonical_bytes,
+            &req_msg,
+        ) {
+            return preview_res.unwrap_or_else(|err| fail(&err));
+        }
+
         let mut replay = Replay::Untracked;
         if self.desc.idempotency != IdempotencyLevel::NoSideEffects {
             if let Err(err) = contract::refuse_validate_only(self.desc, &parts.headers) {
@@ -251,7 +271,7 @@ impl Call {
                     self.desc,
                     &parts.headers,
                     enc,
-                    &req_msg.encode_to_vec(),
+                    &canonical_bytes,
                 )
                 .await
             {
@@ -271,6 +291,7 @@ impl Call {
             parts,
             enc,
             replay,
+            canonical_bytes,
         };
         if !recorded {
             return execution.run(req_msg, handler).await;
@@ -291,11 +312,12 @@ impl Call {
         &self,
         state: &AppState,
         parts: &Parts,
+        canonical_bytes: &[u8],
         req_msg: Req,
         handler: F,
     ) -> Result<(Resp, Option<RevisionMeta>), ApiError>
     where
-        Req: Message + Serialize,
+        Req: Message + Serialize + ConfirmRequestTarget,
         Resp: Message + Serialize,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
@@ -318,13 +340,38 @@ impl Call {
         if mutation && !operator_plane {
             contract::check_if_match(state, desc, &self.auth, &parts.headers)?;
         }
+        let confirm_evidence = verify_rpc_execution(
+            state,
+            &self.auth,
+            desc,
+            &parts.headers,
+            canonical_bytes,
+            &req_msg,
+        )?;
         let audited_request = (desc.audit == AuditClass::SensitiveRead)
             .then(|| serde_json::to_value(&req_msg).unwrap_or(serde_json::Value::Null));
+        let before_audit_id = match !operator_plane && confirm_evidence.is_some() {
+            true => state.latest_tenant_audit_id().await,
+            false => None,
+        };
         let done = handler(state.clone(), self.auth.clone(), req_msg).await?;
         if let Some(collection) = writes
             && let Err(err) = state.advance_write_revision(&self.auth.tenant_id, collection)
         {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
+        }
+        if !operator_plane
+            && let Some(ev) = confirm_evidence
+            && let Err(err) = state
+                .record_confirmation_audit(
+                    &self.auth.principal_id,
+                    desc.method,
+                    before_audit_id.as_deref(),
+                    &ev.audit_note(),
+                )
+                .await
+        {
+            tracing::error!(code = %err.code, method = desc.method, "confirmation audit not recorded");
         }
         if let Some(request) = audited_request {
             let response = serde_json::to_value(&done.0).unwrap_or(serde_json::Value::Null);
@@ -345,7 +392,7 @@ impl Call {
 impl Execution {
     async fn run<Req, Resp, F, Fut>(self, req_msg: Req, handler: F) -> Response
     where
-        Req: Message + Serialize,
+        Req: Message + Serialize + ConfirmRequestTarget,
         Resp: Message + Serialize,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
@@ -356,8 +403,11 @@ impl Execution {
             parts,
             enc,
             replay,
+            canonical_bytes,
         } = self;
-        let outcome = call.execute(&state, &parts, req_msg, handler).await;
+        let outcome = call
+            .execute(&state, &parts, &canonical_bytes, req_msg, handler)
+            .await;
         let server_failed = outcome.as_ref().is_err_and(ApiError::is_server_fault);
         let response = match outcome {
             Ok((resp_msg, rev)) => encode_connect_response(

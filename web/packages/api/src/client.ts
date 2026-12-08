@@ -289,8 +289,8 @@ export const api = {
     return normRule(rec(res.rule ?? res));
   },
 
-  deleteRule: async (id: string): Promise<void> => {
-    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id });
+  deleteRule: async (id: string, typedText?: string): Promise<void> => {
+    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id }, "confirmed", { typedText });
   },
 
   updateRuleMode: async (id: string, mode: Mode, replayConfirmed = false): Promise<PolicyRule> => {
@@ -362,7 +362,7 @@ export const api = {
     (await api.listIncidentsPage({ page_size: 200 })).items,
 
   updateFinding: async (id: string, lifecycle: FindingLifecycle): Promise<Finding> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.updateFinding, { id, lifecycle });
+    const res = await connectPost<Raw>(CONNECT_PATHS.updateFinding, { id, lifecycle });
     return normFinding(rec(res.finding ?? res));
   },
 
@@ -377,18 +377,15 @@ export const api = {
     target_id: string;
     reason: string;
     duration_minutes?: number;
+    typed_text?: string;
   }): Promise<KillSwitchState> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.setKillSwitch,
-      {
-        action: body.action,
-        scope: body.scope,
-        targetId: body.target_id,
-        reason: body.reason,
-        durationMinutes: body.duration_minutes,
-      },
-      "confirmed",
-    );
+    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.setKillSwitch, {
+      action: body.action,
+      scope: body.scope,
+      targetId: body.target_id,
+      reason: body.reason,
+      durationMinutes: body.duration_minutes,
+    }, "confirmed", { typedText: body.typed_text });
     return normKillSwitch(rec(res.killSwitch ?? res.kill_switch ?? res));
   },
 
@@ -479,10 +476,10 @@ export const api = {
       }),
     ),
 
-  revokeDeploymentKey: async (id: string): Promise<DeploymentKey> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id });
-    return normDeploymentKey(rec(res.key ?? res));
-  },
+  revokeDeploymentKey: async (id: string, typedText?: string): Promise<DeploymentKey> =>
+    normDeploymentKey(
+      rec((await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id }, "confirmed", { typedText })).key),
+    ),
 
   renderMdmConfig: async (body: {
     format: MdmFormat;

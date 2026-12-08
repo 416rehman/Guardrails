@@ -1454,19 +1454,32 @@ mod security_audit_e2e {
                 .into(),
             summary: "CLI step-up widening".into(),
         };
-        let stage_resp = send(
+        let stage_body = serde_json::to_string(&stage_req).unwrap();
+        let cli_src = crate::confirm::test_support::pair_headers(&[
+            ("host", OPERATOR),
+            ("authorization", "Bearer cli-op-token"),
+            ("connect-protocol-version", "1"),
+            ("content-type", "application/json"),
+        ]);
+        let stage_confirm = crate::confirm::test_support::preview_confirm_headers(
             &router,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
-                .header(header::HOST, OPERATOR)
-                .header(header::AUTHORIZATION, "Bearer cli-op-token")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json"),
-            serde_json::to_string(&stage_req).unwrap(),
+            Method::POST,
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+            &cli_src,
+            stage_body.as_bytes(),
         )
         .await;
+        let mut stage_builder = Request::builder()
+            .method(Method::POST)
+            .uri("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
+            .header(header::HOST, OPERATOR)
+            .header(header::AUTHORIZATION, "Bearer cli-op-token")
+            .header("connect-protocol-version", "1")
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in stage_confirm {
+            stage_builder = stage_builder.header(k, v);
+        }
+        let stage_resp = send(&router, stage_builder, stage_body).await;
         assert_eq!(stage_resp.status(), StatusCode::OK);
         let stage_json: Value =
             serde_json::from_slice(&to_bytes(stage_resp.into_body(), 8192).await.unwrap()).unwrap();
@@ -1494,21 +1507,27 @@ mod security_audit_e2e {
                 },
             ),
         );
-        let apply_resp = send(
+        let apply_confirm = crate::confirm::test_support::preview_confirm_headers(
             &router,
-            Request::builder()
-                .method(Method::POST)
-                .uri(OPERATOR_APPLY)
-                .header(header::HOST, OPERATOR)
-                .header(header::AUTHORIZATION, "Bearer cli-op-token")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(CHALLENGE_HEADER, &challenge.challenge)
-                .header(PROOF_HEADER, sig)
-                .header(header::CONTENT_TYPE, "application/json"),
-            apply_body,
+            Method::POST,
+            OPERATOR_APPLY,
+            &cli_src,
+            apply_body.as_bytes(),
         )
         .await;
+        let mut apply_builder = Request::builder()
+            .method(Method::POST)
+            .uri(OPERATOR_APPLY)
+            .header(header::HOST, OPERATOR)
+            .header(header::AUTHORIZATION, "Bearer cli-op-token")
+            .header("connect-protocol-version", "1")
+            .header(CHALLENGE_HEADER, &challenge.challenge)
+            .header(PROOF_HEADER, sig)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in apply_confirm {
+            apply_builder = apply_builder.header(k, v);
+        }
+        let apply_resp = send(&router, apply_builder, apply_body).await;
         assert_eq!(apply_resp.status(), StatusCode::OK);
     }
 

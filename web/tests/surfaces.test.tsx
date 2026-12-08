@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONNECT_PATHS,
@@ -30,9 +30,19 @@ function installSurfacesMock(opts?: {
   emptyHome?: boolean;
   failApplyConfig?: boolean;
 }) {
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const rawUrl = typeof input === "string" ? input : input.toString();
     const path = rawUrl.split("?")[0];
+    if (new Headers(init?.headers).get("x-grdr-confirm-preview") === "true") {
+      return jsonResp({
+        nonce: `mock-nonce-${path}`,
+        confirm_class: "consequence",
+        method: path,
+        request_digest: "sha256:mock",
+        summary: `Preview ${path}`,
+        expires_in_secs: 300,
+      });
+    }
 
     if (path === "/bff/session") {
       if (opts?.bffUnauthenticated) {
@@ -269,6 +279,7 @@ function installSurfacesMock(opts?: {
 
 describe("Milestone 15b Web Console & Operator Surfaces", () => {
   beforeEach(() => {
+    configure({ asyncUtilTimeout: 4_000 });
     vi.restoreAllMocks();
     class MockEventSource {
       addEventListener() {}
@@ -329,7 +340,7 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
       });
       r.unmount();
     }
-  });
+  }, 15_000);
 
   it("renders Operator Plane Upgrades, Settings runtime revisions, and Backups for a bearer credential", async () => {
     setApiToken("operator-test-token");

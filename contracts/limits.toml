@@ -368,6 +368,7 @@ idempotency_ttl_secs = 86400
 idempotency_in_flight_secs = 120
 edit_anyway_ttl_secs = 900
 step_up_challenge_secs = 120
+confirmation_nonce_secs = 300
 console_launch_secs = 120
 # How long a stopping server lets open requests finish before it exits anyway.
 shutdown_drain_ms = 10000

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPasskeyPost, connectPost } from "./connect";
+import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPasskeyPost, connectPost, getApiToken } from "./connect";
 import { optStr, rec, recArr, str, type RawRecord } from "./normalize";
 import {
   normBackupDrill,
@@ -127,11 +127,14 @@ export const surfaceApi = {
   approveLegalHold: async (body: {
     hold_id: string;
     note?: string;
+    passkey?: boolean;
+    step_up_token?: string;
   }): Promise<LegalHoldEntry> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.approveLegalHold, {
-      holdId: body.hold_id,
-      note: body.note,
-    });
+    const payload = { holdId: body.hold_id, note: body.note };
+    const usePasskey = body.passkey ?? (!getApiToken() && typeof PublicKeyCredential !== "undefined");
+    const res = usePasskey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.approveLegalHold, payload, { quorum: true })
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.approveLegalHold, payload, "quorum", body.step_up_token);
     return normLegalHold(rec(res.hold ?? res));
   },
 
@@ -169,11 +172,14 @@ export const surfaceApi = {
   approveReidentification: async (body: {
     request_id: string;
     note?: string;
+    passkey?: boolean;
+    step_up_token?: string;
   }): Promise<ReidentificationRequestEntry> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.approveReidentification, {
-      requestId: body.request_id,
-      note: body.note,
-    });
+    const payload = { requestId: body.request_id, note: body.note };
+    const usePasskey = body.passkey ?? (!getApiToken() && typeof PublicKeyCredential !== "undefined");
+    const res = usePasskey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.approveReidentification, payload, { quorum: true })
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.approveReidentification, payload, "quorum", body.step_up_token);
     return normReidRequest(rec(res.request ?? res));
   },
 

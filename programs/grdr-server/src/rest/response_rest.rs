@@ -51,7 +51,7 @@ pub async fn put_kill_switch(
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
-        RestPolicy::human_write("response:kill", AssuranceRule::Confirmed),
+        RestPolicy::human_write("response:kill", AssuranceRule::Typed),
     ) {
         return api_error_json_response(&err);
     }
@@ -263,7 +263,7 @@ pub async fn delete_deployment_key(
 ) -> Response {
     if let Err(err) = authorize_org_rest(
         &auth,
-        RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
+        RestPolicy::human_write("keys:write", AssuranceRule::Typed),
     ) {
         return api_error_json_response(&err);
     }

@@ -333,11 +333,17 @@ impl AppState {
             0 => Expect::Absent,
             version => Expect::Version(version),
         };
+        let confirm_suffix = auth
+            .confirmation
+            .audit_note()
+            .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
         let intent = self
             .record_operator_audit(
                 &auth.principal_id,
                 "operator.server_certificate.switch_approved",
-                "Approved serving the staged server certificate before every pinning device confirmed it",
+                &format!(
+                    "Approved serving the staged server certificate before every pinning device confirmed it{confirm_suffix}"
+                ),
                 &next,
             )
             .await?;

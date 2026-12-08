@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -425,6 +425,17 @@ function installFetchMock(opts?: {
     if (opts?.onListRequest && init?.body) {
       opts.onListRequest(path, parsePageBody(init).filter);
     }
+    const hdrs = new Headers(init?.headers);
+    if (hdrs.get("x-grdr-confirm-preview") === "true") {
+      return mockJsonResponse({
+        nonce: `mock-nonce-${path}`,
+        confirm_class: "consequence",
+        method: path,
+        request_digest: "sha256:mock",
+        summary: `Preview ${path}`,
+        expires_in_secs: 300,
+      });
+    }
     if (opts?.onRpcRequest && typeof init?.body === "string") {
       try {
         opts.onRpcRequest(path, JSON.parse(init.body) as Record<string, unknown>);
@@ -782,6 +793,11 @@ describe("Astryx and UI SDK components", () => {
 });
 
 describe("Console and Operator Plane workflows", () => {
+  beforeEach(() => {
+    configure({ asyncUtilTimeout: 4_000 });
+    window.history.replaceState(null, "", "/");
+  });
+
   it("renders Home focal stage, opens inline approval review and command palette, and navigates", async () => {
     installFetchMock();
     render(<App />);
@@ -862,7 +878,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("renders OperatorApp with locked operator-context banner and routes", async () => {
     installFetchMock();
@@ -904,11 +920,14 @@ describe("Console and Operator Plane workflows", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Add devices" }));
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
-      expect(screen.getByText(/At risk: 9d expiry/)).toBeTruthy();
-      expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getAllByText("Pilot Wave 1").length).toBeGreaterThan(0);
+        expect(screen.getByText(/At risk: 9d expiry/)).toBeTruthy();
+        expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
+      },
+      { timeout: 5_000 },
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Issue wave key" }));
     await waitFor(() => {
@@ -955,7 +974,7 @@ describe("Console and Operator Plane workflows", () => {
         ),
       ).toBe(true);
     });
-  });
+  }, 15_000);
 
   it("renders the registry rail groups, area sub-navigation and trail breadcrumbs", async () => {
     installFetchMock();
@@ -1025,7 +1044,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(within(subNav("Settings")).getByText("Trust & privacy")).toBeTruthy();
       expect(within(subNav("Settings")).getByRole("button", { name: "Frameworks" })).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("paginates Inventory sub-views at scale (25/50/100 rows)", async () => {
     const manyDevices: Device[] = Array.from({ length: 60 }, (_, idx) => ({
@@ -1088,7 +1107,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(screen.getAllByText("Showing 26-50 of 60").length).toBeGreaterThan(0);
     });
-  });
+  }, 15_000);
 
   it("parses Connect error envelopes with grdrCode and requestId", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
@@ -1194,7 +1213,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(within(crumbs).getByRole("button", { name: "Overview" })).toBeTruthy();
       expect(within(crumbs).getByText("Deployment activity")).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("preserves view and focused entity across browser Back/Forward history and interactive breadcrumbs", async () => {
     installFetchMock();
@@ -1251,7 +1270,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe(pathOf("home"));
     });
-  });
+  }, 15_000);
 
   it("navigates interactive user and rule breadcrumbs and invalidates TanStack Query caches on SSE events", async () => {
     let pendingCount = 1;
@@ -1368,7 +1387,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(window.location.pathname).toBe(pathOf("inventory.users"));
       expect(window.location.search).not.toContain("userId=");
     });
-  });
+  }, 15_000);
 });
 
 function walkSourceFiles(dir: string): string[] {

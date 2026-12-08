@@ -43,7 +43,7 @@ impl Bff {
     }
 
     #[cfg(test)]
-    pub(super) fn issue(&self, account: Account) -> Result<HeaderValue, Error> {
+    pub(crate) fn issue(&self, account: Account) -> Result<HeaderValue, Error> {
         self.issue_session(account, SignIn::Test)
     }
 

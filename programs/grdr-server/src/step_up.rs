@@ -73,14 +73,31 @@ pub struct ProofScope<'a> {
 
 pub fn require_step_up(auth: &AuthContext) -> Result<(), ApiError> {
     match auth.confirmation {
-        ConfirmAssertion::StepUpVerified => Ok(()),
-        ConfirmAssertion::ApprovalKeyRegistered { .. } => Err(permission_err(
+        ConfirmAssertion::StepUpVerified
+        | ConfirmAssertion::StepUpProof { .. }
+        | ConfirmAssertion::ServerConfirmed {
+            step_up_ref: Some(_),
+            ..
+        } => Ok(()),
+        ConfirmAssertion::ApprovalKeyRegistered { .. }
+        | ConfirmAssertion::ServerConfirmed {
+            approval_key_registered: true,
+            step_up_ref: None,
+            ..
+        } => Err(permission_err(
             CODE_POLICY_DENIED,
             "STEP_UP_REQUIRED",
             "Request a challenge at POST /v1/step-up:challenge and sign it with your approval key.",
             "Send the challenge in X-Grdr-Step-Up-Challenge and the signature in X-Grdr-Step-Up-Proof.",
         )),
-        ConfirmAssertion::None | ConfirmAssertion::ConfirmedIntent => Err(approval_key_required(
+        ConfirmAssertion::None
+        | ConfirmAssertion::ConfirmedIntent
+        | ConfirmAssertion::PlainHeaderOnly
+        | ConfirmAssertion::ServerConfirmed {
+            step_up_ref: None,
+            approval_key_registered: false,
+            ..
+        } => Err(approval_key_required(
             ConnectCode::PermissionDenied,
             auth.plane,
         )),

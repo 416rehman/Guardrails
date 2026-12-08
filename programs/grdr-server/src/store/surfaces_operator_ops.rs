@@ -77,10 +77,16 @@ impl AppState {
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
                 let (matrix, overall) = compute_compat_matrix(op, &trimmed)?;
                 op.target_upgrade_version = trimmed.clone();
+                let confirm_suffix = auth
+                    .confirmation
+                    .audit_note()
+                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.upgrade.preflight".to_owned(),
-                    summary: format!("Ran upgrade preflight for v{trimmed} (compatible={overall})"),
+                    summary: format!(
+                        "Ran upgrade preflight for v{trimmed} (compatible={overall}){confirm_suffix}"
+                    ),
                     target: trimmed.clone(),
                 };
                 Ok(((matrix, overall), spec))
@@ -334,11 +340,15 @@ impl AppState {
                 };
                 op.drills.insert(0, rec.clone());
                 op.drills.truncate(max_drills);
+                let confirm_suffix = auth
+                    .confirmation
+                    .audit_note()
+                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.drill.backup".to_owned(),
                     summary: format!(
-                        "Completed backup metadata drill {} ({} records, status={:?})",
+                        "Completed backup metadata drill {} ({} records, status={:?}){confirm_suffix}",
                         rec.drill_id, rec.record_count, rec.status
                     ),
                     target: rec.drill_id.clone(),

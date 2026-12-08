@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use grdr_comply::{CoApproverQuorumPolicy, format_utc_quarter, validate_works_council_quorum};
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
 use grdr_proto::api::surfaces::{
     ApproveReidentificationRequest, ReidentificationRequestEntry, RequestReidentificationRequest,
 };
@@ -51,6 +51,7 @@ impl AppState {
             legal_basis,
             status: ReidLifecycle::PendingQuorum,
             approvers: Vec::new(),
+            quorum_evidence: Vec::new(),
             resolved_identity: None,
             created_at: now.to_string(),
             resolved_at: None,
@@ -84,6 +85,14 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Request identifier is required.",
                 "Supply a valid request ID.",
+            ));
+        }
+
+        if !auth.confirmation.is_step_up() {
+            return Err(CodedError::new(
+                CODE_POLICY_STEP_UP,
+                "Registered passkey or per-principal step-up proof is required to approve re-identification.",
+                "Confirm with your passkey or per-principal step-up proof.",
             ));
         }
 
@@ -135,6 +144,17 @@ impl AppState {
 
         let mut updated_rec = existing.clone();
         updated_rec.approvers.push(approver.clone());
+        updated_rec
+            .quorum_evidence
+            .push(crate::store::surfaces_types::QuorumApprovalEvidence {
+                principal_id: approver.clone(),
+                proof_ref: auth
+                    .confirmation
+                    .proof_ref()
+                    .unwrap_or("step-up-verified")
+                    .to_owned(),
+                approved_at: now.to_string(),
+            });
         let mut newly_resolved = false;
         if updated_rec.approvers.len() >= 2 && updated_rec.status != ReidLifecycle::Approved {
             let quorum_policy = CoApproverQuorumPolicy {
@@ -179,15 +199,26 @@ impl AppState {
             );
         }
 
+        let evidence_list: Vec<String> = updated_rec
+            .quorum_evidence
+            .iter()
+            .map(|e| format!("{}({})", e.principal_id, e.proof_ref))
+            .collect();
+        let audit_actor = if newly_resolved {
+            updated_rec.approvers.join(" + ")
+        } else {
+            approver
+        };
         push_compliance_audit(
             &mut guard,
             now,
             "privacy.reidentification.approved",
-            approver,
+            audit_actor,
             format!(
-                "Approval {}/2 recorded for {}",
+                "Approval {}/2 recorded for {} [quorum: {}]",
                 updated_rec.approvers.len(),
-                updated_rec.pseudonym_id
+                updated_rec.pseudonym_id,
+                evidence_list.join(", ")
             ),
             updated_rec.request_id.clone(),
         );

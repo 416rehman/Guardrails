@@ -252,4 +252,47 @@ impl AppState {
         );
         Ok(next)
     }
+
+    pub(crate) async fn latest_tenant_audit_id(&self) -> Option<String> {
+        let guard = self.inner.read().await;
+        guard.audit.first().map(|entry| entry.id.clone())
+    }
+
+    pub(crate) async fn record_confirmation_audit(
+        &self,
+        principal_id: &str,
+        method: &str,
+        before_audit_id: Option<&str>,
+        evidence_note: &str,
+    ) -> Result<(), CodedError> {
+        let now = Timestamp::now();
+        let mut guard = self.inner.write().await;
+        let handler_recorded =
+            guard.audit.first().map(|entry| entry.id.as_str()) != before_audit_id;
+        if handler_recorded {
+            if let Some(latest) = guard.audit.first_mut() {
+                if latest.actor == "console-operator" || latest.actor.is_empty() {
+                    latest.actor = principal_id.to_owned();
+                }
+                let tag = format!("[confirm: {evidence_note}]");
+                if !latest.summary.contains("[confirm:") {
+                    latest.summary.push(' ');
+                    latest.summary.push_str(&tag);
+                }
+            }
+        } else {
+            guard.audit.insert(
+                0,
+                AuditEntry {
+                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    timestamp: now,
+                    kind: "action.confirmed".into(),
+                    actor: principal_id.to_owned(),
+                    summary: format!("{method} confirmed [confirm: {evidence_note}]"),
+                    target: method.to_owned(),
+                },
+            );
+        }
+        self.persist_store(&guard)
+    }
 }
