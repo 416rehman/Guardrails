@@ -1168,7 +1168,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "CredUse".to_string(),
                 device_id: "dev-intel-1".to_string(),
                 eligible_grant_ids: Vec::new(),
-                attributes: Default::default(),
+                ..EngineForwardFrame::default()
             }),
         ))?;
         let allowed_cred_res = recv_engine_result(&mut chan)?;
