@@ -361,6 +361,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::support_access::console_routes())
         .merge(rpc::operations::routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
@@ -487,6 +488,7 @@ pub fn build_operator_router_with_security(
             "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
             post(rpc::operator::approve_server_certificate_switch),
         )
+        .merge(rpc::support_access::operator_routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
@@ -499,7 +501,7 @@ pub fn build_operator_router_with_security(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
 
-    let op_rpc_contract = rpc::RpcContract::new(&state);
+    let op_rpc_contract = rpc::RpcContract::new_operator(&state);
 
     let api = Router::new()
         .merge(operator_routes)

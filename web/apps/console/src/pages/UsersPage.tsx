@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   api,
+  enumProtoValue,
+  RISK_TIER_VALUES,
   type IdentityMode,
   type OrgPrivacyConfig,
   type UserDetailResponse,
@@ -129,7 +131,9 @@ export function UsersPage({
   const aipFilter = useMemo(() => {
     const clauses: string[] = [];
     if (departmentFilter !== "all") clauses.push(`department = ${aipQuote(departmentFilter)}`);
-    if (!isPseudonymous && tierFilter !== "all") clauses.push(`risk_tier = ${aipQuote(tierFilter)}`);
+    if (!isPseudonymous && tierFilter !== "all") {
+      clauses.push(`risk_tier = ${aipQuote(enumProtoValue(RISK_TIER_VALUES, tierFilter))}`);
+    }
     if (effectiveQuery) {
       if (isPseudonymous) {
         clauses.push(

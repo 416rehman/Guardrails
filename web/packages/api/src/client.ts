@@ -3,6 +3,7 @@
 
 import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
 import { surfaceApi } from "./client-surfaces";
+import { supportApi } from "./client-support";
 import {
   normAgent,
   normApproval,
@@ -542,4 +543,5 @@ export const api = {
       }),
     ),
   ...surfaceApi,
+  ...supportApi,
 };

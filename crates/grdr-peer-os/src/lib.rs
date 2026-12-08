@@ -5,6 +5,8 @@
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
+mod hook_spool_claim;
+pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
@@ -43,6 +45,8 @@ mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
+#[cfg(windows)]
+mod win_spool_acl;
 #[cfg(windows)]
 mod win_tcb;
 #[cfg(windows)]

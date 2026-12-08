@@ -619,6 +619,9 @@ function installFetchMock(opts?: {
         drills: [],
       });
     }
+    if (path === CONNECT_PATHS.listActiveSupportAccess) {
+      return mockJsonResponse({ grants: [], pendingSupportCount: 0 });
+    }
     return mockJsonResponse({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
   });
 }
@@ -1316,6 +1319,9 @@ describe("Console and Operator Plane workflows", () => {
       }
       if (path === CONNECT_PATHS.issueLiveTicket) {
         return mockJsonResponse({ ticket: "test-live-ticket" });
+      }
+      if (path === CONNECT_PATHS.listActiveSupportAccess) {
+        return mockJsonResponse({ grants: [], pendingSupportCount: 0 });
       }
       return mockJsonResponse({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
     });

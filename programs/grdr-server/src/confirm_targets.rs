@@ -23,6 +23,11 @@ use grdr_proto::api::operator::{
     ResetTargetBreakerRequest, RollbackConfigRevisionRequest, RunBackupDrillRequest,
     RunUpgradePreflightRequest, StageConfigRevisionRequest,
 };
+use grdr_proto::api::operator_support::{
+    ApproveBreakGlassRequest, EndSupportAccessRequest, GetOrganisationOverviewRequest,
+    ListOrganisationAuditEventsRequest, ListSupportGrantsRequest, RequestSupportAccessRequest,
+    RevokeBreakGlassRequest,
+};
 use grdr_proto::api::overview::{
     ExportAuditJsonlRequest, ExportOcsfRequest, GetHealthRequest, GetOverviewRequest,
     IssueLiveTicketRequest, ListKeysRequest,
@@ -34,6 +39,10 @@ use grdr_proto::api::policy::{
 use grdr_proto::api::response::{
     DecideApprovalRequest, GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest,
     ListFindingsRequest, ListIncidentsRequest, SetKillSwitchRequest, UpdateFindingRequest,
+};
+use grdr_proto::api::support_access::{
+    ApproveSupportAccessRequest, DenySupportAccessRequest, ListActiveSupportAccessRequest,
+    ListSupportAccessRequest, RevokeSupportAccessRequest, UpdateSupportAccessSettingsRequest,
 };
 use grdr_proto::api::surfaces::{
     AdvanceProviderRingRequest, ApproveLegalHoldRequest, ApproveReidentificationRequest,
@@ -150,6 +159,20 @@ impl_non_typed_confirm_target!(
     RunBackupDrillRequest,
     GetServerCertificateRotationRequest,
     ApproveServerCertificateSwitchRequest,
+    RequestSupportAccessRequest,
+    ApproveBreakGlassRequest,
+    EndSupportAccessRequest,
+    RevokeBreakGlassRequest,
+    ListSupportGrantsRequest,
+    GetOrganisationOverviewRequest,
+    ListOrganisationAuditEventsRequest,
+    // SupportAccess
+    ListSupportAccessRequest,
+    ListActiveSupportAccessRequest,
+    ApproveSupportAccessRequest,
+    DenySupportAccessRequest,
+    RevokeSupportAccessRequest,
+    UpdateSupportAccessSettingsRequest,
     // Overview
     GetHealthRequest,
     GetOverviewRequest,
