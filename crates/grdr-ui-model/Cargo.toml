@@ -25,7 +25,8 @@ serde = { workspace = true }
 demo = []
 
 [dev-dependencies]
-grdr-ui-model = { path = ".", features = ["demo"] }
+# Release Please uses the dependency key to order packages.
+grdr-ui-model-test-features = { package = "grdr-ui-model", path = ".", features = ["demo"] }
 serde_json = { workspace = true }
 
 [lints]

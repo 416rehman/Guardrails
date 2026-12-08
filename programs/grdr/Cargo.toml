@@ -70,7 +70,8 @@ webpki-root-certs = "1.0"
 zeroize = { workspace = true }
 
 [dev-dependencies]
-grdr = { path = ".", features = ["test-caller-override"] }
+# Release Please uses the dependency key to order packages.
+grdr-test-features = { package = "grdr", path = ".", features = ["test-caller-override"] }
 grdr-lake = { workspace = true }
 grdr-model = { workspace = true, features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
