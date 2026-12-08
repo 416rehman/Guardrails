@@ -10,12 +10,13 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use grdr_ui_model::DeviceSurfaceState;
+use grdr_strings::Locale;
+use grdr_ui_model::{DeviceSurfaceState, TrayVm};
 use grdr_wire::limits::embedded_limits;
 use serde::Serialize;
 
 use crate::ipc::TrayError;
-use crate::shell::TrayMenuEntry;
+use crate::shell::{TrayMenuEntry, menu_divider_after};
 use crate::shell_os::{MENU_WRAP_FUNCTION, encode_utf16le_base64, windows_powershell_exe};
 
 const TOOLTIP_MAX_CHARS: usize = 63;
@@ -157,10 +158,10 @@ impl TrayHost {
 
     pub fn update(
         &mut self,
-        state: DeviceSurfaceState,
+        tray: &TrayVm,
         tooltip: &str,
         menu: &[TrayMenuEntry],
-        divider_after: impl Fn(usize, &TrayMenuEntry) -> bool,
+        _locale: Locale,
     ) -> Result<(), TrayError> {
         let mut items = Vec::with_capacity(menu.len().saturating_mul(2));
         for (idx, entry) in menu.iter().enumerate() {
@@ -170,7 +171,7 @@ impl TrayHost {
                 enabled: entry.enabled,
                 separator: false,
             });
-            if divider_after(idx, entry) {
+            if menu_divider_after(idx, entry) {
                 items.push(HostItem {
                     id: "",
                     label: "",
@@ -181,7 +182,7 @@ impl TrayHost {
         }
         let update = HostUpdate {
             tooltip: clip_tooltip(tooltip),
-            icon: icon_key(state),
+            icon: icon_key(tray.surface_state),
             items,
         };
         let mut line = serde_json::to_string(&update)

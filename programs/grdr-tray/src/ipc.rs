@@ -64,6 +64,8 @@ pub enum TrayError {
     InvalidDeepLink(String),
     #[error("GRDR-TRAY-0002: local daemon IPC error: {0}")]
     DaemonIpc(String),
+    #[error("GRDR-TRAY-0003: desktop integration failed: {0}")]
+    Desktop(&'static str),
 }
 
 #[derive(Clone, Debug)]

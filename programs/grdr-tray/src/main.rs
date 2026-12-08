@@ -40,6 +40,8 @@ enum TrayActionMode {
     Once,
     Watch,
     AutostartSpec,
+    #[cfg(target_os = "linux")]
+    DesktopStatus,
 }
 
 #[derive(Debug, Parser)]
@@ -183,6 +185,16 @@ fn main() -> ExitCode {
         let mut tray = polled.app.tray_vm();
         tray.render_tier = tier;
         let menu = build_tray_menu(&tray, locale, polled.app.agent_caller, &limits);
+        #[cfg(target_os = "linux")]
+        if cli.run_mode == TrayActionMode::DesktopStatus {
+            return match shell.show_desktop_status(&tray, &menu, tier) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::from(5)
+                }
+            };
+        }
         let now_s = SystemClock::new()
             .now_wall()
             .map(|t| t.as_second())
@@ -218,6 +230,11 @@ fn main() -> ExitCode {
             if let Ok(json) = serde_json::to_string_pretty(&out) {
                 println!("{json}");
             }
+        } else if let Some(surface) = shell.native_status() {
+            println!(
+                "Tray: {} | daemon={} | tier={:?} | pending={} | surface={surface}",
+                tray.status_line, polled.daemon_connected, tier, tray.pending_count
+            );
         } else {
             println!(
                 "Tray: {} | daemon={} | tier={:?} | pending={}",
@@ -284,7 +301,7 @@ fn handle_deep_link(url: &str, cli: &Cli) -> ExitCode {
         }
         Err(err) => {
             let _: TrayError = err;
-            eprintln!("GRDR-TRAY-0001: invalid deep link URL: {url}");
+            eprintln!("GRDR-TRAY-0001: invalid deep link URL");
             ExitCode::from(2)
         }
     }

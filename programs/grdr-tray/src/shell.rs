@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_strings::{Locale, MessageKey};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use grdr_strings::MessageKey;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use grdr_ui_model::say;
 use grdr_ui_model::{
-    MessageRef, NotificationKind, NotificationVm, PauseState, RenderTier, RouteId, TrayVm,
-    detect_locale, kill_switch_approval_args, say,
+    MessageRef, NotificationKind, NotificationVm, RenderTier, RouteId, TrayVm, detect_locale,
+    kill_switch_approval_args,
 };
 use grdr_wire::limits::{EmbeddedLimits, embedded_limits};
 use grdr_wire::messages::LocalCommandKind;
@@ -18,13 +21,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::ipc::TrayError;
 use crate::ipc_transport::send_local_command;
+#[cfg(target_os = "linux")]
+use crate::linux_tray::TrayHost;
+#[cfg(target_os = "macos")]
+use crate::macos_tray::TrayHost;
 use crate::shell_os::{dispatch_os_notification, resolve_sibling_binary};
+#[cfg(windows)]
+use crate::tray_host::TrayHost;
+use crate::tray_menu::max_snooze_minutes;
 
 #[cfg(feature = "dev")]
 pub use crate::shell_os::render_tray_preview_png;
 pub use crate::shell_os::{
     autostart_spec, autostart_spec_for_platform, escape_desktop_exec, escape_plist_xml,
 };
+pub use crate::tray_menu::{build_tray_menu, menu_divider_after};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -69,18 +80,22 @@ pub trait TrayShell {
     fn launch_action(&mut self, action: &TrayAction, tier: RenderTier) -> Result<(), TrayError>;
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+enum NativeIcon {
+    Disabled,
+    Starting,
+    Running(TrayHost),
+}
+
 pub struct NativeOsTrayShell {
     profile: Profile,
     endpoint_override: Option<String>,
     last_menu: Vec<TrayMenuEntry>,
-    last_surface_summary: Option<String>,
     snoozed_until_epoch_s: Option<i64>,
     last_health_status: Option<String>,
     should_quit: bool,
-    #[cfg(windows)]
-    host: Option<crate::tray_host::TrayHost>,
-    #[cfg(windows)]
-    native_icon: bool,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    native_icon: NativeIcon,
 }
 
 #[derive(Default)]
@@ -103,35 +118,73 @@ impl NativeOsTrayShell {
             profile,
             endpoint_override,
             last_menu: Vec::new(),
-            last_surface_summary: None,
             snoozed_until_epoch_s: None,
             last_health_status: None,
             should_quit: false,
-            #[cfg(windows)]
-            host: None,
-            #[cfg(windows)]
-            native_icon: false,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            native_icon: NativeIcon::Disabled,
         }
     }
 
     /// Shows a persistent icon in the notification area (long-running watch mode only).
     pub fn enable_native_icon(&mut self) {
-        #[cfg(windows)]
-        {
-            self.native_icon = true;
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if matches!(self.native_icon, NativeIcon::Disabled) {
+            self.native_icon = NativeIcon::Starting;
         }
+    }
+
+    /// Reports the active native desktop integration surface when running on Linux.
+    #[must_use]
+    pub fn native_status(&self) -> Option<&'static str> {
+        #[cfg(target_os = "linux")]
+        if let NativeIcon::Running(host) = &self.native_icon {
+            return Some(host.status());
+        }
+        None
+    }
+
+    /// Presents device status and any pending approval review actions from a Linux launcher entry.
+    #[cfg(target_os = "linux")]
+    pub fn show_desktop_status(
+        &mut self,
+        tray: &TrayVm,
+        menu: &[TrayMenuEntry],
+        tier: RenderTier,
+    ) -> Result<(), TrayError> {
+        let locale = detect_locale();
+        let state = tray.surface_state.label(locale);
+        let waiting = tray.pending_count.to_string();
+        let summary = say(
+            locale,
+            MessageKey::TrayLinuxStatus,
+            &[
+                ("state", &state),
+                ("summary", &tray.status_line),
+                ("waiting", &waiting),
+            ],
+        );
+        println!("{summary}");
+        if let Some(action) = crate::linux_notifications::show_status(&summary, menu)? {
+            self.launch_action(&action, tier)?;
+        }
+        Ok(())
     }
 
     /// Waits up to `wait` for a menu click and returns its action; sleeps where no native icon exists.
     pub fn wait_for_action(&mut self, wait: std::time::Duration) -> Option<TrayAction> {
-        #[cfg(windows)]
-        if let Some(host) = &self.host {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let NativeIcon::Running(host) = &self.native_icon {
             let id = host.next_click(wait)?;
             return self
                 .last_menu
                 .iter()
                 .find(|entry| entry.id == id && entry.enabled)
                 .map(|entry| entry.action.clone());
+        }
+        #[cfg(target_os = "linux")]
+        if let NativeIcon::Running(host) = &self.native_icon {
+            return host.next_click(wait).map(|entry| entry.action);
         }
         std::thread::sleep(wait);
         None
@@ -200,15 +253,6 @@ impl TrayShell for RecordingTrayShell {
 impl TrayShell for NativeOsTrayShell {
     fn sync_tray(&mut self, tray: &TrayVm, menu: &[TrayMenuEntry]) -> Result<(), TrayError> {
         self.last_menu = menu.to_vec();
-        let locale = detect_locale();
-        self.last_surface_summary = Some(say(
-            locale,
-            MessageKey::TrayMenuStatus,
-            &[
-                ("state", &tray.surface_state.label(locale)),
-                ("summary", &tray.status_line),
-            ],
-        ));
         let now_s = current_wall_epoch_s();
         if self
             .snoozed_until_epoch_s
@@ -216,17 +260,22 @@ impl TrayShell for NativeOsTrayShell {
         {
             self.snoozed_until_epoch_s = None;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
-            if !self.native_icon {
-                return Ok(());
+            let locale = detect_locale();
+            let tooltip = say(
+                locale,
+                MessageKey::TrayMenuStatus,
+                &[
+                    ("state", &tray.surface_state.label(locale)),
+                    ("summary", &tray.status_line),
+                ],
+            );
+            if matches!(self.native_icon, NativeIcon::Starting) {
+                self.native_icon = NativeIcon::Running(TrayHost::start(&tooltip)?);
             }
-            let tooltip = self.last_surface_summary.clone().unwrap_or_default();
-            if self.host.is_none() {
-                self.host = Some(crate::tray_host::TrayHost::start(&tooltip)?);
-            }
-            if let Some(host) = self.host.as_mut() {
-                host.update(tray.surface_state, &tooltip, menu, menu_divider_after)?;
+            if let NativeIcon::Running(host) = &mut self.native_icon {
+                host.update(tray, &tooltip, menu, locale)?;
             }
         }
         Ok(())
@@ -236,6 +285,10 @@ impl TrayShell for NativeOsTrayShell {
         if notice.kind != NotificationKind::DaemonHealth && self.is_snoozed(current_wall_epoch_s())
         {
             return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if let NativeIcon::Running(host) = &self.native_icon {
+            return host.notify(notice);
         }
         dispatch_os_notification(notice)
     }
@@ -361,183 +414,6 @@ fn spawn_checked(cmd: &mut Command, binary_label: &str) -> Result<(), TrayError>
 
 fn tray_limits() -> Result<EmbeddedLimits, TrayError> {
     embedded_limits().map_err(|e| TrayError::DaemonIpc(format!("embedded limits unavailable: {e}")))
-}
-
-fn limit_usize(raw: u64) -> usize {
-    usize::try_from(raw).unwrap_or(usize::MAX)
-}
-
-fn max_snooze_minutes(limits: &EmbeddedLimits) -> u16 {
-    u16::try_from(limits.tray_snooze_long_min).unwrap_or(u16::MAX)
-}
-
-fn snooze_options(limits: &EmbeddedLimits) -> [u16; 3] {
-    [
-        limits.tray_snooze_short_min,
-        limits.tray_snooze_medium_min,
-        limits.tray_snooze_long_min,
-    ]
-    .map(|m| u16::try_from(m).unwrap_or(u16::MAX))
-}
-
-fn entry(
-    id: impl Into<String>,
-    locale: Locale,
-    message: MessageRef,
-    enabled: bool,
-    action: TrayAction,
-) -> TrayMenuEntry {
-    TrayMenuEntry {
-        id: id.into(),
-        label: message.render(locale),
-        label_ref: message,
-        enabled,
-        action,
-    }
-}
-
-/// Builds the tray menu in canonical order (`design/28` section 7). Every label is a language
-/// token carried as a `MessageRef`; an item that is off says why.
-#[must_use]
-pub fn build_tray_menu(
-    tray: &TrayVm,
-    locale: Locale,
-    agent_caller: bool,
-    limits: &EmbeddedLimits,
-) -> Vec<TrayMenuEntry> {
-    let frozen = tray.pause_state == PauseState::Paused;
-    let state = tray.surface_state.label(locale);
-    let mut entries = vec![entry(
-        "status",
-        locale,
-        MessageRef::new(
-            MessageKey::TrayMenuStatus,
-            &[("state", &state), ("summary", &tray.status_line)],
-        ),
-        false,
-        TrayAction::StatusBanner,
-    )];
-
-    for item in tray
-        .pending_approvals
-        .iter()
-        .take(limit_usize(limits.tray_max_pending_menu_items))
-    {
-        entries.push(entry(
-            format!("pending-{}", item.id),
-            locale,
-            MessageRef::new(
-                MessageKey::TrayMenuReviewRequest,
-                &[("rule", &item.rule_title), ("agent", &item.agent_name)],
-            ),
-            !agent_caller,
-            TrayAction::OpenApprovalPrompt {
-                request_id: item.id.clone(),
-            },
-        ));
-    }
-
-    entries.push(entry(
-        "open-brand",
-        locale,
-        MessageRef::new(MessageKey::TrayMenuOpen, &[]),
-        true,
-        TrayAction::OpenMainUi {
-            route: RouteId::Home,
-        },
-    ));
-    entries.push(entry(
-        "my-activity",
-        locale,
-        MessageRef::new(
-            MessageKey::TrayMenuActivity,
-            &[("summary", &tray.recent_summary)],
-        ),
-        true,
-        TrayAction::OpenActivity,
-    ));
-    entries.push(entry(
-        "privacy-data",
-        locale,
-        MessageRef::new(MessageKey::TrayMenuPrivacy, &[]),
-        true,
-        TrayAction::OpenPrivacy,
-    ));
-
-    let snooze_off = if agent_caller {
-        Some(MessageKey::TrayMenuSnoozeOffAgent)
-    } else if frozen {
-        Some(MessageKey::TrayMenuSnoozeOffFrozen)
-    } else {
-        None
-    };
-    let options = snooze_options(limits);
-    if let Some(reason) = snooze_off {
-        entries.push(entry(
-            "snooze-off",
-            locale,
-            MessageRef::new(reason, &[]),
-            false,
-            TrayAction::SnoozeApprovals {
-                minutes: options.iter().copied().min().unwrap_or_default(),
-            },
-        ));
-    } else {
-        for minutes in options {
-            entries.push(entry(
-                format!("snooze-{minutes}"),
-                locale,
-                MessageRef::new(
-                    MessageKey::TrayMenuSnooze,
-                    &[("minutes", &minutes.to_string())],
-                ),
-                true,
-                TrayAction::SnoozeApprovals { minutes },
-            ));
-        }
-    }
-
-    let (kill_key, kill_enabled) = match (agent_caller, frozen) {
-        (true, _) => (MessageKey::TrayMenuFreezeOffAgent, false),
-        (false, true) => (MessageKey::TrayMenuResume, true),
-        (false, false) => (MessageKey::TrayMenuFreeze, true),
-    };
-    entries.push(entry(
-        "kill-switch",
-        locale,
-        MessageRef::new(kill_key, &[]),
-        kill_enabled,
-        TrayAction::KillSwitchStepUp { resume: frozen },
-    ));
-    entries.push(entry(
-        "run-diagnostics",
-        locale,
-        MessageRef::new(MessageKey::TrayMenuDiagnostics, &[]),
-        true,
-        TrayAction::RunDiagnostics,
-    ));
-    entries.push(entry(
-        "check-health",
-        locale,
-        MessageRef::new(MessageKey::TrayMenuHealth, &[]),
-        true,
-        TrayAction::CheckHealth,
-    ));
-    entries.push(entry(
-        "quit-tray",
-        locale,
-        MessageRef::new(MessageKey::TrayMenuQuit, &[]),
-        true,
-        TrayAction::QuitTray,
-    ));
-
-    entries
-}
-
-/// Where the tray menu draws a separator, shared by the native icon and the preview render.
-#[must_use]
-pub fn menu_divider_after(idx: usize, entry: &TrayMenuEntry) -> bool {
-    idx == 0 || entry.id == "privacy-data" || entry.id == "kill-switch"
 }
 
 fn current_wall_epoch_s() -> i64 {

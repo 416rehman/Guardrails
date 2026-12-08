@@ -4,13 +4,13 @@
 use grdr_strings::Locale;
 use grdr_tray::ipc::{TrayError, poll_daemon_or_offline};
 use grdr_tray::shell::{
-    NotificationBudgetTracker, RecordingTrayShell, TrayAction, TrayShell, autostart_spec,
-    autostart_spec_for_platform, build_tray_menu,
+    NativeOsTrayShell, NotificationBudgetTracker, RecordingTrayShell, TrayAction, TrayShell,
+    autostart_spec, autostart_spec_for_platform, build_tray_menu, menu_divider_after,
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
 use grdr_ui_model::{
-    AppVm, NotificationCandidate, NotificationKind, PauseState, RenderTier, RouteId,
-    coalesce_notifications, kill_switch_approval_args,
+    AppVm, DeviceSurfaceState, NotificationCandidate, NotificationKind, PauseState, RenderTier,
+    RouteId, coalesce_notifications, kill_switch_approval_args,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -345,4 +345,61 @@ fn the_status_line_names_the_state_once() {
     );
     let status = &menu.first().expect("status").label;
     assert_eq!(status.matches(&state).count(), 1);
+}
+
+#[test]
+fn menu_divider_after_marks_status_privacy_and_kill_switch() {
+    let menu = menu_for(
+        PauseState::Active,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    let dividers: Vec<_> = menu
+        .iter()
+        .enumerate()
+        .filter(|(idx, entry)| menu_divider_after(*idx, entry))
+        .map(|(_, entry)| entry.id.as_str())
+        .collect();
+    assert_eq!(dividers, ["status", "privacy-data", "kill-switch"]);
+}
+
+#[test]
+fn linux_autostart_spec_targets_grdr_tray_desktop() {
+    let spec = autostart_spec_for_platform("/usr/bin/grdr-tray", "linux").expect("linux spec");
+    assert_eq!(spec.os_target, "xdg-autostart");
+    assert_eq!(spec.path_hint, "~/.config/autostart/grdr-tray.desktop");
+    assert!(spec.payload.contains("--run-mode watch"));
+    assert!(spec.payload.contains("X-GNOME-Autostart-enabled=true"));
+}
+
+#[test]
+fn native_icon_lifecycle_and_rtl_menus_work_for_every_surface_state() {
+    let mut shell = NativeOsTrayShell::new(Profile::User, None);
+    assert_eq!(shell.native_status(), None);
+    let tray = AppVm::demo().tray_vm();
+    let limits = embedded_limits().expect("limits");
+    let menu = build_tray_menu(&tray, Locale::EnUs, false, &limits);
+    shell.sync_tray(&tray, &menu).expect("sync without icon");
+    shell.enable_native_icon();
+    assert!(
+        shell
+            .wait_for_action(std::time::Duration::from_millis(1))
+            .is_none()
+    );
+
+    for surface_state in [
+        DeviceSurfaceState::Protected,
+        DeviceSurfaceState::RequestsOnly,
+        DeviceSurfaceState::ScanOnly,
+        DeviceSurfaceState::Degraded,
+        DeviceSurfaceState::SafeMode,
+        DeviceSurfaceState::Stale,
+        DeviceSurfaceState::Snoozed,
+    ] {
+        let mut state_tray = tray.clone();
+        state_tray.surface_state = surface_state;
+        let rtl_menu = build_tray_menu(&state_tray, Locale::Ar, false, &limits);
+        assert!(rtl_menu.iter().all(|entry| !entry.label.is_empty()));
+        assert!(rtl_menu.iter().any(|entry| entry.id == "quit-tray"));
+    }
 }

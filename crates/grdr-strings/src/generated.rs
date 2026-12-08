@@ -325,6 +325,8 @@ pub enum MessageKey {
     ListTail,
     TrayFreezeCall,
     TrayFreezeWhy,
+    TrayLinuxNoHost,
+    TrayLinuxStatus,
     TrayMenuActivity,
     TrayMenuDiagnostics,
     TrayMenuFreeze,
@@ -1988,6 +1990,8 @@ impl MessageKey {
             Self::ListTail => "format.list.tail",
             Self::TrayFreezeCall => "tray.freeze.canonical_call",
             Self::TrayFreezeWhy => "tray.freeze.why",
+            Self::TrayLinuxNoHost => "tray.linux.no_host",
+            Self::TrayLinuxStatus => "tray.linux.status",
             Self::TrayMenuActivity => "tray.menu.activity",
             Self::TrayMenuDiagnostics => "tray.menu.diagnostics",
             Self::TrayMenuFreeze => "tray.menu.freeze",
@@ -2555,6 +2559,12 @@ impl MessageKey {
             }
             Self::TrayFreezeCall => "Freeze every agent action on this device",
             Self::TrayFreezeWhy => "You asked to freeze agent actions on this device.",
+            Self::TrayLinuxNoHost => {
+                ".input {$brand :string}\n{{This desktop has no panel icon for {$brand}. Look for approval notifications and open {$brand} from your app launcher to review waiting requests.}}"
+            }
+            Self::TrayLinuxStatus => {
+                ".input {$state :string}\n.input {$summary :string}\n.input {$waiting :number}\n{{{$state}. {$summary}. Waiting approvals: {$waiting}.}}"
+            }
             Self::TrayMenuActivity => ".input {$summary :string}\n{{My activity ({$summary})}}",
             Self::TrayMenuDiagnostics => "Run diagnostics",
             Self::TrayMenuFreeze => "Freeze all agent actions (asks you to confirm)",
@@ -3874,6 +3884,12 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         }
         "tray.freeze.canonical_call" => Some("Freeze every agent action on this device"),
         "tray.freeze.why" => Some("You asked to freeze agent actions on this device."),
+        "tray.linux.no_host" => Some(
+            ".input {$brand :string}\n{{This desktop has no panel icon for {$brand}. Look for approval notifications and open {$brand} from your app launcher to review waiting requests.}}",
+        ),
+        "tray.linux.status" => Some(
+            ".input {$state :string}\n.input {$summary :string}\n.input {$waiting :number}\n{{{$state}. {$summary}. Waiting approvals: {$waiting}.}}",
+        ),
         "tray.menu.activity" => Some(".input {$summary :string}\n{{My activity ({$summary})}}"),
         "tray.menu.diagnostics" => Some("Run diagnostics"),
         "tray.menu.freeze" => Some("Freeze all agent actions (asks you to confirm)"),

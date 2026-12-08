@@ -5,17 +5,22 @@
 #[cfg(feature = "dev")]
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(any(windows, target_os = "macos"))]
 use std::process::Command;
 
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 #[cfg(feature = "dev")]
 use grdr_strings::MessageKey;
+#[cfg(not(target_os = "linux"))]
 use grdr_ui_model::NotificationVm;
 #[cfg(feature = "dev")]
 use grdr_ui_model::{detect_locale, say};
 use grdr_wire::peer_auth::Profile;
 #[cfg(feature = "dev")]
 use serde::Serialize;
+
+#[cfg(target_os = "linux")]
+pub(crate) use crate::linux_notifications::notify_once as dispatch_os_notification;
 
 use crate::ipc::TrayError;
 use crate::shell::AutostartSpec;
@@ -305,7 +310,7 @@ pub fn autostart_spec_for_platform(
             let escaped = escape_desktop_exec(binary_path);
             Ok(AutostartSpec {
                 os_target: "xdg-autostart".to_owned(),
-                path_hint: "~/.config/autostart/guardrails-tray.desktop".to_owned(),
+                path_hint: "~/.config/autostart/grdr-tray.desktop".to_owned(),
                 payload: format!(
                     "[Desktop Entry]\nType=Application\nName={} Tray\nExec={escaped} --run-mode watch\nX-GNOME-Autostart-enabled=true\n",
                     grdr_strings::BRAND_NAME
@@ -342,6 +347,7 @@ pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
     autostart_spec_for_platform(binary_path, target)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), TrayError> {
     let title = format!("{} ({})", grdr_strings::BRAND_SHORT_NAME, notice.count);
     let body = format!(
@@ -390,24 +396,6 @@ pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), Tr
         if !out.status.success() {
             return Err(TrayError::DaemonIpc(format!(
                 "macOS notification failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let notify_send = grdr_peer_os::fs_open::resolve_pinned_posix_binary(&[
-            "/usr/bin/notify-send",
-            "/usr/local/bin/notify-send",
-        ])
-        .ok_or_else(|| TrayError::DaemonIpc("pinned trusted notify-send unavailable".to_owned()))?;
-        let out = Command::new(notify_send)
-            .args([&title, &body])
-            .output()
-            .map_err(|e| TrayError::DaemonIpc(format!("notify-send failed: {e}")))?;
-        if !out.status.success() {
-            return Err(TrayError::DaemonIpc(format!(
-                "notify-send exited non-zero: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             )));
         }
