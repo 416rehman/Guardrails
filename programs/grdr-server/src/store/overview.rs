@@ -235,11 +235,16 @@ impl AppState {
         }
     }
 
-    pub(crate) async fn org_ocsf_events(&self, tenant: &SingleCtx) -> Vec<OcsfEvent> {
+    pub(crate) async fn org_ocsf_events(
+        &self,
+        tenant: &SingleCtx,
+        tenant_id: &str,
+    ) -> Result<Vec<OcsfEvent>, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = tenant_evidence(&guard, tenant, local);
-        build_ocsf_events(&owned)
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        Ok(build_ocsf_events(&owned, &audit))
     }
 
     pub(crate) async fn org_audit_jsonl(

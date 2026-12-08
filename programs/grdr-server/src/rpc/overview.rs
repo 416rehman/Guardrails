@@ -123,7 +123,7 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
         |state, auth, _req: ExportOcsfRequest| async move {
             require_tenant_console(&auth)?;
             let tenant = tenant_ctx(&auth)?;
-            let events = state.org_ocsf_events(&tenant).await;
+            let events = state.org_ocsf_events(&tenant, &auth.tenant_id).await?;
             let payload = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
             Ok((
                 ExportOcsfResponse {
