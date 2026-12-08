@@ -3008,13 +3008,21 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.policy.history_change" => Some("Change {$value}"),
         "console.policy.history_close" => Some("Close"),
         "console.policy.history_details" => Some("View details"),
+        "console.policy.history_details_entry" => {
+            Some("View details for {$summary} ({$timestamp}, {$change})")
+        }
         "console.policy.history_empty" => Some("No recorded changes for this rule."),
+        "console.policy.history_entries" => Some("History entries"),
         "console.policy.history_error" => Some("Could not load rule history."),
         "console.policy.history_hide" => Some("Hide details"),
+        "console.policy.history_hide_entry" => {
+            Some("Hide details for {$summary} ({$timestamp}, {$change})")
+        }
         "console.policy.history_loading" => Some("Loading rule history"),
         "console.policy.history_more" => Some("Load more"),
         "console.policy.history_no_rule" => Some("Rule absent"),
         "console.policy.history_open" => Some("Rule history"),
+        "console.policy.history_open_rule" => Some("Rule history for {$rule}"),
         "console.policy.history_retry" => Some("Try again"),
         "console.policy.history_revision" => Some("Pack revision {$value}"),
         "console.policy.history_source" => Some("Source {$value}"),

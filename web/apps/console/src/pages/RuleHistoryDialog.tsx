@@ -47,6 +47,11 @@ function RuleSnapshot({ label, rule }: { label: string; rule?: PolicyRuleSnapsho
 function HistoryEntry({ entry }: { entry: AuditEntry }) {
   const [expanded, setExpanded] = useState(false);
   const change = entry.policy_change;
+  const entryDetailArgs = {
+    summary: entry.summary,
+    timestamp: formatTimestamp(entry.timestamp) || entry.timestamp,
+    change: change?.change_id || entry.id,
+  };
   return (
     <VStack gap={2} style={{ ...wrap, minWidth: 0 }}>
       <Text>{entry.summary}</Text>
@@ -58,13 +63,18 @@ function HistoryEntry({ entry }: { entry: AuditEntry }) {
             size="sm"
             variant="ghost"
             label={expanded ? t("console.policy.history_hide") : t("console.policy.history_details")}
+            aria-label={
+              expanded
+                ? t("console.policy.history_hide_entry", entryDetailArgs)
+                : t("console.policy.history_details_entry", entryDetailArgs)
+            }
             onClick={() => setExpanded(!expanded)}
             aria-expanded={expanded}
           />
         )}
       </HStack>
       {change && expanded && (
-        <VStack gap={2}>
+        <VStack gap={2} style={{ minWidth: 0 }}>
           <Text size="sm">{t("console.policy.history_source", { value: change.source })}</Text>
           {change.source_ref && <Text size="sm">{change.source_ref}</Text>}
           {change.approver && (
@@ -128,11 +138,12 @@ export function RuleHistoryDialog({ rule, onClose }: { rule: PolicyRule; onClose
       }}
       purpose="form"
       width={640}
+      maxHeight="75dvh"
       padding={4}
       aria-label={t("console.policy.history_open")}
     >
-      <VStack gap={3}>
-        <HStack justify="between" align="start" gap={2}>
+      <VStack gap={3} minHeight={0} style={{ flex: "1 1 auto", minWidth: 0 }}>
+        <HStack justify="between" align="start" gap={2} style={{ flexShrink: 0 }}>
           <VStack gap={1} style={{ ...wrap, minWidth: 0 }}>
             <Heading level={2}>{t("console.policy.history_open")}</Heading>
             <Text color="secondary">{rule.title}</Text>
@@ -145,34 +156,45 @@ export function RuleHistoryDialog({ rule, onClose }: { rule: PolicyRule; onClose
             onClick={onClose}
           />
         </HStack>
-        {history.entries.map((entry) => (
-          <HistoryEntry key={entry.id} entry={entry} />
-        ))}
-        {history.status === "loading" && (
-          <Text role="status">{t("console.policy.history_loading")}</Text>
-        )}
-        {history.status === "error" && (
-          <VStack gap={2}>
-            <Text role="alert">{t("console.policy.history_error")}</Text>
-            <Button
-              size="sm"
-              variant="secondary"
-              label={t("console.policy.history_retry")}
-              onClick={() => load(request.pageToken)}
-            />
+        <VStack
+          minHeight={0}
+          isScrollable
+          role="region"
+          aria-label={t("console.policy.history_entries")}
+          tabIndex={0}
+          style={{ flex: "1 1 auto", overflowX: "hidden", minWidth: 0 }}
+        >
+          <VStack gap={3} style={{ flexShrink: 0, minWidth: 0 }}>
+            {history.entries.map((entry) => (
+              <HistoryEntry key={entry.id} entry={entry} />
+            ))}
+            {history.status === "loading" && (
+              <Text role="status">{t("console.policy.history_loading")}</Text>
+            )}
+            {history.status === "error" && (
+              <VStack gap={2}>
+                <Text role="alert">{t("console.policy.history_error")}</Text>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  label={t("console.policy.history_retry")}
+                  onClick={() => load(request.pageToken)}
+                />
+              </VStack>
+            )}
+            {history.status === "ready" && history.entries.length === 0 && (
+              <Text color="secondary">{t("console.policy.history_empty")}</Text>
+            )}
+            {history.status === "ready" && history.nextPageToken && (
+              <Button
+                size="sm"
+                variant="secondary"
+                label={t("console.policy.history_more")}
+                onClick={() => load(history.nextPageToken)}
+              />
+            )}
           </VStack>
-        )}
-        {history.status === "ready" && history.entries.length === 0 && (
-          <Text color="secondary">{t("console.policy.history_empty")}</Text>
-        )}
-        {history.status === "ready" && history.nextPageToken && (
-          <Button
-            size="sm"
-            variant="secondary"
-            label={t("console.policy.history_more")}
-            onClick={() => load(history.nextPageToken)}
-          />
-        )}
+        </VStack>
       </VStack>
     </Dialog>
   );
