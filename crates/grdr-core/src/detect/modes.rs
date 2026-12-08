@@ -122,6 +122,7 @@ pub fn resolve_detection_layer_modes(
                 ))
             })?;
             pack_setting = merged;
+            enforce_locked_pack_floor_on_existing(spec.layer, pack_setting, &mut rule_settings)?;
         }
 
         for (rule_id, next_rule) in &spec.rule_modes {
@@ -137,15 +138,15 @@ pub fn resolve_detection_layer_modes(
                     })?;
                 merged
             } else {
-                if pack_setting.lock == LayerLock::Locked && next_rule.mode < pack_setting.mode {
-                    return Err(DetectError::LayerViolation(format!(
-                        "cannot set rule `{rule_id}` below locked pack mode {} at {:?} layer",
-                        pack_setting.mode.label(),
-                        spec.layer
-                    )));
-                }
                 *next_rule
             };
+            if pack_setting.lock == LayerLock::Locked && merged.mode < pack_setting.mode {
+                return Err(DetectError::LayerViolation(format!(
+                    "cannot set rule `{rule_id}` below locked pack mode {} at {:?} layer",
+                    pack_setting.mode.label(),
+                    spec.layer
+                )));
+            }
             rule_settings.insert(rule_id.clone(), merged);
         }
     }
@@ -163,6 +164,31 @@ pub fn resolve_detection_layer_modes(
         rule_modes,
         rule_locks,
     })
+}
+
+fn enforce_locked_pack_floor_on_existing(
+    layer: LayerKind,
+    pack_setting: LayerModeSetting,
+    rule_settings: &mut BTreeMap<String, LayerModeSetting>,
+) -> Result<(), DetectError> {
+    if pack_setting.lock != LayerLock::Locked {
+        return Ok(());
+    }
+    for (rule_id, existing) in rule_settings.iter_mut() {
+        if existing.mode >= pack_setting.mode {
+            continue;
+        }
+        let (raised, _) = resolve_layer_setting(*existing, pack_setting).ok_or_else(|| {
+            DetectError::LayerViolation(format!(
+                "cannot raise locked rule `{rule_id}` mode {} to locked pack mode {} at {:?} layer",
+                existing.mode.label(),
+                pack_setting.mode.label(),
+                layer
+            ))
+        })?;
+        *existing = raised;
+    }
+    Ok(())
 }
 
 /// Resolves an individual rule's Mode from pack Mode, rule `mode_default`, and per-rule override.

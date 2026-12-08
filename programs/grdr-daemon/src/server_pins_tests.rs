@@ -4,7 +4,7 @@
 use super::*;
 use std::cell::Cell;
 
-use crate::dir_guard::private_ephemeral_base_dir;
+use crate::dir_guard::{ensure_dir_secure, private_ephemeral_base_dir};
 use grdr_model::enrolment::FleetTrust;
 use jiff::Timestamp;
 
