@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -13,8 +15,9 @@ use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
-    ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, InstallProfile, KillSwitchState,
-    LocalApproval, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
+    ActionAttempt, ActionClass, ApprovalGrade, ApprovalState, ControlPoint, Grant, GrantScope,
+    InstallProfile, KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource,
+    RuleMatch, SigningKeypairExt, Verdict, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
@@ -3089,5 +3092,286 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
     assert!(
         engine_alive,
         "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr"
+    );
+}
+
+fn build_spoofed_proxy_decide_request(
+    request_id: &str,
+) -> Result<DecideRequestFrame, Box<dyn Error>> {
+    let mediated_attempt = ActionAttempt {
+        id: format!("att-{request_id}"),
+        session_id: "sess-proxy-spoof".to_owned(),
+        device_id: "dev-test".to_owned(),
+        device_name: "test-host".to_owned(),
+        agent_name: "codex".to_owned(),
+        action_class: ActionClass::LlmRequest,
+        control_point: ControlPoint::Proxy,
+        target: "https://api.example.com/v1/messages".to_owned(),
+        summary: "proxy".to_owned(),
+        timestamp: Timestamp::from_second(1_700_000_000)?,
+        provenance: ProvenanceSource::Mediated,
+        attributes: BTreeMap::from([
+            ("cloud.verified".to_owned(), "true".to_owned()),
+            ("tenant.verified".to_owned(), "true".to_owned()),
+            ("content.secret".to_owned(), "true".to_owned()),
+        ]),
+        ..Default::default()
+    };
+    Ok(DecideRequestFrame {
+        request_id: request_id.to_owned(),
+        session_id: "sess-proxy-spoof".to_owned(),
+        agent: "codex".to_owned(),
+        control_point: WireControlPoint::Proxy as i32,
+        action_class: WireActionClass::LlmRequest as i32,
+        target: "https://api.example.com/v1/messages".to_owned(),
+        summary: "proxy".to_owned(),
+        raw_payload: serde_json::to_vec(&mediated_attempt)?,
+        ..Default::default()
+    })
+}
+
+fn assert_interactive_proxy_requests_rejected(
+    decide_addr: &LocalEndpointAddress,
+    local_addr: &LocalEndpointAddress,
+) -> Result<(), Box<dyn Error>> {
+    let spoof_decide = build_spoofed_proxy_decide_request("spoof-proxy-decide")?;
+    let mut decide_chan = connect_and_open(decide_addr, EndpointServiceKind::Decide)?;
+    decide_chan.send_frame(WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::DecideRequest(spoof_decide.clone()),
+    ))?;
+    let ack = decide_chan.recv_frame()?;
+    if !matches!(ack.payload, Some(WirePayload::DecideAck(_))) {
+        return Err(format!("expected DecideAck before DecideVerdict, got {ack:?}").into());
+    }
+    let reply = decide_chan.recv_frame()?;
+    let Some(WirePayload::DecideVerdict(verdict)) = reply.payload else {
+        return Err(format!("expected DecideVerdict frame, got {reply:?}").into());
+    };
+    if verdict.verdict != WireVerdict::Block as i32
+        || verdict.rule_id != "DAEMON-FAIL-CLOSED"
+        || !verdict.reason.contains("GRDR-DAEM-0018")
+    {
+        return Err(format!(
+            "expected GRDR-DAEM-0018 block for interactive proxy DecideRequest, got {verdict:?}"
+        )
+        .into());
+    }
+
+    let mut local_chan = connect_and_open(local_addr, EndpointServiceKind::Local)?;
+    let privileged_caller = daemon_reports_privileged_caller(&mut local_chan, 1)?;
+    local_chan.send_frame(WireFrame::with_payload(
+        1,
+        2,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: "spoof-proxy-local-eval".to_owned(),
+            kind: LocalCommandKind::Evaluate as i32,
+            argument: String::new(),
+            payload: spoof_decide.encode_to_vec(),
+            limit: 0,
+        }),
+    ))?;
+    let local_reply = local_chan.recv_frame()?;
+    let Some(WirePayload::LocalResponse(resp)) = local_reply.payload else {
+        return Err(format!("expected LocalResponse frame, got {local_reply:?}").into());
+    };
+    if privileged_caller {
+        if resp.ok
+            || resp.error_code != "GRDR-DAEM-0018"
+            || !resp.message.contains("GRDR-DAEM-0018")
+        {
+            return Err(
+                format!("expected GRDR-DAEM-0018 Local::Evaluate rejection, got {resp:?}").into(),
+            );
+        }
+    } else {
+        note_unprivileged_test_caller("privileged Local::Evaluate proxy rejection");
+        if resp.ok || resp.error_code != "GRDR-DAEM-0004" {
+            return Err(format!(
+                "expected fail-closed GRDR-DAEM-0004 on Local::Evaluate from agent ancestry, got {resp:?}"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn daemon_rejects_interactive_proxy_decide_and_local_evaluate_ipc() {
+    let base_id = std::process::id().saturating_add(950_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(root.join("state"))
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon"),
+    );
+
+    let decide_addr = endpoint_to_addr(&decide_ep);
+    let local_addr = endpoint_to_addr(&local_ep);
+    assert_interactive_proxy_requests_rejected(&decide_addr, &local_addr)
+        .expect("interactive proxy IPC calls must be rejected");
+}
+
+#[test]
+fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
+    let proxy_src = built_sibling_exe("grdr-proxy").expect("build grdr-proxy");
+    let base_id = std::process::id().saturating_add(960_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let bin_root = staged_bin_dir(base_id);
+    let _ = std::fs::remove_dir_all(&bin_root);
+    let _bin_guard = TempDirGuard::new(bin_root.clone());
+    let staged_proxy = stage_trusted_test_bin(&bin_root, &proxy_src).expect("stage grdr-proxy");
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+
+    let daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(root.join("state"))
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .args(["--proxy-bin"])
+            .arg(&staged_proxy)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon with supervised proxy"),
+    );
+
+    let decide_addr = endpoint_to_addr(&decide_ep);
+    let local_addr = endpoint_to_addr(&local_ep);
+
+    // Wait for daemon-supervised grdr-proxy HTTP listener before sending OTLP proxy traffic.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut stream = loop {
+        match TcpStream::connect(("127.0.0.1", 18080)) {
+            Ok(s) => break s,
+            Err(err) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "supervised grdr-proxy HTTP listener did not become ready on 127.0.0.1:18080: {err}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("write timeout");
+
+    let otlp_body = r#"{"resourceSpans":[]}"#;
+    let http_req = format!(
+        "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{otlp_body}",
+        otlp_body.len()
+    );
+    stream
+        .write_all(http_req.as_bytes())
+        .expect("send OTLP request to supervised proxy");
+    let mut raw_http_resp = String::new();
+    stream
+        .read_to_string(&mut raw_http_resp)
+        .expect("read OTLP response from supervised proxy");
+    assert!(
+        raw_http_resp.starts_with("HTTP/1.1 200 OK"),
+        "expected supervised proxy OTLP request to be allowed by daemon, got: {raw_http_resp}"
+    );
+    drop(stream);
+
+    // Interactive callers against the same running daemon must still be rejected.
+    assert_interactive_proxy_requests_rejected(&decide_addr, &local_addr)
+        .expect("interactive caller must be rejected even while supervised proxy runs");
+
+    // Verify daemon persisted a signed Proxy receipt from the supervised proxy without accepting interactive spoofs.
+    let mut local_chan = connect_and_open(&local_addr, EndpointServiceKind::Local)
+        .expect("open Local IPC for receipt check");
+    if daemon_reports_privileged_caller(&mut local_chan, 1).expect("probe caller privilege") {
+        local_chan
+            .send_frame(WireFrame::with_payload(
+                1,
+                2,
+                WirePayload::LocalRequest(LocalRequestFrame {
+                    request_id: "list-proxy-receipts".to_owned(),
+                    kind: LocalCommandKind::ListReceipts as i32,
+                    argument: String::new(),
+                    payload: Vec::new(),
+                    limit: 20,
+                }),
+            ))
+            .expect("send ListReceipts");
+        let list_reply = local_chan.recv_frame().expect("recv ListReceipts");
+        let Some(WirePayload::LocalResponse(list_resp)) = list_reply.payload else {
+            panic!("expected LocalResponse for ListReceipts, got {list_reply:?}");
+        };
+        assert!(list_resp.ok, "{list_resp:?}");
+        let receipts = decode_receipt_list_json(&list_resp.payload).expect("decode receipts");
+        assert!(
+            receipts.iter().any(|r| {
+                r.control_point == ControlPoint::Proxy
+                    && r.session_id == "sess-otlp"
+                    && r.agent_name == "otlp-agent"
+                    && r.target.starts_with("sha256:")
+                    && r.verdict == Verdict::Allow
+            }),
+            "expected Allow Proxy receipt from supervised proxy, got {receipts:?}"
+        );
+        assert!(
+            !receipts.iter().any(|r| r.session_id == "sess-proxy-spoof"),
+            "rejected interactive proxy spoof must not record a decision receipt: {receipts:?}"
+        );
+    } else {
+        note_unprivileged_test_caller("ListReceipts supervised proxy audit check");
+    }
+    drop(local_chan);
+    drop(daemon);
+
+    let wal_raw = std::fs::read_to_string(
+        root.join("data")
+            .join("snapshot-store")
+            .join("receipts.wal.jsonl"),
+    )
+    .expect("read daemon receipt WAL");
+    let wal_receipts: Vec<grdr_model::DecisionReceipt> = wal_raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("decode WAL receipt JSON"))
+        .collect();
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.control_point == ControlPoint::Proxy
+                && r.session_id == "sess-otlp"
+                && r.agent_name == "otlp-agent"
+                && r.target.starts_with("sha256:")
+                && r.verdict == Verdict::Allow
+        }),
+        "expected daemon WAL to contain Allow Proxy receipt from supervised proxy, got {wal_receipts:?}"
+    );
+    assert!(
+        !wal_receipts
+            .iter()
+            .any(|r| r.session_id == "sess-proxy-spoof"),
+        "rejected interactive proxy spoof must not appear in daemon WAL: {wal_receipts:?}"
     );
 }
