@@ -5,6 +5,13 @@ name: Codex CLI
 vendor: OpenAI
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier1
+icon:
+  lucide: key-round
+  tone: accent
+macos_sandbox:
+  native_sandbox: seatbelt
+  delegation_mode: delegate
 surfaces: [cli, ide-extension]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -37,7 +44,6 @@ routes:
   autonomy_flags: [--dangerously-bypass-approvals-and-sandbox, --full-auto]
 hook:
   supported: true
-  dialect: codex
   config_rel: .codex/hooks.json
   config_format: json
   root_key: hooks
@@ -45,6 +51,10 @@ hook:
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse, SessionStart, exec]
   payload_session_keys: [thread_id]
+  response_format: hook-specific-output
+  modify_field: updatedInput
+  default_event: PreToolUse
+  event_hints: [PreModelRequest]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Strict loader for the hook format table `packs/catalogue/hook-dialects.yaml` (`docs/design/07`).
+//! The hook format table (`docs/design/07`): one format per catalogue agent whose entry declares a
+//! `hook.response_format`, plus the agent-agnostic action classification in
+//! `packs/catalogue/hook-classification.yaml`.
 //!
 //! The installer, `grdr hook status`, `grdr doctor` and the `grdr-hook` build script all read the
-//! table through this loader, so an agent is answered only in a format the table declares.
+//! table through this module, so an agent is answered only in the format its catalogue entry
+//! declares.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -13,9 +16,9 @@ use grdr_core::detect::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
-use crate::catalogue::AgentManifest;
+use crate::catalogue::{AgentCatalogue, AgentManifest};
 
-pub const HOOK_DIALECTS_SCHEMA: &str = "grdr.hook-dialects/v1alpha1";
+pub const HOOK_CLASSIFICATION_SCHEMA: &str = "grdr.hook-classification/v1alpha1";
 /// The `grdr-hook --agent` value that asks the shim to detect the format from the payload.
 pub const AUTO_DETECT_NAME: &str = "auto";
 
@@ -38,7 +41,7 @@ pub const CLASSIFICATION_KEYS: [&str; 16] = [
     "mcp_substrings",
 ];
 
-/// The facts a hook payload carries; `fields` in the table names the keys of each.
+/// The facts a hook payload carries; `fields` in the classification document names the keys of each.
 pub const FIELD_SLOTS: [&str; 10] = [
     "tool_input",
     "event",
@@ -51,29 +54,19 @@ pub const FIELD_SLOTS: [&str; 10] = [
     "cwd",
     "prompt",
 ];
-/// The fact every dialect's `session_keys` also name.
+/// The fact every agent's `hook.payload_session_keys` also name.
 pub const SESSION_SLOT: &str = "session";
 
 const CODE_TABLE_INVALID: &str = "GRDR-AGENTS-0007";
 const FIELD_SCOPE_KEYS: [&str; 2] = ["root", "tool_input"];
 const CODE_NO_HOOK_FORMAT: &str = "GRDR-AGENTS-0008";
-const DIALECT_KEYS: [&str; 9] = [
-    "id",
-    "agent_id",
-    "aliases",
-    "session_keys",
-    "event_hints",
-    "tool_hints",
-    "response_format",
-    "modify_field",
-    "default_event",
-];
-const EMBEDDED_HOOK_DIALECTS_YAML: &str =
-    include_str!("../../../packs/catalogue/hook-dialects.yaml");
+pub(crate) const EMBEDDED_CLASSIFICATION_YAML: &str =
+    include_str!("../../../packs/catalogue/hook-classification.yaml");
 
 static EMBEDDED_TABLE: OnceLock<Result<HookDialectTable, CodedError>> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HookResponseFormat {
     HookSpecificOutput,
     ContinuePermission,
@@ -81,12 +74,13 @@ pub enum HookResponseFormat {
     PermissionDecision,
 }
 
+/// One agent's hook format, keyed by its catalogue id and answering to its catalogue aliases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookDialectSpec {
     pub id: String,
-    pub agent_id: String,
     pub aliases: Vec<String>,
     pub session_keys: Vec<String>,
+    pub events: Vec<String>,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
     pub response_format: HookResponseFormat,
@@ -106,6 +100,7 @@ pub struct HookDialectTable {
     pub classification: BTreeMap<&'static str, Vec<String>>,
     pub fields: BTreeMap<&'static str, HookFieldKeys>,
     pub dialects: Vec<HookDialectSpec>,
+    pub unformatted_supported_events: Vec<String>,
 }
 
 /// Whether a catalogued agent can be answered by the hook shim.
@@ -113,8 +108,13 @@ pub struct HookDialectTable {
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum HookFormatState {
     Declared { dialect_id: String },
-    NoHookFormat { declared_dialect: String },
+    NoHookFormat,
     NoNativeHook,
+}
+
+struct ClassificationDoc {
+    classification: BTreeMap<&'static str, Vec<String>>,
+    fields: BTreeMap<&'static str, HookFieldKeys>,
 }
 
 impl HookResponseFormat {
@@ -133,76 +133,81 @@ impl HookResponseFormat {
 impl HookDialectSpec {
     fn answers_to(&self, needle: &str) -> bool {
         self.id.eq_ignore_ascii_case(needle)
-            || self.agent_id.eq_ignore_ascii_case(needle)
             || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(needle))
     }
 }
 
 impl HookDialectTable {
+    /// The table built from the embedded catalogue and classification.
     pub fn embedded() -> Result<&'static Self, CodedError> {
         EMBEDDED_TABLE
-            .get_or_init(|| Self::from_yaml(EMBEDDED_HOOK_DIALECTS_YAML))
+            .get_or_init(|| {
+                let catalogue = AgentCatalogue::embedded()?;
+                Self::from_catalogue(&catalogue, EMBEDDED_CLASSIFICATION_YAML)
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
 
-    pub fn from_yaml(raw: &str) -> Result<Self, CodedError> {
-        let root = parse_yaml(raw).map_err(|e| table_err(e.to_string()))?;
-        let map = root
-            .as_map()
-            .ok_or_else(|| table_err("hook format table root must be a YAML map"))?;
-        reject_unknown_keys(
-            map,
-            &["schema", "classification", "fields", "dialects"],
-            "table",
-        )?;
-        let schema = map.get("schema").and_then(YamlValue::as_str).unwrap_or("");
-        if schema != HOOK_DIALECTS_SCHEMA {
-            return Err(table_err(format!(
-                "schema must be `{HOOK_DIALECTS_SCHEMA}`, found `{schema}`"
-            )));
-        }
-        let classification = match map.get("classification") {
-            None => BTreeMap::new(),
-            Some(val) => parse_classification(val)?,
-        };
-        let items = map
-            .get("dialects")
-            .and_then(YamlValue::as_seq)
-            .ok_or_else(|| table_err("`dialects` must be a YAML sequence"))?;
-        let mut dialects = Vec::with_capacity(items.len());
-        let mut names = BTreeSet::new();
-        for item in items {
-            let spec = parse_dialect(item)?;
-            let own: BTreeSet<String> = std::iter::once(&spec.id)
-                .chain(std::iter::once(&spec.agent_id))
-                .chain(spec.aliases.iter())
-                .map(|n| n.to_ascii_lowercase())
-                .collect();
-            if own.contains(AUTO_DETECT_NAME) {
+    /// Builds the table from catalogue entries and the classification document.
+    pub fn from_catalogue(
+        catalogue: &AgentCatalogue,
+        classification_yaml: &str,
+    ) -> Result<Self, CodedError> {
+        let ClassificationDoc {
+            classification,
+            fields,
+        } = parse_classification_doc(classification_yaml)?;
+        let mut dialects = Vec::new();
+        let mut unformatted_events = BTreeSet::new();
+        for agent in catalogue.agents() {
+            let reserved = std::iter::once(&agent.id)
+                .chain(&agent.aliases)
+                .find(|n| n.eq_ignore_ascii_case(AUTO_DETECT_NAME));
+            if let Some(name) = reserved {
                 return Err(table_err(format!(
-                    "hook format `{}` uses the reserved name `{AUTO_DETECT_NAME}`",
-                    spec.id
+                    "agent `{}` uses the reserved hook name `{name}`",
+                    agent.id
                 )));
             }
-            if let Some(name) = own.iter().find(|n| names.contains(*n)) {
-                return Err(table_err(format!(
-                    "name `{name}` of hook format `{}` is already used by another format",
-                    spec.id
-                )));
+            let Some(format) = agent.hook.format.as_ref() else {
+                if agent.hook.supported {
+                    unformatted_events.extend(
+                        agent
+                            .hook
+                            .events
+                            .iter()
+                            .chain(&agent.hook.all_events)
+                            .cloned(),
+                    );
+                }
+                continue;
+            };
+            let mut events = agent.hook.events.clone();
+            for ev in &agent.hook.all_events {
+                if !events.contains(ev) {
+                    events.push(ev.clone());
+                }
             }
-            names.extend(own);
-            dialects.push(spec);
+            dialects.push(HookDialectSpec {
+                id: agent.id.clone(),
+                aliases: agent.aliases.clone(),
+                session_keys: agent.hook.payload_session_keys.clone(),
+                events,
+                event_hints: format.event_hints.clone(),
+                tool_hints: format.tool_hints.clone(),
+                response_format: format.response_format,
+                modify_field: format.modify_field.clone(),
+                default_event: format.default_event.clone(),
+            });
         }
-        let fields = match map.get("fields") {
-            None => BTreeMap::new(),
-            Some(val) => parse_fields(val)?,
-        };
         reject_shared_field_keys(&fields, &dialects)?;
+        reject_shared_event_hints(catalogue, &dialects)?;
         Ok(Self {
             classification,
             fields,
             dialects,
+            unformatted_supported_events: unformatted_events.into_iter().collect(),
         })
     }
 
@@ -214,34 +219,30 @@ impl HookDialectTable {
         }
         self.dialects.iter().find(|d| d.answers_to(needle))
     }
+}
 
+impl HookFormatState {
+    /// Whether the shim can answer this agent: read from its catalogue entry alone.
     #[must_use]
-    pub fn format_state(&self, manifest: &AgentManifest) -> HookFormatState {
-        if !manifest.hook.supported {
-            return HookFormatState::NoNativeHook;
-        }
-        match self.resolve(&manifest.hook.dialect) {
-            Some(spec) => HookFormatState::Declared {
-                dialect_id: spec.id.clone(),
+    pub fn of(manifest: &AgentManifest) -> Self {
+        match (manifest.hook.supported, manifest.hook.format.is_some()) {
+            (false, _) => Self::NoNativeHook,
+            (true, true) => Self::Declared {
+                dialect_id: manifest.id.clone(),
             },
-            None => HookFormatState::NoHookFormat {
-                declared_dialect: manifest.hook.dialect.clone(),
-            },
+            (true, false) => Self::NoHookFormat,
         }
     }
 
-    pub fn require_format(&self, manifest: &AgentManifest) -> Result<&HookDialectSpec, String> {
-        self.resolve(&manifest.hook.dialect).ok_or_else(|| {
-            let declared = if manifest.hook.dialect.is_empty() {
-                "none".to_owned()
-            } else {
-                format!("`{}`", manifest.hook.dialect)
-            };
-            format!(
-                "{CODE_NO_HOOK_FORMAT}: agent `{}` has no hook format: its catalogue entry names hook format {declared}, which packs/catalogue/hook-dialects.yaml does not declare, so Guardrails cannot answer its hook calls",
+    /// Refuses an agent the shim cannot answer, naming the missing catalogue field.
+    pub fn require(manifest: &AgentManifest) -> Result<(), String> {
+        match Self::of(manifest) {
+            Self::Declared { .. } => Ok(()),
+            Self::NoHookFormat | Self::NoNativeHook => Err(format!(
+                "{CODE_NO_HOOK_FORMAT}: agent `{}` has no hook format: its catalogue entry declares no hook.response_format, so Guardrails cannot answer its hook calls",
                 manifest.id
-            )
-        })
+            )),
+        }
     }
 }
 
@@ -249,33 +250,43 @@ fn table_err(msg: impl Into<String>) -> CodedError {
     CodedError::new(
         CODE_TABLE_INVALID,
         msg,
-        "Fix packs/catalogue/hook-dialects.yaml: every field must be known and every hook format must name a supported response format.",
+        "Fix packs/catalogue/hook-classification.yaml or the agent entry: every field must be known.",
     )
 }
 
-fn reject_unknown_keys(
-    map: &BTreeMap<String, YamlValue>,
-    allowed: &[&str],
-    context: &str,
-) -> Result<(), CodedError> {
-    match map.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(key) => Err(table_err(format!("unknown field `{key}` in {context}"))),
-        None => Ok(()),
-    }
-}
-
-fn parse_classification(
-    val: &YamlValue,
-) -> Result<BTreeMap<&'static str, Vec<String>>, CodedError> {
-    let map = val
+fn parse_classification_doc(raw: &str) -> Result<ClassificationDoc, CodedError> {
+    let root = parse_yaml(raw).map_err(|e| table_err(e.to_string()))?;
+    let map = root
         .as_map()
-        .ok_or_else(|| table_err("`classification` must be a YAML map"))?;
-    reject_unknown_keys(map, &CLASSIFICATION_KEYS, "classification")?;
-    let mut out = BTreeMap::new();
-    for key in CLASSIFICATION_KEYS {
-        out.insert(key, string_list(map, key)?);
+        .ok_or_else(|| table_err("hook classification root must be a YAML map"))?;
+    reject_unknown_keys(
+        map,
+        &["schema", "classification", "fields"],
+        "classification document",
+    )?;
+    let schema = map.get("schema").and_then(YamlValue::as_str).unwrap_or("");
+    if schema != HOOK_CLASSIFICATION_SCHEMA {
+        return Err(table_err(format!(
+            "schema must be `{HOOK_CLASSIFICATION_SCHEMA}`, found `{schema}`"
+        )));
     }
-    Ok(out)
+    let body = map
+        .get("classification")
+        .and_then(YamlValue::as_map)
+        .ok_or_else(|| table_err("`classification` must be a YAML map"))?;
+    reject_unknown_keys(body, &CLASSIFICATION_KEYS, "classification")?;
+    let mut classification = BTreeMap::new();
+    for key in CLASSIFICATION_KEYS {
+        classification.insert(key, string_list(body, key)?);
+    }
+    let fields = match map.get("fields") {
+        None => BTreeMap::new(),
+        Some(val) => parse_fields(val)?,
+    };
+    Ok(ClassificationDoc {
+        classification,
+        fields,
+    })
 }
 
 fn parse_fields(val: &YamlValue) -> Result<BTreeMap<&'static str, HookFieldKeys>, CodedError> {
@@ -304,7 +315,7 @@ fn parse_fields(val: &YamlValue) -> Result<BTreeMap<&'static str, HookFieldKeys>
 }
 
 /// One key must name one fact in each scope, or a payload could not be read unambiguously.
-/// Every dialect's `session_keys` count as root keys of the session fact.
+/// Every agent's `payload_session_keys` count as root keys of the session fact.
 fn reject_shared_field_keys(
     fields: &BTreeMap<&'static str, HookFieldKeys>,
     dialects: &[HookDialectSpec],
@@ -331,61 +342,52 @@ fn reject_shared_field_keys(
     Ok(())
 }
 
-fn parse_dialect(item: &YamlValue) -> Result<HookDialectSpec, CodedError> {
-    let map = item
-        .as_map()
-        .ok_or_else(|| table_err("each hook format must be a YAML map"))?;
-    let id = required_str(map, "id", "hook format")?;
-    let context = format!("hook format `{id}`");
-    reject_unknown_keys(map, &DIALECT_KEYS, &context)?;
-    let format_raw = required_str(map, "response_format", &context)?;
-    let response_format = HookResponseFormat::from_id(&format_raw).ok_or_else(|| {
-        table_err(format!(
-            "{context} names unknown response_format `{format_raw}`"
-        ))
-    })?;
-    Ok(HookDialectSpec {
-        agent_id: required_str(map, "agent_id", &context)?,
-        aliases: string_list(map, "aliases")?,
-        session_keys: string_list(map, "session_keys")?,
-        event_hints: string_list(map, "event_hints")?,
-        tool_hints: string_list(map, "tool_hints")?,
-        response_format,
-        modify_field: optional_str(map, "modify_field", &context)?,
-        default_event: required_str(map, "default_event", &context)?,
-        id,
-    })
+/// An `event_hints` entry claimed by a single dialect would win `--agent auto` unconditionally, so
+/// it cannot also appear in another hook-supported agent's declared events.
+fn reject_shared_event_hints(
+    catalogue: &AgentCatalogue,
+    dialects: &[HookDialectSpec],
+) -> Result<(), CodedError> {
+    let mut claimers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for dialect in dialects {
+        for hint in &dialect.event_hints {
+            claimers
+                .entry(hint.as_str())
+                .or_default()
+                .push(dialect.id.as_str());
+        }
+    }
+    for (hint, owners) in claimers {
+        let [owner] = owners.as_slice() else {
+            continue;
+        };
+        let owner = *owner;
+        for agent in catalogue.agents() {
+            if !agent.hook.supported || agent.id == owner {
+                continue;
+            }
+            if agent.hook.events.iter().any(|e| e == hint)
+                || agent.hook.all_events.iter().any(|e| e == hint)
+            {
+                return Err(table_err(format!(
+                    "agent `{owner}` declares unique event_hints `{hint}`, which is also declared by `{}`",
+                    agent.id
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
-fn required_str(
+fn reject_unknown_keys(
     map: &BTreeMap<String, YamlValue>,
-    key: &str,
+    allowed: &[&str],
     context: &str,
-) -> Result<String, CodedError> {
-    let value = optional_str(map, key, context)?;
-    if value.is_empty() {
-        return Err(table_err(format!("{context} is missing `{key}`")));
+) -> Result<(), CodedError> {
+    match map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(key) => Err(table_err(format!("unknown field `{key}` in {context}"))),
+        None => Ok(()),
     }
-    Ok(value)
-}
-
-fn optional_str(
-    map: &BTreeMap<String, YamlValue>,
-    key: &str,
-    context: &str,
-) -> Result<String, CodedError> {
-    let Some(val) = map.get(key) else {
-        return Ok(String::new());
-    };
-    let text = val
-        .as_str()
-        .ok_or_else(|| table_err(format!("{context} field `{key}` must be a string")))?;
-    if text.chars().any(char::is_control) {
-        return Err(table_err(format!(
-            "{context} field `{key}` contains a control character"
-        )));
-    }
-    Ok(text.to_owned())
 }
 
 fn string_list(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<Vec<String>, CodedError> {
@@ -411,13 +413,26 @@ fn string_list(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<Vec<Strin
 mod tests {
     use super::*;
 
-    const MINIMAL: &str = "schema: grdr.hook-dialects/v1alpha1\ndialects:\n  - id: acme-bot\n    agent_id: acme-bot\n    aliases: [acme, bot99]\n    response_format: decision-reason\n    modify_field: rewrittenInput\n    default_event: AcmePreTool\n";
+    const CLASSIFICATION: &str =
+        "schema: grdr.hook-classification/v1alpha1\nclassification:\n  mcp_prefixes: [\"mcp__\"]\n";
+    const ACME: &str = "schema: grdr.catalogue/v1alpha1\nid: acme-bot\naliases: [acme, bot99]\nname: Acme Bot\nroutes:
+  binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
+
+    fn table_for(docs: &[&str]) -> Result<HookDialectTable, CodedError> {
+        let catalogue = AgentCatalogue::from_agent_yamls(docs.iter().copied())?;
+        HookDialectTable::from_catalogue(&catalogue, CLASSIFICATION)
+    }
 
     #[test]
-    fn embedded_table_loads_and_has_no_default_format() {
+    fn embedded_table_keys_formats_by_catalogue_id() {
         let table = HookDialectTable::embedded().unwrap();
-        assert!(table.resolve("claude").is_some());
+        assert_eq!(table.resolve("claude").unwrap().id, "claude-code");
+        assert_eq!(table.resolve("gemini").unwrap().id, "gemini-cli");
+        assert_eq!(table.resolve("copilot").unwrap().id, "github-copilot");
+        assert_eq!(table.resolve("agy").unwrap().id, "antigravity");
         assert!(table.resolve("roo-code").is_none());
+        assert_eq!(table.resolve("copilot-cli").unwrap().id, "github-copilot");
+        assert_eq!(table.resolve("droid").unwrap().id, "factory-droid");
         assert!(table.resolve("auto").is_none());
         assert_eq!(
             table.classification["mcp_prefixes"],
@@ -426,31 +441,49 @@ mod tests {
     }
 
     #[test]
-    fn custom_table_resolves_by_alias() {
-        let table = HookDialectTable::from_yaml(MINIMAL).unwrap();
+    fn a_new_catalogue_entry_is_a_hook_format_with_no_other_edit() {
+        let table = table_for(&[ACME]).unwrap();
         let spec = table.resolve("BOT99").unwrap();
         assert_eq!(spec.id, "acme-bot");
         assert_eq!(spec.response_format, HookResponseFormat::DecisionReason);
+        assert_eq!(spec.session_keys, vec!["run_id".to_owned()]);
     }
 
     #[test]
-    fn unknown_response_format_fails_to_load() {
-        let bad = MINIMAL.replace("decision-reason", "claude-ish");
-        let err = HookDialectTable::from_yaml(&bad).unwrap_err();
-        assert_eq!(err.code, CODE_TABLE_INVALID);
+    fn an_entry_without_a_response_format_has_no_hook_format() {
+        let bare = ACME
+            .replace("  response_format: decision-reason\n", "")
+            .replace("  modify_field: rewrittenInput\n", "")
+            .replace("  default_event: AcmePreTool\n", "");
+        let table = table_for(&[&bare]).unwrap();
+        assert!(table.resolve("acme-bot").is_none());
+        let catalogue = AgentCatalogue::from_agent_yamls([bare.as_str()]).unwrap();
+        let manifest = catalogue.resolve("acme-bot").unwrap();
+        assert_eq!(HookFormatState::of(manifest), HookFormatState::NoHookFormat);
+        let err = HookFormatState::require(manifest).unwrap_err();
+        assert!(err.starts_with(CODE_NO_HOOK_FORMAT), "{err}");
+    }
+
+    #[test]
+    fn unknown_or_partial_formats_fail_to_load() {
+        let bad = ACME.replace("decision-reason", "claude-ish");
+        let err = AgentCatalogue::from_agent_yamls([bad.as_str()]).unwrap_err();
         assert!(err.message.contains("claude-ish"), "{}", err.message);
+        let no_event = ACME.replace("  default_event: AcmePreTool\n", "");
+        assert!(AgentCatalogue::from_agent_yamls([no_event.as_str()]).is_err());
+        let stray = ACME.replace("  response_format: decision-reason\n", "");
+        assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
+        let unsupported = ACME.replace("supported: true", "supported: false");
+        assert!(AgentCatalogue::from_agent_yamls([unsupported.as_str()]).is_err());
     }
 
     #[test]
-    fn unknown_fields_wrong_schema_and_default_dialect_fail_to_load() {
-        let with_default = MINIMAL.replace("dialects:", "default_dialect: acme-bot\ndialects:");
-        assert!(HookDialectTable::from_yaml(&with_default).is_err());
-        let typo = MINIMAL.replace("modify_field", "modify_feild");
-        assert!(HookDialectTable::from_yaml(&typo).is_err());
-        let schema = MINIMAL.replace("v1alpha1", "v9");
-        assert!(HookDialectTable::from_yaml(&schema).is_err());
-        let missing = MINIMAL.replace("    response_format: decision-reason\n", "");
-        assert!(HookDialectTable::from_yaml(&missing).is_err());
+    fn classification_rejects_unknown_fields_and_schema() {
+        let catalogue = AgentCatalogue::from_agent_yamls([ACME]).unwrap();
+        let typo = CLASSIFICATION.replace("mcp_prefixes", "mcp_prefix");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &typo).is_err());
+        let schema = CLASSIFICATION.replace("v1alpha1", "v9");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &schema).is_err());
     }
 
     #[test]
@@ -466,49 +499,64 @@ mod tests {
                 .root
                 .contains(&"sessionId".to_owned())
         );
-        let shared = MINIMAL.replace(
-            "dialects:",
-            "fields:
-  command:
+        let catalogue = AgentCatalogue::from_agent_yamls([ACME]).unwrap();
+        let with_fields = |fields: &str| {
+            format!(
+                "{CLASSIFICATION}fields:
+{fields}"
+            )
+        };
+        let shared = with_fields(
+            "  command:
     root: [cmd]
   url:
     root: [cmd]
-dialects:",
+",
         );
-        let err = HookDialectTable::from_yaml(&shared).unwrap_err();
+        let err = HookDialectTable::from_catalogue(&catalogue, &shared).unwrap_err();
         assert!(err.message.contains("`cmd`"), "{}", err.message);
-        let session_clash = MINIMAL
-            .replace(
-                "dialects:",
-                "fields:
-  tool:
-    root: [thread]
-dialects:",
-            )
-            .replace(
-                "    aliases: [acme, bot99]
+        let session_clash = with_fields(
+            "  tool:
+    root: [run_id]
 ",
-                "    aliases: [acme, bot99]
-    session_keys: [thread]
-",
-            );
-        assert!(HookDialectTable::from_yaml(&session_clash).is_err());
-        let unknown = MINIMAL.replace(
-            "dialects:",
-            "fields:
-  argv:
-    root: [a]
-dialects:",
         );
-        assert!(HookDialectTable::from_yaml(&unknown).is_err());
+        assert!(HookDialectTable::from_catalogue(&catalogue, &session_clash).is_err());
+        let unknown = with_fields(
+            "  argv:
+    root: [a]
+",
+        );
+        assert!(HookDialectTable::from_catalogue(&catalogue, &unknown).is_err());
+        let scope = with_fields(
+            "  url:
+    body: [a]
+",
+        );
+        assert!(HookDialectTable::from_catalogue(&catalogue, &scope).is_err());
     }
 
     #[test]
-    fn a_name_shared_by_two_formats_fails_to_load() {
-        let dup = format!(
-            "{MINIMAL}  - id: other\n    agent_id: other\n    aliases: [acme]\n    response_format: decision-reason\n    default_event: X\n"
-        );
-        let err = HookDialectTable::from_yaml(&dup).unwrap_err();
+    fn reserved_or_shared_names_fail_to_load() {
+        let auto = ACME.replace("[acme, bot99]", "[acme, auto]");
+        assert_eq!(table_for(&[&auto]).unwrap_err().code, "GRDR-AGENTS-0004");
+        let other = ACME
+            .replace("id: acme-bot", "id: other-bot")
+            .replace("bot99", "x9");
+        let err = table_for(&[ACME, &other]).unwrap_err();
         assert!(err.message.contains("acme"), "{}", err.message);
+
+        let shared_claim = format!("{ACME}  events: [PreToolUse]\n  event_hints: [PreToolUse]\n");
+        let peer_shared = ACME
+            .replace("id: acme-bot", "id: kiro-bot")
+            .replace("[acme, bot99]", "[kiro-b]")
+            .replace("name: Acme Bot", "name: Kiro Bot")
+            .replace("run_id", "session_id");
+        let peer_shared = format!("{peer_shared}  events: [PreToolUse]\n");
+        let shared_err = table_for(&[&shared_claim, &peer_shared]).unwrap_err();
+        assert!(
+            shared_err.message.contains("PreToolUse"),
+            "{}",
+            shared_err.message
+        );
     }
 }

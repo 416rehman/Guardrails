@@ -1,0 +1,58 @@
+schema: grdr.catalogue/v1alpha1
+id: auggie
+aliases: [augment, augment-cli]
+name: Auggie
+vendor: Augment Code
+kind: coding-agent
+catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: terminal
+  tone: primary
+surfaces: [cli]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: guided
+adapter: hook-shim
+routes:
+  binaries: [auggie]
+  windows_exes: [auggie.exe]
+  wsl_harnesses: [auggie]
+  cmdline_markers: ['@augmentcode/auggie', auggie]
+  npm: ['@augmentcode/auggie']
+  pypi: []
+  vscode_extensions: [augment.vscode-augment]
+  state_dirs: [.augment]
+  config_paths: [.augment/settings.json, $WORKSPACE/.augment/settings.json]
+  admin_config_paths: {}
+  mcp_config_paths: [.augment/settings.json]
+  mcp_config_key: mcpServers
+  env_markers: [AUGMENT_SESSION_AUTH, AUGMENT_API_TOKEN]
+  net: [api.augmentcode.com]
+  artifacts:
+    skills: []
+    plugins: []
+    rules: [$WORKSPACE/.augment/rules, $WORKSPACE/AGENTS.md]
+    commands: [.augment/commands, $WORKSPACE/.augment/commands]
+    subagents: [.augment/agents, $WORKSPACE/.augment/agents]
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: true
+  config_rel: .augment/settings.json
+  config_format: json
+  root_key: hooks
+  entry_style: matcher-hooks
+  matcher: '.*'
+  events: [PreToolUse]
+  all_events: [PreToolUse, PostToolUse, SessionStart, SessionEnd]
+  payload_session_keys: [session_id]
+  response_format: hook-specific-output
+  modify_field: updatedInput
+  default_event: PreToolUse
+  event_hints: [PromptSubmit]
+  timeout_ms: 250
+  timeout_unit_secs: true
+  fail_mode: closed
+  mdm_ids:
+    plist_domain: com.augmentcode.auggie
+    registry_subkey: 'Software\Policies\AugmentCode\Auggie'

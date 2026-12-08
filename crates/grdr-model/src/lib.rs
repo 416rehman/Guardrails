@@ -5,6 +5,7 @@
 pub mod api;
 pub mod artifacts;
 pub mod browser;
+mod catalogue_generated;
 pub mod connect;
 pub mod domain;
 pub mod enrolment;

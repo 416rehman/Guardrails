@@ -3,7 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Hook payload fields: which keys name the same fact (`fields` in
-//! `packs/catalogue/hook-dialects.yaml`), and the per-object check that refuses a repeated key or
+//! `packs/catalogue/hook-classification.yaml`), and the per-object check that refuses a repeated key or
 //! two keys for one fact, so no payload can say two things at once. Inside the tool's input the
 //! argument names belong to the tool, so a second key for one fact is kept as another candidate;
 //! only a tool the shim reads for itself (not an MCP tool) is refused for it.

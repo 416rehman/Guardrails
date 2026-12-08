@@ -5,6 +5,10 @@ name: Cline
 vendor: Cline
 kind: coding-agent
 catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: code
+  tone: accent
 surfaces: [ide-extension, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
@@ -34,13 +38,17 @@ routes:
   autonomy_flags: [--auto-approve]
 hook:
   supported: true
-  dialect: cline
   config_rel: .cline/hooks.json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse, TaskStart]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  modify_field: updatedInput
+  default_event: beforeTool
+  event_hints: [beforeTool]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

@@ -232,6 +232,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (MODEL_SECTION, MODEL_KEYS),
+    (
+        crate::limits_docs::DOCS_SECTION,
+        crate::limits_docs::DOCS_KEYS,
+    ),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

@@ -5,6 +5,11 @@ name: Windsurf
 vendor: Codeium
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier2
+icon:
+  simple_icon: windsurf
+  lucide: code
+  tone: accent
 surfaces: [ide]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
@@ -17,7 +22,7 @@ routes:
   npm: []
   pypi: []
   vscode_extensions: [codeium.codeium]
-  state_dirs: [.codeium/windsurf]
+  state_dirs: [.codeium/windsurf, .windsurf]
   config_paths: [.codeium/windsurf/hooks.json, .codeium/windsurf/mcp_config.json]
   admin_config_paths:
     macos: "/Library/Application Support/Windsurf/hooks.json"
@@ -37,13 +42,17 @@ routes:
   autonomy_flags: [--yolo]
 hook:
   supported: true
-  dialect: windsurf
   config_rel: .codeium/windsurf/hooks.json
   config_format: json
   root_key: hooks
   entry_style: command-item
   events: [pre_run_command, pre_mcp_tool_use]
   all_events: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  modify_field: updatedInput
+  default_event: pre_run_command
+  event_hints: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! `#![no_std]` zero-allocation parser for fastpath tool catalogs, pattern rules, and failsafes.
 
+use crate::catalogue_generated::AGENT_CONTROL_FLOOR_NEEDLES;
 use crate::scanner::{
     FLAG_BACKTICK, FLAG_BYPASS_PERMISSION, FLAG_CONTROL_PATH, FLAG_CRED_PATH, FLAG_ENCODED_CMD,
     FLAG_GRDR_DISABLE, FLAG_HOOKS_DISABLED, FLAG_PIPE_SHELL, FLAG_RECURSIVE_FORCE, FLAG_SUBSHELL,
@@ -11,14 +12,18 @@ use crate::{FastActionClass, FastVerdict};
 pub const EMBEDDED_SCANNER_TABLES_TOML: &str = include_str!("../manifests/scanner-rules.toml");
 pub const EMBEDDED_ESSENTIALS_LISTS_YAML: &str =
     include_str!("../../../packs/essentials/lists/protected-paths.yaml");
-pub const EMBEDDED_AGENT_CONTROL_YAML: &str =
-    include_str!("../../../packs/agents/lists/agent-control-files.yaml");
 pub const EMBEDDED_SECRET_PATHS_YAML: &str =
     include_str!("../../../packs/secrets/lists/secret-paths.yaml");
 pub const EMBEDDED_DESTRUCTIVE_YAML: &str =
     include_str!("../../../packs/destructive/lists/destructive-patterns.yaml");
 pub const EMBEDDED_SUPPLY_CHAIN_YAML: &str =
     include_str!("../../../packs/supply-chain/lists/supply-chain-patterns.yaml");
+
+pub(crate) const AGENT_CONTROL_RULE_ID: &str = "essentials.agent-control-files";
+const AGENT_CONTROL_FAILSAFE_REASON: &str = "Fail-safe blocked agent control file mutation.";
+const CONTROL_FILE_MASK: u32 = FastActionClass::FileWrite.bit()
+    | FastActionClass::FileDelete.bit()
+    | FastActionClass::ConfigChange.bit();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FastpathTablesManifest<'a> {
@@ -129,9 +134,9 @@ impl<'a> FastpathTablesManifest<'a> {
         visit_yaml_list(EMBEDDED_SECRET_PATHS_YAML, &mut |pat| {
             visitor(FLAG_CRED_PATH, pat);
         });
-        visit_yaml_list(EMBEDDED_AGENT_CONTROL_YAML, &mut |pat| {
-            visitor(FLAG_CONTROL_PATH, pat);
-        });
+        for needle in AGENT_CONTROL_FLOOR_NEEDLES {
+            visitor(FLAG_CONTROL_PATH, needle);
+        }
     }
 
     pub fn visit_failsafe_rules<F>(&self, mut visitor: F)
@@ -155,6 +160,15 @@ impl<'a> FastpathTablesManifest<'a> {
             if let Some(row) = parse_quoted_line_item(trimmed).and_then(parse_failsafe_row) {
                 visitor(row);
             }
+        }
+        for needle in AGENT_CONTROL_FLOOR_NEEDLES {
+            visitor(FailsafeRuleRow {
+                action_mask: CONTROL_FILE_MASK,
+                verdict: FastVerdict::Deny,
+                needle,
+                rule_id: AGENT_CONTROL_RULE_ID,
+                reason: AGENT_CONTROL_FAILSAFE_REASON,
+            });
         }
     }
 }
@@ -272,11 +286,7 @@ fn parse_failsafe_row(row: &str) -> Option<FailsafeRuleRow<'_>> {
     let (needle, r3) = r2.split_once('|')?;
     let (rule_id, reason) = r3.split_once('|')?;
     let action_mask = match action_kind {
-        "control_file" => {
-            FastActionClass::FileWrite.bit()
-                | FastActionClass::FileDelete.bit()
-                | FastActionClass::ConfigChange.bit()
-        }
+        "control_file" => CONTROL_FILE_MASK,
         "hook_bypass" => {
             FastActionClass::Exec.bit()
                 | FastActionClass::AgentSpawn.bit()

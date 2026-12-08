@@ -1,0 +1,100 @@
+{
+  "schema": "grdr.agent-support.v1",
+  "agents": [
+    {
+      "id": "aider",
+      "name": "Aider",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "amazon-q",
+      "name": "Amazon Q Developer",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "auggie",
+      "name": "Auggie",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "support_tier": "tier1"
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "support_tier": "tier1"
+    },
+    {
+      "id": "continue",
+      "name": "Continue",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "support_tier": "tier1"
+    },
+    {
+      "id": "factory-droid",
+      "name": "Factory Droid",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini CLI",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
+      "support_tier": "tier1"
+    },
+    {
+      "id": "junie",
+      "name": "JetBrains Junie",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "pi",
+      "name": "Pi Coding Agent",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "roo-code",
+      "name": "Roo Code",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "zed-ai",
+      "name": "Zed AI",
+      "support_tier": "tier2"
+    }
+  ]
+}

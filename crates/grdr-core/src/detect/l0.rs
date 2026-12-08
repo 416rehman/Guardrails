@@ -13,9 +13,7 @@ use crate::detect::l0_format::{
     expand_l0_values, format_single_term, format_spl_where_term, valid_field_ident,
 };
 use crate::detect::l0_vars::embedded_l0_expand_vars;
-pub use crate::detect::l0_vars::{
-    load_l0_vars_from_packs_dir, parse_catalogue_agent_binaries_yaml, parse_l0_vars_yaml,
-};
+pub use crate::detect::l0_vars::{load_l0_vars_from_packs_dir, parse_l0_vars_yaml};
 use crate::detect::types::{
     ConditionExpr, DetectError, FieldPredicate, HostProfile, MAX_CONDITION_DEPTH, SigmaModifier,
     SigmaRule,
@@ -121,7 +119,9 @@ pub fn compile_l0_target_with_packs_dir(
     compile_l0_target_with_vars(rule, target, load_l0_vars_from_packs_dir(packs_dir)?)
 }
 
-fn compile_l0_target_with_vars(
+/// Compiles `rule` to an L0 target with explicit expansion variables, so a generator can compile
+/// with lists it has just derived.
+pub fn compile_l0_target_with_vars(
     rule: &SigmaRule,
     target: L0Target,
     expand_vars: BTreeMap<String, Vec<String>>,
