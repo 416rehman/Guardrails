@@ -159,6 +159,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByRole("heading", { name: "Runtime configuration revisions" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator settings");
+    await captureVerifiedScreenshot(page, testInfo.project.name, "09-operator-settings");
     await page.getByRole("button", { name: "Stage revision" }).click();
     await expect(page.getByText(/Staged configuration revision v/)).toBeVisible();
     await waitRpcsSettled();

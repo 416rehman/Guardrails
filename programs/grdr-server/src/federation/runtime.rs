@@ -206,6 +206,7 @@ impl FederationState {
             0,
             AuditEntry {
                 organisation: None,
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: kind.to_owned(),
                 actor: actor.to_owned(),

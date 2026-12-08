@@ -143,6 +143,7 @@ impl AppState {
                 0,
                 AuditEntry {
                     organisation: None,
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.exclusion_recorded".to_owned(),
@@ -170,6 +171,7 @@ impl AppState {
                 0,
                 AuditEntry {
                     organisation: None,
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),
@@ -286,6 +288,7 @@ impl AppState {
                 0,
                 AuditEntry {
                     organisation: None,
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),

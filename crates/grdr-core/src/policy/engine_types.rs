@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Sans-IO Policy `Engine` data types, bundle configuration, inputs, outputs, and cache keys.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_crypto::domain_sha256_hex;
 use grdr_model::{
@@ -18,6 +18,14 @@ use super::caps::Obligation;
 use super::engine_bundle::{compute_bundle_hash_parts, verify_bundle_contents};
 use super::layers::PolicyLayerSpec;
 use super::request::{ActorKind, CredUseMode, RequestBuildOptions, SessionFreezeState};
+use crate::analyze::path::{OsKind, VolumeCase};
+use crate::session::baseline::{
+    MassChangeBreakerState, WorkspaceBaselineFile, WorkspaceBaselineTracker,
+};
+use crate::session::file_labels::WrittenFileLabels;
+use crate::session::taint::{
+    DigestDeclassificationGrant, QuarantinedSubSession, ReturnFieldSchema, TwoAxisTaintState,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InterestSet {
@@ -68,6 +76,22 @@ pub enum EngineInput {
     Tick {
         now: Timestamp,
     },
+    SpawnQuarantinedChild {
+        parent_session_id: String,
+        child_session_id: String,
+        allowed_return_fields: BTreeMap<String, ReturnFieldSchema>,
+    },
+    BindWorkspaceBaseline {
+        session_id: String,
+        snapshot_id: String,
+        workspace_root: String,
+        os: OsKind,
+        volume_case: VolumeCase,
+        files: Vec<WorkspaceBaselineFile>,
+    },
+    IssueDeclassificationGrant {
+        grant: DigestDeclassificationGrant,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,15 +123,37 @@ pub enum EngineOutput {
         rule_count: usize,
         session_state_seq: u64,
     },
+    QuarantinedChildSpawned {
+        child: Box<QuarantinedSubSession>,
+        session_state_seq: u64,
+    },
     StateAdvanced {
         session_state_seq: u64,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SessionSnapshotEntry {
     pub session_id: String,
     pub labels: BTreeSet<SessionLabel>,
+    #[serde(default)]
+    pub extra_labels: BTreeSet<String>,
+    #[serde(default)]
+    pub taint: TwoAxisTaintState,
+    #[serde(default)]
+    pub baseline: Option<WorkspaceBaselineTracker>,
+    #[serde(default)]
+    pub breaker_state: MassChangeBreakerState,
+    #[serde(default)]
+    pub written_files: WrittenFileLabels,
+    #[serde(default)]
+    pub action_history: BTreeMap<String, VecDeque<i64>>,
+    #[serde(default)]
+    pub bulk_mutations: VecDeque<(i64, String)>,
+    #[serde(default)]
+    pub latest_ts_sec: i64,
+    #[serde(default)]
+    pub pending_future_ts: Option<i64>,
     pub denial_count: u32,
     pub step_up_count: u32,
     pub event_seq: u64,
@@ -128,6 +174,8 @@ pub struct EngineSnapshot {
     pub approval_streaks: BTreeMap<String, u32>,
     pub frozen_sessions: BTreeSet<String>,
     pub sessions: Vec<SessionSnapshotEntry>,
+    #[serde(default)]
+    pub shared_written_files: WrittenFileLabels,
     pub snapshot_mac: String,
 }
 
@@ -360,5 +408,20 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
     }
     for f in &o.extra_pending {
         buf.push_str(&format!("{f:?},"));
+    }
+    push_opt(buf, o.content_sha256.as_deref());
+    match &o.egress_payload {
+        Some(bytes) => {
+            buf.push('1');
+            push_len(
+                buf,
+                &domain_sha256_hex("grdr.cache.egress-payload.v1", bytes),
+            );
+        }
+        None => buf.push('0'),
+    }
+    buf.push_str(&format!("EL{};", o.extra_session_labels.len()));
+    for l in &o.extra_session_labels {
+        push_len(buf, l);
     }
 }

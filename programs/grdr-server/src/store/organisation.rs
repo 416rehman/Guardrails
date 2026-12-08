@@ -206,7 +206,7 @@ impl Organisation {
 }
 
 impl StoreData {
-    pub(super) fn bind_organisation(&mut self, org: &OrgId) -> Result<(), CodedError> {
+    pub(crate) fn bind_organisation(&mut self, org: &OrgId) -> Result<(), CodedError> {
         let records = self
             .approvals
             .iter_mut()

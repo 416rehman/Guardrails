@@ -90,6 +90,7 @@ pub(crate) fn stage_or_complete_downgrade(
             0,
             AuditEntry {
                 organisation: None,
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: input.now,
                 kind: "compliance.retention.downgrade_proposed".to_owned(),

@@ -58,6 +58,7 @@ async fn seed_canary(app: &AppState) {
     });
     store.audit.push(AuditEntry {
         organisation: None,
+        policy_change: None,
         id: format!("audit_{CANARY}"),
         timestamp: Timestamp::now(),
         kind: "organisation.test".into(),

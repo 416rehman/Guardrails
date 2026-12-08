@@ -39,6 +39,7 @@ pub(crate) fn push_compliance_audit(
         0,
         AuditEntry {
             organisation: None,
+            policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: kind.to_owned(),

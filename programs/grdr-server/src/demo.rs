@@ -295,6 +295,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
 
     let audit = vec![AuditEntry {
         organisation: None,
+        policy_change: None,
         id: "aud-demo-init".into(),
         timestamp: add_seconds(now, -950),
         kind: "policy.pack.loaded".into(),

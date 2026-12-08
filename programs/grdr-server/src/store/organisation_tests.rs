@@ -192,6 +192,7 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
         });
         store.audit.push(AuditEntry {
             organisation: None,
+            policy_change: None,
             id: "audit_a".into(),
             timestamp: Timestamp::now(),
             kind: "organisation.test".into(),
@@ -675,6 +676,7 @@ async fn cross_organisation_isolation_across_approvals_incidents_rest_and_mcp() 
         });
         store.audit.push(AuditEntry {
             organisation: Some(a.org_id().to_string()),
+            policy_change: None,
             id: "aud_alpha".into(),
             timestamp: now,
             kind: "response.test".into(),
@@ -909,6 +911,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         store.receipts.push(receipt);
         store.audit.push(AuditEntry {
             organisation: Some(app.org_id().to_string()),
+            policy_change: None,
             id: "aud_tenant_only".into(),
             timestamp: now,
             kind: "tenant.baseline".into(),

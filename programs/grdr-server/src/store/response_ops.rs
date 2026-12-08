@@ -144,6 +144,7 @@ impl AppState {
                     0,
                     AuditEntry {
                         organisation: None,
+                        policy_change: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: if input.approve {
@@ -197,6 +198,7 @@ impl AppState {
                 0,
                 AuditEntry {
                     organisation: None,
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
@@ -288,6 +290,7 @@ impl AppState {
                 0,
                 AuditEntry {
                     organisation: None,
+                    policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),

@@ -6,9 +6,13 @@
 //! Protocol, support contract, upgrade-path, and manifest compatibility evaluator (`D-71`, `E1.7`).
 
 pub mod codes;
+pub mod lifecycle;
+mod lifecycle_parse;
 pub mod manifest_compat;
+pub mod preflight;
 pub mod support;
 mod support_parse;
+mod support_parse_values;
 pub mod upgrade_path;
 
 use std::fmt;
@@ -19,18 +23,30 @@ pub use codes::{
     CODE_COMPAT_FORBIDDEN_JUMP, CODE_COMPAT_INVALID_CONTRACT, CODE_COMPAT_INVALID_RANGE,
     CODE_COMPAT_INVALID_SEMVER, CODE_COMPAT_UNSUPPORTED_VERSION, CompatError,
 };
+pub use lifecycle::{
+    EMBEDDED_LIFECYCLE_TOML, LifecycleChannels, LifecycleContract, LifecycleCurrent,
+    ReleaseLineSpec, ReleasePolicy, SensorSkewWindow, load_embedded_lifecycle_contract,
+    parse_lifecycle_toml,
+};
 pub use manifest_compat::{
     ComponentDigestDelta, ManifestCompatGraph, ManifestComponentState, ManifestContractRange,
     diff_component_digests, evaluate_manifest_compat,
 };
+pub use preflight::{
+    UpgradePreflightCheck, UpgradePreflightEvaluation, UpgradePreflightStatus,
+    evaluate_upgrade_preflight, evaluate_upgrade_preflight_with_contracts,
+};
 pub use support::{
     CompatibilityMatrixContract, ContractCompatSpec, DeviceKeySupportStatus, DeviceKeysSupport,
-    EMBEDDED_SUPPORT_TOML, PlatformBaseline, ReleasePolicy, SupportContract, TestedObjectStore,
+    EMBEDDED_SUPPORT_TOML, PlatformBaseline, SupportContract, TestedObjectStore,
     load_embedded_support_contract, parse_support_toml,
 };
 pub use upgrade_path::{
-    ForbiddenJumpEntry, UPGRADE_PATH_SCHEMA, UpgradePathDocument, UpgradePathEntry, UpgradePlan,
-    generate_upgrade_path_doc, validate_direct_transition, validate_hop_sequence,
+    EMBEDDED_UPGRADE_PATH_JSON, ForbiddenJumpEntry, OperatorGuidance, ReleaseLineSummary,
+    UPGRADE_PATH_SCHEMA, UpgradePathDocument, UpgradePathEntry, UpgradePlan,
+    generate_upgrade_path_doc, generate_upgrade_path_doc_for_series,
+    load_embedded_upgrade_path_doc, parse_upgrade_path_json, stepped_path_for,
+    validate_direct_transition, validate_hop_sequence,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

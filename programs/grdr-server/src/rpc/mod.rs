@@ -160,6 +160,12 @@ where
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
         ctx
+    } else if desc.scope == "policy:write" {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
     } else {
         return encode_connect_error(
             encoding,
@@ -187,6 +193,13 @@ where
                 "The request has no matching organisation context.",
                 "Authenticate to the organisation before using its API.",
             ),
+        );
+    }
+    if desc.scope == "policy:write" && auth.principal_id.trim().is_empty() {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
         );
     }
 

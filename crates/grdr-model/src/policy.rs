@@ -13,6 +13,8 @@ use crate::domain::{
     FindingSeverity, GrantScope, Mode, SessionLabel, Verdict,
 };
 
+pub use crate::policy_audit::{AuditEntry, PolicyAuditChange, PolicyAuditSource};
+
 pub const APPROVAL_STREAK_LIMIT: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,18 +213,6 @@ pub struct ReplaySummary {
     pub would_block: u64,
     pub not_matched: u64,
     pub samples: Vec<ReplaySample>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditEntry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub organisation: Option<String>,
-    pub id: String,
-    pub timestamp: Timestamp,
-    pub kind: String,
-    pub actor: String,
-    pub summary: String,
-    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

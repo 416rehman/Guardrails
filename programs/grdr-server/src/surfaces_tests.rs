@@ -35,6 +35,7 @@ use grdr_proto::api::surfaces::{
     PushGrcEvidenceRequest, PushGrcEvidenceResponse, RequestReidentificationRequest,
     RequestReidentificationResponse, SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
+use grdr_proto::common::CompatOutcomeKind;
 
 use crate::auth::{
     AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig, random_csprng_hex,
@@ -761,6 +762,66 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(preflight.overall_compatible);
+    assert!(
+        preflight
+            .preflight_matrix
+            .iter()
+            .any(|row| row.component == "upgrade-path"
+                && row.status == CompatOutcomeKind::Compatible as i32)
+    );
+    assert!(
+        preflight
+            .preflight_matrix
+            .iter()
+            .any(|row| row.component == "manifest-compat"
+                && row.status == CompatOutcomeKind::Compatible as i32)
+    );
+
+    let (st, bad_jump): (_, RunUpgradePreflightResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+        OP_TOK,
+        true,
+        &RunUpgradePreflightRequest {
+            target_version: "0.4.0".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!bad_jump.overall_compatible);
+    let jump_row = bad_jump
+        .preflight_matrix
+        .iter()
+        .find(|row| row.component == "upgrade-path")
+        .expect("upgrade-path row present");
+    assert_eq!(jump_row.status, CompatOutcomeKind::Incompatible as i32);
+    assert!(jump_row.remediation.contains("0.1.0 -> 0.3.0 -> 0.4.0"));
+
+    let (st, beta_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "beta".into(),
+            summary: "Stage canonical beta channel from lifecycle.toml".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        beta_staged
+            .revision
+            .expect("staged")
+            .config
+            .expect("cfg")
+            .release_channel,
+        "beta"
+    );
 
     let (st, reset): (_, ResetTargetBreakerResponse) = post_json(
         &operator_app,
@@ -980,7 +1041,28 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         .unwrap();
     assert_eq!(preflight_get.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-    // 4. Console credentials cannot advance a provider ring without delegation.
+    // 3b. Legacy release channel names outside lifecycle.toml are rejected cleanly.
+    for legacy in ["broad", "edge"] {
+        let (st_chan, _) = post_raw_json(
+            &operator_app,
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+            Some(OP_TOK),
+            true,
+            &StageConfigRevisionRequest {
+                capture_level: "metadata-only".into(),
+                privacy_profile: "standard".into(),
+                retention_preset: "default".into(),
+                otlp_enabled: false,
+                release_channel: legacy.into(),
+                summary: "Reject non-canonical release channel".into(),
+            },
+        )
+        .await;
+        assert_eq!(st_chan, StatusCode::BAD_REQUEST, "channel={legacy}");
+    }
+
+    // 4. Console credentials cannot advance a provider ring without delegation
+    //    and downward rollback (1.2.0 -> 0.0.1) is also guarded.
     let (st_down, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
