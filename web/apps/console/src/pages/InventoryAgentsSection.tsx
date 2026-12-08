@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useMemo, useState } from "react";
-import { api, type Device } from "@grdr/api";
+import {
+  api,
+  ASSURANCE_LEVEL_VALUES,
+  enumProtoValue,
+  type Device,
+} from "@grdr/api";
 import { presentAgentName } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
 import {
@@ -155,13 +160,15 @@ export function InventoryAgentsSection({
       clauses.push(`(${termClauses.join(" OR ")})`);
     }
     if (assuranceFilter === "sandboxed") {
-      clauses.push("(assurance_level = al3 OR assurance_level = al4)");
+      clauses.push(
+        `(assurance_level = ${enumProtoValue(ASSURANCE_LEVEL_VALUES, "al3")} OR assurance_level = ${enumProtoValue(ASSURANCE_LEVEL_VALUES, "al4")})`,
+      );
     } else if (assuranceFilter === "proxy") {
-      clauses.push("assurance_level = al2");
+      clauses.push(`assurance_level = ${enumProtoValue(ASSURANCE_LEVEL_VALUES, "al2")}`);
     } else if (assuranceFilter === "hook") {
-      clauses.push("assurance_level = al1");
+      clauses.push(`assurance_level = ${enumProtoValue(ASSURANCE_LEVEL_VALUES, "al1")}`);
     } else if (assuranceFilter === "observed") {
-      clauses.push("assurance_level = al0");
+      clauses.push(`assurance_level = ${enumProtoValue(ASSURANCE_LEVEL_VALUES, "al0")}`);
     }
     if (hookFilter === "installed") clauses.push("hook_installed = true");
     if (hookFilter === "missing") clauses.push("hook_installed = false");
