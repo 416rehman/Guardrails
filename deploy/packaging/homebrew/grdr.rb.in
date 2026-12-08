@@ -29,6 +29,7 @@ class @FORMULA_CLASS@ < Formula
   end
 
   service do
+    name macos: "homebrew.mxcl.@FORMULA_NAME@"
     run [opt_bin/"@DAEMON_BIN@", "--profile", "user"]
     run_at_load true
     keep_alive successful_exit: false

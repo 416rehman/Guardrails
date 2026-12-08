@@ -692,6 +692,7 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertIn(f'desc "{brand["identity"]["description"]}"', rendered)
             self.assertIn(f'homepage "{brand["links"]["homepage"]}"', rendered)
             self.assertIn('update_authority = "managed"', rendered)
+            self.assertIn('name macos: "homebrew.mxcl.grdr"', rendered)
             self.assertIn('run [opt_bin/"grdr-daemon", "--profile", "user"]', rendered)
             self.assertIn("run_at_load true", rendered)
             self.assertIn("keep_alive successful_exit: false", rendered)
@@ -779,6 +780,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 alt_rendered,
             )
             self.assertIn('run [opt_bin/"acme-shield-daemon", "--profile", "user"]', alt_rendered)
+            self.assertIn('name macos: "homebrew.mxcl.acme-shield"', alt_rendered)
             self.assertIn('working_dir "#{Dir.home}/Library/Application Support/acme-shield"', alt_rendered)
             self.assertIn('log_path var/"log/acme-shield/daemon.log"', alt_rendered)
             self.assertIn("To start the Acme Shield user daemon", alt_rendered)
