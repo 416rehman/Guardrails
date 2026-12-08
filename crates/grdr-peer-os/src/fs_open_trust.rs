@@ -173,8 +173,8 @@ fn macos_admin_group_gid() -> u32 {
     crate::unix_peer::lookup_unix_group_gid(c"admin").unwrap_or(DARWIN_ADMIN_GROUP_GID)
 }
 
-#[cfg(unix)]
-fn format_dir_path_error(err: grdr_wire::peer_types::Refusal) -> PeerError {
+#[cfg(any(unix, test))]
+fn format_dir_path_error(err: &grdr_wire::peer_types::Refusal) -> PeerError {
     match err {
         grdr_wire::peer_types::Refusal::UnsafeEndpointPath(
             grdr_wire::peer_types::Evidence::PathUnsafe { detail, .. },
@@ -252,7 +252,7 @@ pub fn verify_open_dir_trust(
     #[cfg(not(target_os = "macos"))]
     let extra_gids: [u32; 0] = [];
     let exp = dir_trust_expectation(protected, my_uid, my_gid, &extra_gids);
-    check_directory_path(&facts, &exp).map_err(format_dir_path_error)
+    check_directory_path(&facts, &exp).map_err(|err| format_dir_path_error(&err))
 }
 
 #[cfg(windows)]
@@ -331,9 +331,11 @@ pub fn verify_open_dir_trust(
 #[cfg(test)]
 mod tests {
     use grdr_wire::endpoint::{PathComponentFact, PathNodeKind, check_directory_path};
-    use grdr_wire::peer_auth::Profile;
+    use grdr_wire::peer_auth::{Evidence, Profile, Refusal};
 
-    use super::{DARWIN_ADMIN_GROUP_GID, dir_trust_expectation};
+    use crate::PeerError;
+
+    use super::{DARWIN_ADMIN_GROUP_GID, dir_trust_expectation, format_dir_path_error};
 
     fn dir_fact(
         path: &str,
@@ -431,5 +433,28 @@ mod tests {
             bin_dir.posix_mode = 0o777;
         }
         assert!(check_directory_path(&world_writable, &user_with_admin).is_err());
+    }
+
+    #[test]
+    fn format_dir_path_error_preserves_unsafe_path_detail_and_redacted_code() {
+        let unsafe_err = Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
+            path: "/opt/homebrew".to_string(),
+            detail: "group-writable ancestor gid not trusted".to_string(),
+        });
+        assert_eq!(
+            format_dir_path_error(&unsafe_err),
+            PeerError::PathUnsafe(format!(
+                "{unsafe_err} (group-writable ancestor gid not trusted)"
+            ))
+        );
+
+        let foreign_err = Refusal::ForeignPeerUid(Evidence::UidMismatch {
+            expected_uids: vec![0],
+            actual_uid: 501,
+        });
+        assert_eq!(
+            format_dir_path_error(&foreign_err),
+            PeerError::PathUnsafe(foreign_err.to_string())
+        );
     }
 }
