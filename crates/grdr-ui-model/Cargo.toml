@@ -25,8 +25,8 @@ serde = { workspace = true }
 demo = []
 
 [dev-dependencies]
-# Release Please uses the dependency key to order packages.
-grdr-ui-model-test-features = { package = "grdr-ui-model", path = ".", features = ["demo"] }
+# Keep the Rust crate name as the distinct key for Release Please.
+grdr_ui_model = { package = "grdr-ui-model", path = ".", features = ["demo"] }
 serde_json = { workspace = true }
 
 [lints]
