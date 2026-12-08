@@ -398,6 +398,9 @@ export function ProtectPage({
                           size="sm"
                           variant="ghost"
                           label={t("console.policy.history_open")}
+                          aria-label={t("console.policy.history_open_rule", {
+                            rule: rule.title || rule.id,
+                          })}
                           onClick={() => setHistoryRule(rule)}
                         />
 

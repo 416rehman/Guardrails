@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Bounded zero-alloc hook payload scanner for `#![no_std]` fastpath inspection.
 
-use crate::contains_norm_icase;
 use crate::manifest::FastpathTablesManifest;
 use crate::scanner_json::{
     decode_json_string_into, decode_utf8_prefix, has_malformed_quotes, scan_json_quoted_span,
     skip_ws,
 };
+use crate::{contains_norm_icase_bytes, contains_segment_icase_bytes, is_dir_stem_needle_bytes};
 
 pub const MAX_HOOK_SCAN_BYTES: usize = 16_384;
 pub const MAX_EXTRACTED_FIELD_BYTES: usize = 2_048;
@@ -139,10 +139,22 @@ fn find_target_slot(
     matched
 }
 
+fn bytes_match_scanner_needle(bit: u32, haystack: &[u8], pattern: &str) -> bool {
+    let pat = pattern.as_bytes();
+    if pat.is_empty() {
+        return false;
+    }
+    if bit == FLAG_CONTROL_PATH || is_dir_stem_needle_bytes(pat) {
+        contains_segment_icase_bytes(haystack, pat)
+    } else {
+        contains_norm_icase_bytes(haystack, pat)
+    }
+}
+
 fn scan_str_flags(text: &str, manifest: &FastpathTablesManifest<'_>) -> u32 {
     let mut flags: u32 = 0;
     manifest.visit_scanner_patterns(|bit, pattern| {
-        if contains_norm_icase(text, pattern) {
+        if bytes_match_scanner_needle(bit, text.as_bytes(), pattern) {
             flags |= bit;
         }
     });
@@ -152,27 +164,11 @@ fn scan_str_flags(text: &str, manifest: &FastpathTablesManifest<'_>) -> u32 {
 fn scan_raw_ascii_flags(bytes: &[u8], manifest: &FastpathTablesManifest<'_>) -> u32 {
     let mut flags: u32 = 0;
     manifest.visit_scanner_patterns(|bit, pattern| {
-        let pat = pattern.as_bytes();
-        if !pat.is_empty()
-            && bytes.len() >= pat.len()
-            && bytes.windows(pat.len()).any(|w| {
-                w.iter()
-                    .zip(pat.iter())
-                    .all(|(x, y)| norm_ascii(*x) == norm_ascii(*y))
-            })
-        {
+        if bytes_match_scanner_needle(bit, bytes, pattern) {
             flags |= bit;
         }
     });
     flags
-}
-
-fn norm_ascii(b: u8) -> u8 {
-    if b == b'\\' {
-        b'/'
-    } else {
-        b.to_ascii_lowercase()
-    }
 }
 
 fn extract_root_headers<'a>(text: &'a str) -> RootHeaders<'a> {

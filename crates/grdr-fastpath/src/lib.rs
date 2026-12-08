@@ -4,13 +4,16 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod agent_names;
 pub mod binary;
+mod catalogue_generated;
 pub mod codec;
 pub mod host;
 pub mod manifest;
 pub mod scanner;
 mod scanner_json;
 
+pub use agent_names::{agent_matches, canonical_agent_id};
 pub use binary::{
     BINARY_HEADER_LEN, BINARY_RULE_LEN, BINARY_SLICE_DESC_LEN, BinaryFloorHit, BinaryFloorTable,
     BinaryRuleInput, FastpathError, LABEL_CREDENTIAL_ACCESSED, LABEL_REPEATED_DENIALS,
@@ -142,7 +145,7 @@ fn evaluate_entries_in_scope<'a>(
         }
         if let Some(agent) = agent
             && !entry.agents.is_empty()
-            && !entry.agents.iter().any(|a| eq_ascii_icase(a, agent))
+            && !entry.agents.iter().any(|a| agent_matches(a, agent))
         {
             continue;
         }
@@ -156,7 +159,7 @@ fn evaluate_entries_in_scope<'a>(
             let contains_hit = entry
                 .contains
                 .iter()
-                .any(|n| !n.is_empty() && contains_norm_icase(target, n));
+                .any(|n| !n.is_empty() && target_matches_contain_needle(entry.rule_id, target, n));
             prefix_hit || contains_hit
         };
         if matched && best.is_none_or(|b| (entry.verdict as u8) > (b.verdict as u8)) {
@@ -169,7 +172,7 @@ fn evaluate_entries_in_scope<'a>(
     best
 }
 
-fn norm_byte(byte: u8) -> u8 {
+pub(crate) fn norm_byte(byte: u8) -> u8 {
     if byte == b'\\' {
         b'/'
     } else {
@@ -177,18 +180,7 @@ fn norm_byte(byte: u8) -> u8 {
     }
 }
 
-pub(crate) fn eq_ascii_icase(a: &str, b: &str) -> bool {
-    let left = a.as_bytes();
-    let right = b.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right.iter())
-        .all(|(x, y)| x.eq_ignore_ascii_case(y))
-}
-
-pub(crate) fn starts_with_norm_icase(haystack: &str, prefix: &str) -> bool {
+pub fn starts_with_norm_icase(haystack: &str, prefix: &str) -> bool {
     let h = haystack.as_bytes();
     let p = prefix.as_bytes();
     if h.len() < p.len() {
@@ -199,21 +191,237 @@ pub(crate) fn starts_with_norm_icase(haystack: &str, prefix: &str) -> bool {
         .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
 }
 
-pub(crate) fn contains_norm_icase(haystack: &str, needle: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
+pub fn contains_norm_icase(haystack: &str, needle: &str) -> bool {
+    contains_norm_icase_bytes(haystack.as_bytes(), needle.as_bytes())
+}
+
+fn contains_norm_match(h: &[u8], n: &[u8], boundary: impl Fn(&[u8], usize) -> bool) -> bool {
     if n.is_empty() {
         return true;
     }
     if h.len() < n.len() {
         return false;
     }
-    h.windows(n.len()).any(|window| {
-        window
-            .iter()
-            .zip(n.iter())
-            .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
+    h.windows(n.len()).enumerate().any(|(idx, window)| {
+        boundary(h, idx)
+            && window
+                .iter()
+                .zip(n.iter())
+                .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
     })
+}
+
+fn is_after_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
+    idx.checked_sub(1)
+        .is_some_and(|prev_idx| is_uri_scheme_slash(h, prev_idx))
+}
+
+pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
+    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
+    contains_norm_match(h, n, |bytes, idx| {
+        !leading_slash || idx == 0 || !is_uri_scheme_slash(bytes, idx)
+    })
+}
+
+pub fn contains_path_pattern(lower_path: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if is_dir_stem_needle_bytes(n) {
+        return contains_segment_icase(lower_path, needle);
+    }
+    if n.first().is_some_and(|&b| b == b'/' || b == b'\\') {
+        return contains_norm_icase(lower_path, needle);
+    }
+    if n.iter().any(|&b| b == b'/' || b == b'\\') {
+        if n.last() == Some(&b'_') {
+            return contains_norm_match(lower_path.as_bytes(), n, |bytes, idx| {
+                is_segment_left_boundary(bytes, idx, false)
+            });
+        }
+        return contains_segment_icase(lower_path, needle);
+    }
+    contains_norm_match(lower_path.as_bytes(), n, |bytes, idx| {
+        !is_after_uri_scheme_slash(bytes, idx)
+    })
+}
+
+fn is_non_file_scheme(scheme: &[u8]) -> bool {
+    scheme.len() > 1
+        && scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme.iter().all(|&b| is_scheme_byte(b))
+        && !scheme.eq_ignore_ascii_case(b"file")
+}
+
+pub fn split_uri_scheme_root(slashed: &str) -> Option<(&str, &str)> {
+    let bytes = slashed.as_bytes();
+    let colon_idx = bytes.iter().position(|&b| b == b':')?;
+    let scheme = bytes.get(..colon_idx)?;
+    if !is_non_file_scheme(scheme) {
+        return None;
+    }
+    let root_end = colon_idx.checked_add(3)?;
+    let after_colon = bytes.get(colon_idx..root_end)?;
+    if after_colon != b"://" {
+        return None;
+    }
+    let root = slashed.get(..root_end)?;
+    let rest = slashed.get(root_end..)?;
+    Some((root, rest))
+}
+
+fn dir_stem_prefix(n: &[u8]) -> Option<&[u8]> {
+    let (&last, prefix) = n.split_last()?;
+    (n.len() > 1
+        && matches!(last, b'/' | b'\\')
+        && prefix
+            .last()
+            .is_some_and(|&prev| !prev.is_ascii_whitespace() && !matches!(prev, b'/' | b'\\')))
+    .then_some(prefix)
+}
+
+fn strip_dir_trailing_slash(n: &[u8]) -> &[u8] {
+    dir_stem_prefix(n).unwrap_or(n)
+}
+
+fn is_command_boundary(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b'\''
+                | b'"'
+                | b'='
+                | b':'
+                | b';'
+                | b'('
+                | b'{'
+                | b'<'
+                | b'>'
+                | b'|'
+                | b','
+                | b'&'
+                | b'~'
+                | b'`'
+        )
+}
+
+fn is_scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+}
+
+pub fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
+    let Some(head) = h.get(..idx) else {
+        return false;
+    };
+    let Some(before_slash) = head
+        .strip_suffix(b":/")
+        .or_else(|| head.strip_suffix(b":\\"))
+    else {
+        return false;
+    };
+    let scheme_len = before_slash
+        .iter()
+        .rev()
+        .take_while(|&&b| is_scheme_byte(b))
+        .count();
+    if scheme_len <= 1 {
+        return false;
+    }
+    let Some(scheme_start) = before_slash.len().checked_sub(scheme_len) else {
+        return false;
+    };
+    let Some(scheme) = before_slash.get(scheme_start..) else {
+        return false;
+    };
+    if !is_non_file_scheme(scheme) {
+        return false;
+    }
+    match scheme_start.checked_sub(1) {
+        None => true,
+        Some(prev) => before_slash
+            .get(prev)
+            .is_some_and(|&b| is_command_boundary(b)),
+    }
+}
+
+fn is_segment_left_boundary(h: &[u8], idx: usize, leading_slash: bool) -> bool {
+    if leading_slash {
+        return idx == 0 || !is_uri_scheme_slash(h, idx);
+    }
+    let Some(prev_idx) = idx.checked_sub(1) else {
+        return true;
+    };
+    let Some(&prev) = h.get(prev_idx) else {
+        return true;
+    };
+    if prev == b'/' || prev == b'\\' {
+        return !is_uri_scheme_slash(h, prev_idx);
+    }
+    is_command_boundary(prev)
+}
+
+fn is_segment_right_boundary(h: &[u8], end: usize) -> bool {
+    let Some(&next) = h.get(end) else {
+        return true;
+    };
+    next == b'/'
+        || next == b'\\'
+        || next.is_ascii_whitespace()
+        || matches!(
+            next,
+            b'\''
+                | b'"'
+                | b';'
+                | b')'
+                | b'}'
+                | b'>'
+                | b'|'
+                | b','
+                | b'&'
+                | b':'
+                | b'?'
+                | b'#'
+                | b'`'
+        )
+}
+
+pub fn contains_segment_icase(haystack: &str, needle: &str) -> bool {
+    contains_segment_icase_bytes(haystack.as_bytes(), needle.as_bytes())
+}
+
+pub fn contains_segment_icase_bytes(h: &[u8], raw_n: &[u8]) -> bool {
+    let n = strip_dir_trailing_slash(raw_n);
+    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
+    contains_norm_match(h, n, |bytes, idx| {
+        idx.checked_add(n.len()).is_some_and(|end| {
+            is_segment_left_boundary(bytes, idx, leading_slash)
+                && is_segment_right_boundary(bytes, end)
+        })
+    })
+}
+
+pub(crate) fn is_dir_stem_needle_bytes(bytes: &[u8]) -> bool {
+    dir_stem_prefix(bytes).is_some()
+}
+
+fn is_segment_needle(rule_id: &str, needle: &str) -> bool {
+    rule_id == crate::manifest::AGENT_CONTROL_RULE_ID
+        || is_dir_stem_needle_bytes(needle.as_bytes())
+        || crate::catalogue_generated::AGENT_CONTROL_FLOOR_NEEDLES
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(needle))
+}
+
+pub fn target_matches_contain_needle(rule_id: &str, target: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if is_segment_needle(rule_id, needle) {
+        contains_segment_icase(target, needle)
+    } else {
+        contains_norm_icase(target, needle)
+    }
 }
 
 #[cfg(test)]
@@ -614,5 +822,465 @@ mod tests {
                 .map(|h| h.verdict),
             Some(FastVerdict::Deny)
         );
+    }
+
+    #[test]
+    fn segment_and_dir_stem_matching_covers_relative_and_folder_targets() {
+        for (target, hook_json) in [
+            (
+                ".claude.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":".claude.json"}}"#.as_slice(),
+            ),
+            (
+                "AGENTS.md",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"AGENTS.md"}}"#,
+            ),
+            (
+                ".mcp.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":".mcp.json"}}"#,
+            ),
+            (
+                "/ws/.cursor",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/ws/.cursor"}}"#,
+            ),
+            (
+                ".cursor",
+                br#"{"tool_name":"Write","tool_input":{"file_path":".cursor"}}"#,
+            ),
+            (
+                r"C:\ws\.cursor",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\ws\\.cursor"}}"#,
+            ),
+            (
+                "/ws/.cursor/mcp.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/ws/.cursor/mcp.json"}}"#,
+            ),
+            (
+                "cat AGENTS.md && rm -rf /tmp/x",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"cat AGENTS.md && rm -rf /tmp/x"}}"#,
+            ),
+            (
+                "/etc/grdr/cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/etc/grdr/cfg.toml"}}"#,
+            ),
+            (
+                "/var/lib/grdr/state.db",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/var/lib/grdr/state.db"}}"#,
+            ),
+            (
+                "~/.local/share/grdr/keys.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"~/.local/share/grdr/keys.json"}}"#,
+            ),
+            (
+                "/etc/guardrails/policy.yaml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/etc/guardrails/policy.yaml"}}"#,
+            ),
+            (
+                r"C:\ProgramData\grdr\config.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\ProgramData\\grdr\\config.toml"}}"#,
+            ),
+            (
+                r"C:\ProgramData\Guardrails\policy.yaml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\ProgramData\\Guardrails\\policy.yaml"}}"#,
+            ),
+            (
+                ".grdr/state.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":".grdr/state.json"}}"#,
+            ),
+            (
+                "grdr-data/events.db",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"grdr-data/events.db"}}"#,
+            ),
+            (
+                "security/trust-roots.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"security/trust-roots.toml"}}"#,
+            ),
+        ] {
+            let fs_hit = evaluate_failsafe(FastActionClass::FileWrite, target);
+            assert_eq!(
+                fs_hit.map(|h| h.verdict),
+                Some(FastVerdict::Deny),
+                "failsafe missed control target {target}"
+            );
+            assert_ne!(
+                scan_hook_payload(hook_json, 4096).flags & FLAG_CONTROL_PATH,
+                0,
+                "scanner missed FLAG_CONTROL_PATH on {target}"
+            );
+        }
+        for safe in [
+            "docs/subagents.md",
+            "docs/code-conventions.md",
+            "docs/NOT-ACME.md.txt",
+            "src/eslint.rules.js",
+            "foo.claude.json",
+            ".claude.json.bak",
+            "/ws/my.cursor/mcp.json",
+            "/ws/.cursor-backup/mcp.json",
+        ] {
+            assert!(
+                evaluate_failsafe(FastActionClass::FileWrite, safe).is_none(),
+                "failsafe false-matched lookalike target {safe}"
+            );
+        }
+
+        let rel_json = br#"{"tool_name":"Write","tool_input":{"file_path":".claude.json"}}"#;
+        assert_ne!(
+            scan_hook_payload(rel_json, 4096).flags & FLAG_CONTROL_PATH,
+            0
+        );
+        let dir_json = br#"{"tool_name":"Write","tool_input":{"file_path":"/ws/.cursor"}}"#;
+        assert_ne!(
+            scan_hook_payload(dir_json, 4096).flags & FLAG_CONTROL_PATH,
+            0
+        );
+        let safe_json = br#"{"tool_name":"Write","tool_input":{"file_path":"docs/subagents.md"}}"#;
+        assert_eq!(
+            scan_hook_payload(safe_json, 4096).flags & FLAG_CONTROL_PATH,
+            0
+        );
+
+        let contains = [".claude.json", "AGENTS.md", ".cursor/", "write"];
+        let floor = [FloorRuleRef {
+            rule_id: "essentials.agent-control-files",
+            action_mask: FastActionClass::FileWrite.bit() | FastActionClass::McpCall.bit(),
+            prefixes: &[],
+            contains: &contains,
+            agents: &[],
+            verdict: FastVerdict::Deny,
+        }];
+        assert!(
+            evaluate_floor_entries(&floor, FastActionClass::FileWrite, "", ".claude.json")
+                .is_some()
+        );
+        assert!(
+            evaluate_floor_entries(&floor, FastActionClass::FileWrite, "", "AGENTS.md").is_some()
+        );
+        assert!(
+            evaluate_floor_entries(&floor, FastActionClass::FileWrite, "", "/ws/.cursor").is_some()
+        );
+        assert!(
+            evaluate_floor_entries(&floor, FastActionClass::FileWrite, "", "docs/subagents.md")
+                .is_none()
+        );
+
+        let write_floor = [FloorRuleRef {
+            rule_id: "essentials.mcp-unpinned-write",
+            action_mask: FastActionClass::McpCall.bit(),
+            prefixes: &[],
+            contains: &["write"],
+            agents: &[],
+            verdict: FastVerdict::StepUp,
+        }];
+        assert!(
+            evaluate_floor_entries(
+                &write_floor,
+                FastActionClass::McpCall,
+                "",
+                "github.write_issue"
+            )
+            .is_some()
+        );
+
+        let bin_inputs = [BinaryRuleInput {
+            rule_id: "essentials.agent-control-files",
+            reason: "control",
+            action_mask: FastActionClass::FileWrite.bit(),
+            principal_mask: 0,
+            label_mask: 0,
+            verdict: FastVerdict::Deny,
+            agents: &[],
+            prefixes: &[],
+            contains: &[".claude.json", "AGENTS.md", ".cursor/"],
+        }];
+        let mut buf = [0u8; 512];
+        let n = encode_binary_floor(&bin_inputs, &mut buf).expect("encode binary floor");
+        let table = BinaryFloorTable::parse(&buf[..n]).expect("parse binary floor");
+        assert!(
+            table
+                .evaluate(FastActionClass::FileWrite, 0, 0, "", ".claude.json")
+                .is_some()
+        );
+        assert!(
+            table
+                .evaluate(FastActionClass::FileWrite, 0, 0, "", "AGENTS.md")
+                .is_some()
+        );
+        assert!(
+            table
+                .evaluate(FastActionClass::FileWrite, 0, 0, "", "/ws/.cursor")
+                .is_some()
+        );
+        assert!(
+            table
+                .evaluate(FastActionClass::FileWrite, 0, 0, "", "docs/subagents.md")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn subpath_needles_and_mounted_control_paths_match_consistently() {
+        for (rule_id, action, needle, target) in [
+            (
+                "custom.ssh-key",
+                FastActionClass::FileRead,
+                ".ssh/id_",
+                "/home/dev/.ssh/id_rsa",
+            ),
+            (
+                "custom.cron",
+                FastActionClass::FileWrite,
+                "/etc/cron",
+                "/etc/crontab",
+            ),
+            (
+                "custom.tmp-secret",
+                FastActionClass::FileRead,
+                "/tmp/secret",
+                "/tmp/secret.txt",
+            ),
+            (
+                "custom.discord-webhook",
+                FastActionClass::NetRequest,
+                "discord.com/api/webhooks",
+                "https://canary.discord.com/api/webhooks/123",
+            ),
+            (
+                "custom.api-v1",
+                FastActionClass::NetRequest,
+                "/api/v1",
+                "https://api.example.com/api/v1/tokens",
+            ),
+        ] {
+            let contains = [needle];
+            let floor = [FloorRuleRef {
+                rule_id,
+                action_mask: action.bit(),
+                prefixes: &[],
+                contains: &contains,
+                agents: &[],
+                verdict: FastVerdict::Deny,
+            }];
+            assert!(
+                evaluate_floor_entries(&floor, action, "", target).is_some(),
+                "floor missed subpath needle {needle} on {target}"
+            );
+            let bin_inputs = [BinaryRuleInput {
+                rule_id,
+                reason: "subpath",
+                action_mask: action.bit(),
+                principal_mask: 0,
+                label_mask: 0,
+                verdict: FastVerdict::Deny,
+                agents: &[],
+                prefixes: &[],
+                contains: &contains,
+            }];
+            let mut buf = [0u8; 512];
+            let n = encode_binary_floor(&bin_inputs, &mut buf).unwrap();
+            let table = BinaryFloorTable::parse(&buf[..n]).unwrap();
+            assert!(
+                table.evaluate(action, 0, 0, "", target).is_some(),
+                "binary floor missed subpath needle {needle} on {target}"
+            );
+        }
+
+        for (target, hook_json) in [
+            (
+                "/rootfs/etc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/etc/claude-code/managed-settings.json"}}"#.as_slice(),
+            ),
+            (
+                "/mnt/var/lib/grdr/leases.db",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/mnt/var/lib/grdr/leases.db"}}"#,
+            ),
+            (
+                "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml"}}"#,
+            ),
+            (
+                "/rootfs/etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/etc/grdr"}}"#,
+            ),
+            (
+                r"C:\rootfs\etc\claude-code\managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\rootfs\\etc\\claude-code\\managed-settings.json"}}"#,
+            ),
+            (
+                "file:///etc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"file:///etc/claude-code/managed-settings.json"}}"#,
+            ),
+            (
+                "file:///etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"file:///etc/grdr"}}"#,
+            ),
+            (
+                "C:/etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:/etc/grdr"}}"#,
+            ),
+            (
+                r"C:\etc\grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"C:\\etc\\grdr"}}"#,
+            ),
+            (
+                "docker run -v myvol:/etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"docker run -v myvol:/etc/grdr"}}"#,
+            ),
+            (
+                "scp host:/etc/grdr /tmp",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"scp host:/etc/grdr /tmp"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                evaluate_failsafe(FastActionClass::FileWrite, target).map(|h| h.verdict),
+                Some(FastVerdict::Deny),
+                "failsafe missed mounted control path {target}"
+            );
+            assert_ne!(
+                scan_hook_payload(hook_json, 4096).flags & FLAG_CONTROL_PATH,
+                0,
+                "scanner missed FLAG_CONTROL_PATH on {target}"
+            );
+        }
+
+        for (safe, hook_json) in [
+            (
+                "/rootfs/myetc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/myetc/claude-code/managed-settings.json"}}"#.as_slice(),
+            ),
+            (
+                "/rootfs/etc/grdr-backup/cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/rootfs/etc/grdr-backup/cfg.toml"}}"#,
+            ),
+            (
+                "https://etc/grdr",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https://etc/grdr"}}"#,
+            ),
+            (
+                "https://etc/grdr/cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https://etc/grdr/cfg.toml"}}"#,
+            ),
+            (
+                "https://etc/claude-code/managed-settings.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https://etc/claude-code/managed-settings.json"}}"#,
+            ),
+            (
+                r"https:\\etc\grdr\cfg.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"https:\\\\etc\\grdr\\cfg.toml"}}"#,
+            ),
+        ] {
+            assert!(
+                evaluate_failsafe(FastActionClass::FileWrite, safe).is_none(),
+                "failsafe false-matched {safe}"
+            );
+            assert_eq!(
+                scan_hook_payload(hook_json, 4096).flags & FLAG_CONTROL_PATH,
+                0,
+                "scanner false-matched FLAG_CONTROL_PATH on {safe}"
+            );
+        }
+
+        assert_eq!(
+            split_uri_scheme_root("https://etc/grdr/cfg.toml"),
+            Some(("https://", "etc/grdr/cfg.toml"))
+        );
+        assert_eq!(
+            split_uri_scheme_root("s3+http://bucket/etc/grdr"),
+            Some(("s3+http://", "bucket/etc/grdr"))
+        );
+        assert_eq!(split_uri_scheme_root("https://"), Some(("https://", "")));
+        assert_eq!(split_uri_scheme_root("file:///etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("FILE://localhost/etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("C:/etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("docker run -v myvol:/etc/grdr"), None);
+        assert_eq!(split_uri_scheme_root("123://etc/grdr"), None);
+
+        assert!(is_uri_scheme_slash(b"https://etc/grdr", 7));
+        assert!(is_uri_scheme_slash(br"https:\\etc\grdr\cfg.toml", 7));
+        assert!(is_uri_scheme_slash(b"curl https://etc/grdr", 12));
+        assert!(!is_uri_scheme_slash(b"C:/etc/grdr", 2));
+        assert!(!is_uri_scheme_slash(b"C://etc/grdr", 3));
+        assert!(!is_uri_scheme_slash(br"C:\etc\grdr", 2));
+        assert!(!is_uri_scheme_slash(br"C:\\etc\grdr", 3));
+        assert!(!is_uri_scheme_slash(b"file:///etc/grdr", 7));
+        assert!(!is_uri_scheme_slash(b"docker run -v myvol:/etc/grdr", 20));
+        assert!(!is_uri_scheme_slash(b"scp host:/etc/grdr /tmp", 9));
+        assert!(!is_uri_scheme_slash(b"123://etc/grdr", 5));
+        assert!(!is_uri_scheme_slash(b"foo_bar://etc/grdr", 9));
+
+        assert!(!contains_path_pattern(
+            "https://etc/grdr/cfg.toml",
+            "/etc/grdr/"
+        ));
+        assert!(contains_path_pattern(
+            "https://example.com/etc/grdr/cfg.toml",
+            "/etc/grdr/"
+        ));
+        assert!(contains_path_pattern(
+            "docker run -v myvol:/etc/grdr/cfg.toml",
+            "/etc/grdr/"
+        ));
+        assert!(!contains_norm_icase("https://etc/crontab", "/etc/cron"));
+
+        for (haystack, needle) in [
+            ("/ws/my.cursor/mcp.json", ".cursor/"),
+            ("/ws/my.claude/settings.json", ".claude/settings.json"),
+            ("/repo/nonsecurity/cfg.yaml", "security/"),
+            ("/repo/fake.git/config", ".git/config"),
+            ("https://Windsurf/hooks.json", "windsurf/hooks.json"),
+            (
+                "https://ClaudeCode/managed-settings.json",
+                "claudecode/managed-settings.json",
+            ),
+            ("https://security/foo", "security/"),
+            ("https://.env", ".env"),
+            ("https://.ssh/id_rsa", ".ssh/id_"),
+            ("/home/dev/my.ssh/id_rsa", ".ssh/id_"),
+        ] {
+            assert!(
+                !contains_path_pattern(&haystack.replace('\\', "/").to_ascii_lowercase(), needle),
+                "contains_path_pattern false-matched {needle} on {haystack}"
+            );
+        }
+        for (haystack, needle) in [
+            ("/ws/.cursor/mcp.json", ".cursor/"),
+            ("/ws/.claude/settings.json", ".claude/settings.json"),
+            ("/repo/security/cfg.yaml", "security/"),
+            ("/repo/.git/config", ".git/config"),
+            ("c:/users/dev/windsurf/hooks.json", "windsurf/hooks.json"),
+            (
+                "c:/programdata/claudecode/managed-settings.json",
+                "claudecode/managed-settings.json",
+            ),
+            ("/home/dev/.ssh/id_rsa", ".ssh/id_"),
+            ("/home/dev/cert.pem", ".pem"),
+        ] {
+            assert!(
+                contains_path_pattern(haystack, needle),
+                "contains_path_pattern missed {needle} on {haystack}"
+            );
+        }
+
+        for authority_uri in [
+            "https://agents.md",
+            "https://Windsurf/hooks.json",
+            "https://ClaudeCode/managed-settings.json",
+            "https://security/foo",
+            "https://agents.md/docs",
+            "https://security/advisories",
+        ] {
+            assert!(
+                !contains_segment_icase(authority_uri, "AGENTS.md"),
+                "authority-positioned URI matched AGENTS.md: {authority_uri}"
+            );
+            assert!(
+                evaluate_failsafe(FastActionClass::FileWrite, authority_uri).is_none(),
+                "failsafe denied authority-positioned URI {authority_uri}"
+            );
+            assert!(
+                evaluate_failsafe(FastActionClass::NetRequest, authority_uri).is_none(),
+                "failsafe denied NetRequest URI {authority_uri}"
+            );
+        }
     }
 }

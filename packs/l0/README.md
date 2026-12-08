@@ -11,6 +11,8 @@ Guardrails detections in the query languages of other security tools, so a SOC (
 
 ## Limits
 
+These files are generated: the agent programs come from the catalogue agent entries (`packs/catalogue/agents/`) through [`lists/l0-agent-images.yaml`](../lists/l0-agent-images.yaml). Run `cargo run -p grdr-interface-gen` after changing an agent; do not edit them by hand.
+
 Without the Guardrails sensor these rules only match direct children of known agent programs. The lineage tracking that follows deeper process trees needs the sensor.
 
 ## Use it
