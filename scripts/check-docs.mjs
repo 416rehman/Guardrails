@@ -346,29 +346,66 @@ export function checkPlansAndLifecycle(root) {
   if (!fs.existsSync(contractUpgradePath)) {
     errors.push('LC-2: missing contracts/upgrade-path.json');
   }
-  if (!fs.existsSync(rootUpgradePath)) {
-    errors.push('LC-2: missing upgrade-path.json');
+  if (fs.existsSync(rootUpgradePath)) {
+    errors.push('LC-2: legacy root upgrade-path.json must not exist (single source is contracts/upgrade-path.json)');
   }
-  const supHop = Number(supportRaw.match(/^max_upgrade_minor_hop\s*=\s*(\d+)/m)?.[1] ?? 0);
-  const supRollback = Number(supportRaw.match(/^rollback_window_minors\s*=\s*(\d+)/m)?.[1] ?? 0);
-  for (const [label, upPath] of [
-    ['contracts/upgrade-path.json', contractUpgradePath],
-    ['upgrade-path.json', rootUpgradePath],
-  ]) {
-    if (!fs.existsSync(upPath)) continue;
-    const upgrade = JSON.parse(fs.readFileSync(upPath, 'utf8'));
+  if (!supportRaw.includes('lifecycle_contract = "lifecycle.toml"')) {
+    errors.push('LC-1: contracts/support.toml missing lifecycle_contract linkage');
+  }
+  if (/^\[release_policy\]/m.test(supportRaw) || /^sensor_skew_(?:behind|ahead)\s*=/m.test(supportRaw)) {
+    errors.push('LC-1: contracts/support.toml still contains release_policy or sensor_skew keys owned by lifecycle.toml');
+  }
+
+  const lcHop = Number(lifecycleRaw.match(/^max_upgrade_minor_hop\s*=\s*(\d+)/m)?.[1] ?? 0);
+  const lcRollback = Number(lifecycleRaw.match(/^rollback_window_minors\s*=\s*(\d+)/m)?.[1] ?? 0);
+  const lcSkewBehind = Number(lifecycleRaw.match(/^behind_minors\s*=\s*(\d+)/m)?.[1] ?? -1);
+  const lcSkewAhead = Number(lifecycleRaw.match(/^ahead_minors\s*=\s*(\d+)/m)?.[1] ?? -1);
+
+  if (fs.existsSync(contractUpgradePath)) {
+    const upgrade = JSON.parse(fs.readFileSync(contractUpgradePath, 'utf8'));
     const hopVal = upgrade.max_upgrade_minor_hop ?? upgrade.max_minor_hop;
-    if (hopVal !== supHop || upgrade.rollback_window_minors !== supRollback) {
-      errors.push(`LC-2: ${label} bounds diverge from contracts/support.toml`);
+    if (hopVal !== lcHop || upgrade.rollback_window_minors !== lcRollback) {
+      errors.push('LC-2: contracts/upgrade-path.json bounds diverge from lifecycle.toml');
+    }
+    if (
+      lcSkewBehind >= 0 &&
+      lcSkewAhead >= 0 &&
+      upgrade.sensor_skew &&
+      (upgrade.sensor_skew.behind_minors !== lcSkewBehind || upgrade.sensor_skew.ahead_minors !== lcSkewAhead)
+    ) {
+      errors.push('LC-2: contracts/upgrade-path.json sensor_skew diverges from lifecycle.toml');
+    }
+    if (upgrade.guidance?.runbook && !fs.existsSync(path.join(root, upgrade.guidance.runbook))) {
+      errors.push(`LC-2: contracts/upgrade-path.json runbook missing: ${upgrade.guidance.runbook}`);
     }
     for (const p of upgrade.paths ?? []) {
       if (p.runbook && !fs.existsSync(path.join(root, p.runbook))) {
-        errors.push(`LC-2: ${label} runbook missing: ${p.runbook}`);
+        errors.push(`LC-2: contracts/upgrade-path.json runbook missing: ${p.runbook}`);
       }
     }
   }
   if (!lifecycleRaw.includes('contracts/support.toml')) {
     errors.push('LC-1: lifecycle.toml missing support_contract linkage');
+  }
+
+  const cargoLockPath = path.join(root, 'Cargo.lock');
+  if (fs.existsSync(cargoLockPath)) {
+    const cargoLock = fs.readFileSync(cargoLockPath, 'utf8');
+    const sqliteMatch = supportRaw.match(/^sqlite_embedded_via\s*=\s*"([^"]+)"/m)?.[1] ?? '';
+    const rusqliteVer = cargoLock.match(/\[\[package\]\]\s*name\s*=\s*"rusqlite"\s*version\s*=\s*"([^"]+)"/m)?.[1];
+    if (rusqliteVer && sqliteMatch !== `rusqlite-${rusqliteVer}`) {
+      errors.push(`LC-1: contracts/support.toml sqlite_embedded_via (${sqliteMatch}) diverges from Cargo.lock (rusqlite-${rusqliteVer})`);
+    }
+  }
+
+  const distPath = path.join(root, 'deploy/release/dist.toml');
+  if (fs.existsSync(distPath)) {
+    const distRaw = fs.readFileSync(distPath, 'utf8');
+    const lcDefChan = lifecycleRaw.match(/^\[channels\][\s\S]*?^default\s*=\s*"([^"]+)"/m)?.[1];
+    const distDefChan = distRaw.match(/^channel_default\s*=\s*"([^"]+)"/m)?.[1];
+    if (lcDefChan && distDefChan && lcDefChan !== distDefChan) {
+      errors.push(`LC-1: deploy/release/dist.toml channel_default (${distDefChan}) diverges from lifecycle.toml (${lcDefChan})`);
+    }
   }
 
   return errors;

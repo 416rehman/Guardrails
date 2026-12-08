@@ -14,7 +14,7 @@ use grdr_crypto::verify_ed25519_raw;
 use grdr_llm_proto::a2a::{parse_a2a_agent_card, parse_a2a_request};
 use grdr_llm_proto::a2a_grpc::{is_a2a_grpc_request, parse_a2a_grpc_request};
 use grdr_llm_proto::providers::{inspect_llm_http_request, parse_sigv4_request};
-use grdr_llm_proto::realtime::{parse_realtime_frame_json, parse_ws_frames};
+use grdr_llm_proto::realtime::parse_realtime_frame_json;
 use grdr_llm_proto::schema::{
     GENERIC_PROVIDER_ID, ProviderProtocolKind, ProviderSchemaRegistry, ProviderSchemaSpec,
 };
@@ -24,7 +24,13 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
 use uuid::Uuid;
 
-use crate::ProxyError;
+pub(crate) use crate::request_inspect::resolve_route_spec;
+use crate::request_inspect::{
+    ATTR_A2A_PUSH_WEBHOOK_URL, canonical_spec_host, inspect_realtime_ws_frames,
+    scan_body_streaming_for_secrets, vet_a2a_push_webhook_url_static,
+};
+use crate::tenant_extract::populate_request_policy_attributes;
+use crate::{ProxyError, TenantHeaderPolicy};
 
 pub struct ProxyAttemptInput<'a> {
     pub session_id: &'a str,
@@ -35,6 +41,13 @@ pub struct ProxyAttemptInput<'a> {
     pub headers: &'a HeaderMap,
     pub body: &'a [u8],
     pub trusted_a2a_keys: &'a BTreeMap<String, [u8; 32]>,
+}
+
+struct InspectedRoutePayload {
+    action_class: ActionClass,
+    summary: String,
+    push_webhook_url: Option<String>,
+    extra_scan_bytes: Vec<u8>,
 }
 
 struct InspectContext<'a> {
@@ -147,7 +160,10 @@ pub fn build_upstream_url(base: &Url, tail: &str) -> Result<String, ProxyError> 
     Ok(parsed.to_string())
 }
 
-pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt, ProxyError> {
+pub fn build_proxy_attempt_with_tenant(
+    input: ProxyAttemptInput<'_>,
+    configured_tenant: Option<&TenantHeaderPolicy>,
+) -> Result<ActionAttempt, ProxyError> {
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::Transport(format!("wall clock unavailable: {e}")))?;
@@ -162,8 +178,10 @@ pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
-    let sigv4_note = parse_sigv4_request(&target_path, &header_pairs)
-        .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?
+    let sigv4_meta = parse_sigv4_request(&target_path, &header_pairs)
+        .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
+    let sigv4_note = sigv4_meta
+        .as_ref()
         .map(|s| format!(" sigv4_region={} sigv4_svc={}", s.region, s.service))
         .unwrap_or_default();
 
@@ -188,7 +206,30 @@ pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt
         sigv4_note: &sigv4_note,
         now_s: now.as_second(),
     };
-    let (action_class, summary) = inspect_route_payload_ctx(&ctx, &input)?;
+    let payload = inspect_route_payload_ctx(&ctx, &input)?;
+    let mut attributes = BTreeMap::new();
+    if let Some(ref webhook_url) = payload.push_webhook_url {
+        vet_a2a_push_webhook_url_static(
+            webhook_url,
+            crate::egress::LoopbackUpstreamPolicy::AllowExplicitLoopbackUpstreams,
+        )?;
+        attributes.insert(ATTR_A2A_PUSH_WEBHOOK_URL.into(), webhook_url.clone());
+    }
+    let body_scan = scan_body_streaming_for_secrets(input.body)?;
+    let ws_scan = if body_scan.detected || payload.extra_scan_bytes.is_empty() {
+        body_scan
+    } else {
+        scan_body_streaming_for_secrets(&payload.extra_scan_bytes)?
+    };
+    populate_request_policy_attributes(
+        input.headers,
+        input.target_url,
+        input.route_host,
+        sigv4_meta.as_ref(),
+        &ws_scan,
+        configured_tenant,
+        &mut attributes,
+    );
 
     Ok(ActionAttempt {
         id: format!("att_{}", Uuid::now_v7().simple()),
@@ -196,12 +237,13 @@ pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt
         device_id: "dev-local".into(),
         device_name: "local-host".into(),
         agent_name: input.agent_name.to_owned(),
-        action_class,
+        action_class: payload.action_class,
         control_point: ControlPoint::Proxy,
         target: input.target_url.to_owned(),
-        summary: sanitize_untrusted_text(&summary),
+        summary: sanitize_untrusted_text(&payload.summary),
         timestamp: now,
         provenance: ProvenanceSource::Mediated,
+        attributes,
         ..Default::default()
     })
 }
@@ -209,7 +251,7 @@ pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt
 fn inspect_route_payload_ctx(
     ctx: &InspectContext<'_>,
     input: &ProxyAttemptInput<'_>,
-) -> Result<(ActionClass, String), ProxyError> {
+) -> Result<InspectedRoutePayload, ProxyError> {
     let ct_hdr = input
         .headers
         .get("content-type")
@@ -221,13 +263,15 @@ fn inspect_route_payload_ctx(
             .and_then(|v| v.to_str().ok());
         let insp = parse_a2a_grpc_request(ctx.target_path, ct_hdr, grpc_enc, input.body)
             .map_err(|e| ProxyError::Sr39Rejected(format!("invalid A2A gRPC frame: {e}")))?;
-        return Ok((
-            ActionClass::AgentSpawn,
-            format!(
+        return Ok(InspectedRoutePayload {
+            action_class: ActionClass::AgentSpawn,
+            summary: format!(
                 "a2a-grpc method={:?} parts={}{}",
                 insp.parsed.method_kind, insp.parsed.part_count, ctx.sigv4_note
             ),
-        ));
+            push_webhook_url: insp.parsed.push_webhook_url,
+            extra_scan_bytes: Vec::new(),
+        });
     }
 
     let protocol_kind = ctx.spec.map(|s| s.protocol_kind);
@@ -252,56 +296,84 @@ fn inspect_route_payload_ctx(
                         "GRDR-PROXY-0003: A2A AgentCard JWS verification failed: {e}"
                     ))
                 })?;
-            return Ok((
-                ActionClass::AgentSpawn,
-                format!(
+            return Ok(InspectedRoutePayload {
+                action_class: ActionClass::AgentSpawn,
+                summary: format!(
                     "a2a-agent-card name={} key={}",
                     verified.metadata().name,
                     verified.verified_key_id().unwrap_or("unknown")
                 ),
-            ));
+                push_webhook_url: None,
+                extra_scan_bytes: Vec::new(),
+            });
         }
         let parsed = parse_a2a_request(ctx.target_path, input.body)
             .map_err(|e| ProxyError::Sr39Rejected(format!("invalid A2A 1.0.1 frame: {e}")))?;
-        return Ok((
-            ActionClass::AgentSpawn,
-            format!(
+        return Ok(InspectedRoutePayload {
+            action_class: ActionClass::AgentSpawn,
+            summary: format!(
                 "a2a method={:?} parts={}{}",
                 parsed.method_kind, parsed.part_count, ctx.sigv4_note
             ),
-        ));
+            push_webhook_url: parsed.push_webhook_url,
+            extra_scan_bytes: Vec::new(),
+        });
     }
 
     if protocol_kind == Some(ProviderProtocolKind::RealtimeWs) && !input.body.is_empty() {
         if input.body.first() == Some(&b'{') {
             let rt = parse_realtime_frame_json(input.body)
                 .map_err(|e| ProxyError::Sr39Rejected(format!("invalid realtime JSON: {e}")))?;
-            return Ok((
-                ActionClass::LlmRequest,
-                format!(
-                    "realtime event={} tools={}{}",
+            let tool_note = if rt.tools.is_empty() {
+                String::new()
+            } else {
+                format!(" tools_list={}", rt.tools.join(","))
+            };
+            return Ok(InspectedRoutePayload {
+                action_class: ActionClass::LlmRequest,
+                summary: format!(
+                    "realtime event={} tools={}{}{}",
                     rt.event_type,
                     rt.tools.len(),
+                    tool_note,
                     ctx.sigv4_note
                 ),
-            ));
+                push_webhook_url: None,
+                extra_scan_bytes: Vec::new(),
+            });
         }
-        let (ws_frames, _) = parse_ws_frames(input.body, MAX_LLM_REQUEST_BYTES)
-            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid realtime WS frame: {e}")))?;
-        return Ok((
-            ActionClass::LlmRequest,
-            format!("realtime ws_frames={}{}", ws_frames.len(), ctx.sigv4_note),
-        ));
+        let ws = inspect_realtime_ws_frames(input.body)?;
+        let tools_vec: Vec<&str> = ws.tools.iter().map(String::as_str).collect();
+        let tool_note = if tools_vec.is_empty() {
+            String::new()
+        } else {
+            format!(" tools_list={}", tools_vec.join(","))
+        };
+        return Ok(InspectedRoutePayload {
+            action_class: ActionClass::LlmRequest,
+            summary: format!(
+                "realtime ws_frames={} events={} tools={}{}{}",
+                ws.frame_count,
+                ws.event_types.join(","),
+                ws.tools.len(),
+                tool_note,
+                ctx.sigv4_note
+            ),
+            push_webhook_url: None,
+            extra_scan_bytes: ws.decoded_json_bytes,
+        });
     }
 
     if input.body.is_empty() {
-        return Ok((
-            ActionClass::NetRequest,
-            format!(
+        return Ok(InspectedRoutePayload {
+            action_class: ActionClass::NetRequest,
+            summary: format!(
                 "http route request target={}{}",
                 input.target_url, ctx.sigv4_note
             ),
-        ));
+            push_webhook_url: None,
+            extra_scan_bytes: Vec::new(),
+        });
     }
 
     let effective_host = if ctx.host_matched_spec {
@@ -333,9 +405,9 @@ fn inspect_route_payload_ctx(
                 || insp.meta.message_count > 0
                 || !insp.meta.tool_names.is_empty()
             {
-                Ok((
-                    ActionClass::LlmRequest,
-                    format!(
+                Ok(InspectedRoutePayload {
+                    action_class: ActionClass::LlmRequest,
+                    summary: format!(
                         "provider={} model={} msgs={} tools={}{}",
                         insp.meta.provider,
                         insp.meta.model.as_deref().unwrap_or("unspecified"),
@@ -343,15 +415,19 @@ fn inspect_route_payload_ctx(
                         insp.meta.tool_names.len(),
                         ctx.sigv4_note
                     ),
-                ))
+                    push_webhook_url: None,
+                    extra_scan_bytes: Vec::new(),
+                })
             } else {
-                Ok((
-                    ActionClass::NetRequest,
-                    format!(
+                Ok(InspectedRoutePayload {
+                    action_class: ActionClass::NetRequest,
+                    summary: format!(
                         "http route request target={}{}",
                         input.target_url, ctx.sigv4_note
                     ),
-                ))
+                    push_webhook_url: None,
+                    extra_scan_bytes: Vec::new(),
+                })
             }
         }
         Err(err) => {
@@ -364,64 +440,18 @@ fn inspect_route_payload_ctx(
                     "malformed LLM HTTP request payload: {err}"
                 )))
             } else {
-                Ok((
-                    ActionClass::NetRequest,
-                    format!(
+                Ok(InspectedRoutePayload {
+                    action_class: ActionClass::NetRequest,
+                    summary: format!(
                         "http route request target={}{}",
                         input.target_url, ctx.sigv4_note
                     ),
-                ))
+                    push_webhook_url: None,
+                    extra_scan_bytes: Vec::new(),
+                })
             }
         }
     }
-}
-
-fn canonical_spec_host(spec: &ProviderSchemaSpec, fallback_host: &str) -> String {
-    let Some(pat) = spec.host_patterns.first() else {
-        return fallback_host.to_owned();
-    };
-    if pat.starts_with('.') {
-        format!("bedrock{pat}")
-    } else if pat.starts_with('-') {
-        format!("us{pat}")
-    } else {
-        pat.clone()
-    }
-}
-
-pub(crate) fn resolve_route_spec<'a>(
-    registry: &'a ProviderSchemaRegistry,
-    provider: &str,
-    matched_spec: Option<&'a ProviderSchemaSpec>,
-) -> Option<&'a ProviderSchemaSpec> {
-    let lower = provider.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return matched_spec;
-    }
-    for spec in registry.providers() {
-        let id_lower = spec.id.to_ascii_lowercase();
-        let label_lower = spec.display_label().to_ascii_lowercase();
-        if lower == id_lower
-            || lower == label_lower
-            || spec.host_patterns.iter().any(|p| lower.contains(p))
-            || lower.contains(&id_lower)
-        {
-            return Some(spec);
-        }
-    }
-    if lower.contains("a2a") {
-        return registry
-            .providers()
-            .iter()
-            .find(|s| s.protocol_kind == ProviderProtocolKind::A2a);
-    }
-    if lower.contains("realtime") {
-        return registry
-            .providers()
-            .iter()
-            .find(|s| s.protocol_kind == ProviderProtocolKind::RealtimeWs);
-    }
-    matched_spec
 }
 
 pub fn bad_gateway_response(err: &ProxyError) -> Response {

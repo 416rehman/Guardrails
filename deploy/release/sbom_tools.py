@@ -78,33 +78,100 @@ def validate_fips_sbom_document(
             )
 
 
-def _load_cargo_lock_hashes(root: Path) -> dict[tuple[str, str], str]:
-    lock_path = root / "Cargo.lock"
-    if not lock_path.is_file():
-        return {}
-    lock_data = tomllib.loads(lock_path.read_text("utf-8"))
+def _load_cargo_lock_hashes(
+    root: Path, manifest_paths: list[Path] | None = None
+) -> dict[tuple[str, str], str]:
+    lock_candidates = [root / "Cargo.lock"]
+    for mpath in manifest_paths or []:
+        resolved = mpath if mpath.is_absolute() else (root / mpath)
+        lock_candidates.append(resolved.parent / "Cargo.lock")
     out: dict[tuple[str, str], str] = {}
-    for pkg in lock_data.get("package", []):
-        name = str(pkg.get("name", ""))
-        version = str(pkg.get("version", ""))
-        checksum = str(pkg.get("checksum", ""))
-        if name and version and checksum:
-            out[(name, version)] = checksum
+    seen: set[Path] = set()
+    for lock_path in lock_candidates:
+        resolved_lock = lock_path.resolve()
+        if resolved_lock in seen or not resolved_lock.is_file():
+            continue
+        seen.add(resolved_lock)
+        lock_data = tomllib.loads(resolved_lock.read_text("utf-8"))
+        for pkg in lock_data.get("package", []):
+            name = str(pkg.get("name", ""))
+            version = str(pkg.get("version", ""))
+            checksum = str(pkg.get("checksum", ""))
+            if name and version and checksum:
+                out[(name, version)] = checksum
     return out
 
 
-def load_cargo_metadata(
-    root: Path = ROOT, fips_enabled: bool = False, target_triple: str | None = None
+def _run_cargo_metadata(
+    cwd: Path,
+    fips_enabled: bool = False,
+    target_triple: str | None = None,
+    manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     cmd = ["cargo", "metadata", "--locked", "--format-version", "1"]
+    if manifest_path is not None:
+        cmd.extend(["--manifest-path", str(manifest_path)])
     if target_triple:
         cmd.extend(["--filter-platform", target_triple])
     if fips_enabled:
         cmd.extend(["--features", "grdr-crypto/fips"])
-    proc = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8", check=False)
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, encoding="utf-8", check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"cargo metadata failed ({proc.returncode}): {(proc.stderr or '').strip()}")
     return json.loads(proc.stdout)
+
+
+def load_cargo_metadata(
+    root: Path = ROOT,
+    fips_enabled: bool = False,
+    target_triple: str | None = None,
+    manifest_paths: list[Path] | None = None,
+) -> dict[str, Any]:
+    base = _run_cargo_metadata(root, fips_enabled=fips_enabled, target_triple=target_triple)
+    if not manifest_paths:
+        return base
+    pkg_by_id: dict[str, dict[str, Any]] = {p["id"]: p for p in base.get("packages", [])}
+    nodes_by_id: dict[str, dict[str, Any]] = {
+        n["id"]: n for n in base.get("resolve", {}).get("nodes", [])
+    }
+    members: list[str] = list(base.get("workspace_members", []))
+    seen_members = set(members)
+    for mpath in manifest_paths:
+        resolved = mpath if mpath.is_absolute() else (root / mpath)
+        extra = _run_cargo_metadata(
+            root, fips_enabled=False, target_triple=target_triple, manifest_path=resolved
+        )
+        for p in extra.get("packages", []):
+            pkg_by_id.setdefault(p["id"], p)
+        for n in extra.get("resolve", {}).get("nodes", []):
+            nodes_by_id.setdefault(n["id"], n)
+        for mid in extra.get("workspace_members", []):
+            if mid not in seen_members:
+                seen_members.add(mid)
+                members.append(mid)
+    merged = dict(base)
+    merged["packages"] = list(pkg_by_id.values())
+    merged["workspace_members"] = members
+    merged.setdefault("resolve", {})
+    merged["resolve"] = dict(merged["resolve"])
+    merged["resolve"]["nodes"] = list(nodes_by_id.values())
+    return merged
+
+
+def _select_root_package_ids(
+    pkg_by_id: dict[str, dict[str, Any]],
+    member_ids: set[str],
+    packages: list[str] | None,
+) -> list[str]:
+    if not packages:
+        return list(member_ids)
+    wanted = set(packages)
+    roots = [pid for pid, pkg in pkg_by_id.items() if pkg.get("name") in wanted and pid in member_ids]
+    found_names = {pkg_by_id[pid]["name"] for pid in roots}
+    if len(found_names) != len(wanted):
+        missing = sorted(wanted - found_names)
+        raise ValueError(f"requested SBOM root packages not found in workspace: {missing}")
+    return roots
 
 
 def generate_workspace_sbom(
@@ -116,31 +183,25 @@ def generate_workspace_sbom(
     packages: list[str] | None = None,
     root: Path = ROOT,
     cargo_metadata_doc: dict[str, Any] | None = None,
+    manifest_paths: list[Path] | None = None,
 ) -> dict[str, Any]:
     fips_policy = load_fips_policy(root)
     if target_os == "macos" and fips_enabled:
         raise ValueError("macOS carries no FIPS build or claim")
 
     meta = cargo_metadata_doc or load_cargo_metadata(
-        root=root, fips_enabled=fips_enabled, target_triple=target_triple
+        root=root,
+        fips_enabled=fips_enabled,
+        target_triple=target_triple,
+        manifest_paths=manifest_paths,
     )
-    lock_hashes = _load_cargo_lock_hashes(root)
+    lock_hashes = _load_cargo_lock_hashes(root, manifest_paths=manifest_paths)
 
     pkg_by_id = {pkg["id"]: pkg for pkg in meta.get("packages", [])}
     resolve_nodes = {n["id"]: n for n in meta.get("resolve", {}).get("nodes", [])}
 
-    selected_roots: list[str] = []
-    if packages:
-        wanted = set(packages)
-        for pid, pkg in pkg_by_id.items():
-            if pkg.get("name") in wanted and pid in set(meta.get("workspace_members", [])):
-                selected_roots.append(pid)
-        if len(selected_roots) != len(wanted):
-            found_names = {pkg_by_id[pid]["name"] for pid in selected_roots}
-            missing = sorted(wanted - found_names)
-            raise ValueError(f"requested SBOM root packages not found in workspace: {missing}")
-    else:
-        selected_roots = list(meta.get("workspace_members", []))
+    member_ids = set(meta.get("workspace_members", []))
+    selected_roots = _select_root_package_ids(pkg_by_id, member_ids, packages)
 
     visited: set[str] = set()
     queue = list(selected_roots)
@@ -158,12 +219,16 @@ def generate_workspace_sbom(
 
     components: list[dict[str, Any]] = []
     bom_refs: dict[str, str] = {}
-    for pid in sorted(visited, key=lambda i: (pkg_by_id[i]["name"], pkg_by_id[i]["version"])):
+    seen_purls: set[str] = set()
+    for pid in sorted(visited, key=lambda i: (pkg_by_id[i]["name"], pkg_by_id[i]["version"], i)):
         pkg = pkg_by_id[pid]
         name = pkg["name"]
         ver = pkg["version"]
         purl = f"pkg:cargo/{name}@{ver}"
         bom_refs[pid] = purl
+        if purl in seen_purls:
+            continue
+        seen_purls.add(purl)
         comp: dict[str, Any] = {
             "type": "library",
             "bom-ref": purl,
@@ -179,17 +244,18 @@ def generate_workspace_sbom(
             comp["hashes"] = [{"alg": "SHA-256", "content": digest}]
         components.append(comp)
 
-    dependencies: list[dict[str, Any]] = []
-    for pid in sorted(visited, key=lambda i: bom_refs[i]):
+    dep_map: dict[str, set[str]] = {}
+    for pid in visited:
+        ref = bom_refs[pid]
         node = resolve_nodes.get(pid, {})
-        depends_on = sorted(
-            {
-                bom_refs[d["pkg"]]
-                for d in node.get("deps", [])
-                if d.get("pkg") in bom_refs
-            }
-        )
-        dependencies.append({"ref": bom_refs[pid], "dependsOn": depends_on})
+        bucket = dep_map.setdefault(ref, set())
+        for d in node.get("deps", []):
+            dep_id = d.get("pkg")
+            if dep_id in bom_refs:
+                bucket.add(bom_refs[dep_id])
+    dependencies: list[dict[str, Any]] = [
+        {"ref": ref, "dependsOn": sorted(deps)} for ref, deps in sorted(dep_map.items())
+    ]
 
     props: list[dict[str, str]] = [
         {"name": "grdr:target-triple", "value": target_triple},
@@ -245,6 +311,7 @@ def cross_check_sbom(
     packages: list[str] | None = None,
     root: Path = ROOT,
     cargo_metadata_doc: dict[str, Any] | None = None,
+    manifest_paths: list[Path] | None = None,
 ) -> int:
     if sbom_doc.get("bomFormat") != "CycloneDX":
         raise ValueError("SBOM must use bomFormat='CycloneDX'")
@@ -253,17 +320,17 @@ def cross_check_sbom(
         raise ValueError("CycloneDX SBOM must contain non-empty 'components'")
 
     meta = cargo_metadata_doc or load_cargo_metadata(
-        root=root, fips_enabled=fips_enabled, target_triple=target_triple
+        root=root,
+        fips_enabled=fips_enabled,
+        target_triple=target_triple,
+        manifest_paths=manifest_paths,
     )
-    lock_hashes = _load_cargo_lock_hashes(root)
+    lock_hashes = _load_cargo_lock_hashes(root, manifest_paths=manifest_paths)
     pkg_by_id = {pkg["id"]: pkg for pkg in meta.get("packages", [])}
     resolve_nodes = {n["id"]: n for n in meta.get("resolve", {}).get("nodes", [])}
 
-    roots = (
-        [pid for pid, pkg in pkg_by_id.items() if pkg.get("name") in set(packages)]
-        if packages
-        else list(meta.get("workspace_members", []))
-    )
+    member_ids = set(meta.get("workspace_members", []))
+    roots = _select_root_package_ids(pkg_by_id, member_ids, packages)
     expected: set[tuple[str, str]] = set()
     queue = list(roots)
     seen: set[str] = set()
