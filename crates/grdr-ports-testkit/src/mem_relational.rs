@@ -373,6 +373,21 @@ impl OperatorKvRepo for MemoryRelationalStore {
         g.op_kv.remove(&(namespace.into(), key.into()));
         Ok(())
     }
+
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        let slot = (namespace.to_owned(), key.to_owned());
+        if g.op_kv.get(&slot).map(String::as_str) != Some(expected) {
+            return Ok(false);
+        }
+        g.op_kv.remove(&slot);
+        Ok(true)
+    }
 }
 
 impl RelationalStorePort for MemoryRelationalStore {

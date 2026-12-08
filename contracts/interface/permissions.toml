@@ -184,3 +184,7 @@ realm = "operator"
 [[permission]]
 id = "operator.backups.manage"
 realm = "operator"
+
+[[permission]]
+id = "operator.support.manage"
+realm = "operator"
