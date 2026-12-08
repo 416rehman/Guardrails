@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 use clap::Args;
 use grdr_model::InstallProfile;
@@ -23,6 +25,8 @@ use crate::fs_safe::{
     remove_regular_file_nofollow_status,
 };
 use crate::uninstall_auth::{AuthorisationError, verify_authorisation};
+#[cfg(any(windows, test))]
+use crate::uninstall_host::WindowsServiceState;
 use crate::uninstall_host::{Host, OsHost};
 use crate::uninstall_plan::{Manifest, PlanOptions, Step, manifest};
 use crate::uninstall_restore::{RestoredFile, restore_all};
@@ -173,15 +177,6 @@ pub(crate) fn execute(
     let home = env.current.as_ref().map(|(home, _)| home.as_path());
     data_dirs.retain(|dir| is_removable(dir, home));
 
-    if !args.keep_data
-        && let Some(dirs) = protected_dir
-        && let Err(err) = host.delete_device_key(&dirs.data_dir)
-    {
-        report.notes.push(format!(
-            "The device key could not be deleted from its key store: {err}"
-        ));
-    }
-
     // Services, accounts and the package belong to a system install. A per-user install has
     // only its own settings and data.
     let system_install = args.package_removal || protected_dir.is_some();
@@ -202,6 +197,14 @@ pub(crate) fn execute(
     };
     for step in &steps {
         run_step(step, host, &mut report)?;
+    }
+    if !args.keep_data
+        && let Some(dirs) = protected_dir
+        && let Err(err) = host.delete_device_key(&dirs.data_dir)
+    {
+        report.notes.push(format!(
+            "The device key could not be deleted from its key store: {err}"
+        ));
     }
     Ok(report)
 }
@@ -281,6 +284,21 @@ fn run_step(
             Err(err) if *tolerate => report.notes.push(format!("`{program}`: {err}")),
             Err(err) => return Err(step_failed(program, &err)),
         },
+        Step::WaitServiceStopped {
+            service,
+            timeout_ms,
+            poll_ms,
+        } => {
+            #[cfg(any(windows, test))]
+            wait_for_service_stopped(service, *timeout_ms, *poll_ms, host)?;
+            #[cfg(not(any(windows, test)))]
+            return Err(step_failed(
+                service,
+                &format!(
+                    "Windows SCM service stop wait (timeout {timeout_ms} ms, poll {poll_ms} ms) is only supported on Windows"
+                ),
+            ));
+        }
         Step::RemoveTree(dir) => {
             if remove_dir_tree_nofollow_status(dir)
                 .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?
@@ -336,6 +354,42 @@ fn run_step(
         },
     }
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_service_stopped(
+    service: &str,
+    timeout_ms: u64,
+    poll_ms: u64,
+    host: &dyn Host,
+) -> Result<(), UninstallError> {
+    let timeout = Duration::from_millis(timeout_ms);
+    let poll = Duration::from_millis(poll_ms.max(1));
+    let start = host.monotonic_time();
+    loop {
+        let state = host
+            .windows_service_state(service)
+            .map_err(|err| step_failed(service, &err))?;
+        if matches!(
+            state,
+            WindowsServiceState::Stopped | WindowsServiceState::NotInstalled
+        ) {
+            return Ok(());
+        }
+        let remaining = timeout.checked_sub(host.monotonic_time().saturating_sub(start));
+        match remaining {
+            Some(rem) if !rem.is_zero() => host.sleep(poll.min(rem)),
+            _ => {
+                return Err(step_failed(
+                    service,
+                    &format!(
+                        "service did not reach STOPPED within {timeout_ms} ms (last state: {})",
+                        state.label()
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 fn require_success(argv: &[String], host: &dyn Host) -> Result<(), UninstallError> {

@@ -49,6 +49,25 @@ fn sensor_host_starts_in_observe_mode_and_reports_coverage_on_current_os() {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn invalid_windows_etw_config_reports_etw_start_failed_unavailable() {
+    use grdr_sensor_host::{SensorReasonCode, WindowsEtwConfig};
+
+    let mut config = SensorHostConfig::observe("dev-host-win-err", "test-host");
+    config.windows.etw = WindowsEtwConfig::Invalid("untrusted manifest".to_owned());
+    let mut host = SensorHost::start(config);
+    assert!(host.poll(4).is_empty());
+    let reports = host.reports();
+    let win = reports.first().expect("windows-etw report");
+    assert_eq!(win.source, "windows-etw");
+    let SensorCoverage::Unavailable(reason) = &win.coverage else {
+        panic!("expected Unavailable when etw config is invalid");
+    };
+    assert_eq!(reason.code, SensorReasonCode::EtwStartFailed);
+    assert!(reason.detail.contains("untrusted manifest"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn missing_trusted_kernel_object_key_falls_back_to_procfs_and_reports_kernel_object_failed() {

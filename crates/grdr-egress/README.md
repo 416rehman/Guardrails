@@ -12,7 +12,7 @@ The one way Guardrails sends data out to other systems: SIEM exports, chat and p
 - **Allowed internal ranges**: an organisation administrator may allow internal ranges (CIDR) for on-site destinations, for example an air-gapped SIEM (`OrgEgressSettings`). Plain `http` and syslog without TLS are accepted only inside those ranges.
 - **Pinned DNS**: a destination is resolved once, every address is checked, and the connection goes to the checked address (`pin_url`, `pin_host_port`). Redirects are refused.
 - **Timeouts and caps** from `[egress.delivery]` in `contracts/limits.toml`, with organisation overrides inside its bounds (`EgressPolicy`).
-- **TLS** with the operating system's roots (`default_tls_client_config`, `connect_tls`).
+- **TLS** with the operating system's roots (`default_tls_client_config`, `connect_tls`), or explicit PEM CA roots attached via `EgressPolicy::with_custom_ca_pem` for private on-site endpoints.
 - **One delivery outcome** for every destination (`DeliveryOutcome`).
 
 ## Use it
