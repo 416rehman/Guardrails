@@ -209,14 +209,14 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "b9e3cd1a0560157980016d6b3e16c667abb7d13773760a953cc6397fda418467",
-      "bytes": 51181
+      "sha256": "9c233906f1599331b805927a3b29666e4a068ada368cb1ff1f42ad3c7c4a4942",
+      "bytes": 51281
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "921108380e2f9327c866326265b5d2db11b5756751bcd3fbf5e3a1031fba3d35",
-      "bytes": 2206
+      "sha256": "b0b1aa169b8c038df93ffcae9f9411655b2b1abd0253a643b90994612480c191",
+      "bytes": 2239
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",

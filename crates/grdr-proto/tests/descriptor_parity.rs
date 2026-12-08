@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_proto::api::operator as operator_rpc;
+use grdr_proto::api::operator_support;
 use grdr_proto::canonical::{
     bootstrap,
     common_types::{
@@ -920,6 +921,58 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_rpc::RunBackupDrillResponse::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.RequestSupportAccessRequest",
+            operator_support::RequestSupportAccessRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RequestSupportAccessResponse",
+            operator_support::RequestSupportAccessResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveBreakGlassRequest",
+            operator_support::ApproveBreakGlassRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveBreakGlassResponse",
+            operator_support::ApproveBreakGlassResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.EndSupportAccessRequest",
+            operator_support::EndSupportAccessRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.EndSupportAccessResponse",
+            operator_support::EndSupportAccessResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RevokeBreakGlassRequest",
+            operator_support::RevokeBreakGlassRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RevokeBreakGlassResponse",
+            operator_support::RevokeBreakGlassResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListSupportGrantsRequest",
+            operator_support::ListSupportGrantsRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListSupportGrantsResponse",
+            operator_support::ListSupportGrantsResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationOverviewRequest",
+            operator_support::GetOrganisationOverviewRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest",
+            operator_support::ListOrganisationAuditEventsRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse",
+            operator_support::ListOrganisationAuditEventsResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.ServerCertificateRotation",
             operator_rpc::ServerCertificateRotation::KNOWN_TAGS,
         ),
@@ -993,5 +1046,87 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         &&[1u32, 2u32][..],
         "ProtoDuration KNOWN_TAGS",
     )?;
+    Ok(())
+}
+
+#[test]
+fn generated_enum_tables_match_embedded_descriptor() -> Result<(), String> {
+    let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
+    let expected_rust =
+        grdr_proto::enum_codegen::render_rust_enum_tables(&set).map_err(|e| e.to_string())?;
+    let actual_rust = include_str!("../src/common/enum_tables.rs").replace("\r\n", "\n");
+    ensure_eq(
+        &actual_rust,
+        &expected_rust,
+        "crates/grdr-proto/src/common/enum_tables.rs drifted from proto.binpb; run `cargo run -p grdr-proto --example gen_enum_tables`",
+    )?;
+
+    let expected_ts =
+        grdr_proto::enum_codegen::render_ts_enum_tables(&set).map_err(|e| e.to_string())?;
+    let actual_ts =
+        include_str!("../../../web/packages/api/src/enum_tables.ts").replace("\r\n", "\n");
+    ensure_eq(
+        &actual_ts,
+        &expected_ts,
+        "web/packages/api/src/enum_tables.ts drifted from proto.binpb; run `cargo run -p grdr-proto --example gen_enum_tables`",
+    )?;
+
+    for table in grdr_proto::common::enum_tables::COMMON_ENUM_TABLES {
+        ensure(
+            !table.entries.is_empty(),
+            format!("generated enum table {} is empty", table.enum_name),
+        )?;
+        let mut seen_numbers = BTreeSet::new();
+        let mut seen_proto = BTreeSet::new();
+        let mut seen_wire = BTreeSet::new();
+        for entry in table.entries {
+            ensure(
+                entry.number > 0,
+                format!(
+                    "{} entry {} must be non-zero",
+                    table.enum_name, entry.proto_name
+                ),
+            )?;
+            ensure(
+                seen_numbers.insert(entry.number),
+                format!("{} duplicate number {}", table.enum_name, entry.number),
+            )?;
+            ensure(
+                seen_proto.insert(entry.proto_name),
+                format!(
+                    "{} duplicate proto_name {}",
+                    table.enum_name, entry.proto_name
+                ),
+            )?;
+            ensure(
+                seen_wire.insert(entry.wire_name),
+                format!(
+                    "{} duplicate wire_name {}",
+                    table.enum_name, entry.wire_name
+                ),
+            )?;
+            ensure_eq(
+                &table.resolve_filter_value(entry.proto_name),
+                &Some(entry),
+                &format!("{} resolve_filter_value proto_name", table.enum_name),
+            )?;
+            ensure_eq(
+                &table.resolve_filter_value(entry.wire_name),
+                &Some(entry),
+                &format!("{} resolve_filter_value wire_name", table.enum_name),
+            )?;
+        }
+        ensure(
+            table.resolve_filter_value(table.unspecified_name).is_none(),
+            format!(
+                "{} must reject unspecified value in filter",
+                table.enum_name
+            ),
+        )?;
+        ensure(
+            table.resolve_filter_value("UNKNOWN_ENUM_VALUE").is_none(),
+            format!("{} must reject unknown value in filter", table.enum_name),
+        )?;
+    }
     Ok(())
 }

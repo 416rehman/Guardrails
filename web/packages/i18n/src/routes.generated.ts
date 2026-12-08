@@ -5,7 +5,7 @@
 import type { MessageKey } from "./generated";
 
 export type RouteScope = "device" | "operator" | "organisation" | "provider";
-export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "uplink.batch";
+export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "support.access" | "uplink.batch";
 export type AttentionKind = "approvals" | "incidents" | "unknown_agents";
 export type RouteRequirement = "daemon" | "server" | "provider" | "operator-api";
 
@@ -37,6 +37,7 @@ export const TOPIC_QUERY_KEYS: Readonly<Record<LiveTopic, readonly string[] | "a
   "finding.updated": ["findings", "findingsPage", "incidents", "incidentsPage", "overview"],
   "kill_switch.updated": ["killSwitch", "overview"],
   "privacy.updated": ["privacyConfig", "users", "usersPage", "userDetail"],
+  "support.access": ["supportAccess"],
   "uplink.batch": "all",
 };
 
@@ -822,7 +823,7 @@ export const CONSOLE_ROUTES = {
     kind: "settings-page", parent: "settings", path: "/settings/privacy", template: "settings",
     title: "route.settings.privacy", titleByScope: {  }, purpose: "route.settings.privacy.purpose", icon: null, objectType: null,
     scopes: ["device", "organisation"], requires: "daemon", permission: "privacy.settings.write", defaultChild: null, timeScoped: false,
-    search: [], views: [], liveTopics: ["privacy.updated"], attention: null, palette: true,
+    search: [], views: [], liveTopics: ["privacy.updated", "support.access"], attention: null, palette: true,
     renderers: ["web", "desktop", "tray"], trail: ["settings", "settings.privacy"], subNav: [], web: "screen",
   },
   "settings.reidentification": {
@@ -1109,6 +1110,13 @@ export const OPERATOR_ROUTES = {
     search: [], views: [], liveTopics: [], attention: null, palette: true,
     renderers: ["web"], trail: ["op.settings"], subNav: [], web: "screen",
   },
+  "op.support": {
+    kind: "area", parent: null, path: "/support", template: "collection",
+    title: "operator.route.support", titleByScope: {  }, purpose: "operator.route.support.purpose", icon: "nav.operator_support", objectType: null,
+    scopes: ["operator"], requires: "operator-api", permission: "operator.support.manage", defaultChild: null, timeScoped: false,
+    search: [], views: [], liveTopics: [], attention: null, palette: true,
+    renderers: ["web"], trail: ["op.support"], subNav: [], web: "screen",
+  },
   "op.settings.runtime": {
     kind: "settings-page", parent: "op.settings", path: "/settings/runtime", template: "settings",
     title: "operator.route.settings.runtime", titleByScope: {  }, purpose: "operator.route.settings.runtime.purpose", icon: "nav.operator_settings", objectType: null,
@@ -1141,17 +1149,17 @@ export const OPERATOR_ROUTES = {
 
 export type OperatorRouteId = keyof typeof OPERATOR_ROUTES;
 export const OPERATOR_HOME = "op.overview" as const;
-export type OperatorWebScreenId = "op.overview" | "op.health" | "op.activity" | "op.organisations" | "op.upgrades" | "op.keys" | "op.backups" | "op.settings";
+export type OperatorWebScreenId = "op.overview" | "op.health" | "op.activity" | "op.organisations" | "op.upgrades" | "op.keys" | "op.backups" | "op.settings" | "op.support";
 export type OperatorWebRedirectId = never;
 
 export const OPERATOR_RAIL: readonly RouteGroup<OperatorRouteId>[] = [
   { id: "op.monitor", title: "operator.route.group.monitor", items: ["op.overview", "op.health", "op.activity"] },
-  { id: "op.operate", title: "operator.route.group.operate", items: ["op.organisations", "op.upgrades", "op.keys", "op.backups", "op.settings"] },
+  { id: "op.operate", title: "operator.route.group.operate", items: ["op.organisations", "op.upgrades", "op.keys", "op.backups", "op.settings", "op.support"] },
 ];
 
 /** Grouped sub-navigation of settings-type areas. */
 export const OPERATOR_SETTINGS_NAV: Partial<Record<OperatorRouteId, readonly RouteGroup<OperatorRouteId>[]>> = {
 };
 
-export const OPERATOR_PALETTE: readonly OperatorRouteId[] = ["op.overview", "op.health", "op.activity", "op.organisations", "op.upgrades", "op.keys", "op.backups", "op.settings"];
+export const OPERATOR_PALETTE: readonly OperatorRouteId[] = ["op.overview", "op.health", "op.activity", "op.organisations", "op.upgrades", "op.keys", "op.backups", "op.settings", "op.support"];
 
