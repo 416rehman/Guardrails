@@ -13,8 +13,10 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
+mod catalogue_keys;
 mod catalogue_parse;
 pub mod cred_inventory;
+pub mod derived_lists;
 pub mod discover;
 pub mod discover_routes;
 pub mod endpoints_creds;
@@ -59,9 +61,10 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentManifest,
-    AgentRoutes, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle,
-    HookSpec, MdmIds, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
+    AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
+    EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
+    SandboxDelegation, TimeoutUnit,
 };
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
@@ -78,8 +81,9 @@ pub use endpoints_creds::{
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_DIALECTS_SCHEMA, HookDialectSpec,
-    HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat, SESSION_SLOT,
+    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
+    HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
+    SESSION_SLOT,
 };
 pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,

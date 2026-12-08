@@ -2289,6 +2289,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-discover",
+ "grdr-fastpath",
  "grdr-model",
  "grdr-peer-os",
  "grdr-ports",
@@ -2296,6 +2297,7 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
  "uuid",
 ]
 
@@ -2743,6 +2745,12 @@ name = "grdr-interface-gen"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-agents",
+ "grdr-core",
+ "grdr-fastpath",
+ "grdr-model",
+ "grdr-peer-os",
+ "grdr-wasm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2956,6 +2964,7 @@ name = "grdr-policy-ref"
 version = "0.1.0"
 dependencies = [
  "grdr-core",
+ "grdr-fastpath",
  "grdr-model",
  "jiff 1.1.0",
  "serde",
@@ -3104,6 +3113,7 @@ name = "grdr-run"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-agents",
  "grdr-core",
  "grdr-crypto",
  "grdr-fastpath",

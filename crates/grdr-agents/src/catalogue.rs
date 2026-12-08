@@ -8,9 +8,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use grdr_discover::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::parse_yaml;
 use grdr_model::CodedError;
 use grdr_ports::{LocalFsPort, RegularEntryKind};
+
+use crate::hook_dialects::HookResponseFormat;
 
 pub use crate::blocks_catalogue::{
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
@@ -20,7 +22,10 @@ pub(crate) use crate::catalogue_parse::{
     validate_slug_id,
 };
 
-const EMBEDDED_CATALOGUE_YAML: &str = include_str!("../../../packs/catalogue/catalogue.yaml");
+include!(concat!(env!("OUT_DIR"), "/embedded_agent_catalogue.rs"));
+
+/// The one extension of a catalogue entry file; the build script and the generators read the same.
+pub const AGENT_ENTRY_EXT: &str = "yaml";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminConfigPaths {
@@ -91,10 +96,21 @@ pub struct MdmIds {
     pub registry_subkey: Option<String>,
 }
 
+/// How the hook shim reads an agent's hook call and answers it. Absent when the agent has a native
+/// hook whose format Guardrails does not speak yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookFormat {
+    pub response_format: HookResponseFormat,
+    pub modify_field: String,
+    pub default_event: String,
+    pub event_hints: Vec<String>,
+    pub tool_hints: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookSpec {
     pub supported: bool,
-    pub dialect: String,
+    pub format: Option<HookFormat>,
     pub config_rel: String,
     pub config_format: String,
     pub root_key: String,
@@ -112,6 +128,48 @@ pub struct HookSpec {
     pub mdm_ids: MdmIds,
 }
 
+/// An agent's release support tier (`D-71`): tier 1 agents are tested on every release and listed
+/// as such in the published support matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentSupportTier {
+    Tier1,
+    #[default]
+    Tier2,
+}
+
+/// How the console and desktop draw the agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentIcon {
+    pub simple_icon: String,
+    pub lucide: String,
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeSandbox {
+    Seatbelt,
+    #[default]
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxDelegation {
+    Delegate,
+    WrapTools,
+    #[default]
+    WrapAgent,
+}
+
+/// Whether macOS containment delegates to the agent's own sandbox (`docs/design/09`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosSandbox {
+    pub native_sandbox: NativeSandbox,
+    pub delegation_mode: SandboxDelegation,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentManifest {
     pub id: String,
@@ -120,6 +178,9 @@ pub struct AgentManifest {
     pub vendor: String,
     pub kind: String,
     pub catalogue_tier: String,
+    pub support_tier: AgentSupportTier,
+    pub icon: AgentIcon,
+    pub macos_sandbox: MacosSandbox,
     pub surfaces: Vec<String>,
     pub declared_action_classes: Vec<String>,
     pub containment_default: String,
@@ -137,7 +198,7 @@ impl Default for HookSpec {
     fn default() -> Self {
         Self {
             supported: false,
-            dialect: String::new(),
+            format: None,
             config_rel: String::new(),
             config_format: String::new(),
             root_key: String::new(),
@@ -158,36 +219,81 @@ impl Default for HookSpec {
 }
 
 impl AgentCatalogue {
+    /// The catalogue built into this binary from `packs/catalogue/agents/*.yaml`.
     pub fn embedded() -> Result<Self, CodedError> {
-        Self::from_catalogue_yaml(EMBEDDED_CATALOGUE_YAML)
+        Self::from_agent_yamls(EMBEDDED_AGENT_YAMLS.iter().copied())
     }
 
-    pub fn from_catalogue_yaml(raw: &str) -> Result<Self, CodedError> {
+    /// Builds the catalogue from one YAML document per agent, refusing a repeated id or alias.
+    pub fn from_agent_yamls<'a>(
+        docs: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, CodedError> {
+        let mut agents = Vec::new();
+        for raw in docs {
+            agents.push(Self::parse_agent_yaml(raw)?);
+        }
+        Self::from_agents(agents)
+    }
+
+    fn from_agents(mut agents: Vec<AgentManifest>) -> Result<Self, CodedError> {
+        if agents.is_empty() {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                "no catalogue agent manifests found",
+            ));
+        }
+        agents.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut owners: BTreeMap<String, &str> = BTreeMap::new();
+        for agent in &agents {
+            let mut own_aliases = BTreeSet::new();
+            for name in std::iter::once(&agent.id).chain(&agent.aliases) {
+                if !own_aliases.insert(name.trim().to_ascii_lowercase()) {
+                    return Err(cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!(
+                            "name `{name}` of agent `{}` is repeated in its id or aliases",
+                            agent.id
+                        ),
+                    ));
+                }
+            }
+            for raw_name in std::iter::once(&agent.id)
+                .chain(&agent.aliases)
+                .chain(std::iter::once(&agent.name))
+            {
+                let key = raw_name.trim().to_ascii_lowercase();
+                if key == crate::hook_dialects::AUTO_DETECT_NAME {
+                    return Err(cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!(
+                            "agent `{}` uses reserved auto-detection name `{raw_name}`",
+                            agent.id
+                        ),
+                    ));
+                }
+                if let Some(prev_id) = owners.insert(key, agent.id.as_str())
+                    && prev_id != agent.id
+                {
+                    return Err(cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!(
+                            "name `{raw_name}` of agent `{}` is already used by catalogue agent `{prev_id}`",
+                            agent.id
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(Self { agents })
+    }
+
+    /// Parses one agent entry, the content of one `packs/catalogue/agents/<id>.yaml` file.
+    pub fn parse_agent_yaml(raw: &str) -> Result<AgentManifest, CodedError> {
         let root = parse_yaml(raw).map_err(|e| cat_err("GRDR-AGENTS-0004", e.to_string()))?;
         let map = root
             .as_map()
-            .ok_or_else(|| cat_err("GRDR-AGENTS-0004", "catalogue root must be a YAML map"))?;
-        if let Some(YamlValue::Seq(items)) = map.get("agents") {
-            let mut agents = Vec::with_capacity(items.len());
-            let mut seen_ids = BTreeSet::new();
-            for item in items {
-                let entry_map = item.as_map().ok_or_else(|| {
-                    cat_err("GRDR-AGENTS-0004", "catalogue agent entry must be a map")
-                })?;
-                let agent = parse_agent_map(entry_map)?;
-                if !seen_ids.insert(agent.id.clone()) {
-                    return Err(cat_err(
-                        "GRDR-AGENTS-0004",
-                        format!("duplicate agent id `{}` in catalogue manifest", agent.id),
-                    ));
-                }
-                agents.push(agent);
-            }
-            return Ok(Self { agents });
-        }
-        Ok(Self {
-            agents: vec![parse_agent_map(map)?],
-        })
+            .ok_or_else(|| cat_err("GRDR-AGENTS-0004", "catalogue entry must be a YAML map"))?;
+        parse_agent_map(map)
     }
 
     pub fn load_from_dir(dir: &Path, fs: &dyn LocalFsPort) -> Result<Self, CodedError> {
@@ -198,70 +304,67 @@ impl AgentCatalogue {
             ));
         }
         let agents_dir = dir.join("agents");
-        let mut by_id: BTreeMap<String, AgentManifest> = BTreeMap::new();
-        let cat_file = dir.join("catalogue.yaml");
-        match fs
-            .inspect_nofollow(&cat_file)
-            .map_err(|e| cat_err("GRDR-AGENTS-0004", e))?
-        {
-            RegularEntryKind::Missing => {}
-            RegularEntryKind::File => {
-                let raw = read_bounded_regular_yaml(&cat_file, fs)?;
-                for agent in Self::from_catalogue_yaml(&raw)?.agents {
-                    by_id.insert(agent.id.clone(), agent);
-                }
-            }
-            RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
-                return Err(cat_err(
-                    "GRDR-AGENTS-0004",
-                    format!("unsafe catalogue manifest: {}", cat_file.display()),
-                ));
-            }
-        }
-        match fs
+        if fs
             .inspect_nofollow(&agents_dir)
             .map_err(|e| cat_err("GRDR-AGENTS-0004", e))?
+            != RegularEntryKind::Dir
         {
-            RegularEntryKind::Missing => {}
-            RegularEntryKind::Dir => {
-                let mut entries = Vec::new();
-                for path in fs
-                    .read_dir_entries(&agents_dir)
-                    .map_err(|e| cat_err("GRDR-AGENTS-0004", e))?
-                {
-                    if path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|ext| ext == "yaml" || ext == "yml")
-                    {
-                        entries.push(path);
-                    }
-                }
-                entries.sort();
-                for path in entries {
-                    let raw = read_bounded_regular_yaml(&path, fs)?;
-                    let parsed = Self::from_catalogue_yaml(&raw)?;
-                    for agent in parsed.agents {
-                        by_id.insert(agent.id.clone(), agent);
-                    }
-                }
-            }
-            RegularEntryKind::File | RegularEntryKind::UnsafeOrOther => {
-                return Err(cat_err(
-                    "GRDR-AGENTS-0004",
-                    format!("unsafe agents directory: {}", agents_dir.display()),
-                ));
-            }
-        }
-        if by_id.is_empty() {
             return Err(cat_err(
                 "GRDR-AGENTS-0004",
-                "no catalogue agent manifests found",
+                format!(
+                    "unsafe or missing agents directory: {}",
+                    agents_dir.display()
+                ),
             ));
         }
-        Ok(Self {
-            agents: by_id.into_values().collect(),
-        })
+        let mut entries = Vec::new();
+        for path in fs
+            .read_dir_entries(&agents_dir)
+            .map_err(|e| cat_err("GRDR-AGENTS-0004", e))?
+        {
+            match path.extension().and_then(|s| s.to_str()) {
+                Some(AGENT_ENTRY_EXT) => entries.push(path),
+                Some(ext)
+                    if ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml") =>
+                {
+                    return Err(cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!(
+                            "catalogue entry {} must use the `.{AGENT_ENTRY_EXT}` extension",
+                            path.display()
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        entries.sort();
+        let mut agents = Vec::with_capacity(entries.len());
+        for path in entries {
+            let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
+                cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!(
+                        "catalogue entry {} has an invalid file name",
+                        path.display()
+                    ),
+                )
+            })?;
+            let raw = read_bounded_regular_yaml(&path, fs)?;
+            let manifest = Self::parse_agent_yaml(&raw)?;
+            if manifest.id != stem {
+                return Err(cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!(
+                        "catalogue entry {} declares id `{}`, expected `{stem}`",
+                        path.display(),
+                        manifest.id
+                    ),
+                ));
+            }
+            agents.push(manifest);
+        }
+        Self::from_agents(agents)
     }
 
     #[must_use]

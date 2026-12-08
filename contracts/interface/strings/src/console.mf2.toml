@@ -509,6 +509,18 @@ max = 128
 risk = "normal"
 msg = "Rule history"
 
+["console.policy.history_open_rule"]
+desc = "Accessible label for opening rule history for a specific policy rule"
+max = 160
+risk = "normal"
+msg = "Rule history for {$rule}"
+
+["console.policy.history_entries"]
+desc = "Accessible label for the scrollable rule history entries region"
+max = 64
+risk = "normal"
+msg = "History entries"
+
 ["console.policy.history_close"]
 desc = "Rule history close label"
 max = 128
@@ -551,11 +563,23 @@ max = 128
 risk = "normal"
 msg = "Hide details"
 
+["console.policy.history_hide_entry"]
+desc = "Accessible label for hiding details of a specific rule history entry"
+max = 256
+risk = "normal"
+msg = "Hide details for {$summary} ({$timestamp}, {$change})"
+
 ["console.policy.history_details"]
 desc = "Rule history details label"
 max = 128
 risk = "normal"
 msg = "View details"
+
+["console.policy.history_details_entry"]
+desc = "Accessible label for viewing details of a specific rule history entry"
+max = 256
+risk = "normal"
+msg = "View details for {$summary} ({$timestamp}, {$change})"
 
 ["console.policy.history_before"]
 desc = "Rule history before label"
