@@ -107,18 +107,12 @@ impl WindowsBrandConfig {
         })?;
 
         Ok(Self {
-            wfp_provider_name: display.product_name.clone(),
-            wfp_provider_description: format!(
-                "{} network containment provider",
-                display.product_name
-            ),
-            wfp_sublayer_name: format!("{} Session Containment", display.short_name),
-            wfp_sublayer_description: format!(
-                "Dedicated high-weight {} containment sublayer",
-                display.short_name
-            ),
-            wfp_rule_description: format!("{} session containment rule", display.short_name),
-            amsi_display_name: format!("{} AMSI Provider", display.product_name),
+            wfp_provider_name: windows.display.wfp_provider_name,
+            wfp_provider_description: windows.display.wfp_provider_description,
+            wfp_sublayer_name: windows.display.wfp_sublayer_name,
+            wfp_sublayer_description: windows.display.wfp_sublayer_description,
+            wfp_rule_description: windows.display.wfp_rule_description,
+            amsi_display_name: windows.display.amsi_display_name,
             amsi_pipe_name: env(ENV_AMSI_PIPE_NAME).unwrap_or(default_amsi_pipe),
             amsi_lineage_map_name: format!(r"Global\{ns_cap}AmsiLineageBitmapV1"),
             wsl_enroll_pipe_name: env(ENV_WSL_ENROLL_PIPE_NAME).unwrap_or(default_wsl_pipe),
@@ -266,6 +260,10 @@ mod tests {
         assert!(!cfg.namespace.is_empty());
         assert!(cfg.amsi_pipe_name.contains(&cfg.namespace));
         assert!(cfg.wsl_enroll_pipe_name.contains(&cfg.namespace));
+        assert!(!cfg.wfp_provider_name.is_empty());
+        assert!(!cfg.wfp_sublayer_name.is_empty());
+        assert!(!cfg.wfp_rule_description.is_empty());
+        assert!(!cfg.amsi_display_name.is_empty());
         assert!(validate_driver_altitude(&cfg.driver_altitude).is_ok());
     }
 
