@@ -45,10 +45,9 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, en, p, ls, ms, sb) = (
+    let (m, d, en, p, ls, ms, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
-        "endpoint.latency_ms",
         "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
@@ -76,21 +75,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             decision_reserve: req_u32(sections, d, "decision_reserve")?,
             cache_cap: req_u32(sections, d, "cache_cap")?,
         },
-        latency_ms: EndpointLatencyMs {
-            hook_linux_p50: req_u32(sections, l, "hook_linux_p50")?,
-            hook_linux_p99: req_u32(sections, l, "hook_linux_p99")?,
-            hook_macos_p50: req_u32(sections, l, "hook_macos_p50")?,
-            hook_macos_p99: req_u32(sections, l, "hook_macos_p99")?,
-            hook_windows_p50: req_u32(sections, l, "hook_windows_p50")?,
-            hook_windows_p99: req_u32(sections, l, "hook_windows_p99")?,
-            shim_hang_max: req_u32(sections, l, "shim_hang_max")?,
-            watchdog_margin: req_u32(sections, l, "watchdog_margin")?,
-            policy_1000_p99: req_u32(sections, l, "policy_1000_p99")?,
-            fastpath_cached_us: req_u32(sections, l, "fastpath_cached_us")?,
-            fastpath_uncached_us: req_u32(sections, l, "fastpath_uncached_us")?,
-            proxy_added_p99: req_u32(sections, l, "proxy_added_p99")?,
-            proxy_first_byte_p99: req_u32(sections, l, "proxy_first_byte_p99")?,
-        },
+        latency_ms: crate::limits_latency::parse_latency_ms(sections)?,
         ipc: crate::limits_ipc::parse_ipc(sections)?,
         enrolment: EndpointEnrolmentLimits {
             record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
@@ -449,6 +434,7 @@ mod tests {
         assert_eq!(cfg.schema, LIMITS_SCHEMA_V1ALPHA1);
         assert_eq!(cfg.endpoint.memory_mb.daemon, 40);
         assert_eq!(cfg.endpoint.latency_ms.watchdog_margin, 50);
+        assert_eq!(cfg.endpoint.latency_ms.hook_lookup_us, 10);
         assert_eq!(cfg.endpoint.ipc.max_frame_bytes, 1_048_576);
         assert_eq!(cfg.endpoint.enrolment.record_max_bytes, 65_536);
         assert_eq!(cfg.endpoint.enrolment.credential_file_max_bytes, 65_536);
@@ -495,6 +481,30 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
+    }
+
+    #[test]
+    fn hook_lookup_us_is_required_positive_and_bounded_by_fastpath_cached() {
+        let missing: String = EMBEDDED_LIMITS_TOML
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("hook_lookup_us"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { key }) if key == "endpoint.latency_ms.hook_lookup_us"
+        ));
+
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let over_cached = cfg.endpoint.latency_ms.fastpath_cached_us.saturating_add(1);
+        for bad in [0, over_cached, u32::MAX] {
+            cfg.endpoint.latency_ms.hook_lookup_us = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "endpoint.latency_ms.hook_lookup_us"
             ));
         }
     }

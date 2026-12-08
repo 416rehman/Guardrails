@@ -39,6 +39,8 @@ It does not run Cedar policies itself. Without a daemon and a floor file it can 
 
 The build embeds `endpoint.latency_ms.watchdog_margin` and `[endpoint.hook]` from `contracts/limits.toml`. That margin gives the hook time to return a Verdict after re-hosted providers stop and gives the agent time to receive it before the shim's overall deadline.
 
+Run `cargo bench --locked -p grdr-hook --bench hook_lookup` to check release-build catalogue and interest-set lookups and the in-process hook fast path. The benchmark times batches of warmed operations and fails if any measured p95 batch average exceeds `endpoint.latency_ms.hook_lookup_us` in `contracts/limits.toml`. The Rust CI job runs the same command.
+
 ## Related
 
 - [`grdr-daemon`](../grdr-daemon/): the service it asks.

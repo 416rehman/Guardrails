@@ -34,6 +34,8 @@ shim_hang_max = 2000
 # Time reserved between the provider cutoff, the hook watchdog, and the shim ceiling.
 watchdog_margin = 50
 policy_1000_p99 = 1
+# Release-build lookup budget for catalogue, interest-set, and hook fast path.
+hook_lookup_us = 10
 fastpath_cached_us = 100
 fastpath_uncached_us = 1000
 proxy_added_p99 = 20
