@@ -149,6 +149,7 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Verify contracts/upgrade-path.json matches lifecycle.toml
         run: cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
+      - run: cargo bench --locked -p grdr-hook --bench hook_lookup
       - name: Verify FIPS crypto self-test across FIPS-enabled packages on Linux and Windows
         if: matrix.os != 'macos-26'
         run: cargo test -p grdr-crypto -p grdr -p grdr-daemon -p grdr-server -p grdr-updater --locked --features fips
