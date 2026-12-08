@@ -6,6 +6,7 @@ pub mod account;
 pub mod assurance;
 pub mod brand;
 pub mod catalogue;
+mod catalogue_generated;
 pub mod dns_cache;
 pub mod es_clients;
 pub mod es_eval;
