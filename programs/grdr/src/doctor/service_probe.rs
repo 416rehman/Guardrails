@@ -183,6 +183,11 @@ pub(crate) fn macos_user_agent_labels(macos_agent_label: &str, namespace: &str) 
     ]
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_user_agent_targets(uid: u32, label: &str) -> [String; 2] {
+    [format!("gui/{uid}/{label}"), format!("user/{uid}/{label}")]
+}
+
 #[cfg(target_os = "macos")]
 fn probe_macos_launchd_target(
     manager: ServiceManagerKind,
@@ -262,21 +267,23 @@ fn probe_os_service(profile: InstallProfile) -> ServiceProbeResult {
                     .join(format!("{label}.plist"))
             },
         );
-        let result = probe_macos_launchd_target(
-            ServiceManagerKind::LaunchdAgent,
-            label,
-            &plist,
-            &format!("gui/{uid}/{label}"),
-        );
-        match &result {
-            ServiceProbeResult::Running { .. } => return result,
-            ServiceProbeResult::Stopped { .. } if first_stopped.is_none() => {
-                first_stopped = Some(result);
+        for target in macos_user_agent_targets(uid, label) {
+            let result = probe_macos_launchd_target(
+                ServiceManagerKind::LaunchdAgent,
+                label,
+                &plist,
+                &target,
+            );
+            match &result {
+                ServiceProbeResult::Running { .. } => return result,
+                ServiceProbeResult::Stopped { .. } if first_stopped.is_none() => {
+                    first_stopped = Some(result);
+                }
+                ServiceProbeResult::Unavailable { .. } if first_unavailable.is_none() => {
+                    first_unavailable = Some(result);
+                }
+                _ => {}
             }
-            ServiceProbeResult::Unavailable { .. } if first_unavailable.is_none() => {
-                first_unavailable = Some(result);
-            }
-            _ => {}
         }
     }
     first_stopped
@@ -302,12 +309,21 @@ fn probe_os_service(profile: InstallProfile) -> ServiceProbeResult {
 
 #[cfg(test)]
 mod tests {
-    use super::macos_user_agent_labels;
+    use super::{macos_user_agent_labels, macos_user_agent_targets};
 
     #[test]
     fn macos_user_agent_candidates_include_brand_and_homebrew_labels() {
         let labels = macos_user_agent_labels("com.guardrailshq.grdr.agent", "grdr");
         assert_eq!(labels[0], "com.guardrailshq.grdr.agent");
         assert_eq!(labels[1], "homebrew.mxcl.grdr");
+    }
+
+    #[test]
+    fn macos_user_agent_targets_cover_gui_and_user_domains() {
+        let targets = macos_user_agent_targets(501, "homebrew.mxcl.grdr");
+        assert_eq!(
+            targets,
+            ["gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"]
+        );
     }
 }

@@ -210,7 +210,7 @@ fn resolve_trusted_grdr_mcp_bin(protected: bool) -> Option<PathBuf> {
         "grdr-mcp"
     };
     let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
+    let parent = crate::version_install::canonical_exe_bin_dir(&exe)?;
     let sibling = parent.join(bin_name);
     if sibling.is_file() && check_binary_trust(&sibling, protected) {
         return Some(sibling);

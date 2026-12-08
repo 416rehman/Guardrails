@@ -122,15 +122,21 @@ pub fn load_slot_journal_summary(
 }
 
 #[must_use]
+pub(crate) fn canonical_exe_bin_dir(exe: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    resolved.parent().map(Path::to_path_buf)
+}
+
+#[must_use]
 pub fn load_release_manifest_summary(
     profile: InstallProfile,
     state_dir: Option<&Path>,
 ) -> Option<ReleaseManifestSummary> {
     let mut candidates = candidate_state_dirs(profile, state_dir);
     if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
+        && let Some(parent) = canonical_exe_bin_dir(&exe)
     {
-        candidates.push(parent.to_path_buf());
+        candidates.push(parent);
     }
     for dir in candidates {
         let path = dir.join("release-manifest.json");

@@ -1300,6 +1300,52 @@ class DeployManifestTests(unittest.TestCase):
         )
         self.assertEqual(unsupported_cmds, [["brew", "command", "trust"]])
 
+        self.assertEqual(
+            hc.launchd_user_targets(501, "homebrew.mxcl.grdr"),
+            ("gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"),
+        )
+
+        probed_targets: list[str] = []
+
+        def fake_launchd_user_fallback(cmd: list[str], *, check: bool = True):
+            del check
+            probed_targets.append(cmd[-1])
+            if cmd[-1].startswith("gui/"):
+                return subprocess.CompletedProcess(cmd, 113, "", "Could not find service")
+            return subprocess.CompletedProcess(cmd, 0, "state = running\n\tpid = 8812\n", "")
+
+        self.assertEqual(
+            hc._wait_launchd_running(
+                "homebrew.mxcl.grdr",
+                timeout_s=1.0,
+                uid=501,
+                run_fn=fake_launchd_user_fallback,
+            ),
+            "8812",
+        )
+        self.assertEqual(
+            probed_targets,
+            ["gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"],
+        )
+
+        doctor_cwds: list[object] = []
+        expected_cwd = ROOT / "deploy" / "qa"
+
+        def fake_doctor_ok(cmd: list[str], *, cwd: object = None, check: bool = True):
+            del check
+            doctor_cwds.append(cwd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sample_doctor), "")
+
+        hc._wait_doctor_ready(
+            expected_cwd / "grdr",
+            "grdr",
+            "homebrew.mxcl.grdr",
+            timeout_s=1.0,
+            cwd=expected_cwd,
+            run_fn=fake_doctor_ok,
+        )
+        self.assertEqual(doctor_cwds, [expected_cwd])
+
         release_yml = (ROOT / ".github/workflows/release.yml").read_text("utf-8")
         self.assertIn("publish-homebrew-tap:", release_yml)
         self.assertIn("brew style", release_yml)

@@ -265,7 +265,7 @@ pub fn collect_version_report(
     let manifest = load_release_manifest_summary(profile, state_dir);
     let bin_dir = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
+        .and_then(|p| crate::version_install::canonical_exe_bin_dir(&p));
     build_version_report_from_parts(
         profile,
         &install_cfg,
@@ -496,5 +496,25 @@ mod tests {
         assert_eq!(loaded.authority, UpdateAuthorityKind::Managed);
         assert_eq!(loaded.security_floor, 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_exe_bin_dir_resolves_homebrew_style_symlink_target_dir() {
+        let root = std::env::temp_dir().join(format!("grdr-sym-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cellar_bin = root.join("Cellar/grdr/0.1.0/bin");
+        let brew_bin = root.join("bin");
+        std::fs::create_dir_all(&cellar_bin).expect("create cellar bin");
+        std::fs::create_dir_all(&brew_bin).expect("create brew bin");
+        let real_exe = cellar_bin.join("grdr");
+        std::fs::write(&real_exe, b"bin").expect("write real exe");
+        let link_exe = brew_bin.join("grdr");
+        std::os::unix::fs::symlink("../Cellar/grdr/0.1.0/bin/grdr", &link_exe).expect("symlink");
+
+        let resolved =
+            crate::version_install::canonical_exe_bin_dir(&link_exe).expect("resolved parent dir");
+        assert_eq!(resolved, std::fs::canonicalize(&cellar_bin).expect("canon"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

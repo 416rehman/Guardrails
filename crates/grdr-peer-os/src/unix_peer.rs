@@ -10,7 +10,7 @@ use grdr_wire::peer_auth::UnixPeerClaims;
 
 pub use crate::unix_path::{
     current_effective_ids, inspect_unix_directory_live, inspect_unix_path_live,
-    refresh_unix_directory_post_check, refresh_unix_path_post_connect,
+    lookup_unix_group_gid, refresh_unix_directory_post_check, refresh_unix_path_post_connect,
 };
 
 use crate::PeerError;

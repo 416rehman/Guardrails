@@ -162,11 +162,17 @@ def validate_doctor_report_for_brew(
         raise AssertionError(f"service label missing formula name {formula_name!r}")
 
 
-def _run(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    cwd: pathlib.Path | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
-    proc = subprocess.run(cmd, env=merged_env, text=True, capture_output=True, check=False)
+    proc = subprocess.run(cmd, env=merged_env, cwd=cwd, text=True, capture_output=True, check=False)
     if check and proc.returncode != 0:
         raise RuntimeError(
             f"command failed ({proc.returncode}): {' '.join(cmd)}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
@@ -195,26 +201,47 @@ def untrust_ephemeral_formula(
     run_fn(["brew", "untrust", "--formula", formula_ref], env=env, check=False)
 
 
-def _wait_launchd_running(service_label: str, timeout_s: float = 20.0) -> str:
-    uid = os.getuid()
-    target = f"gui/{uid}/{service_label}"
+def launchd_user_targets(uid: int, service_label: str) -> tuple[str, str]:
+    return (f"gui/{uid}/{service_label}", f"user/{uid}/{service_label}")
+
+
+def _wait_launchd_running(
+    service_label: str,
+    timeout_s: float = 20.0,
+    *,
+    uid: int | None = None,
+    run_fn: Any = _run,
+) -> str:
+    resolved_uid = os.getuid() if uid is None else uid
+    targets = launchd_user_targets(resolved_uid, service_label)
     deadline = time.monotonic() + timeout_s
     last_out = ""
     while time.monotonic() < deadline:
-        proc = _run(["/bin/launchctl", "print", target], check=False)
-        last_out = proc.stdout + "\n" + proc.stderr
-        if proc.returncode == 0 and "state = running" in proc.stdout:
-            m = re.search(r"\bpid\s*=\s*(\d+)", proc.stdout)
-            return m.group(1) if m else "running"
+        attempts: list[str] = []
+        for target in targets:
+            proc = run_fn(["/bin/launchctl", "print", target], check=False)
+            attempts.append(f"[{target}] rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}")
+            if proc.returncode == 0 and "state = running" in proc.stdout:
+                m = re.search(r"\bpid\s*=\s*(\d+)", proc.stdout)
+                return m.group(1) if m else "running"
+        last_out = "\n".join(attempts)
         time.sleep(0.5)
-    raise RuntimeError(f"launchd job {target} did not reach running state:\n{last_out}")
+    raise RuntimeError(f"launchd job {targets} did not reach running state:\n{last_out}")
 
 
-def _wait_doctor_ready(cli_path: pathlib.Path, formula_name: str, service_label: str, timeout_s: float = 25.0) -> None:
+def _wait_doctor_ready(
+    cli_path: pathlib.Path,
+    formula_name: str,
+    service_label: str,
+    timeout_s: float = 25.0,
+    *,
+    cwd: pathlib.Path | None = None,
+    run_fn: Any = _run,
+) -> None:
     deadline = time.monotonic() + timeout_s
     last_detail = ""
     while time.monotonic() < deadline:
-        proc = _run([str(cli_path), "doctor", "--profile", "user", "--json"], check=False)
+        proc = run_fn([str(cli_path), "doctor", "--profile", "user", "--json"], cwd=cwd, check=False)
         if proc.returncode == 0:
             doc = json.loads(proc.stdout)
             validate_doctor_report_for_brew(doc, formula_name, service_label)
@@ -224,7 +251,7 @@ def _wait_doctor_ready(cli_path: pathlib.Path, formula_name: str, service_label:
     raise RuntimeError(f"grdr doctor did not report healthy user profile within timeout:\n{last_detail}")
 
 
-def _verify_hook_answers(hook_path: pathlib.Path) -> None:
+def _verify_hook_answers(hook_path: pathlib.Path, *, cwd: pathlib.Path | None = None) -> None:
     payload = json.dumps(
         {
             "session_id": "homebrew-smoke",
@@ -235,6 +262,7 @@ def _verify_hook_answers(hook_path: pathlib.Path) -> None:
     proc = subprocess.run(
         [str(hook_path), "--agent", "claude-code"],
         input=payload,
+        cwd=cwd,
         text=True,
         capture_output=True,
         check=False,
@@ -326,12 +354,14 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
 
             _run(["brew", "test", formula_ref], env=brew_env)
 
+            doctor_cwd = tmp_path / "doctor-cwd"
+            doctor_cwd.mkdir(exist_ok=True)
             _run(["brew", "services", "start", formula_ref], env=brew_env)
             try:
                 pid1 = _wait_launchd_running(service_label)
                 print(f"brew services start PASS ({service_label} pid={pid1})")
-                _wait_doctor_ready(brew_prefix / "bin" / ns, ns, service_label)
-                _verify_hook_answers(hook_path)
+                _wait_doctor_ready(brew_prefix / "bin" / ns, ns, service_label, cwd=doctor_cwd)
+                _verify_hook_answers(hook_path, cwd=doctor_cwd)
 
                 if (slots_dir / "slot_a.bin").exists() or (slots_dir / "slot_b.bin").exists():
                     raise AssertionError(f"managed Homebrew install must create zero A/B slot binaries in {slots_dir}")
@@ -339,8 +369,8 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
                 _run(["brew", "services", "restart", formula_ref], env=brew_env)
                 pid2 = _wait_launchd_running(service_label)
                 print(f"brew services restart PASS ({service_label} pid={pid2})")
-                _wait_doctor_ready(brew_prefix / "bin" / ns, ns, service_label)
-                _verify_hook_answers(hook_path)
+                _wait_doctor_ready(brew_prefix / "bin" / ns, ns, service_label, cwd=doctor_cwd)
+                _verify_hook_answers(hook_path, cwd=doctor_cwd)
             except Exception:
                 _dump_daemon_logs(brew_prefix, ns)
                 raise
@@ -349,9 +379,10 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
             _run(["brew", "uninstall", formula_ref], env=brew_env)
 
             uid = os.getuid()
-            after_print = _run(["/bin/launchctl", "print", f"gui/{uid}/{service_label}"], check=False)
-            if after_print.returncode == 0:
-                raise AssertionError(f"LaunchAgent {service_label} still registered after uninstall")
+            for target in launchd_user_targets(uid, service_label):
+                after_print = _run(["/bin/launchctl", "print", target], check=False)
+                if after_print.returncode == 0:
+                    raise AssertionError(f"LaunchAgent {target} still registered after uninstall")
 
             launch_agents = pathlib.Path.home() / "Library" / "LaunchAgents"
             leftover = list(launch_agents.glob(f"homebrew.mxcl.*{ns}*"))
