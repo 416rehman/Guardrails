@@ -19,3 +19,9 @@ web/playwright/.cache/
 website/build/
 website/.docusaurus/
 website/static/pagefind/
+resources/docs/dist/
+resources/docs/.source/
+resources/docs/.tanstack/
+resources/docs/test-results/
+resources/docs/playwright-report/
+resources/docs/blob-report/
