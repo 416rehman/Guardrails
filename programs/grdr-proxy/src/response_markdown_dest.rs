@@ -123,7 +123,7 @@ impl ParenCapture {
                     _ => ParenStep::AbortReplay,
                 }
             }
-            ParenPhase::AngleUrl(escape) => self.step_angle_url(s, idx, escape, ch),
+            ParenPhase::AngleUrl(escape) => self.step_angle_url(s, idx, escape, ch, next),
             ParenPhase::BareUrl => self.step_bare_url(s, idx, ch, next),
             ParenPhase::AfterUrl(mut lb) => {
                 if let Some(step) = step_ws_break(&mut lb, ch) {
@@ -165,7 +165,14 @@ impl ParenCapture {
         }
     }
 
-    fn step_angle_url(&mut self, s: &str, idx: usize, escape: EscapePhase, ch: char) -> ParenStep {
+    fn step_angle_url(
+        &mut self,
+        s: &str,
+        idx: usize,
+        escape: EscapePhase,
+        ch: char,
+        next: usize,
+    ) -> ParenStep {
         if idx.saturating_sub(self.url_start) > MAX_PARSED_URL_LEN {
             return ParenStep::AbortReplay;
         }
@@ -179,6 +186,10 @@ impl ParenCapture {
                 ParenStep::Continue
             }
             '\n' | '<' => ParenStep::AbortReplay,
+            '!' if starts_bang_bracket(s, next) => ParenStep::EmitUrlAndEnterAlt {
+                url_start: self.url_start,
+                url_end: idx,
+            },
             '>' => {
                 let raw = s.get(self.url_start..idx).unwrap_or("");
                 if !looks_like_external_scheme(raw) {
@@ -220,6 +231,10 @@ impl ParenCapture {
                 self.phase = ParenPhase::AfterUrl(lb);
                 ParenStep::Continue
             }
+            '!' if starts_bang_bracket(s, next) => ParenStep::EmitUrlAndEnterAlt {
+                url_start: self.url_start,
+                url_end: idx,
+            },
             _ => {
                 let candidate = s.get(self.url_start..next).unwrap_or("");
                 if candidate.len() > MAX_PARSED_URL_LEN || !could_be_external_url_prefix(candidate)
@@ -258,7 +273,7 @@ impl ParenCapture {
         if ch == '(' && title.closer == ')' {
             return ParenStep::AbortReplay;
         }
-        if ch == '!' && s.get(next..).is_some_and(|t| t.starts_with('[')) {
+        if ch == '!' && starts_bang_bracket(s, next) {
             return ParenStep::EmitUrlAndEnterAlt {
                 url_start: self.url_start,
                 url_end: self.url_end,
@@ -277,6 +292,10 @@ impl ParenCapture {
         self.phase = ParenPhase::InTitle(title);
         ParenStep::Continue
     }
+}
+
+pub(crate) fn starts_bang_bracket(s: &str, after_bang: usize) -> bool {
+    s.get(after_bang..).is_some_and(|t| t.starts_with('['))
 }
 
 fn step_ws_break(lb: &mut WsLineBreak, ch: char) -> Option<ParenStep> {

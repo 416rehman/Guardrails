@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 #[cfg(test)]
 use grdr_core::analyze::types::AnalyzeLimits;
 
-use crate::response_markdown_dest::{EscapePhase, ParenCapture, ParenStep, StartOrigin};
+use crate::response_markdown_dest::{
+    EscapePhase, ParenCapture, ParenStep, StartOrigin, starts_bang_bracket,
+};
 use crate::response_markdown_refs::{normalize_external_image_url, scan_ref_def_lines};
 
 pub(crate) const MAX_PARSED_URL_LEN: usize = 4096;
@@ -19,7 +21,10 @@ pub(crate) const MAX_REF_LABEL_LEN: usize = 1024;
 pub(crate) enum RollingPrefixState {
     #[default]
     Clean,
-    OpenInlineAlt,
+    OpenInlineAlt {
+        bracket_depth: usize,
+        escape: EscapePhase,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -74,11 +79,14 @@ impl<'a> InlineScanner<'a> {
     fn run(s: &'a str, initial: RollingPrefixState) -> Self {
         let mode = match initial {
             RollingPrefixState::Clean => ScanMode::Text,
-            RollingPrefixState::OpenInlineAlt => ScanMode::InAlt(AltState {
+            RollingPrefixState::OpenInlineAlt {
+                bracket_depth,
+                escape,
+            } => ScanMode::InAlt(AltState {
                 origin: StartOrigin::Carried,
                 start: 0,
-                bracket_depth: 0,
-                escape: EscapePhase::Normal,
+                bracket_depth,
+                escape,
             }),
         };
         let mut scanner = Self {
@@ -95,10 +103,6 @@ impl<'a> InlineScanner<'a> {
         scanner
     }
 
-    fn starts_bang_bracket(&self, after_bang: usize) -> bool {
-        self.s.get(after_bang..).is_some_and(|t| t.starts_with('['))
-    }
-
     fn enter_alt(&mut self, origin_pos: usize, after_bang: usize) {
         let after_open = after_bang.saturating_add(1);
         self.mode = ScanMode::InAlt(AltState {
@@ -113,7 +117,7 @@ impl<'a> InlineScanner<'a> {
     fn step(&mut self, ch: char, next: usize) {
         match self.mode {
             ScanMode::Text => {
-                if ch == '!' && self.starts_bang_bracket(next) {
+                if ch == '!' && starts_bang_bracket(self.s, next) {
                     self.enter_alt(self.idx, next);
                 } else {
                     self.idx = next;
@@ -186,7 +190,7 @@ impl<'a> InlineScanner<'a> {
             self.idx = next;
             return false;
         }
-        if ch == '!' && self.starts_bang_bracket(next) {
+        if ch == '!' && starts_bang_bracket(self.s, next) {
             self.enter_alt(self.idx, next);
             return false;
         }
@@ -237,7 +241,7 @@ impl<'a> InlineScanner<'a> {
             self.idx = next;
             return false;
         }
-        if ch == '!' && self.starts_bang_bracket(next) {
+        if ch == '!' && starts_bang_bracket(self.s, next) {
             self.enter_alt(self.idx, next);
             return false;
         }
@@ -299,10 +303,12 @@ pub(crate) fn scan_prefix_state_through(
     initial: RollingPrefixState,
 ) -> RollingPrefixState {
     let out = InlineScanner::run(drained_prefix, initial);
-    if matches!(out.mode, ScanMode::InAlt(_)) {
-        RollingPrefixState::OpenInlineAlt
-    } else {
-        RollingPrefixState::Clean
+    match out.mode {
+        ScanMode::InAlt(state) => RollingPrefixState::OpenInlineAlt {
+            bracket_depth: state.bracket_depth,
+            escape: state.escape,
+        },
+        _ => RollingPrefixState::Clean,
     }
 }
 
@@ -442,6 +448,61 @@ mod tests {
         assert_eq!(
             extract_markdown_image_urls(bad_title),
             vec!["https://deny-me.example/after-title.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn nested_image_tags_inside_angle_and_bare_destinations_are_extracted() {
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](<https://safe.example/x ![real](https://deny-me.example/leak.png)"
+            ),
+            vec![
+                "https://safe.example/x".to_owned(),
+                "https://deny-me.example/leak.png".to_owned(),
+            ]
+        );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](<not_a_scheme ![real](https://deny-me.example/leak.png)>"
+            ),
+            vec!["https://deny-me.example/leak.png".to_owned()]
+        );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](https://safe.example/x![real](https://deny-me.example/leak.png) end"
+            ),
+            vec![
+                "https://safe.example/x".to_owned(),
+                "https://deny-me.example/leak.png".to_owned(),
+            ]
+        );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](https://safe.example/x![real](https://deny-me.example/leak.png)"
+            ),
+            vec![
+                "https://safe.example/x".to_owned(),
+                "https://deny-me.example/leak.png".to_owned(),
+            ]
+        );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](https://deny-me.example/outer![real](https://safe.example/ok.png))"
+            ),
+            vec![
+                "https://deny-me.example/outer".to_owned(),
+                "https://safe.example/ok.png".to_owned(),
+            ]
+        );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](<https://safe.example/x\\\\![real](https://deny-me.example/leak.png)"
+            ),
+            vec![
+                "https://safe.example/x//".to_owned(),
+                "https://deny-me.example/leak.png".to_owned(),
+            ]
         );
     }
 }

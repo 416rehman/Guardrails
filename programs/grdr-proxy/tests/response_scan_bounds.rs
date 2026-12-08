@@ -959,3 +959,305 @@ async fn base_url_scans_straddling_4k_tags_cross_window_refs_and_thinking_events
         );
     }
 }
+
+#[tokio::test]
+async fn response_paths_catch_trim_nested_brackets_escapes_nested_bang_and_trailing_ref_cap() {
+    let nested_trim_alt = format!(
+        "![a[{}]{}](https://deny-me.example/nested-trim-bypass.png)",
+        "c".repeat(12_284),
+        "d".repeat(4_100)
+    );
+    let esc_trim_alt = format!(
+        "![a{}\\]{}](https://deny-me.example/escape-trim-bypass.png)",
+        "c".repeat(12_284),
+        "d".repeat(4_100)
+    );
+    let angle_unclosed =
+        "![fake](<https://safe.example/x ![real](https://deny-me.example/angle-unclosed.png)";
+    let angle_invalid_scheme =
+        "![fake](<not_a_scheme ![real](https://deny-me.example/angle-invalid.png)>";
+    let bare_nested_bang = "![fake](https://safe.example/bare-outer![real](https://deny-me.example/bare-nested.png) end";
+
+    let sse_delta = |text: &str| {
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+        )
+        .into_bytes()
+    };
+    let json_msg = |text: &str| {
+        serde_json::json!({ "choices": [{ "message": { "content": text } }] })
+            .to_string()
+            .into_bytes()
+    };
+
+    let static_routes: [(&str, &str, Vec<u8>); 13] = [
+        (
+            "/sse-nested-trim",
+            "text/event-stream",
+            sse_delta(&nested_trim_alt),
+        ),
+        (
+            "/sse-esc-trim",
+            "text/event-stream",
+            sse_delta(&esc_trim_alt),
+        ),
+        (
+            "/sse-angle-unclosed",
+            "text/event-stream",
+            sse_delta(angle_unclosed),
+        ),
+        (
+            "/sse-angle-invalid",
+            "text/event-stream",
+            sse_delta(angle_invalid_scheme),
+        ),
+        (
+            "/sse-bare-nested",
+            "text/event-stream",
+            sse_delta(bare_nested_bang),
+        ),
+        (
+            "/es-nested-trim",
+            "application/vnd.amazon.eventstream",
+            encode_bedrock_text_frame(&nested_trim_alt),
+        ),
+        (
+            "/es-esc-trim",
+            "application/vnd.amazon.eventstream",
+            encode_bedrock_text_frame(&esc_trim_alt),
+        ),
+        (
+            "/es-angle-unclosed",
+            "application/vnd.amazon.eventstream",
+            encode_bedrock_text_frame(angle_unclosed),
+        ),
+        (
+            "/es-angle-invalid",
+            "application/vnd.amazon.eventstream",
+            encode_bedrock_text_frame(angle_invalid_scheme),
+        ),
+        (
+            "/es-bare-nested",
+            "application/vnd.amazon.eventstream",
+            encode_bedrock_text_frame(bare_nested_bang),
+        ),
+        (
+            "/json-nested-trim",
+            "application/json",
+            json_msg(&nested_trim_alt),
+        ),
+        (
+            "/json-esc-trim",
+            "application/json",
+            json_msg(&esc_trim_alt),
+        ),
+        (
+            "/json-paren-bypasses",
+            "application/json",
+            json_msg(&format!(
+                "{angle_unclosed}\n{angle_invalid_scheme}\n{bare_nested_bang}"
+            )),
+        ),
+    ];
+
+    let sse_trailing_dedup_c1 = format!(
+        "data: {}\n\n",
+        serde_json::json!({"choices": [{"delta": {"content": "![img][r]\n[r]: https://safe.example/trail-dedup.png"}}]})
+    );
+    let sse_trailing_dedup_c2 = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"choices": [{"delta": {"content": "\n"}}]})
+    );
+
+    let mut trailing_cap_chunks = vec![format!(
+        "data: {}\n\n",
+        serde_json::json!({"choices": [{"delta": {"content": "![img][r]\n[r]: https://safe.example/cap-stream?"}}]})
+    )];
+    for _ in 1..257 {
+        trailing_cap_chunks.push(format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices": [{"delta": {"content": "1"}}]})
+        ));
+    }
+    trailing_cap_chunks.push("data: [DONE]\n\n".to_owned());
+
+    let mut upstream = Router::new();
+    for (path, content_type, body) in static_routes {
+        upstream = upstream.route(
+            path,
+            post(move || {
+                let body = body.clone();
+                async move { (StatusCode::OK, [("content-type", content_type)], body) }
+            }),
+        );
+    }
+    upstream = upstream
+        .route(
+            "/sse-trailing-dedup",
+            post(move || {
+                let c1 = sse_trailing_dedup_c1.clone();
+                let c2 = sse_trailing_dedup_c2.clone();
+                async move {
+                    let chunks = vec![Ok::<_, Infallible>(Bytes::from(c1)), Ok(Bytes::from(c2))];
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        Body::from_stream(futures_util::stream::iter(chunks)),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/sse-trailing-cap",
+            post(move || {
+                let chunks: Vec<Result<Bytes, Infallible>> = trailing_cap_chunks
+                    .iter()
+                    .cloned()
+                    .map(|c| Ok(Bytes::from(c)))
+                    .collect();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        Body::from_stream(futures_util::stream::iter(chunks)),
+                    )
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let up_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let token = InstanceTokenRegistry::issue_token().unwrap();
+    let client = PolicyRecordingClient::default();
+    let state = Arc::new(
+        ProxyGatewayState::new(
+            client.clone(),
+            18080,
+            EgressGuardConfig {
+                loopback_policy: LoopbackUpstreamPolicy::AllowExplicitLoopbackUpstreams,
+            },
+        )
+        .unwrap(),
+    );
+    let mut routes = BTreeMap::new();
+    for (id, prov) in [("openai-r", "openai"), ("bedrock-r", "bedrock")] {
+        routes.insert(
+            id.into(),
+            RouteUpstream::parse(
+                id,
+                prov,
+                &format!("http://127.0.0.1:{up_port}"),
+                None,
+                TenantHeaderPolicy::default(),
+            )
+            .unwrap(),
+        );
+    }
+    state
+        .registry
+        .lock()
+        .await
+        .register_session(build_session(token.clone(), routes))
+        .unwrap();
+
+    let app = build_proxy_router(Arc::clone(&state));
+    let call_route = |route_id: &str, path: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/t/{token}/{route_id}{path}"))
+            .header("host", "127.0.0.1:18080")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"messages":[]}"#))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+
+    for (route_id, path) in [
+        ("openai-r", "/sse-nested-trim"),
+        ("openai-r", "/sse-esc-trim"),
+        ("openai-r", "/sse-angle-unclosed"),
+        ("openai-r", "/sse-angle-invalid"),
+        ("openai-r", "/sse-bare-nested"),
+        ("bedrock-r", "/es-nested-trim"),
+        ("bedrock-r", "/es-esc-trim"),
+        ("bedrock-r", "/es-angle-unclosed"),
+        ("bedrock-r", "/es-angle-invalid"),
+        ("bedrock-r", "/es-bare-nested"),
+    ] {
+        let outcome = read_stream_outcome(call_route(route_id, path).await.unwrap()).await;
+        assert_stream_policy_denied(&outcome, path);
+        assert!(outcome.bytes.is_empty(), "leaked bytes on {path}");
+    }
+
+    for path in [
+        "/json-nested-trim",
+        "/json-esc-trim",
+        "/json-paren-bypasses",
+    ] {
+        let resp = call_route("openai-r", path).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "expected 403 on {path}"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 65_536)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("GRDR-PROXY-0003"));
+    }
+
+    let dedup =
+        read_stream_outcome(call_route("openai-r", "/sse-trailing-dedup").await.unwrap()).await;
+    assert!(dedup.error_message.is_none());
+    assert!(String::from_utf8_lossy(&dedup.bytes).contains("[DONE]"));
+
+    let cap_outcome =
+        read_stream_outcome(call_route("openai-r", "/sse-trailing-cap").await.unwrap()).await;
+    assert_stream_policy_denied(&cap_outcome, "sse-trailing-cap");
+
+    let recorded = client.attempts.lock().await;
+    for expected in [
+        "https://deny-me.example/nested-trim-bypass.png",
+        "https://deny-me.example/escape-trim-bypass.png",
+        "https://deny-me.example/angle-unclosed.png",
+        "https://deny-me.example/angle-invalid.png",
+        "https://deny-me.example/bare-nested.png",
+        "https://safe.example/bare-outer",
+    ] {
+        assert!(
+            recorded
+                .iter()
+                .any(|a| a.action_class == ActionClass::NetRequest && a.target == expected),
+            "missing policy check for {expected}"
+        );
+    }
+    let dedup_count = recorded
+        .iter()
+        .filter(|a| {
+            a.action_class == ActionClass::NetRequest
+                && a.target == "https://safe.example/trail-dedup.png"
+        })
+        .count();
+    assert_eq!(
+        dedup_count, 1,
+        "trailing ref def should be checked exactly once across chunk boundary"
+    );
+    let cap_stream_count = recorded
+        .iter()
+        .filter(|a| {
+            a.action_class == ActionClass::NetRequest
+                && a.target.starts_with("https://safe.example/cap-stream?")
+        })
+        .count();
+    assert_eq!(
+        cap_stream_count, 256,
+        "trailing ref stream should stop at MAX_CHECKED_MARKDOWN_URLS (256)"
+    );
+}

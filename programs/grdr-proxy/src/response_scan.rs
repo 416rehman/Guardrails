@@ -113,14 +113,8 @@ impl ResponseMarkdownTracker {
         if include_trailing_ref
             && let Some((label, url)) = scan.trailing_ref_def
             && self.ref_labels.contains(&label)
-            && !self.checked_urls.contains(&url)
         {
-            if self.checked_urls.len() >= MAX_CHECKED_MARKDOWN_URLS {
-                return Err(url_cap_exceeded_error());
-            }
-            if !new_urls.contains(&url) {
-                new_urls.push(url);
-            }
+            self.record_checked_url(url, new_urls)?;
         }
         Ok(scan.open_candidate_start)
     }
@@ -729,5 +723,130 @@ mod tests {
         assert!(rendered.starts_with("GRDR-PROXY-0006:"));
         assert!(!rendered.contains("GRDR-PROXY-0001"));
         assert_eq!(CodedError::from(depth_err).code, "GRDR-PROXY-0006");
+    }
+
+    #[test]
+    fn markdown_tracker_preserves_nested_brackets_and_escapes_across_window_trims() {
+        let nested = format!(
+            "![a[{}]{}](https://deny-me.example/nested-trim-bypass.png)",
+            "c".repeat(12_284),
+            "d".repeat(4_100)
+        );
+        let mut t_nested = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t_nested.push_text_and_extract(&nested).unwrap(),
+            vec!["https://deny-me.example/nested-trim-bypass.png".to_owned()]
+        );
+        let mut t_nested_split = ResponseMarkdownTracker::default();
+        assert!(
+            t_nested_split
+                .push_text_and_extract(nested.get(..16_384).unwrap_or(""))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            t_nested_split
+                .push_text_and_extract(nested.get(16_384..).unwrap_or(""))
+                .unwrap(),
+            vec!["https://deny-me.example/nested-trim-bypass.png".to_owned()]
+        );
+
+        let multi_nested = format!(
+            "![a[[{}]{}]{}](https://deny-me.example/multi-nested-trim.png)",
+            "c".repeat(12_283),
+            "e".repeat(12_288),
+            "d".repeat(4_100)
+        );
+        let mut t_multi = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t_multi.push_text_and_extract(&multi_nested).unwrap(),
+            vec!["https://deny-me.example/multi-nested-trim.png".to_owned()]
+        );
+
+        // Byte 12287 (`drain_end - 1`) is '\', escaping ']' at byte 12288 across the trim.
+        let esc_bracket = format!(
+            "![a{}\\]{}](https://deny-me.example/escape-trim-bypass.png)",
+            "c".repeat(12_284),
+            "d".repeat(4_100)
+        );
+        let mut t_esc_bracket = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t_esc_bracket.push_text_and_extract(&esc_bracket).unwrap(),
+            vec!["https://deny-me.example/escape-trim-bypass.png".to_owned()]
+        );
+
+        // Byte 12287 (`drain_end - 1`) is '\', escaping '\n' at byte 12288 across the trim.
+        let esc_newline = format!(
+            "![a{}\\\n{}](https://deny-me.example/escape-nl-trim-bypass.png)",
+            "c".repeat(12_284),
+            "d".repeat(4_100)
+        );
+        let mut t_esc_nl = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t_esc_nl.push_text_and_extract(&esc_newline).unwrap(),
+            vec!["https://deny-me.example/escape-nl-trim-bypass.png".to_owned()]
+        );
+
+        // Two backslashes ending at byte 12287 leave ']' at byte 12288 unescaped.
+        let unescaped_after_pair = format!(
+            "![a{}\\\\](https://deny-me.example/even-backslash.png)",
+            "c".repeat(12_283)
+        );
+        let mut t_even = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t_even.push_text_and_extract(&unescaped_after_pair).unwrap(),
+            vec!["https://deny-me.example/even-backslash.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn markdown_tracker_deduplicates_and_caps_streamed_trailing_ref_defs() {
+        let mut dedup = ResponseMarkdownTracker::default();
+        assert_eq!(
+            dedup
+                .push_text_and_extract("![img][r]\n[r]: https://safe.example/a.png")
+                .unwrap(),
+            vec!["https://safe.example/a.png".to_owned()]
+        );
+        assert!(dedup.push_text_and_extract("\n").unwrap().is_empty());
+        assert!(
+            dedup
+                .push_text_and_extract("![other](https://safe.example/a.png)")
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut capped = ResponseMarkdownTracker::default();
+        let first = capped
+            .push_text_and_extract("![img][r]\n[r]: https://safe.example/p?")
+            .unwrap();
+        assert_eq!(first, vec!["https://safe.example/p?".to_owned()]);
+        for idx in 1..MAX_CHECKED_MARKDOWN_URLS {
+            let next = capped.push_text_and_extract("1").unwrap();
+            assert_eq!(next.len(), 1, "expected single URL at step {idx}");
+        }
+        let overflow_err = capped.push_text_and_extract("1").unwrap_err();
+        assert!(matches!(overflow_err, ProxyError::PolicyDenied(_)));
+
+        let mut mixed_cap = ResponseMarkdownTracker::default();
+        let mut prefix_inline = String::new();
+        for idx in 0..(MAX_CHECKED_MARKDOWN_URLS - 1) {
+            prefix_inline.push_str(&format!("![i{idx}](https://safe.example/i/{idx}.png) "));
+        }
+        assert_eq!(
+            mixed_cap
+                .push_text_and_extract(&prefix_inline)
+                .unwrap()
+                .len(),
+            MAX_CHECKED_MARKDOWN_URLS - 1
+        );
+        assert_eq!(
+            mixed_cap
+                .push_text_and_extract("![img][r]\n[r]: https://safe.example/p?")
+                .unwrap(),
+            vec!["https://safe.example/p?".to_owned()]
+        );
+        let mixed_err = mixed_cap.push_text_and_extract("x").unwrap_err();
+        assert!(matches!(mixed_err, ProxyError::PolicyDenied(_)));
     }
 }
