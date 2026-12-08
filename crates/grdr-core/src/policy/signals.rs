@@ -92,9 +92,8 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         || signals.extra_control_segments.iter().any(|seg| {
             contains_path_segment(&raw_lower, seg) || contains_path_segment(&norm_lower, seg)
         })
-        || (contains_any(&raw_lower, &norm_lower, &["security/"])
-            || raw_lower.trim() == "security"
-            || norm_lower.trim() == "security")
+        || contains_path_segment(&raw_lower, "security")
+        || contains_path_segment(&norm_lower, "security")
     {
         resource_classes.insert("agent-control".into());
         resource_classes.insert("grdr-control".into());
@@ -288,6 +287,8 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
                 continue;
             }
             if target_matches_rule_lists(
+                &rule.id,
+                &attempt.target,
                 &raw_lower,
                 &norm_lower,
                 &rule.matcher.target_prefixes,
@@ -376,6 +377,8 @@ fn target_is_in_workspace(raw_lower: &str, norm_lower: &str) -> bool {
 }
 
 fn target_matches_rule_lists(
+    rule_id: &str,
+    raw_target: &str,
     raw_lower: &str,
     norm_lower: &str,
     prefixes: &[String],
@@ -386,8 +389,9 @@ fn target_matches_rule_lists(
         !p.is_empty() && (raw_lower.starts_with(&p) || norm_lower.starts_with(&p))
     });
     let contains_hit = contains.iter().any(|needle| {
-        let n = needle.replace('\\', "/").to_ascii_lowercase();
-        !n.is_empty() && (raw_lower.contains(&n) || norm_lower.contains(&n))
+        !needle.is_empty()
+            && (grdr_fastpath::target_matches_contain_needle(rule_id, raw_target, needle)
+                || grdr_fastpath::target_matches_contain_needle(rule_id, norm_lower, needle))
     });
     prefix_hit || contains_hit
 }

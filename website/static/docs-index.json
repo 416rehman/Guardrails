@@ -173,8 +173,8 @@
     {
       "path": "docs/extending/adding-an-agent-manifest.md",
       "title": "Adding an Agent Harness Manifest",
-      "sha256": "0ab44b137a5fe7c2e1afb670d545a2a91a349b60d1745b3ff7e334d22f354ae2",
-      "bytes": 840
+      "sha256": "eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2",
+      "bytes": 1386
     },
     {
       "path": "docs/extending/adding-an-integration-destination.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "76c9c32f4660349e1497f0d3fe7d33f3b27d305b535fe9d9247fe1ccd08c3fd5",
-      "bytes": 51356
+      "sha256": "90a14a487df96248af93139ec571591af1f977a3b8b0a20d24f32ec39ac1d0cb",
+      "bytes": 51439
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

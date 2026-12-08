@@ -8,6 +8,7 @@ pub mod browser;
 pub mod capture_filter;
 mod capture_filter_index;
 mod capture_filter_walk;
+mod catalogue_generated;
 pub mod connect;
 pub mod content_recognisers;
 pub mod decode;

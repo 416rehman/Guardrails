@@ -108,14 +108,10 @@ fn embedded_catalogue_and_blocks_match_directory_manifests_with_17_plus_agents()
 
     let dir_cat = AgentCatalogue::load_from_dir(&repo_root().join("packs/catalogue"), &TestFs)
         .expect("load packs/catalogue directory");
-    let mut emb_agents = embedded_cat.agents().to_vec();
-    let mut dir_agents = dir_cat.agents().to_vec();
-    emb_agents.sort_by(|a, b| a.id.cmp(&b.id));
-    dir_agents.sort_by(|a, b| a.id.cmp(&b.id));
-    assert_eq!(
-        emb_agents, dir_agents,
-        "catalogue.yaml drifted from packs/catalogue/agents/*.yaml"
-    );
+    assert_eq!(embedded_cat.agents(), dir_cat.agents());
+    for agent in embedded_cat.agents() {
+        assert!(!agent.icon.lucide.is_empty(), "{} has no icon", agent.id);
+    }
 
     let embedded_blocks = BuildingBlockCatalogue::embedded().expect("embedded blocks load");
     let dir_blocks =
@@ -212,7 +208,8 @@ routes:
   autonomy_flags: [--yolo]
 hook:
   supported: true
-  dialect: claude-code
+  response_format: hook-specific-output
+  default_event: PreToolUse
   config_rel: .novabot/hooks.json
   config_format: json
   root_key: hooks
@@ -607,7 +604,7 @@ hook:
   events: [PreToolUse]
 "#;
     assert_eq!(
-        AgentCatalogue::from_catalogue_yaml(bad_rel)
+        AgentCatalogue::from_agent_yamls([bad_rel])
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0004"
@@ -617,7 +614,7 @@ hook:
         .replace(r#""../../etc/passwd""#, ".bad/cfg.json")
         .replace(".bad/hooks.json", "/etc/evil.json");
     assert_eq!(
-        AgentCatalogue::from_catalogue_yaml(&bad_hook_rel)
+        AgentCatalogue::from_agent_yamls([bad_hook_rel.as_str()])
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0004"
@@ -627,7 +624,7 @@ hook:
         .replace(r#""../../etc/passwd""#, ".bad/cfg.json")
         .replace("id: bad-agent", "id: ../escape");
     assert_eq!(
-        AgentCatalogue::from_catalogue_yaml(&bad_id)
+        AgentCatalogue::from_agent_yamls([bad_id.as_str()])
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0004"
@@ -696,13 +693,14 @@ routes:
   config_paths: [.customhook/config.json]
 hook:
   supported: true
-  dialect: claude-code
+  response_format: hook-specific-output
+  default_event: PreToolUse
   config_rel: .customhook/config.json
   root_key: lifecycleHooks
   entry_style: matcher-hooks
   events: [BeforeCustomTool]
 "#;
-    let custom_cat = AgentCatalogue::from_catalogue_yaml(custom_yaml).unwrap();
+    let custom_cat = AgentCatalogue::from_agent_yamls([custom_yaml]).unwrap();
     let target =
         HookTargetKind::from_name_with_catalogue("custom-hook-agent", &custom_cat).unwrap();
     fs::create_dir_all(root.join(".customhook")).unwrap();
@@ -735,21 +733,20 @@ fn hook_codec_caps_oversized_stdin_and_discover_scrubs_urls_and_appdata() {
     let err = parse_hook_stdin_with_dialect("auto", &oversized, "host").unwrap_err();
     assert!(err.contains("GRDR-AGENTS-0002"));
 
-    let custom_cat = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
+    let custom_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: event-bot
 name: EventBot
 routes:
   state_dirs: [.eventbot]
 hook:
   supported: true
-  dialect: event-bot
+  response_format: hook-specific-output
+  default_event: PreToolUse
   config_rel: .eventbot/hooks.json
   root_key: hooks
   entry_style: matcher-hooks
   events: [BeforeEventBotTool]
-"#,
-    )
+"#])
     .unwrap();
     let attempt = parse_hook_stdin_with_catalogue(
         "auto",
@@ -843,24 +840,25 @@ fn symlink_config_or_catalogue_file_is_rejected_without_following() {
 
 #[test]
 fn hardening_rejects_duplicate_ids_false_hook_matches_mdm_drift_and_custom_commands() {
-    // Single-file catalogues reject duplicate agent / block IDs.
-    let dup_agents = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
-agents:
-  - id: dup-one
-    name: DupOne
-    routes:
-      state_dirs: [.dup1]
-    hook:
-      supported: false
-  - id: dup-one
-    name: DupTwo
-    routes:
-      state_dirs: [.dup2]
-    hook:
-      supported: false
-"#,
-    );
+    let dup_agents = AgentCatalogue::from_agent_yamls([
+        "schema: grdr.catalogue/v1alpha1
+id: dup-one
+name: DupOne
+routes:
+  state_dirs: [.dup1]
+hook:
+  supported: false
+",
+        "schema: grdr.catalogue/v1alpha1
+id: dup-two
+aliases: [dup-one]
+name: DupTwo
+routes:
+  state_dirs: [.dup2]
+hook:
+  supported: false
+",
+    ]);
     assert_eq!(dup_agents.unwrap_err().code, "GRDR-AGENTS-0004");
 
     let dup_blocks = BuildingBlockCatalogue::from_yaml(
@@ -989,20 +987,19 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
     assert!(!post_uninstall.contains("acme-hook"));
 
     // Dynamic payload_session_keys matching without hardcoded harness checks.
-    let key_cat = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
+    let key_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: key-driven-agent
 name: KeyDrivenAgent
 routes:
   state_dirs: [.keydriven]
 hook:
   supported: true
-  dialect: key-driven-dialect
+  response_format: hook-specific-output
+  default_event: PreToolUse
   config_rel: .keydriven/hooks.json
   events: [CustomPreTool]
   payload_session_keys: [custom_session_token]
-"#,
-    )
+"#])
     .unwrap();
     let dyn_attempt = parse_hook_stdin_with_catalogue(
         "auto",
@@ -1011,19 +1008,19 @@ hook:
         &key_cat,
     )
     .unwrap();
-    assert_eq!(dyn_attempt.agent_name, "key-driven-dialect");
+    assert_eq!(dyn_attempt.agent_name, "key-driven-agent");
     assert_eq!(dyn_attempt.session_id, "tok-99");
 
     // MDM snippet respects agent_flag/timeout_unit_secs/entry_name and rejects bad plist_domain.
-    let mdm_cat = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
+    let mdm_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: mdm-flags-agent
 name: MdmFlagsAgent
 routes:
   state_dirs: [.mdmflags]
 hook:
   supported: true
-  dialect: mdm-flags-agent
+  response_format: hook-specific-output
+  default_event: PreToolUse
   config_rel: .mdmflags/hooks.json
   root_key: lifecycle
   entry_style: matcher-hooks
@@ -1034,8 +1031,7 @@ hook:
   append_agent_flag: false
   mdm_ids:
     plist_domain: com.example.mdmflags
-"#,
-    )
+"#])
     .unwrap();
     for bad_event in ["Pre Tool", "PreTool;rm", "$(id)"] {
         let yaml = format!(
@@ -1044,12 +1040,11 @@ id: shell-event
 name: ShellEvent
 hook:
   supported: true
-  dialect: shell-event
   config_rel: .se/hooks.json
   events: [\"{bad_event}\"]
 "
         );
-        let err = AgentCatalogue::from_catalogue_yaml(&yaml)
+        let err = AgentCatalogue::from_agent_yamls([yaml.as_str()])
             .expect_err("an event that is not a plain name never reaches a command line");
         assert_eq!(err.code, "GRDR-AGENTS-0004", "{bad_event}: {}", err.message);
     }
@@ -1964,4 +1959,63 @@ credential_mode = "foo\\"
         )
         .is_err()
     );
+}
+
+#[test]
+fn catalogue_rejects_display_name_collisions_reserved_auto_and_stem_mismatch() {
+    let dup_display = AgentCatalogue::from_agent_yamls([
+        "schema: grdr.catalogue/v1alpha1
+id: alpha-bot
+aliases: [alpha]
+name: Shared Display
+routes:
+  state_dirs: [.alpha]
+hook:
+  supported: false
+",
+        "schema: grdr.catalogue/v1alpha1
+id: beta-bot
+aliases: [beta]
+name: shared display
+routes:
+  state_dirs: [.beta]
+hook:
+  supported: false
+",
+    ]);
+    assert_eq!(dup_display.unwrap_err().code, "GRDR-AGENTS-0004");
+
+    let reserved_auto = AgentCatalogue::from_agent_yamls(["schema: grdr.catalogue/v1alpha1
+id: auto-named
+aliases: [an]
+name: Auto
+routes:
+  state_dirs: [.autonamed]
+hook:
+  supported: false
+"]);
+    assert_eq!(reserved_auto.unwrap_err().code, "GRDR-AGENTS-0004");
+
+    let tmp = std::env::temp_dir().join(format!("grdr-cat-stem-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(tmp.join("agents")).unwrap();
+    fs::write(
+        tmp.join("agents/wrong-stem.yaml"),
+        "schema: grdr.catalogue/v1alpha1
+id: expected-id
+name: Expected
+routes:
+  state_dirs: [.exp]
+hook:
+  supported: false
+",
+    )
+    .unwrap();
+    let local_fs = grdr_peer_os::OsLocalFs;
+    let err = AgentCatalogue::load_from_dir(&tmp, &local_fs).unwrap_err();
+    assert!(
+        err.message.contains("expected `wrong-stem`"),
+        "{}",
+        err.message
+    );
+    let _ = fs::remove_dir_all(&tmp);
 }
