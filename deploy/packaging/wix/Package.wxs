@@ -206,7 +206,7 @@
     <SetProperty Id="GrdrAuthorisationArg" Value="--authorisation &quot;[GRDR_UNINSTALL_AUTHORISATION]&quot;" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_UNINSTALL_AUTHORISATION" />
     <CustomAction Id="GrdrUninstall" FileRef="GrdrCliExe" ExeCommand="uninstall --package-removal [GrdrKeepDataArg] [GrdrAuthorisationArg]" Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
-      <Custom Action="GrdrUninstall" Before="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="GrdrUninstall" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <Feature Id="Core" Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">

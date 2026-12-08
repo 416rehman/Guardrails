@@ -20,7 +20,7 @@ use grdr_store_local::fs_hardening::{
 use grdr_wire::messages::EngineAuthoredRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::dir_guard::{DirTrust, ensure_dir_secure};
+use crate::dir_guard::{DirTrust, ensure_data_dir_for_state, ensure_dir_secure};
 pub(crate) use crate::dir_guard::{read_verified_private_text, verify_private_dir_if_exists};
 pub(crate) use crate::engine_findings::append_daemon_finding;
 use crate::intel_packs::sync_org_intel_packs;
@@ -91,7 +91,7 @@ pub(crate) fn persist_encrypted_engine_snapshot(
     plaintext_snapshot_json: &[u8],
 ) -> Result<(), String> {
     let eng_dir = engine_state_dir(state_dir);
-    ensure_dir_secure(data_dir, false, dir_trust)?;
+    ensure_data_dir_for_state(data_dir, state_dir, dir_trust)?;
     ensure_dir_secure(&eng_dir, false, dir_trust)?;
 
     let prev_hwm = read_and_verify_hwm(data_dir, signing_key, device_id)?;
