@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Compiles `packs/catalogue/hook-dialects.yaml` into a static table, so the shim parses no YAML
-//! at run time (`docs/design/07` field scanner, `docs/design/03` ARCH-004).
+//! Compiles the hook formats of `packs/catalogue/agents/*.yaml` and the action classification of
+//! `packs/catalogue/hook-classification.yaml` into a static table, so the shim parses no YAML at
+//! run time (`docs/design/07` field scanner, `docs/design/03` ARCH-004).
 
 use std::env;
 use std::error::Error;
@@ -14,17 +15,11 @@ use grdr_agents::{
     AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HookDialectTable, HookResponseFormat,
 };
 
-const TABLE_REL: &str = "../../packs/catalogue/hook-dialects.yaml";
-
 fn main() -> Result<(), Box<dyn Error>> {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
-    let table_path = manifest_dir.join(TABLE_REL);
-    println!("cargo:rerun-if-changed={}", table_path.display());
-    let raw = fs::read_to_string(&table_path)?;
-    let table = HookDialectTable::from_yaml(&raw)
+    let table = HookDialectTable::embedded()
         .map_err(|e| format!("{}: {} ({})", e.code, e.message, e.next_step))?;
     let out = PathBuf::from(env::var("OUT_DIR")?).join("hook_dialects.rs");
-    fs::write(out, render(&table)?)?;
+    fs::write(out, render(table)?)?;
     Ok(())
 }
 
@@ -53,17 +48,22 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
         writeln!(code, "    }},")?;
     }
     writeln!(code, "];")?;
+    writeln!(
+        code,
+        "pub(crate) static UNFORMATTED_SUPPORTED_EVENTS: &[&str] = {};",
+        str_slice(&table.unformatted_supported_events)
+    )?;
     writeln!(code, "pub(crate) static DIALECTS: &[DialectSpec] = &[")?;
     for d in &table.dialects {
         writeln!(code, "    DialectSpec {{")?;
         writeln!(code, "        id: {:?},", d.id)?;
-        writeln!(code, "        agent_id: {:?},", d.agent_id)?;
         writeln!(code, "        aliases: {},", str_slice(&d.aliases))?;
         writeln!(
             code,
             "        session_keys: {},",
             str_slice(&d.session_keys)
         )?;
+        writeln!(code, "        events: {},", str_slice(&d.events))?;
         writeln!(code, "        event_hints: {},", str_slice(&d.event_hints))?;
         writeln!(code, "        tool_hints: {},", str_slice(&d.tool_hints))?;
         writeln!(

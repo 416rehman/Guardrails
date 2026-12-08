@@ -23,6 +23,7 @@ use super::engine_types::{InterestSet, VerifiedBundle, push_len};
 use super::layers::{EffectiveLayerRule, LayerRuleEntry, PolicyLayerSpec, merge_policy_layers};
 use super::lint::extract_policy_actions;
 use super::render::{parse_optional_final, parse_optional_mode};
+use super::request_ctx::agent_entity_id;
 
 pub(crate) type CompiledBundleParts = (
     Vec<PolicyPack>,
@@ -383,6 +384,7 @@ pub(crate) fn derive_interest_set(packs: &[PolicyPack]) -> InterestSet {
             }
             for a in &rule.matcher.agents {
                 set.agents.insert(a.to_ascii_lowercase());
+                set.agents.insert(agent_entity_id(a));
             }
             for p in &rule.matcher.target_prefixes {
                 set.path_prefixes.insert(p.clone());

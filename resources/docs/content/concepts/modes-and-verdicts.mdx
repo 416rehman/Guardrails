@@ -1,0 +1,36 @@
+---
+title: Modes, verdicts, and assurance levels
+description: How Guardrails enforces policy decisions across agent actions with deterministic verdicts and assurance levels.
+---
+
+Guardrails separates rule **mode** (what a rule is configured to do), runtime **verdict** (the action taken on an agent call), and **assurance level** (strength of OS and runtime isolation).
+
+## Runtime verdicts
+
+<div className="flex flex-wrap gap-2 my-3">
+  <VerdictBadge verdict="allow" />
+  <VerdictBadge verdict="modify" />
+  <VerdictBadge verdict="step_up" />
+  <VerdictBadge verdict="defer" />
+  <VerdictBadge verdict="deny" />
+</div>
+
+## Assurance levels
+
+<div className="flex flex-wrap gap-2 my-3">
+  <AssuranceBadge level="AL0" control="observe" />
+  <AssuranceBadge level="AL1" control="observe" />
+  <AssuranceBadge level="AL2" control="request" />
+  <AssuranceBadge level="AL3" control="boundary" />
+  <AssuranceBadge level="AL4" control="boundary" />
+</div>
+
+## Example receipt JSON
+
+```json
+{
+  "verdict": "step_up",
+  "mode": "ask",
+  "assurance_level": "AL4"
+}
+```
