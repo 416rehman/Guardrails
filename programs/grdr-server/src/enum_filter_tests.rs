@@ -458,6 +458,7 @@ async fn seed_exhaustive_state() -> AppState {
                 secondary_actions: Vec::new(),
                 skill_used: None,
                 compaction: false,
+                attributes: Default::default(),
             };
             let mut receipt =
                 policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
