@@ -1,0 +1,211 @@
+# Documentation site UI chrome and home page strings (docs/design/34, D-69).
+
+["docs.site.title"]
+desc = "Documentation site title shown in header and browser title"
+max = 64
+risk = "normal"
+msg = "{$brand} Documentation"
+
+["docs.site.tagline"]
+desc = "Documentation site tagline for agent detection and response"
+max = 128
+risk = "normal"
+msg = "Policy, approvals, and signed audit receipts for AI coding agents"
+
+["docs.nav.docs"]
+desc = "Primary documentation navigation link label"
+max = 32
+risk = "normal"
+msg = "Docs"
+
+["docs.nav.home"]
+desc = "Documentation home link label"
+max = 32
+risk = "normal"
+msg = "Home"
+
+["docs.nav.menu"]
+desc = "Mobile sidebar drawer toggle label"
+max = 32
+risk = "normal"
+msg = "Navigation"
+
+["docs.nav.toc"]
+desc = "Table of contents heading"
+max = 40
+risk = "normal"
+msg = "On this page"
+
+["docs.nav.next_page"]
+desc = "Footer link label for next documentation page"
+max = 32
+risk = "normal"
+msg = "Next page"
+
+["docs.nav.prev_page"]
+desc = "Footer link label for previous documentation page"
+max = 32
+risk = "normal"
+msg = "Previous page"
+
+["docs.nav.github_label"]
+desc = "Accessible label for external source repository link"
+max = 64
+risk = "normal"
+msg = "Source repository"
+
+["docs.search.trigger"]
+desc = "Search button label in documentation header"
+max = 48
+risk = "normal"
+msg = "Search documentation"
+
+["docs.search.placeholder"]
+desc = "Search modal input placeholder"
+max = 64
+risk = "normal"
+msg = "Search pages and headings"
+
+["docs.search.empty"]
+desc = "Message shown when offline search finds zero matches"
+max = 64
+risk = "normal"
+msg = "No matching documentation pages found"
+
+["docs.search.shortcut"]
+desc = "Keyboard shortcut hint shown beside search trigger"
+max = 16
+risk = "normal"
+msg = "Ctrl K"
+
+["docs.version.label"]
+desc = "Accessible label for documentation version switcher"
+max = 48
+risk = "normal"
+msg = "Documentation version"
+
+["docs.version.next_label"]
+desc = "Human label for the unreleased next documentation line"
+max = 48
+risk = "normal"
+msg = "Next (development)"
+
+["docs.locale.label"]
+desc = "Accessible label for documentation language switcher"
+max = 48
+risk = "normal"
+msg = "Documentation language"
+
+["docs.theme.toggle"]
+desc = "Accessible label for light and dark theme toggle"
+max = 48
+risk = "normal"
+msg = "Switch color theme"
+
+["docs.theme.light"]
+desc = "Light theme option label"
+max = 24
+risk = "normal"
+msg = "Light"
+
+["docs.theme.dark"]
+desc = "Dark theme option label"
+max = 24
+risk = "normal"
+msg = "Dark"
+
+["docs.fallback.notice"]
+desc = "Notice banner shown when viewing the English fallback for an untranslated page"
+max = 128
+risk = "normal"
+msg = "This page is not yet translated into {$locale}. Showing the English version."
+
+["docs.page.report_problem"]
+desc = "Link label opening a pre-filled issue form for the current page"
+max = 48
+risk = "normal"
+msg = "Report a problem"
+
+["docs.page.view_markdown"]
+desc = "Link label opening the plain Markdown twin of the current page"
+max = 48
+risk = "normal"
+msg = "View Markdown"
+
+["docs.page.external_label"]
+desc = "Screen-reader or badge hint indicating a link leaves the site"
+max = 40
+risk = "normal"
+msg = "External link"
+
+["docs.page.copy_code"]
+desc = "Accessible label on code block copy button"
+max = 32
+risk = "normal"
+msg = "Copy code"
+
+["docs.page.copied"]
+desc = "Status text after copying a code block"
+max = 24
+risk = "normal"
+msg = "Copied"
+
+["docs.home.hero_title"]
+desc = "Landing hero title on documentation home page"
+max = 64
+risk = "normal"
+msg = "{$brand} Documentation"
+
+["docs.home.hero_subtitle"]
+desc = "Landing one-line summary on documentation home page"
+max = 160
+risk = "normal"
+msg = "Offline-ready documentation for AI agent detection, enforcement modes, and signed receipts."
+
+["docs.home.start_cta"]
+desc = "Primary action link on documentation home page"
+max = 48
+risk = "normal"
+msg = "Get started"
+
+["docs.home.concepts_cta"]
+desc = "Secondary action link on documentation home page"
+max = 48
+risk = "normal"
+msg = "Modes and verdicts"
+
+["docs.home.section_heading"]
+desc = "Heading above real documentation sections on home page"
+max = 48
+risk = "normal"
+msg = "Documentation sections"
+
+["docs.home.getting_started_title"]
+desc = "Card title for the getting started documentation section"
+max = 48
+risk = "normal"
+msg = "Getting started"
+
+["docs.home.getting_started_desc"]
+desc = "Card description for the getting started documentation section"
+max = 128
+risk = "normal"
+msg = "Overview of enforcement modes, workspace checks, and CLI status commands."
+
+["docs.home.concepts_title"]
+desc = "Card title for the core concepts documentation section"
+max = 48
+risk = "normal"
+msg = "Core concepts"
+
+["docs.home.concepts_desc"]
+desc = "Card description for the core concepts documentation section"
+max = 128
+risk = "normal"
+msg = "Verdicts, assurance levels, and offline receipt verification."
+
+["docs.home.llms_label"]
+desc = "Link label for the Markdown and LLM text index on home page"
+max = 64
+risk = "normal"
+msg = "LLM text index (llms.txt)"

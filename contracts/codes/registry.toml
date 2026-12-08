@@ -17,6 +17,7 @@ GRDR-AGENTS-0005 = { owner = "grdr-agents", file = "crates/grdr-agents/src/block
 GRDR-AGENTS-0006 = { owner = "grdr-agents", file = "crates/grdr-agents/src/mdm_render.rs" }
 GRDR-AGENTS-0007 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_dialects.rs" }
 GRDR-AGENTS-0008 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_dialects.rs" }
+GRDR-AGENTS-0009 = { owner = "grdr-agents", file = "crates/grdr-agents/src/derived_lists.rs" }
 GRDR-AIRGAP-0001 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0002 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0003 = { owner = "grdr", file = "programs/grdr/src/airgap_bundle.rs" }
@@ -442,6 +443,7 @@ GRDR-NATS-0003 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/con
 GRDR-NATS-0004 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-OPERATOR-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm_ledger.rs" }
 GRDR-OPERATOR-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/store/surfaces_operator_ops.rs" }
+GRDR-OPERATOR-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/store/support_access_audit.rs" }
 GRDR-PEER-0001 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0002 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0003 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }

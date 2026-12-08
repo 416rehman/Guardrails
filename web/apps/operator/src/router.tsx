@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Navigate,
   Outlet,
@@ -31,6 +31,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   GrdrIcon,
   GrdrThemeProvider,
   GuardrailsMark,
@@ -48,17 +49,18 @@ import { OperatorAuditView } from "./OperatorAuditView";
 import { OperatorBackupsView } from "./OperatorBackupsView";
 import { OperatorKeysView } from "./OperatorKeysView";
 import { OperatorOrgsView } from "./OperatorOrgsView";
+import { OperatorSupportView } from "./OperatorSupportView";
 import { OperatorSettingsView } from "./OperatorSettingsView";
 import { OperatorSignInGate } from "./OperatorSignInGate";
 import { OperatorUpgradesView } from "./OperatorUpgradesView";
 import { OperatorHealthView, OperatorOverviewView } from "./OperatorViews";
 import { operatorRouteForPath } from "./operatorRoutes";
-import { useOperatorSnapshotQueries, type OperatorSnapshot } from "./queries";
+import { useOperatorSnapshotQueries, type OperatorSessionSnapshot, type OperatorSnapshot } from "./queries";
 
 type SidebarDisplay = "expanded" | "collapsed";
 
 interface OperatorContextValue {
-  snapshot: OperatorSnapshot;
+  snapshot: OperatorSessionSnapshot;
   navigateRoute: (route: OperatorRouteId) => void;
   invalidateAll: () => Promise<void>;
 }
@@ -85,7 +87,7 @@ function OperatorTopBar({
   themeMode: GrdrThemeMode;
   onToggleTheme: () => void;
   onRefresh: () => void;
-  snapshot: OperatorSnapshot | null;
+  snapshot: OperatorSessionSnapshot | null;
   onNavigate: (route: OperatorRouteId) => void;
   onSignOut: () => void;
   onClearToken: () => void;
@@ -104,7 +106,7 @@ function OperatorTopBar({
         <span style={{ fontSize: 13 }}>{t("operator.context.banner")}</span>
       </HStack>
       <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
-        {snapshot?.signIn === "browser" && snapshot.passkeys.length === 0 && (
+        {snapshot?.signIn === "browser" && snapshot.deployment && snapshot.passkeys.length === 0 && (
           <Button
             label="Register passkey"
             variant="secondary"
@@ -391,39 +393,76 @@ function OperatorShell() {
   );
 }
 
-function OverviewRoute() {
+function DeploymentRoute({ children }: { children: (snapshot: OperatorSnapshot) => ReactNode }) {
   const { snapshot, navigateRoute } = useOperatorSnapshot();
-  return <OperatorOverviewView snapshot={snapshot} onNavigate={navigateRoute} />;
+  if (!snapshot.deployment) {
+    return (
+      <EmptyState
+        title="Deployment read access required"
+        description="Your operator session can manage support access only. Open Support access to review or approve break-glass grants."
+        icon={<GrdrIcon name="shield" size={20} />}
+        actions={<Button variant="primary" label="Open Support access" onClick={() => navigateRoute("op.support")} />}
+      />
+    );
+  }
+  const fullSnapshot: OperatorSnapshot = {
+    signIn: snapshot.signIn,
+    session: snapshot.session,
+    passkeys: snapshot.passkeys,
+    ...snapshot.deployment,
+  };
+  return <>{children(fullSnapshot)}</>;
+}
+
+function OverviewRoute() {
+  const { navigateRoute } = useOperatorSnapshot();
+  return <DeploymentRoute>{(snapshot) => <OperatorOverviewView snapshot={snapshot} onNavigate={navigateRoute} />}</DeploymentRoute>;
 }
 
 function HealthRoute() {
-  const { snapshot, navigateRoute } = useOperatorSnapshot();
-  return <OperatorHealthView snapshot={snapshot} onNavigate={navigateRoute} />;
+  const { navigateRoute } = useOperatorSnapshot();
+  return <DeploymentRoute>{(snapshot) => <OperatorHealthView snapshot={snapshot} onNavigate={navigateRoute} />}</DeploymentRoute>;
 }
 
 function OrgsRoute() {
-  const { snapshot, navigateRoute } = useOperatorSnapshot();
-  return <OperatorOrgsView snapshot={snapshot} onNavigate={navigateRoute} />;
+  const { navigateRoute } = useOperatorSnapshot();
+  return <DeploymentRoute>{(snapshot) => <OperatorOrgsView snapshot={snapshot} onNavigate={navigateRoute} />}</DeploymentRoute>;
 }
 
 function KeysRoute() {
-  const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
-  return <OperatorKeysView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
+  const { navigateRoute, invalidateAll } = useOperatorSnapshot();
+  return (
+    <DeploymentRoute>
+      {(snapshot) => <OperatorKeysView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />}
+    </DeploymentRoute>
+  );
+}
+
+function SupportRoute() {
+  const { snapshot } = useOperatorSnapshot();
+  return <OperatorSupportView snapshot={snapshot} />;
 }
 
 function SettingsRoute() {
-  const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
-  return <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
+  const { navigateRoute, invalidateAll } = useOperatorSnapshot();
+  return (
+    <DeploymentRoute>
+      {(snapshot) => <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />}
+    </DeploymentRoute>
+  );
 }
 
 function AuditRoute() {
-  const { snapshot } = useOperatorSnapshot();
-  return <OperatorAuditView snapshot={snapshot} />;
+  return <DeploymentRoute>{(snapshot) => <OperatorAuditView snapshot={snapshot} />}</DeploymentRoute>;
 }
 
 function UpgradesRoute() {
-  const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
-  return <OperatorUpgradesView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
+  const { navigateRoute, invalidateAll } = useOperatorSnapshot();
+  return (
+    <DeploymentRoute>
+      {(snapshot) => <OperatorUpgradesView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />}
+    </DeploymentRoute>
+  );
 }
 
 function BackupsRoute() {
@@ -431,7 +470,11 @@ function BackupsRoute() {
   if (snapshot.signIn === "browser") {
     return <Navigate to={OPERATOR_ROUTES[OPERATOR_HOME].path} replace />;
   }
-  return <OperatorBackupsView snapshot={snapshot} onMutated={invalidateAll} />;
+  return (
+    <DeploymentRoute>
+      {(fullSnapshot) => <OperatorBackupsView snapshot={fullSnapshot} onMutated={invalidateAll} />}
+    </DeploymentRoute>
+  );
 }
 
 /** One screen per web-rendered operator row. A row without one fails `tsc`. */
@@ -442,6 +485,7 @@ const routeComponents: Record<OperatorWebScreenId, RouteComponent> = {
   "op.organisations": OrgsRoute,
   "op.upgrades": UpgradesRoute,
   "op.keys": KeysRoute,
+  "op.support": SupportRoute,
   "op.backups": BackupsRoute,
   "op.settings": SettingsRoute,
 };

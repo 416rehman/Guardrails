@@ -540,10 +540,10 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn installed_exe_dir_distinguishes_install_prefixes_from_build_target_dirs() {
-        let names = test_names();
-        let linux = install_layout_for(PlatformKind::Linux, &names);
+    fn unix_exe_dirs_distinguish_install_and_build_layouts() {
+        let linux = install_layout_for(PlatformKind::Linux, &test_names());
         assert!(linux.is_installed_exe_dir(Path::new("/usr/bin")));
         assert!(linux.is_installed_exe_dir(Path::new("/opt/grdr/slots/slot_a")));
         assert!(linux.is_installed_exe_dir(Path::new("/home/ada/.local/share/grdr/bin")));
@@ -551,8 +551,12 @@ mod tests {
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug")));
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/release")));
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug/deps")));
+    }
 
-        let win = install_layout_for(PlatformKind::Windows, &names);
+    #[cfg(windows)]
+    #[test]
+    fn windows_exe_dirs_distinguish_install_and_build_layouts() {
+        let win = install_layout_for(PlatformKind::Windows, &test_names());
         assert!(win.is_installed_exe_dir(Path::new(r"C:\Program Files\Guardrails ADR")));
         assert!(win.is_installed_exe_dir(Path::new(r"C:\Users\ada\AppData\Local\grdr\bin")));
         assert!(!win.is_installed_exe_dir(Path::new(r"E:\guardrails-build\debug")));

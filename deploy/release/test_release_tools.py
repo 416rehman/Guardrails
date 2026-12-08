@@ -121,6 +121,9 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn("aarch64-apple-darwin", targets)
         self.assertIn("x86_64-pc-windows-msvc", targets)
         self.assertEqual(matrix["postgresql_major"], 18)
+        self.assertIn("claude-code", matrix["agents_tier1"])
+        self.assertIn("github-copilot", matrix["agents_tier1"])
+        self.assertNotIn("copilot-cli", matrix["agents_tier1"])
 
         hops = rt.compute_upgrade_hops("1.0.0", "1.5.2", lts_versions=["1.3.0"])
         self.assertEqual(hops, ["1.2.0", "1.3.0", "1.5.2"])
@@ -211,6 +214,12 @@ class ReleaseToolsTests(unittest.TestCase):
         tampered_exp["signed"]["expires"] = "2029-11-27T00:00:00Z"
         with self.assertRaises(ValueError):
             rt.validate_tuf_root_doc(tampered_exp)
+
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            rt.validate_tuf_root_doc(real_tuf, max_expires_days=1)
+        for bad_cap in (0, -1, True, 1.5):
+            with self.assertRaisesRegex(ValueError, "positive integer"):
+                rt.validate_tuf_root_doc(real_tuf, max_expires_days=bad_cap)  # type: ignore[arg-type]
 
         tampered_sig = copy.deepcopy(real_tuf)
         sig_raw = bytearray(base64.b64decode(tampered_sig["signatures"][0]["sig"]))

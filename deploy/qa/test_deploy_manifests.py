@@ -357,6 +357,16 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
         self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])
+        uninstall_seq = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrUninstall']", ns)
+        self.assertIsNotNone(uninstall_seq)
+        self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
+        self.assertNotIn("Before", uninstall_seq.attrib)
+        uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        win_cfg = uninstall_manifest["windows"]
+        self.assertEqual(win_cfg["services"], ["grdr-daemon", "grdr-proxy"])
+        self.assertGreater(win_cfg["service_stop_timeout_ms"], 0)
+        self.assertGreater(win_cfg["service_stop_poll_ms"], 0)
+        self.assertLessEqual(win_cfg["service_stop_poll_ms"], win_cfg["service_stop_timeout_ms"])
         ns["util"] = "http://wixtoolset.org/schemas/v4/wxs/util"
         recovery = daemon.find("util:ServiceConfig", ns)
         self.assertEqual(

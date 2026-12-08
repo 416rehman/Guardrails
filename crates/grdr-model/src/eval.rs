@@ -7,12 +7,12 @@ use jiff::Timestamp;
 
 use crate::api::TrustedKeyInfo;
 use crate::domain::{ActionClass, SignatureStatus};
-use crate::policy::PolicyPack;
+use crate::policy::{PolicyPack, PolicyRule};
 use crate::signing::verify_pack;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::eval_rules::essentials_rules;
+pub use crate::eval_rules::{essentials_rules, essentials_rules_with};
 pub use grdr_crypto::{SigningKeypair, sha256_hex};
 
 const PACK_ESSENTIALS_ID: &str = "pack-essentials-slice0";
@@ -155,6 +155,12 @@ fn validate_policy_pack_structure(pack: &PolicyPack) -> Result<(), crate::CodedE
 
 /// Legacy transitional slice-0 pack preserved until Post-Wave callers load packs purely from signed store (#133).
 pub fn essentials_pack() -> PolicyPack {
+    essentials_pack_with_rules(essentials_rules())
+}
+
+/// The Essentials pack around `rules`, so a generator can render it with freshly derived lists.
+#[must_use]
+pub fn essentials_pack_with_rules(rules: Vec<PolicyRule>) -> PolicyPack {
     PolicyPack {
         id: PACK_ESSENTIALS_ID.into(),
         name: "Essentials".into(),
@@ -163,7 +169,7 @@ pub fn essentials_pack() -> PolicyPack {
                 .into(),
         version: PACK_ESSENTIALS_VERSION.into(),
         channel: "schema-policy".into(),
-        rules: essentials_rules(),
+        rules,
         key_id: None,
         signature: None,
     }

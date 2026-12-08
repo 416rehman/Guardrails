@@ -8,12 +8,14 @@
 use std::fmt;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
-use grdr_fastpath::{FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict};
+use grdr_fastpath::{
+    FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict, starts_with_norm_icase,
+    target_matches_contain_needle,
+};
 
 use crate::codes;
 use crate::floor_cursor::{
-    Cursor, MAX_AGENTS_PER_RULE, MAX_PATTERN_LEN, MAX_RULE_ID_LEN, ascii_contains_icase,
-    ascii_starts_with_icase, decode_floor_rule,
+    Cursor, MAX_AGENTS_PER_RULE, MAX_PATTERN_LEN, MAX_RULE_ID_LEN, decode_floor_rule,
 };
 
 const FLOOR_SIG_DOMAIN: &str = "grdr.floor.v1\0";
@@ -162,14 +164,16 @@ impl FloorRuleRecord {
             && !self
                 .agents
                 .iter()
-                .any(|pat| pat.eq_ignore_ascii_case(agent))
+                .any(|pat| grdr_fastpath::agent_matches(pat, agent))
         {
             return false;
         }
         match self.match_kind {
             FloorMatchKind::Any => true,
-            FloorMatchKind::Contains => ascii_contains_icase(target, &self.pattern),
-            FloorMatchKind::Prefix => ascii_starts_with_icase(target, &self.pattern),
+            FloorMatchKind::Contains => {
+                target_matches_contain_needle(&self.rule_id, target, &self.pattern)
+            }
+            FloorMatchKind::Prefix => starts_with_norm_icase(target, &self.pattern),
         }
     }
 }

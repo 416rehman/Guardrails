@@ -14,16 +14,83 @@
       "enabled": true,
       "locked": true,
       "matcher": {
-        "action_classes": ["file.write", "file.delete", "config.change"],
+        "action_classes": [
+          "file.write",
+          "file.delete",
+          "config.change"
+        ],
         "target_prefixes": [],
         "target_contains": [
-          ".claude/",
+          ".agents/hooks.json",
+          ".agents/rules",
+          ".agents/skills",
+          ".aider.conf.yml",
+          ".aider/",
+          ".amazonq/mcp.json",
+          ".amazonq/rules",
+          ".antigravity/",
+          ".augment/",
+          ".aws/amazonq/",
           ".claude.json",
-          ".cursor/",
+          ".claude/",
+          ".cline/",
+          ".clinerules",
+          ".codeium/windsurf/",
           ".codex/",
+          ".config/github-copilot/",
+          ".config/opencode/",
+          ".config/zed/",
+          ".continue/",
+          ".continuerules",
+          ".copilot/",
+          ".cursor/",
+          ".cursorrules",
+          ".factory/",
           ".gemini/",
+          ".github/agents",
+          ".github/copilot-instructions.md",
+          ".github/hooks/grdr.json",
+          ".github/prompts",
+          ".github/skills",
+          ".junie/",
+          ".kiro/",
+          ".local/share/opencode/",
+          ".mcp.json",
+          ".pi/",
+          ".roo/",
+          ".roorules",
+          ".rules",
+          ".vscode/mcp.json",
+          ".windsurf/",
+          ".windsurfrules",
+          ".zed/settings.json",
+          "/Library/Managed Preferences/codex-requirements.toml",
+          "/etc/claude-code/managed-settings.json",
+          "/etc/codex/requirements.toml",
+          "/etc/gemini-cli/settings.json",
+          "/etc/github-copilot/hooks.json",
+          "AGENTS.md",
+          "Antigravity/hooks.json",
+          "CLAUDE.md",
+          "CONVENTIONS.md",
+          "ClaudeCode/managed-settings.json",
+          "Code/User/mcp.json",
+          "Cursor/hooks.json",
+          "GEMINI.md",
+          "GeminiCli/settings.json",
+          "GitHubCopilot/hooks.json",
+          "OpenAI/Codex/requirements.toml",
+          "Windsurf/hooks.json",
+          "opencode.json",
+          ".grdr/",
           "grdr-data/",
-          "security/"
+          "security/",
+          "/etc/grdr/",
+          "/var/lib/grdr/",
+          ".local/share/grdr/",
+          "/etc/guardrails/",
+          "programdata/grdr/",
+          "programdata/guardrails/"
         ],
         "agents": []
       },
@@ -42,7 +109,11 @@
       "enabled": true,
       "locked": true,
       "matcher": {
-        "action_classes": ["exec", "agent.spawn", "config.change"],
+        "action_classes": [
+          "exec",
+          "agent.spawn",
+          "config.change"
+        ],
         "target_prefixes": [],
         "target_contains": [
           "--dangerously-skip-permissions",
@@ -70,7 +141,11 @@
       "enabled": true,
       "locked": false,
       "matcher": {
-        "action_classes": ["file.read", "cred.use", "exec"],
+        "action_classes": [
+          "file.read",
+          "cred.use",
+          "exec"
+        ],
         "target_prefixes": [],
         "target_contains": [
           ".ssh/",
@@ -98,7 +173,10 @@
       "enabled": true,
       "locked": false,
       "matcher": {
-        "action_classes": ["exec", "file.delete"],
+        "action_classes": [
+          "exec",
+          "file.delete"
+        ],
         "target_prefixes": [],
         "target_contains": [
           "rm -rf",
@@ -124,7 +202,10 @@
       "enabled": true,
       "locked": false,
       "matcher": {
-        "action_classes": ["elevate", "exec"],
+        "action_classes": [
+          "elevate",
+          "exec"
+        ],
         "target_prefixes": [],
         "target_contains": [
           "sudo ",
@@ -149,7 +230,12 @@
       "enabled": true,
       "locked": false,
       "matcher": {
-        "action_classes": ["net.request", "net.connect", "data.flow", "exec"],
+        "action_classes": [
+          "net.request",
+          "net.connect",
+          "data.flow",
+          "exec"
+        ],
         "target_prefixes": [],
         "target_contains": [
           "curl ",
@@ -175,7 +261,10 @@
       "enabled": true,
       "locked": false,
       "matcher": {
-        "action_classes": ["mcp.call", "mcp.connect"],
+        "action_classes": [
+          "mcp.call",
+          "mcp.connect"
+        ],
         "target_prefixes": [],
         "target_contains": [
           "write",

@@ -1,10 +1,50 @@
+# Generated from packs/catalogue/agents/*.yaml by grdr-interface-gen. Do not edit: change the
+# agent entry and run `cargo run -p grdr-interface-gen`.
 format: grdr.l0-vars.v1
 pack_id: grdr.lists.l0
 vars:
   grdr_agent_images:
-    - claude
-    - codex
-    - cursor
-    - gemini
-    - opencode
-    - aider
+    - "/agy"
+    - "/aider"
+    - "/antigravity"
+    - "/auggie"
+    - "/claude"
+    - "/cline"
+    - "/codex"
+    - "/copilot"
+    - "/copilot-language-server"
+    - "/cursor"
+    - "/cursor-agent"
+    - "/droid"
+    - "/gemini"
+    - "/junie"
+    - "/kiro"
+    - "/kiro-cli"
+    - "/language_server_linux_x64"
+    - "/language_server_macos_arm64"
+    - "/opencode"
+    - "/qchat"
+    - "/windsurf"
+    - "/zed"
+    - "/zeditor"
+    - "\\agy.exe"
+    - "\\aider.exe"
+    - "\\Antigravity.exe"
+    - "\\auggie.exe"
+    - "\\claude-code.exe"
+    - "\\claude.exe"
+    - "\\cline.exe"
+    - "\\codex.exe"
+    - "\\copilot-language-server.exe"
+    - "\\copilot.exe"
+    - "\\cursor-agent.exe"
+    - "\\Cursor.exe"
+    - "\\droid.exe"
+    - "\\gemini.exe"
+    - "\\junie.exe"
+    - "\\kiro-cli.exe"
+    - "\\Kiro.exe"
+    - "\\language_server_windows_x64.exe"
+    - "\\opencode.exe"
+    - "\\Windsurf.exe"
+    - "\\Zed.exe"

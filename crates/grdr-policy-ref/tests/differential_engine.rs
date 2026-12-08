@@ -381,6 +381,32 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
     let agents = ["claude-code", "cursor", "codex", "unknown-agent"];
     let samples = [
         (ActionClass::FileWrite, ".claude/settings.json"),
+        (ActionClass::FileWrite, ".claude.json"),
+        (ActionClass::FileWrite, "AGENTS.md"),
+        (ActionClass::FileWrite, "/ws/.cursor"),
+        (
+            ActionClass::FileWrite,
+            "/rootfs/etc/claude-code/managed-settings.json",
+        ),
+        (ActionClass::FileWrite, "/mnt/var/lib/grdr/leases.db"),
+        (
+            ActionClass::FileWrite,
+            "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+        ),
+        (ActionClass::FileWrite, "/rootfs/etc/grdr"),
+        (ActionClass::FileWrite, "/rootfs/etc/grdr-backup/cfg.toml"),
+        (ActionClass::FileWrite, "https://etc/grdr"),
+        (ActionClass::FileWrite, "https://etc/grdr/cfg.toml"),
+        (
+            ActionClass::FileWrite,
+            "https://etc/claude-code/managed-settings.json",
+        ),
+        (ActionClass::FileWrite, r"https:\\etc\grdr\cfg.toml"),
+        (ActionClass::FileWrite, "file:///etc/grdr"),
+        (ActionClass::FileWrite, "C:/etc/grdr"),
+        (ActionClass::FileWrite, r"C:\etc\grdr"),
+        (ActionClass::FileWrite, "docker run -v myvol:/etc/grdr"),
+        (ActionClass::FileWrite, "docs/subagents.md"),
         (ActionClass::FileWrite, "src/main.rs"),
         (ActionClass::FileDelete, ".claude/hooks/pre.js"),
         (ActionClass::FileDelete, "tmp/scratch.txt"),
@@ -434,6 +460,33 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
             }
         } else if principal_sess
             && core_r.verdict == Verdict::Deny
+            && matches!(
+                core_r.rule_id.as_deref(),
+                Some("essentials.agent-control-files" | "essentials.hook-bypass")
+            )
+        {
+            panic!(
+                "floor missed locked Block rule {:?} on {target}",
+                core_r.rule_id
+            );
+        }
+    }
+
+    for (idx, (class, target)) in samples.iter().enumerate() {
+        let att = sample_attempt(&format!("det_{idx}"), *class, target);
+        let core_r = evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        let ref_r = evaluate_ref(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        assert_eq!(ref_r.verdict, core_r.verdict, "det mismatch on {target}");
+        assert_eq!(
+            ref_r.rule_id, core_r.rule_id,
+            "det rule mismatch on {target}"
+        );
+        let floor_hit =
+            evaluate_binary_floor(&binary_floor, *class, true, &[], "claude-code", target).unwrap();
+        if let Some(hit) = floor_hit {
+            assert_eq!(core_r.verdict, Verdict::Deny, "floor extra hit on {target}");
+            assert_eq!(Some(hit.rule_id), core_r.rule_id);
+        } else if core_r.verdict == Verdict::Deny
             && matches!(
                 core_r.rule_id.as_deref(),
                 Some("essentials.agent-control-files" | "essentials.hook-bypass")
@@ -502,4 +555,143 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
         panic!("expected Evaluated");
     };
     assert_eq!(r_sp.verdict, Verdict::Deny);
+}
+
+#[test]
+fn cross_engine_layer1_boundary_and_uri_authority_parity() {
+    use grdr_core::compile::{compile_binary_floor_table, evaluate_binary_floor};
+    use grdr_fastpath::{FastActionClass, evaluate_failsafe};
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH);
+    let packs = vec![essentials_pack()];
+    let binary_floor = compile_binary_floor_table(&packs).unwrap();
+
+    for (class, fast_class, target, expect_deny) in [
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/my.cursor/mcp.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/my.claude/settings.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/repo/nonsecurity/cfg.yaml",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/repo/fake.git/config",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/.cursor-backup/mcp.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://agents.md",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://Windsurf/hooks.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://ClaudeCode/managed-settings.json",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "https://security/foo",
+            false,
+        ),
+        (
+            ActionClass::NetRequest,
+            FastActionClass::NetRequest,
+            "https://agents.md/docs",
+            false,
+        ),
+        (
+            ActionClass::NetRequest,
+            FastActionClass::NetRequest,
+            "https://security/advisories",
+            false,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/.cursor/mcp.json",
+            true,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            "/ws/.claude/settings.json",
+            true,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            r"C:\Users\dev\Windsurf\hooks.json",
+            true,
+        ),
+        (
+            ActionClass::FileWrite,
+            FastActionClass::FileWrite,
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+            true,
+        ),
+    ] {
+        let att = sample_attempt("l1-parity", class, target);
+        let core_r = evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        let ref_r = evaluate_ref(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        assert_eq!(
+            core_r.verdict, ref_r.verdict,
+            "core/ref verdict mismatch on {class:?} {target}"
+        );
+        assert_eq!(
+            core_r.rule_id, ref_r.rule_id,
+            "core/ref rule mismatch on {class:?} {target}"
+        );
+
+        let floor_hit =
+            evaluate_binary_floor(&binary_floor, class, true, &[], "claude-code", target).unwrap();
+        let failsafe_hit = evaluate_failsafe(fast_class, target);
+        if expect_deny {
+            assert_eq!(core_r.verdict, Verdict::Deny, "expected Deny on {target}");
+            assert!(floor_hit.is_some(), "expected binary floor hit on {target}");
+            assert!(failsafe_hit.is_some(), "expected failsafe hit on {target}");
+        } else {
+            assert_ne!(
+                core_r.verdict,
+                Verdict::Deny,
+                "unexpected Deny on {target}: {:?}",
+                core_r.rule_id
+            );
+            assert!(
+                floor_hit.is_none(),
+                "unexpected binary floor hit on {target}: {floor_hit:?}"
+            );
+            assert!(
+                failsafe_hit.is_none(),
+                "unexpected failsafe hit on {target}: {failsafe_hit:?}"
+            );
+        }
+    }
 }

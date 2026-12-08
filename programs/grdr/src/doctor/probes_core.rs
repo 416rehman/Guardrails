@@ -298,21 +298,20 @@ pub fn probe_profile(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
 pub fn probe_hooks(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let daemon_up = matches!(ctx.daemon_result, DaemonProbeResult::Reachable { .. });
     let tables = AgentCatalogue::embedded()
-        .and_then(|catalogue| HookDialectTable::embedded().map(|table| (catalogue, table)));
+        .and_then(|catalogue| HookDialectTable::embedded().map(|_| catalogue));
     let mut entries = Vec::with_capacity(ctx.discovery.agents.len());
     let mut protected_count = 0usize;
     let mut unprotected_ids = Vec::new();
     let mut no_format_ids = Vec::new();
 
     for agent in &ctx.discovery.agents {
-        let hook_format = tables.as_ref().ok().and_then(|(catalogue, table)| {
-            catalogue
-                .resolve(&agent.kind)
-                .map(|manifest| table.format_state(manifest))
-        });
+        let hook_format = tables
+            .as_ref()
+            .ok()
+            .and_then(|catalogue| catalogue.resolve(&agent.kind).map(HookFormatState::of));
         let answerable = !matches!(
             hook_format,
-            Some(HookFormatState::NoHookFormat { .. } | HookFormatState::NoNativeHook)
+            Some(HookFormatState::NoHookFormat | HookFormatState::NoNativeHook)
         );
         let hook_health = if agent.hook_installed {
             protected_count = protected_count.saturating_add(1);

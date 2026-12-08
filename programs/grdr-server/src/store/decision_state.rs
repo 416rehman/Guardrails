@@ -67,9 +67,7 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
         let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
         guard.receipts.drain(..drop_count);
     }
-    if guard.audit.len() > MAX_RETAINED_EVENTS {
-        guard.audit.truncate(MAX_RETAINED_EVENTS);
-    }
+    super::device_audit::cap_audit(&mut guard.audit);
 }
 
 pub(crate) fn bump_rule_counters(packs: &mut [PolicyPack], receipt: &DecisionReceipt) {
