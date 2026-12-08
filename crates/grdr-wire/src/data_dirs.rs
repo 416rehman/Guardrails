@@ -215,7 +215,7 @@ where
     {
         return InstallProfile::Protected;
     }
-    let daemon_service = grdr_schema::brand::load_embedded_brand_windows()
+    let daemon_service = grdr_schema::load_embedded_brand_windows()
         .map(|b| b.daemon_service)
         .unwrap_or_default();
     let protected_socket = crate::endpoint::resolve_endpoint(
