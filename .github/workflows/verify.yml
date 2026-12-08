@@ -43,6 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -99,6 +100,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -297,6 +299,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -491,6 +494,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -533,6 +537,27 @@ jobs:
         run: |
           "$BUF_FOLDER/buf" --version
           "$OPENAPI_FOLDER/protoc-gen-connect-openapi" --version
+      - name: Check grdr.kit protobuf lint and breaking changes
+        if: github.event_name == 'pull_request'
+        env:
+          BUF_FOLDER: ${{ steps.buf.outputs.path }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          merge_base="$(git merge-base HEAD "refs/remotes/origin/${BASE_REF}")"
+          base_dir=".buf-breaking-base.$$"
+          cleanup() { rm -rf "$base_dir"; }
+          trap cleanup EXIT
+          mkdir -p "$base_dir"
+          git archive --format=tar --output="$base_dir/base.tar" "$merge_base" contracts/proto
+          tar -xf "$base_dir/base.tar" -C "$base_dir"
+          (cd "$base_dir/contracts/proto" && "$BUF_FOLDER/buf" build --exclude-source-info -o "../../base.binpb")
+          (cd contracts/proto && "$BUF_FOLDER/buf" lint --path grdr/kit)
+          (cd contracts/proto && "$BUF_FOLDER/buf" breaking --against "../../$base_dir/base.binpb")
+          if [ -n "$(git ls-tree -r --name-only "$merge_base" -- contracts/proto/grdr/kit)" ]; then
+            (cd contracts/proto && "$BUF_FOLDER/buf" breaking --config '{"version":"v2","modules":[{"path":"."}],"breaking":{"use":["FILE"]}}' --against "../../$base_dir/base.binpb" --path grdr/kit)
+          fi
 
   qa-e2e:
     needs: plan

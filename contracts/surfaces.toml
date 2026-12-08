@@ -1,6 +1,12 @@
 # Public and Internal Surface Stability Registry (docs/design/03 section 7, D-60, D-61, ARCH-007).
 schema = "grdr.surfaces.v1alpha1"
 
+[crates.grdr-kit-schema]
+layer = 0
+stability = "experimental"
+publish = true
+notes = "Verdict-free telemetry kit protobuf and ProtoJSON codecs (contracts/proto/grdr/kit/*)."
+
 [crates.grdr-proto]
 layer = 0
 stability = "experimental"
@@ -159,6 +165,10 @@ class = "experimental"
 
 [[proto_package]]
 package = "event.v1alpha1"
+class = "experimental"
+
+[[proto_package]]
+package = "kit.v1alpha1"
 class = "experimental"
 
 [[proto_package]]

@@ -1021,6 +1021,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         if full_name.starts_with("grdr.api.") {
             continue;
         }
+        // Telemetry kit codecs live in `grdr-kit-schema` so the kit does not link engine/verdict types.
+        if full_name.starts_with("grdr.kit.") {
+            continue;
+        }
         if full_name.starts_with("grdr.common.v1alpha1.") && !checked.contains(full_name.as_str()) {
             continue;
         }
