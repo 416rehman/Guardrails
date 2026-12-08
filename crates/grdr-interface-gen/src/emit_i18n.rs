@@ -46,8 +46,23 @@ pub fn render_i18n_generated_ts(bundle: &InterfaceBundle) -> String {
     );
     let _ = writeln!(
         out,
-        "export const BRAND_SHORT_NAME = {};\n",
+        "export const BRAND_SHORT_NAME = {};",
         ts_str(&bundle.vocabulary.brand_short_name)
+    );
+    let _ = writeln!(
+        out,
+        "export const BRAND_DOCS_HOST = {};",
+        ts_str(&bundle.brand.docs_host)
+    );
+    let _ = writeln!(
+        out,
+        "export const BRAND_DOCS_URL = {};",
+        ts_str(&bundle.brand.docs_url)
+    );
+    let _ = writeln!(
+        out,
+        "export const BRAND_SOURCE_URL = {};\n",
+        ts_str(&bundle.brand.source_url)
     );
 
     let _ = writeln!(

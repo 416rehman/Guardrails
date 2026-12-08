@@ -55,6 +55,9 @@ pub struct BrandSpec {
     pub surface_dark: String,
     pub font_sans: String,
     pub font_mono: String,
+    pub docs_host: String,
+    pub docs_url: String,
+    pub source_url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,25 +171,6 @@ pub enum CliEffect {
     Read,
     Propose,
     Mutate,
-}
-
-impl CliEffect {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "read" => Some(Self::Read),
-            "propose" => Some(Self::Propose),
-            "mutate" => Some(Self::Mutate),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Propose => "propose",
-            Self::Mutate => "mutate",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,4 +304,23 @@ pub struct InterfaceBundle {
     pub cli: Option<CliSpec>,
     pub shortcuts: Vec<ShortcutSpec>,
     pub notifications: Vec<NotificationSpec>,
+}
+
+impl CliEffect {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "read" => Some(Self::Read),
+            "propose" => Some(Self::Propose),
+            "mutate" => Some(Self::Mutate),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Propose => "propose",
+            Self::Mutate => "mutate",
+        }
+    }
 }

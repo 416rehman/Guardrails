@@ -1,0 +1,14 @@
+---
+title: Offline verification
+description: Inspecting static documentation twins, llms.txt manifests, and signed audit bundles offline.
+---
+
+Every page in the documentation build includes a plain Markdown twin alongside the rendered HTML page so operators and tools can inspect docs inside offline or airgapped environments.
+
+## Verify static output
+
+```bash
+grdr receipt verify --bundle ./audit-bundle.json
+```
+
+<Banner status="info" title="Airgapped bundles carry no external network references or tracking scripts." collapsible={false} />
