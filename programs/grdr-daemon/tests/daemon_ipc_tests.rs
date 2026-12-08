@@ -3216,10 +3216,21 @@ fn has_ipv6_loopback() -> Result<bool, Box<dyn Error>> {
     }
 }
 
+struct ReservedLoopbackPort {
+    port: u16,
+    _ipv4: std::net::TcpListener,
+    _ipv6: Option<std::net::TcpListener>,
+}
+
+struct ReservedProxyPorts {
+    http: ReservedLoopbackPort,
+    tunnel: ReservedLoopbackPort,
+}
+
 fn reserve_one_loopback_port(
     ipv6_available: bool,
     exclude: Option<u16>,
-) -> Result<(u16, (std::net::TcpListener, Option<std::net::TcpListener>)), Box<dyn Error>> {
+) -> Result<ReservedLoopbackPort, Box<dyn Error>> {
     for _ in 0..64 {
         let ipv4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         let port = ipv4.local_addr()?.port();
@@ -3227,10 +3238,20 @@ fn reserve_one_loopback_port(
             continue;
         }
         if !ipv6_available {
-            return Ok((port, (ipv4, None)));
+            return Ok(ReservedLoopbackPort {
+                port,
+                _ipv4: ipv4,
+                _ipv6: None,
+            });
         }
         match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)) {
-            Ok(ipv6) => return Ok((port, (ipv4, Some(ipv6)))),
+            Ok(ipv6) => {
+                return Ok(ReservedLoopbackPort {
+                    port,
+                    _ipv4: ipv4,
+                    _ipv6: Some(ipv6),
+                });
+            }
             Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {}
             Err(err) => return Err(err.into()),
         }
@@ -3238,39 +3259,40 @@ fn reserve_one_loopback_port(
     Err("could not reserve distinct ephemeral loopback port".into())
 }
 
-fn reserve_proxy_ports() -> Result<
-    (
-        u16,
-        u16,
-        (std::net::TcpListener, Option<std::net::TcpListener>),
-        (std::net::TcpListener, Option<std::net::TcpListener>),
-    ),
-    Box<dyn Error>,
-> {
+fn reserve_proxy_ports() -> Result<ReservedProxyPorts, Box<dyn Error>> {
     let ipv6_available = has_ipv6_loopback()?;
-    let (http_port, http_res) = reserve_one_loopback_port(ipv6_available, None)?;
-    let (tunnel_port, tunnel_res) = reserve_one_loopback_port(ipv6_available, Some(http_port))?;
-    Ok((http_port, tunnel_port, http_res, tunnel_res))
+    let http = reserve_one_loopback_port(ipv6_available, None)?;
+    let tunnel = reserve_one_loopback_port(ipv6_available, Some(http.port))?;
+    Ok(ReservedProxyPorts { http, tunnel })
 }
 
-fn wait_for_proxy_http_ready(http_port: u16, timeout: Duration) -> TcpStream {
+fn wait_for_proxy_http_ready(
+    http_port: u16,
+    timeout: Duration,
+) -> Result<TcpStream, Box<dyn Error>> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match TcpStream::connect(("127.0.0.1", http_port)) {
-            Ok(s) => return s,
+            Ok(s) => return Ok(s),
             Err(err) => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "supervised grdr-proxy HTTP listener did not become ready on 127.0.0.1:{http_port}: {err}"
-                );
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "supervised grdr-proxy HTTP listener did not become ready on 127.0.0.1:{http_port}: {err}"
+                    )
+                    .into());
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
     }
 }
 
-fn assert_proxy_ports_released_after_kill(http_port: u16, tunnel_port: u16, timeout: Duration) {
-    let ipv6_available = has_ipv6_loopback().expect("probe ipv6 loopback");
+fn assert_proxy_ports_released_after_kill(
+    http_port: u16,
+    tunnel_port: u16,
+    timeout: Duration,
+) -> Result<(), Box<dyn Error>> {
+    let ipv6_available = has_ipv6_loopback()?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let connect_closed = TcpStream::connect(("127.0.0.1", http_port)).is_err();
@@ -3295,32 +3317,26 @@ fn assert_proxy_ports_released_after_kill(http_port: u16, tunnel_port: u16, time
         let v6_ok = http_v6.as_ref().is_none_or(Result::is_ok)
             && tunnel_v6.as_ref().is_none_or(Result::is_ok);
         if connect_closed && http_v4.is_ok() && tunnel_v4.is_ok() && v6_ok {
-            break;
+            return Ok(());
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "supervised grdr-proxy did not release ports ({http_port}, {tunnel_port}) after daemon exit"
-        );
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "supervised grdr-proxy did not release ports ({http_port}, {tunnel_port}) after daemon exit"
+            )
+            .into());
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-fn send_http_request(http_port: u16, raw_req: &str) -> String {
-    let mut stream = wait_for_proxy_http_ready(http_port, Duration::from_secs(10));
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("read timeout");
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .expect("write timeout");
-    stream
-        .write_all(raw_req.as_bytes())
-        .expect("write HTTP request to supervised proxy");
+fn send_http_request(http_port: u16, raw_req: &str) -> Result<String, Box<dyn Error>> {
+    let mut stream = wait_for_proxy_http_ready(http_port, Duration::from_secs(10))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(raw_req.as_bytes())?;
     let mut raw_resp = String::new();
-    stream
-        .read_to_string(&mut raw_resp)
-        .expect("read HTTP response from supervised proxy");
-    raw_resp
+    stream.read_to_string(&mut raw_resp)?;
+    Ok(raw_resp)
 }
 
 #[test]
@@ -3365,9 +3381,10 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
         let _port_lock = PROXY_PORT_RESERVE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (http_port, tunnel_port, http_res, tunnel_res) =
-            reserve_proxy_ports().expect("reserve proxy loopback ports");
-        drop((http_res, tunnel_res));
+        let reserved = reserve_proxy_ports().expect("reserve proxy loopback ports");
+        let http_port = reserved.http.port;
+        let tunnel_port = reserved.tunnel.port;
+        drop(reserved);
         let daemon = ChildGuard(
             Command::new(&daemon_exe)
                 .args(["--profile", "user", "--data-dir"])
@@ -3386,7 +3403,8 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
                 .spawn()
                 .expect("spawn daemon with supervised proxy"),
         );
-        let ready_probe = wait_for_proxy_http_ready(http_port, Duration::from_secs(15));
+        let ready_probe =
+            wait_for_proxy_http_ready(http_port, Duration::from_secs(15)).expect("proxy ready");
         drop(ready_probe);
         (http_port, tunnel_port, daemon)
     };
@@ -3399,7 +3417,8 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
         "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{otlp_body}",
         otlp_body.len()
     );
-    let raw_http_resp = send_http_request(http_port, &http_req);
+    let raw_http_resp =
+        send_http_request(http_port, &http_req).expect("send OTLP request to supervised proxy");
     assert!(
         raw_http_resp.starts_with("HTTP/1.1 200 OK"),
         "expected supervised proxy OTLP request to be allowed by daemon, got: {raw_http_resp}"
@@ -3451,7 +3470,8 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     }
     drop(local_chan);
     drop(daemon);
-    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10));
+    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10))
+        .expect("proxy ports released after daemon kill");
 
     let wal_raw = std::fs::read_to_string(
         root.path
@@ -3579,9 +3599,10 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         let _port_lock = PROXY_PORT_RESERVE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (http_port, tunnel_port, http_res, tunnel_res) =
-            reserve_proxy_ports().expect("reserve proxy loopback ports");
-        drop((http_res, tunnel_res));
+        let reserved = reserve_proxy_ports().expect("reserve proxy loopback ports");
+        let http_port = reserved.http.port;
+        let tunnel_port = reserved.tunnel.port;
+        drop(reserved);
         let daemon = ChildGuard(
             Command::new(&daemon_exe)
                 .args(["--profile", "user", "--data-dir"])
@@ -3605,7 +3626,8 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
                 .spawn()
                 .expect("spawn daemon with engine and supervised proxy"),
         );
-        let ready_probe = wait_for_proxy_http_ready(http_port, Duration::from_secs(20));
+        let ready_probe =
+            wait_for_proxy_http_ready(http_port, Duration::from_secs(20)).expect("proxy ready");
         drop(ready_probe);
         (http_port, tunnel_port, daemon)
     };
@@ -3682,7 +3704,8 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
         llm_body.len()
     );
-    let unverified_resp = send_http_request(http_port, &unverified_req);
+    let unverified_resp =
+        send_http_request(http_port, &unverified_req).expect("unverified proxy HTTP request");
     assert!(
         unverified_resp.starts_with("HTTP/1.1 403"),
         "expected HTTP 403 for unverified mediated proxy LLM request, got: {unverified_resp}"
@@ -3696,14 +3719,16 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nx-goog-user-project: proj-acme\r\nx-googapps-allowed-domains: acme.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
         llm_body.len()
     );
-    let verified_resp = send_http_request(http_port, &verified_req);
+    let verified_resp =
+        send_http_request(http_port, &verified_req).expect("verified proxy HTTP request");
     assert!(
         !verified_resp.contains("\"GRDR-PROXY-0003\""),
         "verified mediated proxy headers should satisfy Cedar policy and pass daemon+engine decision: {verified_resp}"
     );
 
     drop(daemon);
-    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10));
+    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10))
+        .expect("proxy ports released after daemon kill");
 
     let wal_raw =
         std::fs::read_to_string(data_dir.join("snapshot-store").join("receipts.wal.jsonl"))
