@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useMemo, useState } from "react";
 import {
   api,
+  enumProtoValue,
+  FINDING_SEVERITY_VALUES,
   type ApprovalRequest,
   type Device,
   type GrantScope,
@@ -169,7 +174,10 @@ export function CorrelatedIncidentsSection({
   };
 
   const aipFilter = useMemo(
-    () => (severityFilter === "all" ? "" : `severity = ${aipQuote(severityFilter)}`),
+    () =>
+      severityFilter === "all"
+        ? ""
+        : `severity = ${aipQuote(enumProtoValue(FINDING_SEVERITY_VALUES, severityFilter))}`,
     [severityFilter],
   );
   const incidentsPage = useServerPage<Incident>(

@@ -452,6 +452,11 @@ key = "nav.operator_settings"
 lucide = "settings"
 mirror = false
 
+[[icon]]
+key = "nav.operator_support"
+lucide = "shield"
+mirror = false
+
 # Provider, gateway and platform catalogue icons. Coding agents are drawn from their
 # packs/catalogue/agents/<id>.yaml `icon` block.
 [[harness_icon]]

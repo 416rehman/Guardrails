@@ -967,6 +967,11 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
+        key: "nav.operator_support",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
         key: "provenance.unverified",
         lucide: "circle-question-mark",
         mirror: false,
@@ -3458,6 +3463,8 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "operator.route.settings.verification_keys.purpose" => {
             Some("Which keys verify signed receipts here?")
         }
+        "operator.route.support" => Some("Support access"),
+        "operator.route.support.purpose" => Some("Who has temporary access to customer metadata?"),
         "operator.route.upgrades" => Some("Upgrades"),
         "operator.route.upgrades.available" => Some("Available"),
         "operator.route.upgrades.available.purpose" => {
