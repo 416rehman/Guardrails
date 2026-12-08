@@ -391,7 +391,8 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
     };
 
     let sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
-    let sddl = format!("D:(A;;GA;;;{sid})");
+    // Pin pipe owner to current user SID so elevated admin tokens satisfy owner parity.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
     let stream = acc
         .accept(Duration::from_secs(3))
