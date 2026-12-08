@@ -28,6 +28,7 @@ use crate::router_http::{bad_gateway_response, denial_403};
 use crate::{ProxyDecisionClient, ProxyError};
 
 pub const MAX_DECOMPRESSION_RATIO: usize = 100;
+const BLOCKING_UNARY_JSON_SCAN_THRESHOLD_BYTES: usize = 16 * 1024;
 
 pub(crate) struct UnaryDecompressArgs {
     pub(crate) session_id: String,
@@ -86,11 +87,12 @@ pub(crate) fn parse_response_encodings(
     let Some(enc_hdr) = headers.get("content-encoding") else {
         return Ok(Vec::new());
     };
-    let enc_str = enc_hdr
-        .to_str()
-        .map_err(|_| ProxyError::Sr39Rejected("non-ASCII response Content-Encoding".to_string()))?;
-    parse_content_encoding_header(enc_str)
-        .map_err(|e| ProxyError::Sr39Rejected(format!("response Content-Encoding rejected: {e}")))
+    let enc_str = enc_hdr.to_str().map_err(|_| {
+        ProxyError::UpstreamPayloadRejected("non-ASCII response Content-Encoding".to_string())
+    })?;
+    parse_content_encoding_header(enc_str).map_err(|e| {
+        ProxyError::UpstreamPayloadRejected(format!("response Content-Encoding rejected: {e}"))
+    })
 }
 
 pub(crate) async fn check_egress_alive<C: ProxyDecisionClient>(
@@ -127,7 +129,7 @@ pub(crate) fn build_safe_response(
 
 pub(crate) fn proxy_error_to_io(err: ProxyError) -> std::io::Error {
     match &err {
-        ProxyError::Sr39Rejected(_) => {
+        ProxyError::Sr39Rejected(_) | ProxyError::UpstreamPayloadRejected(_) => {
             std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string())
         }
         ProxyError::PolicyDenied(_)
@@ -283,7 +285,7 @@ pub(crate) async fn decompress_and_forward_unary<C: ProxyDecisionClient + 'stati
                     .checked_add(chunk.len())
                     .is_none_or(|n| n > args.max_bytes)
                 {
-                    return denial_403(&ProxyError::Sr39Rejected(
+                    return denial_403(&ProxyError::UpstreamPayloadRejected(
                         "compressed upstream response exceeds byte limit".into(),
                     ));
                 }
@@ -303,12 +305,13 @@ pub(crate) async fn decompress_and_forward_unary<C: ProxyDecisionClient + 'stati
         ) {
             Ok(bytes) => bytes,
             Err(err) => {
-                return denial_403(&ProxyError::Sr39Rejected(format!(
-                    "GRDR-PROXY-0006: compressed upstream response rejected: {err}"
+                return denial_403(&ProxyError::UpstreamPayloadRejected(format!(
+                    "compressed upstream response rejected: {err}"
                 )));
             }
         }
     };
+    let decoded = Bytes::from(decoded);
 
     let looks_json = decoded.trim_ascii_start().starts_with(b"{")
         || decoded.trim_ascii_start().starts_with(b"[");
@@ -339,28 +342,53 @@ pub(crate) fn is_json_leading_byte(byte: u8) -> bool {
     matches!(byte, b'{' | b'[')
 }
 
+struct UnaryJsonSignals {
+    tool_names: BTreeSet<String>,
+    markdown_urls: Result<Vec<String>, ProxyError>,
+}
+
 pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'static>(
     state: &Arc<ProxyGatewayState<C>>,
     session_id: &str,
     route_id: &str,
     max_bytes: usize,
-    body: &[u8],
+    body: &Bytes,
 ) -> Result<(), ProxyError> {
-    let parsed = parse_strict_json_bytes(body, max_bytes, MAX_JSON_DEPTH).map_err(|err| {
-        ProxyError::Sr39Rejected(format!("GRDR-PROXY-0006: JSON response rejected: {err}"))
-    })?;
-    let mut names = BTreeSet::new();
-    collect_json_tool_names(&parsed, 0, &mut names)?;
-    if !names.is_empty() {
-        enforce_streamed_tool_calls(state, session_id, route_id, &names)
+    let signals = if body.len() > BLOCKING_UNARY_JSON_SCAN_THRESHOLD_BYTES {
+        let owned = body.clone();
+        state
+            .mitm_body_budget
+            .run_blocking(move || extract_unary_json_signals(&owned, max_bytes))
+            .await??
+    } else {
+        extract_unary_json_signals(body, max_bytes)?
+    };
+    if !signals.tool_names.is_empty() {
+        enforce_streamed_tool_calls(state, session_id, route_id, &signals.tool_names)
             .await
             .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
     }
-    let mut tracker = crate::response_scan::ResponseMarkdownTracker::default();
-    let md_urls = crate::response_scan::scan_json_response_markdown(&parsed, &mut tracker)?;
+    let md_urls = signals.markdown_urls?;
     crate::response_scan::enforce_markdown_image_urls(state, session_id, route_id, &md_urls)
         .await?;
     Ok(())
+}
+
+fn extract_unary_json_signals(
+    body: &[u8],
+    max_bytes: usize,
+) -> Result<UnaryJsonSignals, ProxyError> {
+    let parsed = parse_strict_json_bytes(body, max_bytes, MAX_JSON_DEPTH).map_err(|err| {
+        ProxyError::UpstreamPayloadRejected(format!("JSON response rejected: {err}"))
+    })?;
+    let mut tool_names = BTreeSet::new();
+    collect_json_tool_names(&parsed, 0, &mut tool_names)?;
+    let mut tracker = crate::response_scan::ResponseMarkdownTracker::default();
+    let markdown_urls = crate::response_scan::scan_json_response_markdown(&parsed, &mut tracker);
+    Ok(UnaryJsonSignals {
+        tool_names,
+        markdown_urls,
+    })
 }
 
 pub(crate) fn collect_json_tool_names(
@@ -369,8 +397,8 @@ pub(crate) fn collect_json_tool_names(
     out: &mut BTreeSet<String>,
 ) -> Result<(), ProxyError> {
     if depth > MAX_JSON_DEPTH {
-        return Err(ProxyError::Sr39Rejected(format!(
-            "GRDR-PROXY-0006: JSON tool extraction depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+        return Err(ProxyError::UpstreamPayloadRejected(format!(
+            "JSON tool extraction depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
         )));
     }
     match val {
@@ -459,9 +487,74 @@ mod tests {
 
         let too_deep = serde_json::json!({"type": "function_call", "name": "bash"});
         let mut deep_out = BTreeSet::new();
-        assert!(
+        let deep_err =
             collect_json_tool_names(&too_deep, MAX_JSON_DEPTH.saturating_add(1), &mut deep_out)
-                .is_err()
-        );
+                .unwrap_err();
+        assert!(matches!(deep_err, ProxyError::UpstreamPayloadRejected(_)));
+        assert!(deep_err.to_string().starts_with("GRDR-PROXY-0006:"));
+        assert!(!deep_err.to_string().contains("GRDR-PROXY-0001"));
+    }
+
+    #[test]
+    fn proxy_error_to_io_maps_all_variants_to_expected_kinds_and_codes() {
+        use std::io::ErrorKind;
+
+        let cases = [
+            (
+                ProxyError::Sr39Rejected("bad req".into()),
+                ErrorKind::InvalidData,
+                "GRDR-PROXY-0001",
+            ),
+            (
+                ProxyError::UpstreamPayloadRejected("bad resp".into()),
+                ErrorKind::InvalidData,
+                "GRDR-PROXY-0006",
+            ),
+            (
+                ProxyError::PolicyDenied("denied".into()),
+                ErrorKind::PermissionDenied,
+                "GRDR-PROXY-0003",
+            ),
+            (
+                ProxyError::SsrfDenied("ssrf".into()),
+                ErrorKind::PermissionDenied,
+                "GRDR-PROXY-0002",
+            ),
+            (
+                ProxyError::CredentialDenied("cred".into()),
+                ErrorKind::PermissionDenied,
+                "GRDR-PROXY-0004",
+            ),
+            (
+                ProxyError::SessionEgressCut("sess".into()),
+                ErrorKind::PermissionDenied,
+                "GRDR-PROXY-0005",
+            ),
+            (
+                ProxyError::Transport("io".into()),
+                ErrorKind::Other,
+                "GRDR-PROXY-0006",
+            ),
+            (
+                ProxyError::DaemonDegraded("down".into()),
+                ErrorKind::Other,
+                "GRDR-PROXY-0007",
+            ),
+            (
+                ProxyError::SniMismatch("sni".into()),
+                ErrorKind::Other,
+                "GRDR-PROXY-0008",
+            ),
+        ];
+
+        for (err, expected_kind, expected_code) in cases {
+            let io_err = proxy_error_to_io(err);
+            assert_eq!(io_err.kind(), expected_kind);
+            let msg = io_err.to_string();
+            assert!(
+                msg.starts_with(expected_code),
+                "expected `{expected_code}` prefix in `{msg}`"
+            );
+        }
     }
 }

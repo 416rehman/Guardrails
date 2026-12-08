@@ -113,6 +113,25 @@ fn encode_bedrock_text_frame(text: &str) -> Vec<u8> {
     encode_eventstream_msg(outer.as_bytes())
 }
 
+fn encode_bedrock_thinking_frame(thinking: &str) -> Vec<u8> {
+    let inner = serde_json::json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "thinking_delta", "thinking": thinking }
+    })
+    .to_string();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(inner.as_bytes());
+    let outer = format!(r#"{{"bytes":"{encoded}"}}"#);
+    encode_eventstream_msg(outer.as_bytes())
+}
+
+#[derive(Debug)]
+struct StreamOutcome {
+    bytes: Vec<u8>,
+    error_kind: Option<std::io::ErrorKind>,
+    error_message: Option<String>,
+}
+
 fn build_session(token: String, routes: BTreeMap<String, RouteUpstream>) -> SessionRegistration {
     SessionRegistration {
         session_id: "sess-scan-bounds".into(),
@@ -131,20 +150,51 @@ fn build_session(token: String, routes: BTreeMap<String, RouteUpstream>) -> Sess
     }
 }
 
-async fn read_stream_outcome(resp: axum::response::Response) -> (Vec<u8>, bool) {
+async fn read_stream_outcome(resp: axum::response::Response) -> StreamOutcome {
     let mut stream = resp.into_body().into_data_stream();
     let mut bytes = Vec::new();
-    let mut errored = false;
+    let mut error_kind = None;
+    let mut error_message = None;
     while let Some(item) = stream.next().await {
         match item {
             Ok(chunk) => bytes.extend_from_slice(&chunk),
-            Err(_) => {
-                errored = true;
+            Err(err) => {
+                error_message = Some(err.to_string());
+                let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+                while let Some(cause) = source {
+                    if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
+                        error_kind = Some(io_err.kind());
+                        break;
+                    }
+                    source = cause.source();
+                }
                 break;
             }
         }
     }
-    (bytes, errored)
+    StreamOutcome {
+        bytes,
+        error_kind,
+        error_message,
+    }
+}
+
+fn assert_stream_policy_denied(outcome: &StreamOutcome, context: &str) {
+    assert_eq!(
+        outcome.error_kind,
+        Some(std::io::ErrorKind::PermissionDenied),
+        "{context}: expected PermissionDenied, got {:?} ({:?})",
+        outcome.error_kind,
+        outcome.error_message
+    );
+    assert!(
+        outcome
+            .error_message
+            .as_deref()
+            .is_some_and(|msg| msg.contains("GRDR-PROXY-0003")),
+        "{context}: expected GRDR-PROXY-0003 in {:?}",
+        outcome.error_message
+    );
 }
 
 #[tokio::test]
@@ -424,49 +474,48 @@ async fn base_url_scans_large_sse_eventstream_unary_json_and_fails_closed_over_u
     };
 
     // 1. >16 KiB SSE chunk with denied prefix URL aborts with zero leaked bytes.
-    let (sse_deny_out, sse_deny_err) =
+    let sse_deny =
         read_stream_outcome(call_route("openai-r", "/sse-large-deny").await.unwrap()).await;
-    assert!(sse_deny_err);
-    assert!(sse_deny_out.is_empty());
+    assert_stream_policy_denied(&sse_deny, "sse-large-deny");
+    assert!(sse_deny.bytes.is_empty());
 
     // 2. >16 KiB SSE chunk with allowed URL completes cleanly.
     let sse_allow_resp = call_route("openai-r", "/sse-large-allow").await.unwrap();
     assert_eq!(sse_allow_resp.status(), StatusCode::OK);
-    let (sse_allow_out, sse_allow_err) = read_stream_outcome(sse_allow_resp).await;
-    assert!(!sse_allow_err);
-    assert!(String::from_utf8_lossy(&sse_allow_out).contains("sse-20k.png"));
+    let sse_allow = read_stream_outcome(sse_allow_resp).await;
+    assert!(sse_allow.error_message.is_none());
+    assert!(String::from_utf8_lossy(&sse_allow.bytes).contains("sse-20k.png"));
 
     // 3. 256 distinct URLs + duplicate succeeds; 257 distinct URLs fails closed.
     let sse_cap_ok = call_route("openai-r", "/sse-at-cap").await.unwrap();
-    let (cap_ok_out, cap_ok_err) = read_stream_outcome(sse_cap_ok).await;
-    assert!(!cap_ok_err);
-    assert!(String::from_utf8_lossy(&cap_ok_out).contains("[DONE]"));
+    let cap_ok = read_stream_outcome(sse_cap_ok).await;
+    assert!(cap_ok.error_message.is_none());
+    assert!(String::from_utf8_lossy(&cap_ok.bytes).contains("[DONE]"));
 
-    let (over_cap_out, over_cap_err) =
+    let over_cap =
         read_stream_outcome(call_route("openai-r", "/sse-over-cap").await.unwrap()).await;
-    assert!(over_cap_err);
-    assert!(!String::from_utf8_lossy(&over_cap_out).contains("256.png"));
+    assert_stream_policy_denied(&over_cap, "sse-over-cap");
+    assert!(!String::from_utf8_lossy(&over_cap.bytes).contains("256.png"));
 
     // 4. >16 KiB and >64 KiB Bedrock EventStream chunks abort with zero leaked bytes; allowed succeeds.
-    let (es_deny_out, es_deny_err) =
+    let es_deny =
         read_stream_outcome(call_route("bedrock-r", "/es-large-deny").await.unwrap()).await;
-    assert!(es_deny_err);
-    assert!(es_deny_out.is_empty());
+    assert_stream_policy_denied(&es_deny, "es-large-deny");
+    assert!(es_deny.bytes.is_empty());
 
-    let (es_64k_out, es_64k_err) =
+    let es_64k =
         read_stream_outcome(call_route("bedrock-r", "/es-over-64k-deny").await.unwrap()).await;
-    assert!(es_64k_err);
-    assert!(es_64k_out.is_empty());
+    assert_stream_policy_denied(&es_64k, "es-over-64k-deny");
+    assert!(es_64k.bytes.is_empty());
 
-    let (es_cap_out, es_cap_err) =
-        read_stream_outcome(call_route("bedrock-r", "/es-over-cap").await.unwrap()).await;
-    assert!(es_cap_err);
-    assert!(es_cap_out.is_empty());
+    let es_cap = read_stream_outcome(call_route("bedrock-r", "/es-over-cap").await.unwrap()).await;
+    assert_stream_policy_denied(&es_cap, "es-over-cap");
+    assert!(es_cap.bytes.is_empty());
 
-    let (es_allow_out, es_allow_err) =
+    let es_allow =
         read_stream_outcome(call_route("bedrock-r", "/es-large-allow").await.unwrap()).await;
-    assert!(!es_allow_err);
-    assert!(!es_allow_out.is_empty());
+    assert!(es_allow.error_message.is_none());
+    assert!(!es_allow.bytes.is_empty());
 
     // 5. >64 KiB unary JSON (application/json and sniffed text/plain) and >256 URL unary JSON.
     let resp_70k_deny = call_route("openai-r", "/json-70k-deny").await.unwrap();
@@ -476,10 +525,10 @@ async fn base_url_scans_large_sse_eventstream_unary_json_and_fails_closed_over_u
         .unwrap();
     assert!(!String::from_utf8_lossy(&deny_70k_bytes).contains(&pad_70k));
 
-    let (tp_70k_out, tp_70k_err) =
+    let tp_70k =
         read_stream_outcome(call_route("openai-r", "/json-70k-tp-deny").await.unwrap()).await;
-    assert!(tp_70k_err);
-    assert!(tp_70k_out.is_empty());
+    assert_stream_policy_denied(&tp_70k, "json-70k-tp-deny");
+    assert!(tp_70k.bytes.is_empty());
 
     let resp_json_cap = call_route("openai-r", "/json-over-cap").await.unwrap();
     assert_eq!(resp_json_cap.status(), StatusCode::FORBIDDEN);
@@ -545,6 +594,42 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
         ]
     })
     .to_string();
+    let mut mitm_urls_257 = String::new();
+    for idx in 0..=256 {
+        mitm_urls_257.push_str(&format!("![m{idx}](https://safe.example/mitm/{idx}.png) "));
+    }
+    let mitm_json_over_cap = serde_json::json!({
+        "content": [{ "type": "text", "text": mitm_urls_257 }]
+    })
+    .to_string();
+    let mitm_sse_over_cap = format!(
+        "event: content_block_delta\ndata: {}\n\nevent: content_block_delta\ndata: {}\n\n",
+        serde_json::json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+                "type": "text_delta",
+                "text": (0..256).map(|i| format!("![u{i}](https://safe.example/ms/{i}.png) ")).collect::<String>()
+            }
+        }),
+        serde_json::json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+                "type": "text_delta",
+                "text": "![overflow](https://safe.example/ms/256.png)"
+            }
+        }),
+    );
+    let mitm_straddle_tag = format!(
+        "{}![{}](https://deny-me.example/mitm-straddle-4k.png)",
+        "q".repeat(12_285),
+        "a".repeat(4_080)
+    );
+    let mitm_json_straddle = serde_json::json!({
+        "content": [{ "type": "text", "text": mitm_straddle_tag }]
+    })
+    .to_string();
 
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
         .await
@@ -557,6 +642,9 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
             let sse_body = mitm_sse.clone();
             let es_body = mitm_es.clone();
             let json_body = mitm_json.clone();
+            let json_over_cap_body = mitm_json_over_cap.clone();
+            let sse_over_cap_body = mitm_sse_over_cap.clone();
+            let json_straddle_body = mitm_json_straddle.clone();
             tokio::spawn(async move {
                 let Ok(tls) = acc.accept(sock).await else {
                     return;
@@ -566,6 +654,9 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
                     let sse_body = sse_body.clone();
                     let es_body = es_body.clone();
                     let json_body = json_body.clone();
+                    let json_over_cap_body = json_over_cap_body.clone();
+                    let sse_over_cap_body = sse_over_cap_body.clone();
+                    let json_straddle_body = json_straddle_body.clone();
                     async move {
                         let _ = req.into_body().collect().await;
                         let resp = match path.as_str() {
@@ -574,10 +665,31 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
                                 .header("content-type", "text/event-stream")
                                 .body(axum::body::Body::new(Full::new(Bytes::from(sse_body))))
                                 .unwrap_or_else(|_| Response::new(axum::body::Body::empty())),
+                            "/v1/messages-sse-over-cap" => Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "text/event-stream")
+                                .body(axum::body::Body::new(Full::new(Bytes::from(
+                                    sse_over_cap_body,
+                                ))))
+                                .unwrap_or_else(|_| Response::new(axum::body::Body::empty())),
                             "/v1/es-large" => Response::builder()
                                 .status(StatusCode::OK)
                                 .header("content-type", "application/vnd.amazon.eventstream")
                                 .body(axum::body::Body::new(Full::new(Bytes::from(es_body))))
+                                .unwrap_or_else(|_| Response::new(axum::body::Body::empty())),
+                            "/v1/json-over-cap" => Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/json")
+                                .body(axum::body::Body::new(Full::new(Bytes::from(
+                                    json_over_cap_body,
+                                ))))
+                                .unwrap_or_else(|_| Response::new(axum::body::Body::empty())),
+                            "/v1/json-straddle" => Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/json")
+                                .body(axum::body::Body::new(Full::new(Bytes::from(
+                                    json_straddle_body,
+                                ))))
                                 .unwrap_or_else(|_| Response::new(axum::body::Body::empty())),
                             _ => Response::builder()
                                 .status(StatusCode::OK)
@@ -606,7 +718,14 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
     let sn = ServerName::try_from("api.anthropic.com").unwrap();
     let req_body = br#"{"model":"claude-3","messages":[{"role":"user","content":"hi"}]}"#;
 
-    for path in ["/v1/messages-sse-large", "/v1/es-large", "/v1/json-large"] {
+    for path in [
+        "/v1/messages-sse-large",
+        "/v1/messages-sse-over-cap",
+        "/v1/es-large",
+        "/v1/json-large",
+        "/v1/json-over-cap",
+        "/v1/json-straddle",
+    ] {
         let tcp = open_connect_tunnel(proxy_addr, "api.anthropic.com:443", &token)
             .await
             .unwrap();
@@ -622,10 +741,19 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
         let _ = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut raw)).await;
         let out = String::from_utf8_lossy(&raw);
         assert!(
-            !out.contains("mmmmmmmm") && !out.contains("nnnnnnnn"),
+            !out.contains("mmmmmmmm") && !out.contains("nnnnnnnn") && !out.contains("qqqqqqqq"),
             "denied payload leaked on MITM path {path}: {out}"
         );
-        if path == "/v1/json-large" {
+        if path == "/v1/messages-sse-over-cap" {
+            assert!(
+                !out.contains("256.png"),
+                "overflow SSE URL leaked on MITM path: {out}"
+            );
+        }
+        if matches!(
+            path,
+            "/v1/json-large" | "/v1/json-over-cap" | "/v1/json-straddle"
+        ) {
             assert!(out.contains("403") && out.contains("GRDR-PROXY-0003"));
         }
     }
@@ -635,12 +763,199 @@ async fn mitm_http1_scans_large_sse_eventstream_and_unary_json_past_64k() {
         "https://deny-me.example/mitm-sse-20k.png",
         "https://deny-me.example/mitm-es-20k.png",
         "https://deny-me.example/mitm-70k.png",
+        "https://deny-me.example/mitm-straddle-4k.png",
     ] {
         assert!(
             recorded
                 .iter()
                 .any(|(cls, target, _)| *cls == ActionClass::NetRequest && target == expected),
             "missing MITM policy check for {expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn base_url_scans_straddling_4k_tags_cross_window_refs_and_thinking_eventstream() {
+    let straddle_alt_sse = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "choices": [{
+                "delta": {
+                    "content": format!("{}![{}](https://deny-me.example/sse-4k-alt.png)", "x".repeat(12_285), "a".repeat(4_080))
+                }
+            }]
+        })
+    );
+    let long_url = format!("https://deny-me.example/{}", "p".repeat(4_071));
+    let es_straddle_url =
+        encode_bedrock_text_frame(&format!("{}![a]({long_url})", "x".repeat(12_285)));
+    let sse_cross_ref = format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"choices": [{"delta": {"content": "Look ![img][ref_sse]\n"}}]}),
+        serde_json::json!({"choices": [{"delta": {"content": "y".repeat(24 * 1024)}}]}),
+        serde_json::json!({"choices": [{"delta": {"content": "\n[ref_sse]: https://deny-me.example/sse-cross-ref.png"}}]}),
+    );
+    let mut es_cross_ref =
+        encode_bedrock_thinking_frame("[ref_es]: https://deny-me.example/es-thinking-ref.png\n");
+    es_cross_ref.extend_from_slice(&encode_bedrock_text_frame(&"z".repeat(24 * 1024)));
+    es_cross_ref.extend_from_slice(&encode_bedrock_text_frame("![img][ref_es]"));
+
+    let json_cross_ref = serde_json::json!({
+        "choices": [{
+            "message": {
+                "content": format!(
+                    "![img][jref]\n{}\n[jref]: https://deny-me.example/json-cross-ref.png",
+                    "w".repeat(70 * 1024)
+                )
+            }
+        }]
+    })
+    .to_string();
+
+    let upstream = Router::new()
+        .route(
+            "/sse-4k-alt",
+            post(move || {
+                let body = straddle_alt_sse.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        body,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/es-4k-url",
+            post(move || {
+                let body = es_straddle_url.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/vnd.amazon.eventstream")],
+                        body,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/sse-cross-ref",
+            post(move || {
+                let body = sse_cross_ref.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        body,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/es-cross-ref",
+            post(move || {
+                let body = es_cross_ref.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/vnd.amazon.eventstream")],
+                        body,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/json-cross-ref",
+            post(move || {
+                let body = json_cross_ref.clone();
+                async move { (StatusCode::OK, [("content-type", "application/json")], body) }
+            }),
+        );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let up_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let token = InstanceTokenRegistry::issue_token().unwrap();
+    let client = PolicyRecordingClient::default();
+    let state = Arc::new(
+        ProxyGatewayState::new(
+            client.clone(),
+            18080,
+            EgressGuardConfig {
+                loopback_policy: LoopbackUpstreamPolicy::AllowExplicitLoopbackUpstreams,
+            },
+        )
+        .unwrap(),
+    );
+    let mut routes = BTreeMap::new();
+    for (id, prov) in [("openai-r", "openai"), ("bedrock-r", "bedrock")] {
+        routes.insert(
+            id.into(),
+            RouteUpstream::parse(
+                id,
+                prov,
+                &format!("http://127.0.0.1:{up_port}"),
+                None,
+                TenantHeaderPolicy::default(),
+            )
+            .unwrap(),
+        );
+    }
+    state
+        .registry
+        .lock()
+        .await
+        .register_session(build_session(token.clone(), routes))
+        .unwrap();
+
+    let app = build_proxy_router(Arc::clone(&state));
+    let call_route = |route_id: &str, path: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/t/{token}/{route_id}{path}"))
+            .header("host", "127.0.0.1:18080")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"messages":[]}"#))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+
+    for (route_id, path) in [
+        ("openai-r", "/sse-4k-alt"),
+        ("bedrock-r", "/es-4k-url"),
+        ("openai-r", "/sse-cross-ref"),
+        ("bedrock-r", "/es-cross-ref"),
+    ] {
+        let outcome = read_stream_outcome(call_route(route_id, path).await.unwrap()).await;
+        assert_stream_policy_denied(&outcome, path);
+    }
+
+    let json_resp = call_route("openai-r", "/json-cross-ref").await.unwrap();
+    assert_eq!(json_resp.status(), StatusCode::FORBIDDEN);
+    let json_body = axum::body::to_bytes(json_resp.into_body(), 65_536)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&json_body).contains("GRDR-PROXY-0003"));
+
+    let recorded = client.attempts.lock().await;
+    for expected in [
+        "https://deny-me.example/sse-4k-alt.png",
+        &long_url,
+        "https://deny-me.example/sse-cross-ref.png",
+        "https://deny-me.example/es-thinking-ref.png",
+        "https://deny-me.example/json-cross-ref.png",
+    ] {
+        assert!(
+            recorded
+                .iter()
+                .any(|a| a.action_class == ActionClass::NetRequest && a.target == expected),
+            "missing policy check for {expected}"
         );
     }
 }

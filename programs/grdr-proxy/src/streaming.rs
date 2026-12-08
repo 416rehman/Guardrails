@@ -17,9 +17,8 @@ use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::stream::LlmStreamInspector;
 use grdr_llm_proto::strict_json::MAX_SSE_EVENT_BYTES;
 
-use crate::response_scan::{
-    ResponseMarkdownTracker, find_sse_event_boundary, inspect_aws_eventstream_buffer,
-};
+use crate::response_eventstream::inspect_aws_eventstream_buffer;
+use crate::response_scan::{ResponseMarkdownTracker, find_sse_event_boundary};
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::router_http::{denial_403, resolve_route_spec};
 use crate::streaming_policy::{
@@ -132,7 +131,7 @@ pub async fn stream_upstream_response_with_options<C: ProxyDecisionClient + 'sta
         Err(err) => return denial_403(&err),
     };
     if !encodings.is_empty() && (is_sse || is_aws_eventstream) {
-        return denial_403(&ProxyError::Sr39Rejected(
+        return denial_403(&ProxyError::UpstreamPayloadRejected(
             "compressed SSE or AWS EventStream responses are forbidden".to_string(),
         ));
     }
@@ -325,17 +324,17 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
         }
         StreamInspectionMode::BufferedUnaryJson { body_buf } => {
             if !body_buf.is_empty() {
+                let body_bytes = Bytes::from(std::mem::take(body_buf));
                 enforce_uncompressed_unary_json(
                     &st.state,
                     &st.session_id,
                     &st.route_id,
                     st.max_bytes,
-                    body_buf,
+                    &body_bytes,
                 )
                 .await
                 .map_err(proxy_error_to_io)?;
-                st.pending_out
-                    .push_back(Bytes::from(std::mem::take(body_buf)));
+                st.pending_out.push_back(body_bytes);
             }
             Ok(())
         }

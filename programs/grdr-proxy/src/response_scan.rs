@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Shared response-side inspection for `grdr-proxy`: AWS Bedrock EventStream `bytes`
-//! base64 decoding + tool/text extraction across both base-URL and MITM response pumps,
-//! plus bounded external markdown image URL scanning in assistant responses (`D-16`, `D-28`).
+//! Bounded sliding-window markdown image tracker, unary JSON response scanning, and SSE
+//! boundary detection for `grdr-proxy` (`D-16`, `D-28`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
 use grdr_core::analyze::Resolution;
 use grdr_core::analyze::net::{HostClass, HostClassifierConfig, classify_url_or_host};
 use grdr_core::analyze::types::AnalyzeLimits;
-use grdr_llm_proto::bedrock_stream::{
-    decode_aws_eventstream_frames, decode_bedrock_eventstream_json_payload,
-};
 use grdr_llm_proto::strict_json::MAX_JSON_DEPTH;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
@@ -24,30 +20,28 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::egress::validate_ip;
+use crate::response_markdown::{
+    RollingPrefixState, find_open_candidate_start, floor_char_boundary, next_char_index,
+    scan_markdown_window, scan_prefix_state_through,
+};
 use crate::router::ProxyGatewayState;
-use crate::streaming_policy::{collect_json_tool_names, enforce_streamed_tool_calls};
 use crate::{ProxyDecisionClient, ProxyError};
 
 const MARKDOWN_TEXT_WINDOW_BYTES: usize = 16 * 1024;
 const MARKDOWN_TEXT_TAIL_KEEP_BYTES: usize = 4 * 1024;
+const MAX_OPEN_TAG_KEEP_BYTES: usize = 8 * 1024 + 512;
 const MAX_CHECKED_MARKDOWN_URLS: usize = 256;
-const MAX_PARSED_URL_LEN: usize = 4096;
-const EVENTSTREAM_TEXT_KEYS: &[&str] = &[
-    "text",
-    "content",
-    "output_text",
-    "outputText",
-    "completion",
-    "value",
-    "generation",
-];
 
 /// Bounded sliding text tracker so external markdown image URLs split across streamed
 /// SSE or AWS EventStream chunks are still assembled and verified once per unique URL.
 #[derive(Debug, Default)]
 pub(crate) struct ResponseMarkdownTracker {
     rolling_text: String,
+    prefix_state: RollingPrefixState,
     checked_urls: BTreeSet<String>,
+    ref_labels: BTreeSet<String>,
+    ref_defs: BTreeMap<String, BTreeSet<String>>,
+    ref_def_count: usize,
 }
 
 struct JsonMarkdownBatcher<'a> {
@@ -67,7 +61,9 @@ impl ResponseMarkdownTracker {
             return Ok(Vec::new());
         }
         let max_scan = markdown_scan_window_bytes();
-        let keep = MARKDOWN_TEXT_TAIL_KEEP_BYTES.min(max_scan / 2);
+        let base_keep = MARKDOWN_TEXT_TAIL_KEEP_BYTES.min(max_scan / 2);
+        let max_open_keep =
+            MAX_OPEN_TAG_KEEP_BYTES.min(max_scan.saturating_sub(max_scan / 4).max(base_keep));
         let mut new_urls = Vec::new();
         let mut remaining = fragment;
 
@@ -75,7 +71,9 @@ impl ResponseMarkdownTracker {
             let mut room = max_scan.saturating_sub(self.rolling_text.len());
             let mut take = floor_char_boundary(remaining, room);
             if take == 0 {
-                trim_rolling_tail(&mut self.rolling_text, keep);
+                let open_start =
+                    find_open_candidate_start(&self.rolling_text, self.prefix_state, max_open_keep);
+                self.trim_rolling_tail(open_start, base_keep, max_open_keep);
                 room = max_scan.saturating_sub(self.rolling_text.len());
                 take = floor_char_boundary(remaining, room);
                 if take == 0 {
@@ -85,30 +83,137 @@ impl ResponseMarkdownTracker {
             let slice = remaining.get(..take).unwrap_or("");
             remaining = remaining.get(take..).unwrap_or("");
             self.rolling_text.push_str(slice);
-            self.extract_new_urls_into(&mut new_urls)?;
+            let open_start =
+                self.extract_new_urls_into(&mut new_urls, remaining.is_empty(), max_open_keep)?;
 
             if !remaining.is_empty() || self.rolling_text.len() >= max_scan {
-                trim_rolling_tail(&mut self.rolling_text, keep);
+                self.trim_rolling_tail(open_start, base_keep, max_open_keep);
             }
         }
 
         Ok(new_urls)
     }
 
-    fn extract_new_urls_into(&mut self, new_urls: &mut Vec<String>) -> Result<(), ProxyError> {
-        for url in extract_markdown_image_urls(&self.rolling_text) {
-            if self.checked_urls.contains(&url) {
-                continue;
-            }
+    fn extract_new_urls_into(
+        &mut self,
+        new_urls: &mut Vec<String>,
+        include_trailing_ref: bool,
+        max_open_keep: usize,
+    ) -> Result<Option<usize>, ProxyError> {
+        let scan = scan_markdown_window(&self.rolling_text, self.prefix_state, max_open_keep);
+        for url in scan.inline_urls {
+            self.record_checked_url(url, new_urls)?;
+        }
+        for label in scan.ref_usages {
+            self.record_ref_label(&label, new_urls)?;
+        }
+        for (label, url) in scan.complete_ref_defs {
+            self.record_complete_ref_def(&label, url, new_urls)?;
+        }
+        if include_trailing_ref
+            && let Some((label, url)) = scan.trailing_ref_def
+            && self.ref_labels.contains(&label)
+            && !self.checked_urls.contains(&url)
+        {
             if self.checked_urls.len() >= MAX_CHECKED_MARKDOWN_URLS {
-                return Err(ProxyError::PolicyDenied(format!(
-                    "GRDR-PROXY-0003: assistant response exceeded maximum distinct markdown image URLs ({MAX_CHECKED_MARKDOWN_URLS})"
-                )));
+                return Err(url_cap_exceeded_error());
             }
-            self.checked_urls.insert(url.clone());
-            new_urls.push(url);
+            if !new_urls.contains(&url) {
+                new_urls.push(url);
+            }
+        }
+        Ok(scan.open_candidate_start)
+    }
+
+    fn record_checked_url(
+        &mut self,
+        url: String,
+        new_urls: &mut Vec<String>,
+    ) -> Result<(), ProxyError> {
+        if self.checked_urls.contains(&url) {
+            return Ok(());
+        }
+        if self.checked_urls.len() >= MAX_CHECKED_MARKDOWN_URLS {
+            return Err(url_cap_exceeded_error());
+        }
+        self.checked_urls.insert(url.clone());
+        new_urls.push(url);
+        Ok(())
+    }
+
+    fn record_ref_label(
+        &mut self,
+        label: &str,
+        new_urls: &mut Vec<String>,
+    ) -> Result<(), ProxyError> {
+        if self.ref_labels.contains(label) {
+            return Ok(());
+        }
+        if self.ref_labels.len() >= MAX_CHECKED_MARKDOWN_URLS {
+            return Err(ProxyError::PolicyDenied(format!(
+                "assistant response exceeded maximum distinct markdown image reference labels ({MAX_CHECKED_MARKDOWN_URLS})"
+            )));
+        }
+        self.ref_labels.insert(label.to_owned());
+        if let Some(urls) = self.ref_defs.get(label).cloned() {
+            for url in urls {
+                self.record_checked_url(url, new_urls)?;
+            }
         }
         Ok(())
+    }
+
+    fn record_complete_ref_def(
+        &mut self,
+        label: &str,
+        url: String,
+        new_urls: &mut Vec<String>,
+    ) -> Result<(), ProxyError> {
+        let already_present = self
+            .ref_defs
+            .get(label)
+            .is_some_and(|urls| urls.contains(&url));
+        if !already_present {
+            if self.ref_def_count >= MAX_CHECKED_MARKDOWN_URLS {
+                return Err(ProxyError::PolicyDenied(format!(
+                    "assistant response exceeded maximum distinct markdown reference definitions ({MAX_CHECKED_MARKDOWN_URLS})"
+                )));
+            }
+            self.ref_defs
+                .entry(label.to_owned())
+                .or_default()
+                .insert(url.clone());
+            self.ref_def_count = self.ref_def_count.saturating_add(1);
+        }
+        if self.ref_labels.contains(label) {
+            self.record_checked_url(url, new_urls)?;
+        }
+        Ok(())
+    }
+
+    fn trim_rolling_tail(
+        &mut self,
+        open_candidate_start: Option<usize>,
+        base_keep: usize,
+        max_open_keep: usize,
+    ) {
+        let len = self.rolling_text.len();
+        if len <= base_keep {
+            return;
+        }
+        let target_keep = match open_candidate_start {
+            Some(start) if len.saturating_sub(start) <= max_open_keep => {
+                base_keep.max(len.saturating_sub(start)).min(max_open_keep)
+            }
+            _ => base_keep,
+        };
+        let drain_end = floor_char_boundary(&self.rolling_text, len.saturating_sub(target_keep));
+        if drain_end == 0 {
+            return;
+        }
+        let drained = self.rolling_text.get(..drain_end).unwrap_or("");
+        self.prefix_state = scan_prefix_state_through(drained, self.prefix_state);
+        self.rolling_text.drain(..drain_end);
     }
 }
 
@@ -162,181 +267,16 @@ impl<'a> JsonMarkdownBatcher<'a> {
     }
 }
 
+fn url_cap_exceeded_error() -> ProxyError {
+    ProxyError::PolicyDenied(format!(
+        "assistant response exceeded maximum distinct markdown image URLs ({MAX_CHECKED_MARKDOWN_URLS})"
+    ))
+}
+
 fn markdown_scan_window_bytes() -> usize {
     AnalyzeLimits::from_schema()
         .content_max_scan_bytes
         .clamp(1, MARKDOWN_TEXT_WINDOW_BYTES)
-}
-
-fn trim_rolling_tail(rolling: &mut String, keep: usize) {
-    if rolling.len() <= keep {
-        return;
-    }
-    let start = floor_char_boundary(rolling, rolling.len().saturating_sub(keep));
-    rolling.drain(..start);
-}
-
-fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx = idx.saturating_sub(1);
-    }
-    idx
-}
-
-/// Extracts external `http://`, `https://`, or protocol-relative `//host/...` image URLs from
-/// Markdown inline image tags `![alt](url)` and image reference definitions `[ref]: url`
-/// followed by `![alt][ref]`.
-#[must_use]
-pub(crate) fn extract_markdown_image_urls(text: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    let max_scan = AnalyzeLimits::from_schema().content_max_scan_bytes;
-    let bounded = if text.len() > max_scan {
-        let end = floor_char_boundary(text, max_scan);
-        text.get(..end).unwrap_or("")
-    } else {
-        text
-    };
-    let bytes = bounded.as_bytes();
-    let mut ref_labels: BTreeSet<String> = BTreeSet::new();
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        if bytes.get(i) == Some(&b'!')
-            && bytes.get(i.saturating_add(1)) == Some(&b'[')
-            && let Some((inner, after_alt)) = read_bracketed(bounded, i.saturating_add(2))
-        {
-            let rest = bounded.get(after_alt..).unwrap_or("");
-            if let Some(after_open) = rest.strip_prefix('(') {
-                if let Some((raw_target, advance)) = read_paren_target(after_open) {
-                    if let Some(normalized) = normalize_external_image_url(raw_target) {
-                        urls.push(normalized);
-                    }
-                    i = after_alt.saturating_add(1).saturating_add(advance);
-                    continue;
-                }
-            } else if let Some(after_ref_open) = rest.strip_prefix('[')
-                && let Some((label, _)) = read_bracketed(after_ref_open, 0)
-            {
-                let clean_label = if label.trim().is_empty() {
-                    inner
-                } else {
-                    label
-                };
-                if !clean_label.trim().is_empty() {
-                    ref_labels.insert(clean_label.trim().to_ascii_lowercase());
-                }
-            }
-        }
-        i = next_char_index(bounded, i);
-    }
-
-    if !ref_labels.is_empty() {
-        for line in bounded.lines() {
-            let trimmed = line.trim_start();
-            if let Some(after_open) = trimmed.strip_prefix('[')
-                && let Some((label, next_idx)) = read_bracketed(after_open, 0)
-            {
-                let rest = after_open.get(next_idx..).unwrap_or("");
-                if let Some(after_colon) = rest.strip_prefix(':') {
-                    let key = label.trim().to_ascii_lowercase();
-                    if ref_labels.contains(&key) {
-                        let cand = after_colon
-                            .trim_start()
-                            .split_ascii_whitespace()
-                            .next()
-                            .unwrap_or("");
-                        if let Some(normalized) = normalize_external_image_url(cand) {
-                            urls.push(normalized);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    urls
-}
-
-fn next_char_index(s: &str, idx: usize) -> usize {
-    match s.get(idx..).and_then(|tail| tail.chars().next()) {
-        Some(ch) => idx.saturating_add(ch.len_utf8()),
-        None => s.len(),
-    }
-}
-
-fn read_bracketed(s: &str, start: usize) -> Option<(&str, usize)> {
-    let tail = s.get(start..)?;
-    let mut idx = 0usize;
-    let mut escaped = false;
-    for ch in tail.chars() {
-        let next = idx.saturating_add(ch.len_utf8());
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == ']' {
-            let inside = tail.get(..idx)?;
-            return Some((inside, start.saturating_add(next)));
-        } else if ch == '\n' {
-            return None;
-        }
-        idx = next;
-    }
-    None
-}
-
-fn read_paren_target(s: &str) -> Option<(&str, usize)> {
-    let mut depth = 0usize;
-    let mut idx = 0usize;
-    for ch in s.chars() {
-        let next = idx.saturating_add(ch.len_utf8());
-        match ch {
-            '(' => depth = depth.saturating_add(1),
-            ')' => {
-                if depth == 0 {
-                    return Some((s.get(..idx)?, next));
-                }
-                depth = depth.saturating_sub(1);
-            }
-            '\n' if idx > MAX_PARSED_URL_LEN => return None,
-            _ => {}
-        }
-        if idx > MAX_PARSED_URL_LEN {
-            return None;
-        }
-        idx = next;
-    }
-    None
-}
-
-fn normalize_external_image_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let without_title = if trimmed.starts_with('<') {
-        trimmed
-            .strip_prefix('<')
-            .and_then(|s| s.split('>').next())
-            .unwrap_or("")
-            .trim()
-    } else {
-        trimmed.split_ascii_whitespace().next().unwrap_or("").trim()
-    };
-    if without_title.is_empty() || without_title.len() > MAX_PARSED_URL_LEN {
-        return None;
-    }
-    let normalized = if without_title.starts_with("//") {
-        format!("https:{without_title}")
-    } else {
-        without_title.to_owned()
-    };
-    let lower = normalized.to_ascii_lowercase();
-    if lower.starts_with("https://") || lower.starts_with("http://") {
-        Url::parse(&normalized).ok().map(|u| u.to_string())
-    } else {
-        None
-    }
 }
 
 /// Streams all string fields from a parsed JSON response through `tracker` in bounded
@@ -349,8 +289,8 @@ pub(crate) fn scan_json_response_markdown(
     let mut stack = vec![(val, 0usize)];
     while let Some((node, depth)) = stack.pop() {
         if depth > MAX_JSON_DEPTH {
-            return Err(ProxyError::Sr39Rejected(format!(
-                "GRDR-PROXY-0006: JSON text inspection depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+            return Err(ProxyError::UpstreamPayloadRejected(format!(
+                "JSON text inspection depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
             )));
         }
         match node {
@@ -373,44 +313,6 @@ pub(crate) fn scan_json_response_markdown(
     batcher.finish()
 }
 
-fn scan_eventstream_json_markdown(
-    val: &Value,
-    tracker: &mut ResponseMarkdownTracker,
-    out_urls: &mut Vec<String>,
-) -> Result<(), ProxyError> {
-    let mut stack = vec![(val, 0usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > MAX_JSON_DEPTH {
-            return Err(ProxyError::Sr39Rejected(format!(
-                "GRDR-PROXY-0006: JSON text inspection depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
-            )));
-        }
-        match node {
-            Value::Object(map) => {
-                for key in EVENTSTREAM_TEXT_KEYS {
-                    if let Some(Value::String(s)) = map.get(*key)
-                        && !s.is_empty()
-                    {
-                        out_urls.extend(tracker.push_text_and_extract(s)?);
-                    }
-                }
-                let next_depth = depth.saturating_add(1);
-                for child in map.values().rev() {
-                    stack.push((child, next_depth));
-                }
-            }
-            Value::Array(arr) => {
-                let next_depth = depth.saturating_add(1);
-                for item in arr.iter().rev() {
-                    stack.push((item, next_depth));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 /// Inspects any newly extracted external markdown image URLs against static SSRF/host rules
 /// and the policy decision client before forwarding assistant output to the client.
 pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static>(
@@ -423,9 +325,7 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
         return Ok(());
     }
     if urls.len() > MAX_CHECKED_MARKDOWN_URLS {
-        return Err(ProxyError::PolicyDenied(format!(
-            "GRDR-PROXY-0003: assistant response exceeded maximum distinct markdown image URLs ({MAX_CHECKED_MARKDOWN_URLS})"
-        )));
+        return Err(url_cap_exceeded_error());
     }
     let now = SystemClock::new()
         .now_wall()
@@ -433,9 +333,7 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
 
     for raw_url in urls {
         let parsed = Url::parse(raw_url).map_err(|_| {
-            ProxyError::PolicyDenied(
-                "GRDR-PROXY-0003: malformed external markdown image URL".to_owned(),
-            )
+            ProxyError::PolicyDenied("malformed external markdown image URL".into())
         })?;
         let host = parsed
             .host_str()
@@ -443,7 +341,7 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
             .unwrap_or_default();
         if host.is_empty() {
             return Err(ProxyError::PolicyDenied(
-                "GRDR-PROXY-0003: external markdown image URL missing host".to_owned(),
+                "external markdown image URL missing host".to_owned(),
             ));
         }
         state.controls.lock().await.record_finding(
@@ -465,7 +363,7 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
             })
         {
             return Err(ProxyError::PolicyDenied(format!(
-                "GRDR-PROXY-0003: external markdown image URL `{host}` blocked (exfiltration host class)"
+                "external markdown image URL `{host}` blocked (exfiltration host class)"
             )));
         }
         let attempt = ActionAttempt {
@@ -487,61 +385,12 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
         let receipt = state.decision_client.decide(&attempt).await?;
         if receipt.verdict != Verdict::Allow {
             return Err(ProxyError::PolicyDenied(format!(
-                "GRDR-PROXY-0003: external markdown image URL `{host}` denied by policy ({})",
+                "external markdown image URL `{host}` denied by policy ({})",
                 receipt.reason
             )));
         }
     }
     Ok(())
-}
-
-/// Shared AWS EventStream response inspector used identically by both explicit base-URL
-/// and TLS MITM response pumps: decodes EventStream framing, base64-decodes Bedrock
-/// `{"bytes": "..."}` inner JSON payloads, enforces streamed tool calls, and checks
-/// assistant response text for external markdown image URLs.
-pub(crate) async fn inspect_aws_eventstream_buffer<C: ProxyDecisionClient + 'static>(
-    state: &Arc<ProxyGatewayState<C>>,
-    session_id: &str,
-    route_id: &str,
-    buf: &mut Vec<u8>,
-    max_frame_bytes: usize,
-    markdown: &mut ResponseMarkdownTracker,
-) -> Result<Option<Vec<u8>>, ProxyError> {
-    let (frames, consumed) = decode_aws_eventstream_frames(buf, max_frame_bytes).map_err(|e| {
-        ProxyError::Sr39Rejected(format!(
-            "GRDR-PROXY-0006: AWS EventStream decode rejected: {e}"
-        ))
-    })?;
-    if consumed == 0 {
-        return Ok(None);
-    }
-    let validated_bytes: Vec<u8> = buf.drain(..consumed).collect();
-    let mut tool_names = BTreeSet::new();
-    let mut md_urls = Vec::new();
-
-    for frame in frames {
-        let Some(val) =
-            decode_bedrock_eventstream_json_payload(&frame, max_frame_bytes, MAX_JSON_DEPTH)
-                .map_err(|e| {
-                    ProxyError::Sr39Rejected(format!(
-                        "GRDR-PROXY-0006: AWS EventStream JSON rejected: {e}"
-                    ))
-                })?
-        else {
-            continue;
-        };
-        collect_json_tool_names(&val, 0, &mut tool_names)?;
-        scan_eventstream_json_markdown(&val, markdown, &mut md_urls)?;
-    }
-
-    if !tool_names.is_empty() {
-        enforce_streamed_tool_calls(state, session_id, route_id, &tool_names)
-            .await
-            .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
-    }
-    enforce_markdown_image_urls(state, session_id, route_id, &md_urls).await?;
-
-    Ok(Some(validated_bytes))
 }
 
 /// Finds the end offset of the next complete SSE event delimited by a blank line (`\n\n`, `\r\n\r\n`, or `\r\r`).
@@ -582,6 +431,7 @@ pub(crate) fn find_sse_event_boundary(buf: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grdr_model::CodedError;
 
     #[test]
     fn markdown_tracker_extracts_split_image_urls_and_json_text() {
@@ -659,6 +509,151 @@ mod tests {
     }
 
     #[test]
+    fn markdown_tracker_catches_straddling_tags_over_4k_and_huge_alt_across_windows() {
+        // 4080-byte alt starting at byte 12285 (< 16384 - 4096) across single and multi-chunk pushes.
+        let long_alt_tag = format!(
+            "{}![{}](https://deny-me.example/long-alt.png)",
+            "x".repeat(12_285),
+            "a".repeat(4_080)
+        );
+        let mut t1 = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t1.push_text_and_extract(&long_alt_tag).unwrap(),
+            vec!["https://deny-me.example/long-alt.png".to_owned()]
+        );
+        let mut t1_split = ResponseMarkdownTracker::default();
+        let mut collected = t1_split
+            .push_text_and_extract(long_alt_tag.get(..16_384).unwrap_or(""))
+            .unwrap();
+        assert!(collected.is_empty());
+        collected.extend(
+            t1_split
+                .push_text_and_extract(long_alt_tag.get(16_384..).unwrap_or(""))
+                .unwrap(),
+        );
+        assert_eq!(
+            collected,
+            vec!["https://deny-me.example/long-alt.png".to_owned()]
+        );
+
+        // 4095-byte URL (<= MAX_PARSED_URL_LEN) starting at byte 12285.
+        let expected_long_url = format!("https://deny-me.example/{}", "p".repeat(4_071));
+        assert_eq!(expected_long_url.len(), 4_095);
+        let long_url_tag = format!("{}![a]({expected_long_url})", "x".repeat(12_285));
+        let mut t2 = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t2.push_text_and_extract(&long_url_tag).unwrap(),
+            vec![expected_long_url.clone()]
+        );
+        let mut t2_split = ResponseMarkdownTracker::default();
+        let mut collected_url = t2_split
+            .push_text_and_extract(long_url_tag.get(..16_384).unwrap_or(""))
+            .unwrap();
+        assert!(collected_url.is_empty());
+        collected_url.extend(
+            t2_split
+                .push_text_and_extract(long_url_tag.get(16_384..).unwrap_or(""))
+                .unwrap(),
+        );
+        assert_eq!(collected_url, vec![expected_long_url]);
+
+        // 20 KiB alt text spanning multiple window trims still extracts the URL, while
+        // a newline cancels carried alt state cleanly.
+        let mut t3 = ResponseMarkdownTracker::default();
+        assert!(
+            t3.push_text_and_extract(&format!("![{}", "a".repeat(20_000)))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            t3.push_text_and_extract("](https://deny-me.example/20k-alt.png)")
+                .unwrap(),
+            vec!["https://deny-me.example/20k-alt.png".to_owned()]
+        );
+        let mut t4 = ResponseMarkdownTracker::default();
+        assert!(
+            t4.push_text_and_extract(&format!("![{}", "a".repeat(20_000)))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            t4.push_text_and_extract("\n](https://deny-me.example/not-image.png)")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn markdown_tracker_resolves_cross_window_references_and_caps_ref_maps() {
+        let gap = "z".repeat(24 * 1024);
+
+        // Reference usage in Window 1, definition >24 KiB later without trailing newline.
+        let mut forward = ResponseMarkdownTracker::default();
+        assert!(
+            forward
+                .push_text_and_extract("Look ![alt][r1]\n")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(forward.push_text_and_extract(&gap).unwrap().is_empty());
+        assert_eq!(
+            forward
+                .push_text_and_extract("\n[r1]: https://deny-me.example/fwd-ref.png")
+                .unwrap(),
+            vec!["https://deny-me.example/fwd-ref.png".to_owned()]
+        );
+
+        // Reference definition split across Window 1/2, usage >24 KiB later.
+        let mut backward = ResponseMarkdownTracker::default();
+        let def_prefix = format!("{}\n[r2]: https://deny-me.", "x".repeat(12_285));
+        assert!(
+            backward
+                .push_text_and_extract(&def_prefix)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            backward
+                .push_text_and_extract(&format!("example/bwd-ref.png\n{gap}"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            backward.push_text_and_extract("![alt][R2]").unwrap(),
+            vec!["https://deny-me.example/bwd-ref.png".to_owned()]
+        );
+
+        // Overflowing ref_labels or ref_defs past MAX_CHECKED_MARKDOWN_URLS fails closed.
+        let mut many_labels = ResponseMarkdownTracker::default();
+        for idx in 0..MAX_CHECKED_MARKDOWN_URLS {
+            assert!(
+                many_labels
+                    .push_text_and_extract(&format!("![a][lbl_{idx}] "))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let lbl_err = many_labels
+            .push_text_and_extract("![a][lbl_overflow]")
+            .unwrap_err();
+        assert!(matches!(lbl_err, ProxyError::PolicyDenied(_)));
+
+        let mut many_defs = ResponseMarkdownTracker::default();
+        for idx in 0..MAX_CHECKED_MARKDOWN_URLS {
+            assert!(
+                many_defs
+                    .push_text_and_extract(&format!("[d_{idx}]: https://safe.example/{idx}.png\n"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let def_err = many_defs
+            .push_text_and_extract("[d_over]: https://safe.example/over.png\n")
+            .unwrap_err();
+        assert!(matches!(def_err, ProxyError::PolicyDenied(_)));
+    }
+
+    #[test]
     fn markdown_tracker_allows_cap_with_duplicates_and_denies_past_cap() {
         let mut tracker = ResponseMarkdownTracker::default();
         let mut batch = String::new();
@@ -680,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_json_response_markdown_inspects_all_strings_past_64k_and_enforces_cap() {
+    fn scan_json_response_markdown_inspects_past_64k_and_enforces_cap_and_depth() {
         let large_pad = "p".repeat(70 * 1024);
         let single_large = serde_json::json!({
             "choices": [{
@@ -714,5 +709,25 @@ mod tests {
         let mut tracker_cap = ResponseMarkdownTracker::default();
         let cap_err = scan_json_response_markdown(&over_cap_json, &mut tracker_cap).unwrap_err();
         assert!(matches!(cap_err, ProxyError::PolicyDenied(_)));
+
+        let mut at_limit = serde_json::json!("![ok](https://safe.example/depth-ok.png)");
+        for _ in 0..MAX_JSON_DEPTH {
+            at_limit = serde_json::json!({ "v": at_limit });
+        }
+        let mut depth_ok_tracker = ResponseMarkdownTracker::default();
+        assert_eq!(
+            scan_json_response_markdown(&at_limit, &mut depth_ok_tracker).unwrap(),
+            vec!["https://safe.example/depth-ok.png".to_owned()]
+        );
+
+        let over_limit = serde_json::json!({ "wrap": at_limit });
+        let mut depth_err_tracker = ResponseMarkdownTracker::default();
+        let depth_err =
+            scan_json_response_markdown(&over_limit, &mut depth_err_tracker).unwrap_err();
+        assert!(matches!(depth_err, ProxyError::UpstreamPayloadRejected(_)));
+        let rendered = depth_err.to_string();
+        assert!(rendered.starts_with("GRDR-PROXY-0006:"));
+        assert!(!rendered.contains("GRDR-PROXY-0001"));
+        assert_eq!(CodedError::from(depth_err).code, "GRDR-PROXY-0006");
     }
 }

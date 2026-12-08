@@ -480,8 +480,26 @@
             "path": "contentBlockDelta.delta.text"
           },
           {
+            "path": "contentBlockDelta.delta.reasoningContent.text"
+          },
+          {
             "path": "delta.text"
+          },
+          {
+            "path": "delta.thinking"
           }
+        ],
+        "text_keys": [
+          "text",
+          "content",
+          "output_text",
+          "outputText",
+          "completion",
+          "value",
+          "generation",
+          "reasoning_content",
+          "thinking",
+          "reasoning"
         ],
         "tool_call_extractors": [
           {
