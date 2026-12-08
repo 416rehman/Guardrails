@@ -800,6 +800,21 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         )
         .unwrap(),
     );
+    let mut github_cfg = TenantHeaderPolicy::default();
+    github_cfg
+        .insert("sec-github-allowed-enterprise", "corp-gh-679")
+        .unwrap();
+    routes.insert(
+        "github-cfg".into(),
+        RouteUpstream::parse(
+            "github-cfg",
+            "github",
+            &format!("http://127.0.0.1:{up_port}"),
+            None,
+            github_cfg,
+        )
+        .unwrap(),
+    );
     state
         .registry
         .lock()
@@ -984,7 +999,7 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
                 .header("restrict-access-context", "evil-ctx")
                 .header("x-goog-user-project", "proj-spoofed")
                 .body(Body::from(
-                    r#"{"model":"gpt-4.1","messages":[{"role":"user","content":"ok"}]}"#,
+                    r#"{"model":"gpt-4.1-gh-conflict","messages":[{"role":"user","content":"ok"}]}"#,
                 ))
                 .unwrap(),
         )
@@ -1005,7 +1020,7 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
                 .header("openai-organization", "org-spoofed")
                 .header("anthropic-allowed-org-ids", "org-ant-spoofed")
                 .body(Body::from(
-                    r#"{"model":"gpt-4.1","messages":[{"role":"user","content":"ok"}]}"#,
+                    r#"{"model":"gpt-4.1-gh-conflict","messages":[{"role":"user","content":"ok"}]}"#,
                 ))
                 .unwrap(),
         )
@@ -1033,6 +1048,47 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         .await
         .unwrap();
     assert_eq!(resp_bedrock_cfg.status(), StatusCode::FORBIDDEN);
+
+    // 3f. Syntactic AWS SigV4 against GitHub-configured route must NOT spoof cloud.provider="aws".
+    let resp_gh_sigv4 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/github-cfg/a2a-ok"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .header("authorization", bedrock_auth)
+                .header("x-amz-account-id", "123456789012")
+                .body(Body::from(
+                    r#"{"messages":[{"role":"user","content":"gh"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_gh_sigv4.status(), StatusCode::FORBIDDEN);
+
+    // 3g. Unconfigured GitHub sibling conflict strips proxy header and skips ambiguous tenant.id.
+    let resp_gh_conflict = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/openai-r/a2a-ok"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .header("x-test-case", "unconfigured-gh-conflict")
+                .header("sec-github-allowed-enterprise", "ent-spoof")
+                .header("x-github-org", "org-real")
+                .body(Body::from(
+                    r#"{"model":"gpt-4.1-gh-conflict","messages":[{"role":"user","content":"ok"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_gh_conflict.status(), StatusCode::OK);
 
     // 4. Split-chunk SSE markdown image URL triggers NetRequest check and aborts when denied.
     let resp_md_deny = app
@@ -1207,6 +1263,44 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         Some("true")
     );
 
+    let github_sigv4_att = recorded
+        .iter()
+        .find(|a| a.attributes.get("tenant.id").map(String::as_str) == Some("corp-gh-679"))
+        .expect("configured GitHub + syntactic SigV4 attempt missing");
+    assert_eq!(
+        github_sigv4_att
+            .attributes
+            .get("cloud.verified")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        github_sigv4_att
+            .attributes
+            .get("tenant.verified")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        github_sigv4_att
+            .attributes
+            .get("tenant.provider")
+            .map(String::as_str),
+        Some("github")
+    );
+    assert!(!github_sigv4_att.attributes.contains_key("cloud.provider"));
+    assert!(!github_sigv4_att.attributes.contains_key("cloud.account"));
+
+    let gh_conflict_att = recorded
+        .iter()
+        .find(|a| {
+            a.summary.contains("model=gpt-4.1-gh-conflict")
+                && a.attributes.get("cloud.verified").map(String::as_str) == Some("false")
+                && !a.attributes.contains_key("tenant.id")
+        })
+        .expect("unconfigured GitHub sibling conflict attempt missing");
+    assert!(!gh_conflict_att.attributes.contains_key("tenant.provider"));
+
     let opts = RequestBuildOptions::default();
     assert!(!opts.effective_cloud_verified(unconfigured_att));
     assert!(!opts.effective_llm_tenant_verified(unconfigured_att));
@@ -1216,8 +1310,23 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
     assert!(opts.effective_llm_tenant_verified(entra_cfg_att));
     assert!(!opts.effective_cloud_verified(llm_cfg_att));
     assert!(opts.effective_llm_tenant_verified(llm_cfg_att));
+    assert!(opts.effective_cloud_verified(github_sigv4_att));
     let now = SystemClock::new().now_wall().unwrap();
     build_cedar_request_with_options(entra_cfg_att, &[], &[], &[], None, &opts, now).unwrap();
+    let gh_cedar =
+        build_cedar_request_with_options(github_sigv4_att, &[], &[], &[], None, &opts, now)
+            .unwrap();
+    assert!(
+        !gh_cedar
+            .request
+            .context()
+            .expect("cedar context")
+            .to_json_value()
+            .unwrap()
+            .to_string()
+            .contains(r#""provider":"aws""#),
+        "GitHub route with syntactic SigV4 must not inject cloud.provider=\"aws\" into Cedar context"
+    );
 
     let captured_upstream = seen_upstream_headers.lock().await;
     let (_, hdrs_3a) = captured_upstream
@@ -1257,6 +1366,16 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
     );
     assert!(!hdrs_3d.contains_key("openai-organization"));
     assert!(!hdrs_3d.contains_key("anthropic-allowed-org-ids"));
+
+    let (_, hdrs_3g) = captured_upstream
+        .iter()
+        .find(|(tag, _)| tag == "unconfigured-gh-conflict")
+        .expect("upstream headers missing for unconfigured-gh-conflict");
+    assert!(!hdrs_3g.contains_key("sec-github-allowed-enterprise"));
+    assert_eq!(
+        hdrs_3g.get("x-github-org").and_then(|v| v.to_str().ok()),
+        Some("org-real")
+    );
 
     assert!(recorded.iter().any(|a| {
         a.action_class == ActionClass::NetRequest

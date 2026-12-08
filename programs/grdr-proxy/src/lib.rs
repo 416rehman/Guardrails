@@ -168,17 +168,21 @@ impl TenantHeaderPolicy {
     /// Applies tenant headers by removing all prior values (including conflicting sibling headers
     /// in the same provider group) and inserting the single authoritative configured value.
     pub fn apply_overwrite(&self, outbound: &mut HeaderMap) -> Result<(), ProxyError> {
-        for group in crate::tenant_extract::TENANT_HEADER_CONFLICT_GROUPS {
-            let configures_group = group.iter().any(|candidate| {
+        for group in crate::tenant_extract::TENANT_POLICY_GROUPS {
+            let configures_group = group.headers.iter().any(|candidate| {
                 self.headers
                     .keys()
-                    .any(|k| k.eq_ignore_ascii_case(candidate))
+                    .any(|k| k.eq_ignore_ascii_case(candidate.name))
             });
             if configures_group {
-                for candidate in *group {
-                    let hdr_name = HeaderName::from_bytes(candidate.as_bytes()).map_err(|e| {
-                        ProxyError::Transport(format!("invalid header name `{candidate}`: {e}"))
-                    })?;
+                for candidate in group.headers {
+                    let hdr_name =
+                        HeaderName::from_bytes(candidate.name.as_bytes()).map_err(|e| {
+                            ProxyError::Transport(format!(
+                                "invalid header name `{}`: {e}",
+                                candidate.name
+                            ))
+                        })?;
                     while outbound.remove(&hdr_name).is_some() {}
                 }
             }

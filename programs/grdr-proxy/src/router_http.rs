@@ -30,7 +30,7 @@ use crate::request_inspect::{
     scan_body_streaming_for_secrets, vet_a2a_push_webhook_url_static,
 };
 use crate::tenant_extract::{
-    UNCONFIGURED_STRIPPED_TENANT_HEADERS, populate_request_policy_attributes,
+    populate_request_policy_attributes, unconfigured_stripped_tenant_headers,
 };
 use crate::{ProxyError, TenantHeaderPolicy};
 
@@ -93,7 +93,7 @@ pub fn copy_safe_outbound_headers(headers: &HeaderMap) -> HeaderMap {
         "signature-input".to_owned(),
         "signature-agent".to_owned(),
     ]);
-    for &tenant_hdr in UNCONFIGURED_STRIPPED_TENANT_HEADERS {
+    for tenant_hdr in unconfigured_stripped_tenant_headers() {
         skip_names.insert(tenant_hdr.to_owned());
     }
     for conn_val in headers.get_all("connection") {

@@ -28,103 +28,114 @@ const ATTR_TENANT_ID: &str = "tenant.id";
 const ATTR_GITHUB_OWNER: &str = "github.owner";
 const MAX_EXTRACT_VALUE_CHARS: usize = 256;
 
-pub(crate) const AWS_ACCOUNT_HEADERS: &[&str] = &[
-    "x-amz-account-id",
-    "x-amz-expected-bucket-owner",
-    "x-amz-source-account",
-];
-pub(crate) const ENTRA_TENANT_HEADERS: &[&str] = &[
-    "sec-restrict-tenant-access-policy",
-    "restrict-access-to-tenants",
-    "restrict-access-context",
-];
-pub(crate) const GCP_PROJECT_HEADERS: &[&str] = &["x-goog-user-project"];
-pub(crate) const GCP_TENANT_HEADERS: &[&str] = &["x-googapps-allowed-domains"];
-pub(crate) const GITHUB_TENANT_HEADERS: &[&str] = &[
-    "sec-github-allowed-enterprise",
-    "x-github-allowed-enterprise",
-    "x-github-org",
-];
-pub(crate) const ANTHROPIC_TENANT_HEADERS: &[&str] = &["anthropic-allowed-org-ids"];
-pub(crate) const OPENAI_TENANT_HEADERS: &[&str] =
-    &["chatgpt-allowed-workspace-id", "openai-organization"];
-pub(crate) const TENANT_HEADER_CONFLICT_GROUPS: &[&[&str]] = &[
-    AWS_ACCOUNT_HEADERS,
-    ENTRA_TENANT_HEADERS,
-    GCP_PROJECT_HEADERS,
-    GCP_TENANT_HEADERS,
-    GITHUB_TENANT_HEADERS,
-    ANTHROPIC_TENANT_HEADERS,
-    OPENAI_TENANT_HEADERS,
-];
-pub(crate) const UNCONFIGURED_STRIPPED_TENANT_HEADERS: &[&str] = &[
-    "sec-restrict-tenant-access-policy",
-    "restrict-access-to-tenants",
-    "restrict-access-context",
-    "x-googapps-allowed-domains",
-    "sec-github-allowed-enterprise",
-    "x-github-allowed-enterprise",
-    "anthropic-allowed-org-ids",
-    "chatgpt-allowed-workspace-id",
-];
-
-const TENANT_POLICY_SPECS: &[TenantHeaderSpec] = &[
-    TenantHeaderSpec {
-        headers: ENTRA_TENANT_HEADERS,
-        cloud_provider: Some("azure"),
-        tenant_provider: "entra",
+pub(crate) const TENANT_POLICY_GROUPS: &[TenantPolicyGroup] = &[
+    TenantPolicyGroup {
+        headers: &[
+            TenantHeaderRule::preserved("x-amz-account-id"),
+            TenantHeaderRule::preserved("x-amz-expected-bucket-owner"),
+            TenantHeaderRule::preserved("x-amz-source-account"),
+        ],
+        kind: PolicyGroupKind::AwsAccount,
+        cloud_provider: Some("aws"),
+        tenant_provider: None,
         verifies_cloud: true,
-        overwrite_inbound_tenant: false,
+        inbound_precedence: InboundTenantPrecedence::KeepFirst,
     },
-    TenantHeaderSpec {
-        headers: GCP_TENANT_HEADERS,
+    TenantPolicyGroup {
+        headers: &[TenantHeaderRule::preserved("x-goog-user-project")],
+        kind: PolicyGroupKind::GcpProject,
         cloud_provider: Some("gcp"),
-        tenant_provider: "gcp",
+        tenant_provider: None,
         verifies_cloud: true,
-        overwrite_inbound_tenant: true,
+        inbound_precedence: InboundTenantPrecedence::KeepFirst,
     },
-    TenantHeaderSpec {
-        headers: GITHUB_TENANT_HEADERS,
-        cloud_provider: None,
-        tenant_provider: "github",
+    TenantPolicyGroup {
+        headers: &[
+            TenantHeaderRule::stripped("sec-restrict-tenant-access-policy"),
+            TenantHeaderRule::stripped("restrict-access-to-tenants"),
+            TenantHeaderRule::stripped("restrict-access-context"),
+        ],
+        kind: PolicyGroupKind::Tenant,
+        cloud_provider: Some("azure"),
+        tenant_provider: Some("entra"),
         verifies_cloud: true,
-        overwrite_inbound_tenant: true,
+        inbound_precedence: InboundTenantPrecedence::KeepFirst,
     },
-    TenantHeaderSpec {
-        headers: &["anthropic-allowed-org-ids"],
-        cloud_provider: None,
-        tenant_provider: "anthropic",
-        verifies_cloud: false,
-        overwrite_inbound_tenant: false,
+    TenantPolicyGroup {
+        headers: &[TenantHeaderRule::stripped("x-googapps-allowed-domains")],
+        kind: PolicyGroupKind::Tenant,
+        cloud_provider: Some("gcp"),
+        tenant_provider: Some("gcp"),
+        verifies_cloud: true,
+        inbound_precedence: InboundTenantPrecedence::OverwriteEarlier,
     },
-    TenantHeaderSpec {
-        headers: &["chatgpt-allowed-workspace-id"],
+    TenantPolicyGroup {
+        headers: &[
+            TenantHeaderRule::stripped("sec-github-allowed-enterprise"),
+            TenantHeaderRule::stripped("x-github-allowed-enterprise"),
+            TenantHeaderRule::preserved("x-github-org"),
+        ],
+        kind: PolicyGroupKind::Tenant,
         cloud_provider: None,
-        tenant_provider: "openai",
-        verifies_cloud: false,
-        overwrite_inbound_tenant: false,
+        tenant_provider: Some("github"),
+        verifies_cloud: true,
+        inbound_precedence: InboundTenantPrecedence::OverwriteEarlier,
     },
-    TenantHeaderSpec {
-        headers: &["openai-organization"],
+    TenantPolicyGroup {
+        headers: &[TenantHeaderRule::stripped("anthropic-allowed-org-ids")],
+        kind: PolicyGroupKind::Tenant,
         cloud_provider: None,
-        tenant_provider: "openai",
+        tenant_provider: Some("anthropic"),
         verifies_cloud: false,
-        overwrite_inbound_tenant: false,
+        inbound_precedence: InboundTenantPrecedence::KeepFirst,
+    },
+    TenantPolicyGroup {
+        headers: &[
+            TenantHeaderRule::stripped("chatgpt-allowed-workspace-id"),
+            TenantHeaderRule::preserved("openai-organization"),
+        ],
+        kind: PolicyGroupKind::Tenant,
+        cloud_provider: None,
+        tenant_provider: Some("openai"),
+        verifies_cloud: false,
+        inbound_precedence: InboundTenantPrecedence::KeepFirst,
     },
 ];
 
-struct TenantHeaderSpec {
-    headers: &'static [&'static str],
-    cloud_provider: Option<&'static str>,
-    tenant_provider: &'static str,
-    verifies_cloud: bool,
-    overwrite_inbound_tenant: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TenantHeaderRule {
+    pub(crate) name: &'static str,
+    pub(crate) strip_unconfigured: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeaderOrigin {
-    ConfiguredPolicy,
-    InboundHeader,
+pub(crate) enum PolicyGroupKind {
+    AwsAccount,
+    GcpProject,
+    Tenant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InboundTenantPrecedence {
+    KeepFirst,
+    OverwriteEarlier,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TenantPolicyGroup {
+    pub(crate) headers: &'static [TenantHeaderRule],
+    pub(crate) kind: PolicyGroupKind,
+    pub(crate) cloud_provider: Option<&'static str>,
+    pub(crate) tenant_provider: Option<&'static str>,
+    pub(crate) verifies_cloud: bool,
+    pub(crate) inbound_precedence: InboundTenantPrecedence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InboundHeaderValue {
+    Absent,
+    Single(String),
+    Ambiguous,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,28 +153,62 @@ struct PolicyVerificationState {
     tenant: VerificationState,
 }
 
-impl PolicyVerificationState {
-    const fn cloud_locked_by_policy(&self) -> bool {
-        matches!(
-            self.cloud,
-            VerificationState::PolicyVerified | VerificationState::PolicyRejected
-        )
+impl TenantHeaderRule {
+    const fn stripped(name: &'static str) -> Self {
+        Self {
+            name,
+            strip_unconfigured: true,
+        }
     }
 
-    const fn tenant_locked_by_policy(&self) -> bool {
-        matches!(
-            self.tenant,
-            VerificationState::PolicyVerified | VerificationState::PolicyRejected
-        )
+    const fn preserved(name: &'static str) -> Self {
+        Self {
+            name,
+            strip_unconfigured: false,
+        }
+    }
+}
+
+impl TenantPolicyGroup {
+    fn is_valid_value(&self, val: &str) -> bool {
+        match self.kind {
+            PolicyGroupKind::AwsAccount => is_valid_aws_account_id(val),
+            PolicyGroupKind::GcpProject => is_valid_gcp_project(val),
+            PolicyGroupKind::Tenant => is_valid_token_list(val),
+        }
+    }
+}
+
+impl VerificationState {
+    const fn verify_policy(self) -> Self {
+        match self {
+            Self::PolicyRejected => Self::PolicyRejected,
+            Self::Unset | Self::ObservedInbound | Self::PolicyVerified => Self::PolicyVerified,
+        }
     }
 
-    const fn is_cloud_verified(&self) -> bool {
-        matches!(self.cloud, VerificationState::PolicyVerified)
+    const fn reject_policy(self) -> Self {
+        Self::PolicyRejected
     }
 
-    const fn is_tenant_verified(&self) -> bool {
-        matches!(self.tenant, VerificationState::PolicyVerified)
+    const fn observe_inbound(self) -> Self {
+        match self {
+            Self::Unset => Self::ObservedInbound,
+            other => other,
+        }
     }
+
+    const fn is_policy_decided(self) -> bool {
+        matches!(self, Self::PolicyVerified | Self::PolicyRejected)
+    }
+}
+
+pub(crate) fn unconfigured_stripped_tenant_headers() -> impl Iterator<Item = &'static str> {
+    TENANT_POLICY_GROUPS
+        .iter()
+        .flat_map(|group| group.headers.iter())
+        .filter(|rule| rule.strip_unconfigured)
+        .map(|rule| rule.name)
 }
 
 /// Extracts cloud/SaaS tenant headers and populates `content.secret`, `cloud.verified`,
@@ -188,7 +233,7 @@ pub(crate) fn populate_request_policy_attributes(
     }
 
     let mut state = PolicyVerificationState::default();
-    apply_configured_policies(headers, sigv4, configured_tenant, attributes, &mut state);
+    apply_configured_policies(sigv4, configured_tenant, attributes, &mut state);
     apply_inbound_observations(headers, sigv4, attributes, &mut state);
 
     if let Some(owner) = extract_github_owner(target_url, route_host) {
@@ -200,108 +245,76 @@ pub(crate) fn populate_request_policy_attributes(
 
     attributes.insert(
         ATTR_CLOUD_VERIFIED.into(),
-        if state.is_cloud_verified() {
-            "true"
-        } else {
-            "false"
-        }
-        .into(),
+        bool_attr(matches!(state.cloud, VerificationState::PolicyVerified)),
     );
     attributes.insert(
         ATTR_TENANT_VERIFIED.into(),
-        if state.is_tenant_verified() {
-            "true"
-        } else {
-            "false"
-        }
-        .into(),
+        bool_attr(matches!(state.tenant, VerificationState::PolicyVerified)),
     );
 }
 
+fn bool_attr(flag: bool) -> String {
+    if flag { "true" } else { "false" }.into()
+}
+
 fn apply_configured_policies(
-    headers: &HeaderMap,
     sigv4: Option<&SigV4Metadata>,
     configured_tenant: Option<&TenantHeaderPolicy>,
     attributes: &mut BTreeMap<String, String>,
     state: &mut PolicyVerificationState,
 ) {
-    if let Some(meta) = sigv4 {
-        attributes.insert(ATTR_CLOUD_PROVIDER.into(), "aws".into());
-        if let Some((acct, HeaderOrigin::ConfiguredPolicy, valid)) =
-            extract_aws_account(headers, configured_tenant)
-        {
-            attributes.insert(
-                ATTR_CLOUD_ACCOUNT.into(),
-                clip_attr(&acct, MAX_EXTRACT_VALUE_CHARS),
-            );
-            state.cloud = if valid {
-                VerificationState::PolicyVerified
-            } else {
-                VerificationState::PolicyRejected
-            };
-        }
-        if meta.service.eq_ignore_ascii_case("bedrock")
-            || meta.service.eq_ignore_ascii_case("bedrock-runtime")
-        {
-            state.tenant = state.cloud;
-        }
-    } else if let Some((acct, HeaderOrigin::ConfiguredPolicy, valid)) =
-        extract_aws_account(headers, configured_tenant)
-    {
-        if valid {
-            attributes.insert(ATTR_CLOUD_PROVIDER.into(), "aws".into());
-            attributes.insert(ATTR_CLOUD_ACCOUNT.into(), acct);
-            state.cloud = VerificationState::PolicyVerified;
-        } else {
-            state.cloud = VerificationState::PolicyRejected;
-        }
-    }
-
-    if let Some(project) = find_configured_header(GCP_PROJECT_HEADERS, configured_tenant) {
-        if is_valid_gcp_project(&project) {
-            attributes
-                .entry(ATTR_CLOUD_PROVIDER.into())
-                .or_insert_with(|| "gcp".into());
-            attributes.insert(
-                ATTR_CLOUD_PROJECT.into(),
-                clip_attr(&project, MAX_EXTRACT_VALUE_CHARS),
-            );
-            if !state.cloud_locked_by_policy() {
-                state.cloud = VerificationState::PolicyVerified;
-            }
-        } else if !state.cloud_locked_by_policy() {
-            state.cloud = VerificationState::PolicyRejected;
-        }
-    }
-
-    for spec in TENANT_POLICY_SPECS {
-        let Some(val) = find_configured_header(spec.headers, configured_tenant) else {
+    let bedrock_sigv4 = is_bedrock_sigv4(sigv4);
+    for group in TENANT_POLICY_GROUPS {
+        let configured_vals = collect_configured_header_values(group.headers, configured_tenant);
+        let Some(primary_val) = configured_vals.first() else {
             continue;
         };
-        if !is_valid_token_list(&val) {
-            if spec.verifies_cloud && !state.cloud_locked_by_policy() {
-                state.cloud = VerificationState::PolicyRejected;
+        let verifies_tenant = group.tenant_provider.is_some()
+            || (group.kind == PolicyGroupKind::AwsAccount && bedrock_sigv4);
+        if !configured_vals.iter().all(|v| group.is_valid_value(v)) {
+            if group.verifies_cloud {
+                state.cloud = state.cloud.reject_policy();
             }
-            if !state.tenant_locked_by_policy() {
-                state.tenant = VerificationState::PolicyRejected;
+            if verifies_tenant {
+                state.tenant = state.tenant.reject_policy();
             }
             continue;
         }
-        if let Some(cloud_provider) = spec.cloud_provider {
+
+        if let Some(cloud_provider) = group.cloud_provider {
             attributes
                 .entry(ATTR_CLOUD_PROVIDER.into())
                 .or_insert_with(|| cloud_provider.into());
         }
-        if !state.tenant_locked_by_policy() {
-            attributes.insert(ATTR_TENANT_PROVIDER.into(), spec.tenant_provider.into());
-            attributes.insert(
-                ATTR_TENANT_ID.into(),
-                clip_attr(&val, MAX_EXTRACT_VALUE_CHARS),
-            );
-            state.tenant = VerificationState::PolicyVerified;
+        match group.kind {
+            PolicyGroupKind::AwsAccount => {
+                attributes.insert(
+                    ATTR_CLOUD_ACCOUNT.into(),
+                    clip_attr(primary_val, MAX_EXTRACT_VALUE_CHARS),
+                );
+            }
+            PolicyGroupKind::GcpProject => {
+                attributes.insert(
+                    ATTR_CLOUD_PROJECT.into(),
+                    clip_attr(primary_val, MAX_EXTRACT_VALUE_CHARS),
+                );
+            }
+            PolicyGroupKind::Tenant if !state.tenant.is_policy_decided() => {
+                if let Some(tp) = group.tenant_provider {
+                    attributes.insert(ATTR_TENANT_PROVIDER.into(), tp.into());
+                }
+                attributes.insert(
+                    ATTR_TENANT_ID.into(),
+                    clip_attr(primary_val, MAX_EXTRACT_VALUE_CHARS),
+                );
+            }
+            PolicyGroupKind::Tenant => {}
         }
-        if spec.verifies_cloud && !state.cloud_locked_by_policy() {
-            state.cloud = VerificationState::PolicyVerified;
+        if group.verifies_cloud {
+            state.cloud = state.cloud.verify_policy();
+        }
+        if verifies_tenant {
+            state.tenant = state.tenant.verify_policy();
         }
     }
 }
@@ -312,138 +325,144 @@ fn apply_inbound_observations(
     attributes: &mut BTreeMap<String, String>,
     state: &mut PolicyVerificationState,
 ) {
-    if let Some(meta) = sigv4
-        && !state.cloud_locked_by_policy()
-        && !attributes.contains_key(ATTR_CLOUD_ACCOUNT)
-    {
-        if let Some((acct, HeaderOrigin::InboundHeader, _)) = extract_aws_account(headers, None) {
-            attributes.insert(
-                ATTR_CLOUD_ACCOUNT.into(),
-                clip_attr(&acct, MAX_EXTRACT_VALUE_CHARS),
-            );
-            state.cloud = VerificationState::ObservedInbound;
-        } else if !meta.access_key_id.is_empty() {
-            attributes.insert(
-                ATTR_CLOUD_ACCOUNT.into(),
-                clip_attr(&meta.access_key_id, MAX_EXTRACT_VALUE_CHARS),
-            );
-            state.cloud = VerificationState::ObservedInbound;
+    for group in TENANT_POLICY_GROUPS {
+        if group.kind == PolicyGroupKind::AwsAccount {
+            if let Some(meta) = sigv4
+                && !state.cloud.is_policy_decided()
+            {
+                observe_inbound_sigv4(headers, meta, group.headers, attributes);
+                state.cloud = state.cloud.observe_inbound();
+            }
+            continue;
         }
-    }
-
-    if !state.cloud_locked_by_policy()
-        && let Some((project, HeaderOrigin::InboundHeader)) =
-            find_first_effective_header(GCP_PROJECT_HEADERS, headers, None)
-        && is_valid_gcp_project(&project)
-        && !has_duplicate_inbound(headers, GCP_PROJECT_HEADERS)
-    {
-        attributes
-            .entry(ATTR_CLOUD_PROVIDER.into())
-            .or_insert_with(|| "gcp".into());
-        attributes.insert(
-            ATTR_CLOUD_PROJECT.into(),
-            clip_attr(&project, MAX_EXTRACT_VALUE_CHARS),
-        );
-        if state.cloud == VerificationState::Unset {
-            state.cloud = VerificationState::ObservedInbound;
+        if group.kind == PolicyGroupKind::GcpProject && state.cloud.is_policy_decided() {
+            continue;
         }
-    }
-
-    for spec in TENANT_POLICY_SPECS {
-        let Some((val, HeaderOrigin::InboundHeader)) =
-            find_first_effective_header(spec.headers, headers, None)
+        let InboundHeaderValue::Single(val) = extract_unambiguous_inbound(group.headers, headers)
         else {
             continue;
         };
-        if !is_valid_token_list(&val) || has_duplicate_inbound(headers, spec.headers) {
+        if !group.is_valid_value(&val) {
             continue;
         }
-        if let Some(cloud_provider) = spec.cloud_provider
-            && !state.cloud_locked_by_policy()
+        if let Some(cloud_provider) = group.cloud_provider
+            && !state.cloud.is_policy_decided()
         {
             attributes
                 .entry(ATTR_CLOUD_PROVIDER.into())
                 .or_insert_with(|| cloud_provider.into());
-            if state.cloud == VerificationState::Unset {
-                state.cloud = VerificationState::ObservedInbound;
-            }
+            state.cloud = state.cloud.observe_inbound();
         }
-        if !state.tenant_locked_by_policy() {
-            if spec.overwrite_inbound_tenant || !attributes.contains_key(ATTR_TENANT_PROVIDER) {
-                attributes.insert(ATTR_TENANT_PROVIDER.into(), spec.tenant_provider.into());
+        if group.kind == PolicyGroupKind::GcpProject {
+            attributes.insert(
+                ATTR_CLOUD_PROJECT.into(),
+                clip_attr(&val, MAX_EXTRACT_VALUE_CHARS),
+            );
+            state.cloud = state.cloud.observe_inbound();
+        } else if !state.tenant.is_policy_decided() {
+            let overwrite = group.inbound_precedence == InboundTenantPrecedence::OverwriteEarlier;
+            if let Some(tp) = group.tenant_provider
+                && (overwrite || !attributes.contains_key(ATTR_TENANT_PROVIDER))
+            {
+                attributes.insert(ATTR_TENANT_PROVIDER.into(), tp.into());
             }
-            if spec.overwrite_inbound_tenant || !attributes.contains_key(ATTR_TENANT_ID) {
+            if overwrite || !attributes.contains_key(ATTR_TENANT_ID) {
                 attributes.insert(
                     ATTR_TENANT_ID.into(),
                     clip_attr(&val, MAX_EXTRACT_VALUE_CHARS),
                 );
             }
-            if state.tenant == VerificationState::Unset {
-                state.tenant = VerificationState::ObservedInbound;
+            state.tenant = state.tenant.observe_inbound();
+        }
+    }
+}
+
+fn observe_inbound_sigv4(
+    headers: &HeaderMap,
+    meta: &SigV4Metadata,
+    rules: &[TenantHeaderRule],
+    attributes: &mut BTreeMap<String, String>,
+) {
+    attributes
+        .entry(ATTR_CLOUD_PROVIDER.into())
+        .or_insert_with(|| "aws".into());
+    if attributes.contains_key(ATTR_CLOUD_ACCOUNT) {
+        return;
+    }
+    match extract_unambiguous_inbound(rules, headers) {
+        InboundHeaderValue::Single(acct) if is_valid_aws_account_id(&acct) => {
+            attributes.insert(
+                ATTR_CLOUD_ACCOUNT.into(),
+                clip_attr(&acct, MAX_EXTRACT_VALUE_CHARS),
+            );
+        }
+        InboundHeaderValue::Single(_) | InboundHeaderValue::Absent
+            if !meta.access_key_id.is_empty() =>
+        {
+            attributes.insert(
+                ATTR_CLOUD_ACCOUNT.into(),
+                clip_attr(&meta.access_key_id, MAX_EXTRACT_VALUE_CHARS),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn is_bedrock_sigv4(sigv4: Option<&SigV4Metadata>) -> bool {
+    sigv4.is_some_and(|meta| {
+        meta.service.eq_ignore_ascii_case("bedrock")
+            || meta.service.eq_ignore_ascii_case("bedrock-runtime")
+    })
+}
+
+fn collect_configured_header_values(
+    rules: &[TenantHeaderRule],
+    configured: Option<&TenantHeaderPolicy>,
+) -> Vec<String> {
+    let Some(cfg) = configured else {
+        return Vec::new();
+    };
+    let mut vals = Vec::new();
+    for rule in rules {
+        for (k, v) in &cfg.headers {
+            if k.eq_ignore_ascii_case(rule.name) {
+                vals.push(v.trim().to_owned());
             }
         }
     }
+    vals
 }
 
-fn find_configured_header(
-    names: &[&str],
-    configured: Option<&TenantHeaderPolicy>,
-) -> Option<String> {
-    let cfg = configured?;
-    for &name in names {
-        if let Some(val) = cfg
-            .headers
-            .get(name)
-            .or_else(|| {
-                cfg.headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                    .map(|(_, v)| v)
-            })
-            .map(String::as_str)
-        {
-            return Some(val.trim().to_owned());
+fn extract_unambiguous_inbound(
+    rules: &[TenantHeaderRule],
+    inbound: &HeaderMap,
+) -> InboundHeaderValue {
+    let mut distinct: Option<String> = None;
+    for rule in rules {
+        let mut header_values = inbound.get_all(rule.name).iter();
+        let Some(first) = header_values.next() else {
+            continue;
+        };
+        if header_values.next().is_some() {
+            return InboundHeaderValue::Ambiguous;
+        }
+        let Ok(raw) = first.to_str() else {
+            return InboundHeaderValue::Ambiguous;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match &distinct {
+            Some(prev) if prev != trimmed => return InboundHeaderValue::Ambiguous,
+            Some(_) => {}
+            None => distinct = Some(trimmed.to_owned()),
         }
     }
-    None
-}
-
-fn find_first_effective_header(
-    names: &[&str],
-    inbound: &HeaderMap,
-    configured: Option<&TenantHeaderPolicy>,
-) -> Option<(String, HeaderOrigin)> {
-    if let Some(val) = find_configured_header(names, configured) {
-        return Some((val, HeaderOrigin::ConfiguredPolicy));
+    match distinct {
+        Some(val) => InboundHeaderValue::Single(val),
+        None => InboundHeaderValue::Absent,
     }
-    for &name in names {
-        let values: Vec<&str> = inbound
-            .get_all(name)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if let [single] = values.as_slice() {
-            return Some(((*single).to_owned(), HeaderOrigin::InboundHeader));
-        }
-    }
-    None
-}
-
-fn has_duplicate_inbound(inbound: &HeaderMap, names: &[&str]) -> bool {
-    names
-        .iter()
-        .any(|name| inbound.get_all(*name).iter().count() > 1)
-}
-
-fn extract_aws_account(
-    inbound: &HeaderMap,
-    configured: Option<&TenantHeaderPolicy>,
-) -> Option<(String, HeaderOrigin, bool)> {
-    let (val, origin) = find_first_effective_header(AWS_ACCOUNT_HEADERS, inbound, configured)?;
-    let valid = origin == HeaderOrigin::ConfiguredPolicy && is_valid_aws_account_id(&val);
-    Some((val, origin, valid))
 }
 
 fn is_valid_aws_account_id(val: &str) -> bool {
@@ -969,9 +988,9 @@ mod tests {
 
         // Unconfigured outbound strips pure tenant-restriction headers while preserving operational SDK headers.
         let unconfigured_out = crate::router_http::copy_safe_outbound_headers(&inbound);
-        for stripped in UNCONFIGURED_STRIPPED_TENANT_HEADERS {
+        for stripped in unconfigured_stripped_tenant_headers() {
             assert!(
-                !unconfigured_out.contains_key(*stripped),
+                !unconfigured_out.contains_key(stripped),
                 "unconfigured header {stripped} should be stripped"
             );
         }
@@ -1028,5 +1047,414 @@ mod tests {
             Some("999988887777")
         );
         assert!(!configured_out.contains_key("x-amz-expected-bucket-owner"));
+    }
+
+    #[test]
+    fn syntactic_sigv4_cannot_spoof_non_aws_verified_provider_or_emit_invalid_account() {
+        let bedrock_auth = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-east-1/bedrock/aws4_request, SignedHeaders=host;x-amz-account-id, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sigv4 = parse_sigv4_request(
+            "/model/anthropic.claude/converse",
+            &[("authorization".into(), bedrock_auth.into())],
+        )
+        .unwrap()
+        .unwrap();
+        let mut inbound_aws = HeaderMap::new();
+        inbound_aws.insert("x-amz-account-id", HeaderValue::from_static("123456789012"));
+
+        let mut gh_policy = TenantHeaderPolicy::default();
+        gh_policy
+            .insert("sec-github-allowed-enterprise", "acme-ent")
+            .unwrap();
+        let mut attrs_gh = BTreeMap::new();
+        populate_request_policy_attributes(
+            &inbound_aws,
+            "https://api.github.com/repos/acme-org/app/issues",
+            "api.github.com",
+            Some(&sigv4),
+            &SecretScanSummary::default(),
+            Some(&gh_policy),
+            &mut attrs_gh,
+        );
+        assert_eq!(
+            attrs_gh.get("cloud.verified").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attrs_gh.get("tenant.verified").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attrs_gh.get("tenant.provider").map(String::as_str),
+            Some("github")
+        );
+        assert!(!attrs_gh.contains_key("cloud.provider"));
+        assert!(!attrs_gh.contains_key("cloud.account"));
+
+        let mut entra_policy = TenantHeaderPolicy::default();
+        entra_policy
+            .insert("restrict-access-to-tenants", "corp.onmicrosoft.com")
+            .unwrap();
+        let mut attrs_entra = BTreeMap::new();
+        populate_request_policy_attributes(
+            &inbound_aws,
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "login.microsoftonline.com",
+            Some(&sigv4),
+            &SecretScanSummary::default(),
+            Some(&entra_policy),
+            &mut attrs_entra,
+        );
+        assert_eq!(
+            attrs_entra.get("cloud.verified").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attrs_entra.get("cloud.provider").map(String::as_str),
+            Some("azure")
+        );
+        assert!(!attrs_entra.contains_key("cloud.account"));
+
+        let mut gcp_policy = TenantHeaderPolicy::default();
+        gcp_policy
+            .insert("x-goog-user-project", "prod-proj-1")
+            .unwrap();
+        let mut attrs_gcp = BTreeMap::new();
+        populate_request_policy_attributes(
+            &inbound_aws,
+            "https://aiplatform.googleapis.com/v1/projects/prod-proj-1",
+            "aiplatform.googleapis.com",
+            Some(&sigv4),
+            &SecretScanSummary::default(),
+            Some(&gcp_policy),
+            &mut attrs_gcp,
+        );
+        assert_eq!(
+            attrs_gcp.get("cloud.verified").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attrs_gcp.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            attrs_gcp.get("cloud.provider").map(String::as_str),
+            Some("gcp")
+        );
+        assert!(!attrs_gcp.contains_key("cloud.account"));
+
+        let mut openai_policy = TenantHeaderPolicy::default();
+        openai_policy
+            .insert("openai-organization", "org-corp")
+            .unwrap();
+        let mut attrs_openai = BTreeMap::new();
+        populate_request_policy_attributes(
+            &inbound_aws,
+            "https://api.openai.com/v1/responses",
+            "api.openai.com",
+            Some(&sigv4),
+            &SecretScanSummary::default(),
+            Some(&openai_policy),
+            &mut attrs_openai,
+        );
+        assert_eq!(
+            attrs_openai.get("tenant.verified").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attrs_openai.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            attrs_openai.get("cloud.provider").map(String::as_str),
+            Some("aws")
+        );
+
+        let mut bad_aws_policy = TenantHeaderPolicy::default();
+        bad_aws_policy
+            .insert("x-amz-account-id", "not-12-digits")
+            .unwrap();
+        let mut attrs_bad_aws = BTreeMap::new();
+        populate_request_policy_attributes(
+            &inbound_aws,
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude/converse",
+            "bedrock-runtime.us-east-1.amazonaws.com",
+            Some(&sigv4),
+            &SecretScanSummary::default(),
+            Some(&bad_aws_policy),
+            &mut attrs_bad_aws,
+        );
+        assert_eq!(
+            attrs_bad_aws.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            attrs_bad_aws.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+        assert!(!attrs_bad_aws.contains_key("cloud.account"));
+        assert!(!attrs_bad_aws.contains_key("cloud.provider"));
+    }
+
+    #[test]
+    fn mixed_valid_and_invalid_policy_fails_closed_and_stays_rejected() {
+        let mut gcp_then_bad_gh = TenantHeaderPolicy::default();
+        gcp_then_bad_gh
+            .insert("x-goog-user-project", "prod-proj-1")
+            .unwrap();
+        gcp_then_bad_gh
+            .insert("sec-github-allowed-enterprise", "")
+            .unwrap();
+        let mut attrs1 = BTreeMap::new();
+        populate_request_policy_attributes(
+            &HeaderMap::new(),
+            "https://aiplatform.googleapis.com/v1/projects/prod-proj-1",
+            "aiplatform.googleapis.com",
+            None,
+            &SecretScanSummary::default(),
+            Some(&gcp_then_bad_gh),
+            &mut attrs1,
+        );
+        assert_eq!(
+            attrs1.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            attrs1.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+
+        let mut entra_then_bad_openai = TenantHeaderPolicy::default();
+        entra_then_bad_openai
+            .insert("restrict-access-to-tenants", "corp.onmicrosoft.com")
+            .unwrap();
+        entra_then_bad_openai
+            .insert("openai-organization", "")
+            .unwrap();
+        let mut attrs2 = BTreeMap::new();
+        populate_request_policy_attributes(
+            &HeaderMap::new(),
+            "https://api.openai.com/v1/responses",
+            "api.openai.com",
+            None,
+            &SecretScanSummary::default(),
+            Some(&entra_then_bad_openai),
+            &mut attrs2,
+        );
+        assert_eq!(
+            attrs2.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+
+        let mut bad_gcp_then_entra = TenantHeaderPolicy::default();
+        bad_gcp_then_entra
+            .insert("x-goog-user-project", "BAD!")
+            .unwrap();
+        bad_gcp_then_entra
+            .insert("restrict-access-to-tenants", "corp.onmicrosoft.com")
+            .unwrap();
+        let mut attrs3 = BTreeMap::new();
+        populate_request_policy_attributes(
+            &HeaderMap::new(),
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "login.microsoftonline.com",
+            None,
+            &SecretScanSummary::default(),
+            Some(&bad_gcp_then_entra),
+            &mut attrs3,
+        );
+        assert_eq!(
+            attrs3.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+
+        let mut bad_entra_then_openai = TenantHeaderPolicy::default();
+        bad_entra_then_openai
+            .insert("restrict-access-to-tenants", "")
+            .unwrap();
+        bad_entra_then_openai
+            .insert("openai-organization", "org-corp")
+            .unwrap();
+        let mut attrs4 = BTreeMap::new();
+        populate_request_policy_attributes(
+            &HeaderMap::new(),
+            "https://api.openai.com/v1/responses",
+            "api.openai.com",
+            None,
+            &SecretScanSummary::default(),
+            Some(&bad_entra_then_openai),
+            &mut attrs4,
+        );
+        assert_eq!(
+            attrs4.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            attrs4.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+
+        let mut mixed_same_group_aws = TenantHeaderPolicy::default();
+        mixed_same_group_aws
+            .insert("x-amz-account-id", "123456789012")
+            .unwrap();
+        mixed_same_group_aws
+            .insert("x-amz-expected-bucket-owner", "invalid")
+            .unwrap();
+        let mut attrs5 = BTreeMap::new();
+        populate_request_policy_attributes(
+            &HeaderMap::new(),
+            "https://s3.us-east-1.amazonaws.com/bucket",
+            "s3.us-east-1.amazonaws.com",
+            None,
+            &SecretScanSummary::default(),
+            Some(&mixed_same_group_aws),
+            &mut attrs5,
+        );
+        assert_eq!(
+            attrs5.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert!(!attrs5.contains_key("cloud.account"));
+    }
+
+    #[test]
+    fn ambiguous_inbound_sibling_headers_are_skipped() {
+        let mut gh_conflict = HeaderMap::new();
+        gh_conflict.insert(
+            "sec-github-allowed-enterprise",
+            HeaderValue::from_static("ent-a"),
+        );
+        gh_conflict.insert("x-github-org", HeaderValue::from_static("org-b"));
+        let mut attrs_gh = BTreeMap::new();
+        populate_request_policy_attributes(
+            &gh_conflict,
+            "https://api.github.com/repos/acme/app/issues",
+            "api.github.com",
+            None,
+            &SecretScanSummary::default(),
+            None,
+            &mut attrs_gh,
+        );
+        assert_eq!(
+            attrs_gh.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            attrs_gh.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+        assert!(!attrs_gh.contains_key("tenant.id"));
+        assert!(!attrs_gh.contains_key("tenant.provider"));
+
+        let auth = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sigv4 = parse_sigv4_request("/bucket", &[("authorization".into(), auth.into())])
+            .unwrap()
+            .unwrap();
+        let mut aws_conflict = HeaderMap::new();
+        aws_conflict.insert("x-amz-account-id", HeaderValue::from_static("111111111111"));
+        aws_conflict.insert(
+            "x-amz-expected-bucket-owner",
+            HeaderValue::from_static("222222222222"),
+        );
+        let mut attrs_aws = BTreeMap::new();
+        populate_request_policy_attributes(
+            &aws_conflict,
+            "https://s3.us-east-1.amazonaws.com/bucket",
+            "s3.us-east-1.amazonaws.com",
+            Some(&sigv4),
+            &SecretScanSummary::default(),
+            None,
+            &mut attrs_aws,
+        );
+        assert_eq!(
+            attrs_aws.get("cloud.provider").map(String::as_str),
+            Some("aws")
+        );
+        assert_eq!(
+            attrs_aws.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
+        assert!(!attrs_aws.contains_key("cloud.account"));
+
+        let mut openai_conflict = HeaderMap::new();
+        openai_conflict.insert(
+            "chatgpt-allowed-workspace-id",
+            HeaderValue::from_static("ws-a"),
+        );
+        openai_conflict.insert("openai-organization", HeaderValue::from_static("org-b"));
+        let mut attrs_openai = BTreeMap::new();
+        populate_request_policy_attributes(
+            &openai_conflict,
+            "https://api.openai.com/v1/responses",
+            "api.openai.com",
+            None,
+            &SecretScanSummary::default(),
+            None,
+            &mut attrs_openai,
+        );
+        assert!(!attrs_openai.contains_key("tenant.id"));
+        assert!(!attrs_openai.contains_key("tenant.provider"));
+
+        let mut entra_conflict = HeaderMap::new();
+        entra_conflict.insert(
+            "sec-restrict-tenant-access-policy",
+            HeaderValue::from_static("trv2-a"),
+        );
+        entra_conflict.insert(
+            "restrict-access-to-tenants",
+            HeaderValue::from_static("corp-b"),
+        );
+        let mut attrs_entra = BTreeMap::new();
+        populate_request_policy_attributes(
+            &entra_conflict,
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "login.microsoftonline.com",
+            None,
+            &SecretScanSummary::default(),
+            None,
+            &mut attrs_entra,
+        );
+        assert!(!attrs_entra.contains_key("tenant.id"));
+        assert!(!attrs_entra.contains_key("cloud.provider"));
+
+        let mut gh_same = HeaderMap::new();
+        gh_same.insert(
+            "sec-github-allowed-enterprise",
+            HeaderValue::from_static("acme"),
+        );
+        gh_same.insert("x-github-org", HeaderValue::from_static("acme"));
+        let mut attrs_gh_same = BTreeMap::new();
+        populate_request_policy_attributes(
+            &gh_same,
+            "https://api.github.com/repos/acme/app/issues",
+            "api.github.com",
+            None,
+            &SecretScanSummary::default(),
+            None,
+            &mut attrs_gh_same,
+        );
+        assert_eq!(
+            attrs_gh_same.get("tenant.id").map(String::as_str),
+            Some("acme")
+        );
+        assert_eq!(
+            attrs_gh_same.get("tenant.verified").map(String::as_str),
+            Some("false")
+        );
+
+        let mut gcp_dup_same = HeaderMap::new();
+        gcp_dup_same.append("x-goog-user-project", HeaderValue::from_static("proj-a"));
+        gcp_dup_same.append("x-goog-user-project", HeaderValue::from_static("proj-a"));
+        let mut attrs_gcp_dup = BTreeMap::new();
+        populate_request_policy_attributes(
+            &gcp_dup_same,
+            "https://storage.googleapis.com/bucket",
+            "storage.googleapis.com",
+            None,
+            &SecretScanSummary::default(),
+            None,
+            &mut attrs_gcp_dup,
+        );
+        assert!(!attrs_gcp_dup.contains_key("cloud.project"));
     }
 }
