@@ -56,6 +56,7 @@ import type {
   OverviewResponse,
   PolicyPack,
   PolicyRule,
+  PolicyRuleSnapshot,
   ReplaySummary,
   ServerHealth,
   SessionLabel,
@@ -303,7 +304,14 @@ export function normHealth(raw: RawRecord): HealthResponse {
   };
 }
 
+function normRuleSnapshot(value: unknown): PolicyRuleSnapshot {
+  const raw = rec(value);
+  return { ...normRule(raw), cedar: optStr(raw.cedar) };
+}
+
 export function normAudit(raw: RawRecord): AuditEntry {
+  const change = rec(raw.policyChange ?? raw.policy_change);
+  const changeId = str(change.changeId ?? change.change_id);
   return {
     id: str(raw.id),
     timestamp: str(raw.timestamp),
@@ -311,6 +319,18 @@ export function normAudit(raw: RawRecord): AuditEntry {
     actor: str(raw.actor),
     summary: str(raw.summary),
     target: str(raw.target),
+    ...(changeId && {
+      policy_change: {
+        change_id: changeId,
+        source: str(change.source),
+        source_ref: optStr(change.sourceRef ?? change.source_ref) ?? undefined,
+        approver: optStr(change.approver) ?? undefined,
+        pack_id: str(change.packId ?? change.pack_id),
+        revision_digest: optStr(change.revisionDigest ?? change.revision_digest) ?? undefined,
+        before: change.before ? normRuleSnapshot(change.before) : undefined,
+        after: change.after ? normRuleSnapshot(change.after) : undefined,
+      },
+    }),
   };
 }
 

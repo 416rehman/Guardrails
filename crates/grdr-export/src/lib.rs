@@ -9,6 +9,7 @@ pub mod mapping;
 pub mod redaction;
 pub mod replay;
 pub mod secret_markers;
+mod secret_spans;
 pub mod signatures;
 pub mod sinks;
 pub mod syslog;

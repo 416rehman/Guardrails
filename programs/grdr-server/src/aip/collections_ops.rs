@@ -180,7 +180,7 @@ pub const AUDIT_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "target",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Identifier,
     },
 ];
 pub const AUDIT_SORT: &[&str] = &["id", "timestamp"];
@@ -318,7 +318,7 @@ impl FilterRecord for AuditEntry {
             "timestamp" => Some(FilterValue::Timestamp(self.timestamp)),
             "kind" => Some(FilterValue::Text(self.kind.clone())),
             "actor" => Some(FilterValue::Text(self.actor.clone())),
-            "target" => Some(FilterValue::Text(self.target.clone())),
+            "target" => Some(FilterValue::Identifier(self.target.clone())),
             _ => None,
         }
     }

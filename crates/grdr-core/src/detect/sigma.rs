@@ -15,8 +15,8 @@ use crate::detect::eval::parse_condition_ast;
 use crate::detect::pack_sig::shipped_core_verified_rule_digests;
 use crate::detect::response::validate_response_binding_with_legacy;
 use crate::detect::sigma_fields::{
-    opt_str_field, parse_ceiling, parse_correlation, parse_finding_class, parse_modifier,
-    parse_origin, parse_scope_str, parse_status, req_str,
+    opt_str_field, parse_ceiling, parse_correlation, parse_finding_class, parse_mode_default,
+    parse_modifier, parse_origin, parse_scope_str, parse_status, req_str,
 };
 use crate::detect::types::{
     CorrelationSpec, DeploymentScope, DetectError, FieldPredicate, FindingCeiling, LogSourceSpec,
@@ -39,6 +39,25 @@ const CONTENT_FIELDS: &[&str] = &[
 /// Parses a single Sigma YAML document including `x_grdr`, validated `condition_ast`, and `correlation`.
 pub fn parse_sigma_rule(raw_yaml: &str) -> Result<SigmaRule, DetectError> {
     parse_sigma_rule_for_verified_pack(raw_yaml, false, None, false)
+}
+
+/// Parses a Sigma YAML rule within a named detection pack context and optional signed digest set.
+pub fn parse_sigma_rule_for_pack(
+    raw_yaml: &str,
+    pack_id: &str,
+    verified_rule_digests: Option<&BTreeSet<String>>,
+) -> Result<SigmaRule, DetectError> {
+    let allow_official_origin = matches!(
+        pack_id,
+        "grdr.det.core" | "grdr.det.experimental" | "grdr.det.tripwires"
+    );
+    let verify_shipped_core = verified_rule_digests.is_none() && pack_id == "grdr.det.core";
+    parse_sigma_rule_for_verified_pack(
+        raw_yaml,
+        allow_official_origin,
+        verified_rule_digests,
+        verify_shipped_core,
+    )
 }
 
 pub(crate) fn parse_sigma_rule_for_verified_pack(
@@ -130,7 +149,16 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
     } else {
         false
     };
+    let is_verified_catalog_digest =
+        is_verified_digest || shipped_core_verified_rule_digests()?.contains(&raw_sha);
     let is_official_verified = allow_official_origin && is_verified_digest;
+    let mode_default = match x_grdr.get("mode_default") {
+        None => None,
+        Some(v) => parse_mode_default(
+            opt_str_field(v, "x_grdr.mode_default")?,
+            is_verified_catalog_digest,
+        )?,
+    };
     let (origin, origin_declared) = match x_grdr.get("origin") {
         None => (
             if is_official_verified {
@@ -207,6 +235,7 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
         finding_class_other,
         severity,
         ceiling,
+        mode_default,
         scope,
         min_provenance,
         stage: x_grdr

@@ -9,6 +9,7 @@
 mod cedar_stub;
 pub mod derive;
 pub mod eval;
+mod eval_match;
 mod list_yaml;
 mod normalize;
 

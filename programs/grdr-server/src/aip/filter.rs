@@ -9,6 +9,7 @@ pub const MAX_FILTER_TERMS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterFieldType {
     Text,
+    Identifier,
     Bool,
     U64,
     Timestamp,
@@ -24,6 +25,7 @@ pub struct FilterFieldSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterValue {
     Text(String),
+    Identifier(String),
     Bool(bool),
     U64(u64),
     Timestamp(Timestamp),
@@ -290,6 +292,15 @@ fn compare_values(actual: &FilterValue, op: CompareOp, expected: &FilterValue) -
                 CompareOp::Has => a_l.contains(&b_l),
             }
         }
+        (FilterValue::Identifier(a), FilterValue::Identifier(b)) => match op {
+            CompareOp::Eq => a == b,
+            CompareOp::Ne => a != b,
+            CompareOp::Lt => a < b,
+            CompareOp::Le => a <= b,
+            CompareOp::Gt => a > b,
+            CompareOp::Ge => a >= b,
+            CompareOp::Has => a.contains(b),
+        },
         (FilterValue::Bool(a), FilterValue::Bool(b)) => match op {
             CompareOp::Eq | CompareOp::Has => a == b,
             CompareOp::Ne => a != b,
@@ -328,6 +339,7 @@ fn parse_typed_value(
 ) -> Result<FilterValue, FilterError> {
     match ty {
         FilterFieldType::Text => Ok(FilterValue::Text(raw.to_string())),
+        FilterFieldType::Identifier => Ok(FilterValue::Identifier(raw.to_string())),
         FilterFieldType::Bool => {
             if !matches!(op, CompareOp::Eq | CompareOp::Ne | CompareOp::Has) {
                 return Err(FilterError::TypeMismatch {

@@ -4,6 +4,6 @@ Specifications for integrators.
 
 | Contents | What it is |
 | --- | --- |
-| `host-contract/` | The contract for hosts that embed the engine: the C interface (`c-abi.md`), status codes, the tables and the machine-readable `contract.toml` |
+| `telemetry-kit/` | The contract for integrating the Agent Telemetry Kit (`grdr-kit`): the C ABI (`c-abi.md`), out-of-process authenticated stream (`stream.md`), status codes (`status-codes.toml`), and machine-readable `contract.toml` (replaces `host-contract/`) |
 
 The hook broker provider protocol is specified in `spec/hook-broker` at the repository root.
