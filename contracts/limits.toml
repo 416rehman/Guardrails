@@ -612,6 +612,8 @@ max_artefact_bytes = 268435456
 max_meta_json_bytes = 8388608
 default_bundle_expires_days = 365
 default_root_expires_days = 365
+max_root_expires_days = 730
+max_ceremony_draft_skew_s = 300
 default_freshness_vouch_hours = 720
 max_freshness_vouch_hours = 720
 
