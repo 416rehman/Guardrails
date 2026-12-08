@@ -8,7 +8,7 @@ Composes the per-OS endpoint telemetry sensors into a single pollable host inter
 
 - **Linux**: Loads the signed eBPF kernel object (falling back to procfs polling when no kernel object is configured, no kernel-object trust key is present, or attach fails), drains ring buffers up to configured limits, tracks agent-store inodes, reconciles container session cgroups, and optionally starts the fanotify hold and DNS interposer fronts when running in `Mediate` mode.
 - **macOS**: Starts `MacOsTier1EventSource::live()` wrapped in `MacOsSensor` and reports Tier-1 coverage.
-- **Windows**: Starts `LiveWindowsEtwSource::with_default_descriptor()` wrapped in `WindowsSensor`, reports ETW session coverage, and forwards tamper findings to the configured sink.
+- **Windows**: Resolves `WindowsEtwConfig` (defaulting to `default_etw_session_descriptor()` or verifying a signed `etw-sources.json` override), starts `LiveWindowsEtwSource::new(...)` wrapped in `WindowsSensor`, reports ETW session coverage, and forwards tamper findings to the configured sink.
 
 ## Modes and Output
 

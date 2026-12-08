@@ -66,12 +66,22 @@ done
 for PAIR in "release-signer-root:env-release-signer" "rebuilder-root:env-rebuilder"; do
   ROLE="${PAIR%%:*}"
   ENV_NAME="${PAIR##*:}"
+  ENV_KEY_ARGS=()
+  for ITEM in $CUSTODIANS; do
+    ITEM_ROLE="${ITEM%%:*}"
+    ITEM_ENV="${ITEM##*:}"
+    if [ "$ITEM_ENV" = "$ENV_NAME" ]; then
+      ENV_KEY_ARGS+=(--env-key "$ITEM_ROLE=$(key_dir "$ITEM_ROLE" "$ENV_NAME")/$ITEM_ROLE.key")
+    fi
+  done
   "$GRDR_BIN" server keys init --ceremony \
     --phase sign \
+    --kind project \
     --ceremony-id s31-qa \
     --role "$ROLE" \
     --environment "$ENV_NAME" \
     --key-dir "$(key_dir "$ROLE" "$ENV_NAME")" \
+    "${ENV_KEY_ARGS[@]}" \
     --draft "$CEREMONY_DIR/root.draft.json" \
     --out "$CEREMONY_DIR/signatures/$ROLE.json" >/dev/null
 done

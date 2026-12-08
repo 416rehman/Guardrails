@@ -13,9 +13,9 @@ use crate::session::taint_validate::{
     is_sha256_hex, parse_grant_prefix_url, parse_grant_url, url_matches_prefix,
 };
 
-pub(super) const MAX_QUARANTINED_CHILDREN: usize = 256;
-pub(super) const MAX_DECLASSIFICATION_GRANTS: usize = 256;
-pub(super) const MAX_CONSUMED_GRANTS: usize = 512;
+pub(crate) const MAX_QUARANTINED_CHILDREN: usize = 256;
+pub(crate) const MAX_DECLASSIFICATION_GRANTS: usize = 256;
+pub(crate) const MAX_CONSUMED_GRANTS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
