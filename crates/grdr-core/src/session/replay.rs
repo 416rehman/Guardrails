@@ -51,7 +51,7 @@ pub fn replay_session_states_checked(
             state.replay_coverage_gaps.push(gap.clone());
             gaps.push(gap);
         }
-        state.record_outcome(attempt, &analysis, verdict);
+        state.record_outcome_with_context(attempt, &analysis, verdict, None, None, missing);
     }
     (states, gaps)
 }
