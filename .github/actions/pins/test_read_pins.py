@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 """Tests for read_pins.py: python3 -I .github/actions/pins/test_read_pins.py
 
 The oracles are the runner's reading of GITHUB_OUTPUT (runner_outputs, modelled on
