@@ -15,17 +15,6 @@ pub const EMBEDDED_SUPPORT_TOML: &str = include_str!("../../../contracts/support
 const EXPECTED_SUPPORT_SCHEMA: &str = "grdr.support.v1alpha1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleasePolicy {
-    pub cadence: String,
-    pub supported_minors_behind: u32,
-    pub lts_security_months: u32,
-    pub first_lts_min_days_after_ga: u32,
-    pub lts_interval_minors: u32,
-    pub max_upgrade_minor_hop: u32,
-    pub rollback_window_minors: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractCompatSpec {
     pub name: String,
     pub version: String,
@@ -39,8 +28,6 @@ pub struct CompatibilityMatrixContract {
     pub protocol_version: SemVer,
     pub wire_major: u32,
     pub schema_rev: u32,
-    pub sensor_skew_behind: u32,
-    pub sensor_skew_ahead: u32,
     pub pack_format_range: VersionRange,
     pub driver_interface_range: VersionRange,
     pub contracts: Vec<ContractCompatSpec>,
@@ -66,6 +53,10 @@ pub struct DeviceKeysSupport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformBaseline {
+    pub linux_min_kernel: String,
+    pub windows_wsl_min_major: u32,
+    pub macos_versions: Vec<String>,
+    pub sqlite_embedded_via: String,
     pub postgresql_major: u32,
     /// Whether `grdr server migrate --schema` requires verified TLS to PostgreSQL.
     pub schema_migration_require_verified_tls: bool,
@@ -89,8 +80,8 @@ pub struct TestedObjectStore {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupportContract {
     pub schema: String,
+    pub lifecycle_contract: String,
     pub manifest_schema: String,
-    pub release_policy: ReleasePolicy,
     pub platform: PlatformBaseline,
     pub profile_tls: BTreeMap<String, bool>,
     pub device_keys: DeviceKeysSupport,
@@ -188,39 +179,25 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
             "unsupported schema `{schema}` (expected `{EXPECTED_SUPPORT_SCHEMA}`)"
         )));
     }
-    let manifest_schema = req_field(b.manifest_schema, "manifest_schema")?;
-    let release_policy = ReleasePolicy {
-        cadence: req_field(b.cadence, "release_policy.cadence")?,
-        supported_minors_behind: req_field(
-            b.supported_minors_behind,
-            "release_policy.supported_minors_behind",
-        )?,
-        lts_security_months: req_field(
-            b.lts_security_months,
-            "release_policy.lts_security_months",
-        )?,
-        first_lts_min_days_after_ga: req_field(
-            b.first_lts_min_days_after_ga,
-            "release_policy.first_lts_min_days_after_ga",
-        )?,
-        lts_interval_minors: req_field(
-            b.lts_interval_minors,
-            "release_policy.lts_interval_minors",
-        )?,
-        max_upgrade_minor_hop: req_field(
-            b.max_upgrade_minor_hop,
-            "release_policy.max_upgrade_minor_hop",
-        )?,
-        rollback_window_minors: req_field(
-            b.rollback_window_minors,
-            "release_policy.rollback_window_minors",
-        )?,
-    };
-    if release_policy.max_upgrade_minor_hop == 0 || release_policy.lts_interval_minors == 0 {
+    let lifecycle_contract = req_field(b.lifecycle_contract, "lifecycle_contract")?;
+    if lifecycle_contract.trim().is_empty() {
         return Err(CompatError::InvalidSupportContract(
-            "upgrade minor hop and LTS interval must be non-zero".into(),
+            "lifecycle_contract cannot be empty".into(),
         ));
     }
+    let manifest_schema = req_field(b.manifest_schema, "manifest_schema")?;
+    let linux_min_kernel = req_field(b.linux_min_kernel, "os.linux.min_kernel")?;
+    let windows_wsl_min_major = req_field(b.windows_wsl_min_major, "os.windows.wsl_min_major")?;
+    let macos_versions = req_field(b.macos_versions, "os.macos.versions")?;
+    if macos_versions.is_empty() {
+        return Err(CompatError::InvalidSupportContract(
+            "os.macos.versions cannot be empty".into(),
+        ));
+    }
+    let sqlite_embedded_via = req_field(
+        b.sqlite_embedded_via,
+        "platform.databases.sqlite_embedded_via",
+    )?;
 
     let k8s_supported = req_field(
         b.kubernetes_supported,
@@ -232,6 +209,10 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         ));
     }
     let platform = PlatformBaseline {
+        linux_min_kernel,
+        windows_wsl_min_major,
+        macos_versions,
+        sqlite_embedded_via,
         postgresql_major: req_field(b.postgresql_major, "platform.databases.postgresql_major")?,
         schema_migration_require_verified_tls: req_field(
             b.schema_migration_require_verified_tls,
@@ -278,14 +259,6 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
     )?)?;
     let wire_major = req_field(b.wire_major, "compatibility_matrix.wire_major")?;
     let schema_rev = req_field(b.schema_rev, "compatibility_matrix.schema_rev")?;
-    let sensor_skew_behind = req_field(
-        b.sensor_skew_behind,
-        "compatibility_matrix.sensor_skew_behind",
-    )?;
-    let sensor_skew_ahead = req_field(
-        b.sensor_skew_ahead,
-        "compatibility_matrix.sensor_skew_ahead",
-    )?;
 
     let pack_min = SemVer::parse(&req_field(
         b.pack_format_min,
@@ -418,8 +391,8 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
 
     Ok(SupportContract {
         schema,
+        lifecycle_contract,
         manifest_schema,
-        release_policy,
         platform,
         profile_tls,
         device_keys,
@@ -427,8 +400,6 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
             protocol_version,
             wire_major,
             schema_rev,
-            sensor_skew_behind,
-            sensor_skew_ahead,
             pack_format_range: VersionRange {
                 min_inclusive: pack_min,
                 max_exclusive: Some(pack_max),

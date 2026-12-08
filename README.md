@@ -141,7 +141,7 @@ Yes. Code and content ship under `Apache-2.0` (`BPF` kernel programs under `GPL-
 - Product Guides: [docs/product/tutorials/quickstart.md](docs/product/tutorials/quickstart.md)
 - Operational Runbooks: [docs/runbooks/RB-INDEX.md](docs/runbooks/RB-INDEX.md)
 - Extending & Port Adapters: [docs/extending/README.md](docs/extending/README.md)
-- Release Lifecycle & Upgrade Paths: [lifecycle.toml](lifecycle.toml), [upgrade-path.json](upgrade-path.json), and [contracts/upgrade-path.json](contracts/upgrade-path.json)
+- Release Lifecycle & Upgrade Paths: [lifecycle.toml](lifecycle.toml) and [contracts/upgrade-path.json](contracts/upgrade-path.json)
 - Governance, Contributing, CoC, Security & RFCs: [GOVERNANCE.md](GOVERNANCE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), [rfcs/README.md](rfcs/README.md)
 - Architecture Spine (Contributors): [docs/design/00-decisions.md](docs/design/00-decisions.md)
 - Machine-Readable LLM Index: [llms.txt](llms.txt)
