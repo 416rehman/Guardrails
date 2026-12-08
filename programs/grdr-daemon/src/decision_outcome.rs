@@ -14,8 +14,20 @@ use crate::decision::{ApprovalRequirement, DecisionFreeze};
 use crate::grant_ops::verify_matching_active_grant;
 use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
-use crate::state_health::ENGINE_BINARY_MISSING_REASON;
 use crate::types::DecisionOrigin;
+
+/// Rule id of a decision refused because the request is larger than one message may be.
+pub(crate) const RULE_REQUEST_TOO_LARGE: &str = "system.request-too-large";
+
+/// Why the engine gave no result for a decision.
+pub(crate) enum EngineMiss {
+    /// No engine verdict: none runs here, or it is down, restarting, over its queue cap or
+    /// bypassed. The floor decides.
+    Unavailable(String),
+    /// The request does not fit one message to the engine (`GRDR-DAEM-0018`). It is blocked
+    /// whole, never shortened, and the engine and the device's health are untouched.
+    TooLarge(String),
+}
 
 pub(crate) struct EngineOutcome {
     pub(crate) verdict: WireVerdict,
@@ -33,7 +45,7 @@ pub(crate) fn resolve_outcome(
     guard: &mut DaemonData,
     req: &DecideRequestFrame,
     freeze: Option<DecisionFreeze>,
-    engine_outcome: Result<EngineResultFrame, String>,
+    engine_outcome: Result<EngineResultFrame, EngineMiss>,
     now: Timestamp,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
@@ -151,9 +163,21 @@ pub(crate) fn resolve_outcome(
                 approval: approval.filter(|_| verdict == WireVerdict::Ask),
             }
         }
-        Err(err_reason) => {
+        Err(EngineMiss::TooLarge(reason)) => EngineOutcome {
+            verdict: WireVerdict::Block,
+            rule_id: RULE_REQUEST_TOO_LARGE.to_owned(),
+            reason,
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: guard.lifecycle.recovery_reason_string().unwrap_or_default(),
+            consumed_grant_ids: Vec::new(),
+            authored_records: Vec::new(),
+            approval: None,
+        },
+        Err(EngineMiss::Unavailable(err_reason)) => {
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
+                req.control_point,
                 &req.agent,
                 &req.target,
                 &req.command_line,
@@ -165,18 +189,13 @@ pub(crate) fn resolve_outcome(
                 FastVerdict::Deny => WireVerdict::Block,
             };
             if !guard.lifecycle.is_recovery() {
-                if guard.degraded_reason != ENGINE_BINARY_MISSING_REASON {
-                    guard.degraded_reason = "overload".to_string();
-                }
+                guard.degraded_reason = "overload".to_string();
                 guard.lifecycle = DaemonLifecycle::Degraded;
             }
-            let outcome_degraded = guard.lifecycle.recovery_reason_string().unwrap_or_else(|| {
-                if guard.degraded_reason == ENGINE_BINARY_MISSING_REASON {
-                    ENGINE_BINARY_MISSING_REASON.to_owned()
-                } else {
-                    "overload".to_string()
-                }
-            });
+            let outcome_degraded = guard
+                .lifecycle
+                .recovery_reason_string()
+                .unwrap_or_else(|| "overload".to_string());
             EngineOutcome {
                 verdict,
                 rule_id,

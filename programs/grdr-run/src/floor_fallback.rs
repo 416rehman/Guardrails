@@ -24,7 +24,7 @@ use grdr_peer_os::fs_open::{
     verify_open_file_trust,
 };
 use grdr_wire::floor_bin::{
-    FloorBinError, FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, floor_verdict_rank,
+    EngineReach, FloorBinError, FloorTableFreshness, MAX_FLOOR_BYTES, strictest_floor_match,
     verify_and_decode_floor_table,
 };
 use grdr_wire::limits::embedded_limits;
@@ -150,11 +150,12 @@ pub(crate) fn evaluate_signed_floor_file(
 
     let stale = matches!(doc.freshness, FloorTableFreshness::Stale { .. });
     let fast_action = to_fast_action_class(attempt.action_class);
-    if let Some(matched) = highest_severity_match(
+    if let Some(matched) = strictest_floor_match(
         &doc.document.rules,
         fast_action,
         &attempt.agent_name,
-        &attempt.target,
+        &[&attempt.target],
+        EngineReach::Unavailable,
     ) {
         let verdict = match matched.verdict {
             FastVerdict::Allow => WireVerdict::Allow,
@@ -284,28 +285,6 @@ fn read_trusted_bounded_file(
         return Err(format!("file read exceeds {max_bytes} bytes"));
     }
     Ok(out)
-}
-
-fn highest_severity_match<'a>(
-    rules: &'a [FloorRuleRecord],
-    action: FastActionClass,
-    agent: &str,
-    target: &str,
-) -> Option<&'a FloorRuleRecord> {
-    let mut best: Option<&FloorRuleRecord> = None;
-    for rule in rules {
-        if !rule.matches(action, agent, target) {
-            continue;
-        }
-        let replace = match best {
-            None => true,
-            Some(prev) => floor_verdict_rank(rule.verdict) > floor_verdict_rank(prev.verdict),
-        };
-        if replace {
-            best = Some(rule);
-        }
-    }
-    best
 }
 
 fn to_fast_action_class(class: ActionClass) -> FastActionClass {

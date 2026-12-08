@@ -13,25 +13,6 @@ use grdr_wire::messages::{DaemonHealthSummary, WireEnforcementMode};
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::SupervisedChild;
 use crate::supervisor::bundle_delivery::ENGINE_POLICY_BEHIND;
-use crate::types::DaemonLifecycle;
-
-pub(crate) const ENGINE_BINARY_MISSING_REASON: &str = "GRDR-DAEM-0005: engine-binary-missing";
-
-/// Mark Protected daemon health/status as degraded when `grdr-engine` could not be resolved.
-pub(crate) fn mark_engine_binary_missing(state: &DaemonState) {
-    tracing::error!(
-        code = "GRDR-DAEM-0005",
-        "grdr-engine worker binary missing in protected profile"
-    );
-    if let Ok(mut guard) = state.inner.lock()
-        && !guard.lifecycle.is_recovery()
-    {
-        guard.lifecycle = DaemonLifecycle::Degraded;
-        if guard.degraded_reason.is_empty() {
-            guard.degraded_reason = ENGINE_BINARY_MISSING_REASON.to_owned();
-        }
-    }
-}
 
 /// Where the daemon cannot judge local callers as configured: refused session claims, Microsoft
 /// signatures trusted without a revocation check, or no answer about Administrator accounts.
@@ -243,24 +224,5 @@ mod tests {
     fn refused_session_claims_degrade_health() {
         let reason = local_identity_degraded_reason(2).unwrap_or_default();
         assert!(reason.contains("session-owners-full:2"), "{reason}");
-    }
-
-    #[test]
-    fn missing_engine_in_protected_profile_marks_health_degraded() {
-        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
-            "grdr-missing-engine-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        let data_dir = root.join("data");
-        let state_dir = root.join("state");
-        grdr_peer_os::fs_open::create_private_dir_all(&data_dir).expect("create data dir");
-        grdr_peer_os::fs_open::create_private_dir_all(&state_dir).expect("create state dir");
-        let state = DaemonState::initialize(data_dir, state_dir, grdr_model::InstallProfile::User)
-            .expect("initialize daemon state");
-        mark_engine_binary_missing(&state);
-        let summary = state.health_summary();
-        assert_eq!(summary.degraded_reason, ENGINE_BINARY_MISSING_REASON);
-        assert!(!summary.engine_alive);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

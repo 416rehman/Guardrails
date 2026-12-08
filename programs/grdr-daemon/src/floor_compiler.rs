@@ -18,10 +18,10 @@ use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
 };
 use grdr_wire::floor_bin::{
-    FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
-    floor_verdict_rank,
+    EngineReach, FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
+    floor_verdict_rank, strictest_floor_match,
 };
-use grdr_wire::messages::WireActionClass;
+use grdr_wire::messages::{WireActionClass, WireControlPoint};
 use thiserror::Error;
 
 const FLOOR_TTL_SECS: i64 = 7 * 24 * 3600;
@@ -43,6 +43,11 @@ const ALL_FAST_ACTION_CLASSES: [FastActionClass; 15] = [
     FastActionClass::DataFlow,
 ];
 
+/// Rule id prefix of the class rows that decide while the policy engine cannot answer.
+pub(crate) const ENGINE_UNAVAILABLE_RULE_PREFIX: &str = "system.engine-unavailable.";
+const ENGINE_UNAVAILABLE_REASON: &str = "GRDR-DAEM-0019: the policy engine is not answering, and \
+the active policy blocks this kind of action until it does; retry shortly";
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FloorCompileError {
     #[error("GRDR-DAEM-0006: failed compiling or persisting binary floor table: {0}")]
@@ -57,10 +62,16 @@ pub struct CompiledFloorCache {
 }
 
 impl CompiledFloorCache {
+    /// `engine_required` adds the engine-unavailable rows (`D-15`): a
+    /// class that an enabled Block rule enforces is denied, per agent scope, while the engine
+    /// cannot answer. Ask rules add none, since no approval can complete without the engine.
+    /// The rows follow the current packs only and are never carried over from `prior_rules`.
+    #[allow(clippy::too_many_arguments)]
     pub fn compile_and_write(
         packs: &[PolicyPack],
         prior_rules: &[FloorRuleRecord],
         forced_deny_rule_ids: &BTreeSet<String>,
+        engine_required: bool,
         epoch: u64,
         now_unix_s: i64,
         state_dir: &Path,
@@ -78,6 +89,7 @@ impl CompiledFloorCache {
         }
 
         let mut rules = Vec::new();
+        let mut engine_loss: BTreeSet<(u8, Vec<String>)> = BTreeSet::new();
         for pack in combined {
             for rule in &pack.rules {
                 if !rule.enabled || matches!(rule.mode, Mode::Off | Mode::Watch) {
@@ -101,6 +113,11 @@ impl CompiledFloorCache {
                         .collect()
                 };
                 for fast_cls in classes {
+                    if engine_required && verdict == FastVerdict::Deny {
+                        let mut agents = rule.matcher.agents.clone();
+                        agents.sort();
+                        engine_loss.insert((fast_cls as u8, agents));
+                    }
                     let has_contains = rule
                         .matcher
                         .target_contains
@@ -149,8 +166,24 @@ impl CompiledFloorCache {
             }
         }
 
+        for (class, agents) in engine_loss {
+            if let Some(action_class) = FastActionClass::from_u8(class) {
+                rules.push(FloorRuleRecord {
+                    action_class,
+                    verdict: FastVerdict::Deny,
+                    match_kind: FloorMatchKind::OnEngineLoss,
+                    rule_id: engine_unavailable_rule_id(action_class),
+                    pattern: String::new(),
+                    agents,
+                });
+            }
+        }
+
         // Preserve monotonic floor non-weakening from prior compiled floor rules (`D-02`).
-        for prior in prior_rules {
+        for prior in prior_rules
+            .iter()
+            .filter(|prior| prior.match_kind != FloorMatchKind::OnEngineLoss)
+        {
             let mut upgraded = prior.clone();
             if forced_deny_rule_ids.contains(&upgraded.rule_id) {
                 upgraded.verdict = FastVerdict::Deny;
@@ -212,20 +245,30 @@ impl CompiledFloorCache {
         })
     }
 
+    /// Floor verdict when the engine gave no answer. At an agent control point the
+    /// engine-unavailable rows apply too; at the OS sensor they never do, because it also sees
+    /// a person's own shell, which is never denied because the engine is down (`D-15`).
     #[must_use]
     pub fn evaluate_overload_fallback(
         &self,
         action_class_code: i32,
+        control_point: i32,
         agent: &str,
         target: &str,
         command_line: &str,
     ) -> (FastVerdict, String, String) {
-        self.evaluate_with_approvals(
+        let reach = if control_point == WireControlPoint::Sensor as i32 {
+            EngineReach::Answered
+        } else {
+            EngineReach::Unavailable
+        };
+        self.evaluate(
             action_class_code,
             agent,
             target,
             command_line,
             &BTreeSet::new(),
+            reach,
         )
     }
 
@@ -236,6 +279,25 @@ impl CompiledFloorCache {
         target: &str,
         command_line: &str,
         approved_rules: &BTreeSet<&str>,
+    ) -> (FastVerdict, String, String) {
+        self.evaluate(
+            action_class_code,
+            agent,
+            target,
+            command_line,
+            approved_rules,
+            EngineReach::Answered,
+        )
+    }
+
+    fn evaluate(
+        &self,
+        action_class_code: i32,
+        agent: &str,
+        target: &str,
+        command_line: &str,
+        approved_rules: &BTreeSet<&str>,
+        reach: EngineReach,
     ) -> (FastVerdict, String, String) {
         let Some(fast_cls) =
             WireActionClass::from_wire_i32(action_class_code).and_then(WireActionClass::to_fast)
@@ -253,36 +315,32 @@ impl CompiledFloorCache {
         } else {
             target
         };
-        let mut best: Option<&FloorRuleRecord> = None;
-        for rule in &self.doc.rules {
-            if rule.verdict == FastVerdict::StepUp && approved_rules.contains(rule.rule_id.as_str())
-            {
-                continue;
-            }
-            let matched = rule.matches(fast_cls, agent, primary)
-                || (primary != target && rule.matches(fast_cls, agent, target));
-            if !matched {
-                continue;
-            }
-            let replace = match best {
-                None => true,
-                Some(prev) => floor_verdict_rank(rule.verdict) > floor_verdict_rank(prev.verdict),
-            };
-            if replace {
-                best = Some(rule);
-            }
-        }
-        if let Some(hit) = best {
-            let hit_id = hit.rule_id.clone();
-            let msg = format!("floor fallback matched {hit_id} under overload");
-            return (hit.verdict, hit_id, msg);
-        }
-        (
-            FastVerdict::Allow,
-            "FLOOR-OVERLOAD-ALLOW".to_string(),
-            "no floor deny match under daemon overload fallback".to_string(),
-        )
+        let both = [primary, target];
+        let targets: &[&str] = if primary == target { &both[..1] } else { &both };
+        let live_rules = self.doc.rules.iter().filter(|rule| {
+            !(rule.verdict == FastVerdict::StepUp && approved_rules.contains(rule.rule_id.as_str()))
+        });
+        let Some(hit) = strictest_floor_match(live_rules, fast_cls, agent, targets, reach) else {
+            return (
+                FastVerdict::Allow,
+                "FLOOR-OVERLOAD-ALLOW".to_string(),
+                "no floor deny match under daemon overload fallback".to_string(),
+            );
+        };
+        let msg = if hit.match_kind == FloorMatchKind::OnEngineLoss {
+            ENGINE_UNAVAILABLE_REASON.to_string()
+        } else {
+            format!("floor fallback matched {} under overload", hit.rule_id)
+        };
+        (hit.verdict, hit.rule_id.clone(), msg)
     }
+}
+
+fn engine_unavailable_rule_id(class: FastActionClass) -> String {
+    let label = WireActionClass::from_fast(class)
+        .to_model()
+        .map_or("unknown", ActionClass::as_str);
+    format!("{ENGINE_UNAVAILABLE_RULE_PREFIX}{label}")
 }
 
 fn atomic_write_sync(state_dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), FloorCompileError> {
@@ -326,5 +384,175 @@ const fn map_action_class(cls: ActionClass) -> FastActionClass {
         ActionClass::Elevate => FastActionClass::Elevate,
         ActionClass::UiAct => FastActionClass::UiAct,
         ActionClass::DataFlow => FastActionClass::DataFlow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_dir(tag: &str) -> std::path::PathBuf {
+        crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-floor-engine-loss-{tag}-{}",
+            uuid::Uuid::now_v7().simple()
+        ))
+    }
+
+    fn compile(
+        packs: &[PolicyPack],
+        prior: &[FloorRuleRecord],
+        engine_required: bool,
+    ) -> CompiledFloorCache {
+        let key = SigningKeypair::generate().unwrap();
+        CompiledFloorCache::compile_and_write(
+            packs,
+            prior,
+            &BTreeSet::new(),
+            engine_required,
+            1,
+            1_900_000_000,
+            &state_dir("compile"),
+            &key,
+        )
+        .unwrap()
+    }
+
+    fn verdict(
+        floor: &CompiledFloorCache,
+        class: WireActionClass,
+        control_point: WireControlPoint,
+        target: &str,
+    ) -> (FastVerdict, String) {
+        let (v, rule_id, _) = floor.evaluate_overload_fallback(
+            class as i32,
+            control_point as i32,
+            "claude-code",
+            target,
+            target,
+        );
+        (v, rule_id)
+    }
+
+    fn pack_with(id: &str, rule_id: &str, mode: Mode, class: ActionClass) -> PolicyPack {
+        let mut pack = essentials_pack();
+        pack.id = id.to_owned();
+        pack.rules.truncate(1);
+        if let Some(rule) = pack.rules.first_mut() {
+            rule.id = rule_id.to_owned();
+            rule.mode = mode;
+            rule.enabled = true;
+            rule.matcher.action_classes = vec![class];
+            rule.matcher.target_prefixes = vec!["/srv/never".to_owned()];
+            rule.matcher.target_contains = Vec::new();
+            rule.matcher.agents = Vec::new();
+        }
+        pack
+    }
+
+    #[test]
+    fn block_enforced_classes_are_denied_without_the_engine_under_their_own_rule_id() {
+        let floor = compile(&[], &[], true);
+        for (class, target) in [
+            (WireActionClass::Exec, "ls -la"),
+            (WireActionClass::FileWrite, "/work/src/main.rs"),
+            (WireActionClass::FileDelete, "/work/tmp.txt"),
+            (WireActionClass::ConfigChange, "/work/app.toml"),
+        ] {
+            let (v, rule_id) = verdict(&floor, class, WireControlPoint::Hook, target);
+            assert_eq!(v, FastVerdict::Deny, "{class:?} -> {rule_id}");
+            assert!(
+                rule_id.starts_with(ENGINE_UNAVAILABLE_RULE_PREFIX),
+                "{class:?} must not credit an unrelated rule: {rule_id}"
+            );
+        }
+        let (_, exec_id) = verdict(&floor, WireActionClass::Exec, WireControlPoint::Hook, "ls");
+        assert_eq!(exec_id, "system.engine-unavailable.exec");
+    }
+
+    #[test]
+    fn ask_only_and_unenforced_classes_stay_allowed_without_the_engine() {
+        let ask_pack = pack_with("pack.ask", "ask.net", Mode::Ask, ActionClass::NetRequest);
+        let floor = compile(&[ask_pack], &[], true);
+        for (class, target) in [
+            (WireActionClass::NetRequest, "https://example.com"),
+            (WireActionClass::McpCall, "github.list_issues"),
+        ] {
+            let (v, rule_id) = verdict(&floor, class, WireControlPoint::Hook, target);
+            assert_eq!(
+                (v, rule_id.as_str()),
+                (FastVerdict::Allow, "FLOOR-OVERLOAD-ALLOW"),
+                "{class:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn engine_rows_never_apply_at_the_sensor_while_the_engine_answers_or_when_not_required() {
+        let floor = compile(&[], &[], true);
+        let (v, rule_id) = verdict(
+            &floor,
+            WireActionClass::Exec,
+            WireControlPoint::Sensor,
+            "ls",
+        );
+        assert_eq!(
+            (v, rule_id.as_str()),
+            (FastVerdict::Allow, "FLOOR-OVERLOAD-ALLOW")
+        );
+        let (v, _, _) = floor.evaluate_with_approvals(
+            WireActionClass::FileWrite as i32,
+            "claude-code",
+            "/work/src/main.rs",
+            "",
+            &BTreeSet::new(),
+        );
+        assert_eq!(v, FastVerdict::Allow);
+        let user = compile(&[], &[], false);
+        assert!(
+            user.doc
+                .rules
+                .iter()
+                .all(|rule| rule.match_kind != FloorMatchKind::OnEngineLoss)
+        );
+    }
+
+    #[test]
+    fn engine_rows_follow_the_current_packs_and_are_not_carried_over() {
+        let egress = pack_with(
+            "pack.egress",
+            "egress.block",
+            Mode::Block,
+            ActionClass::NetRequest,
+        );
+        let first = compile(&[egress], &[], true);
+        let (v, rule_id) = verdict(
+            &first,
+            WireActionClass::NetRequest,
+            WireControlPoint::Hook,
+            "https://example.com",
+        );
+        assert_eq!(
+            (v, rule_id.as_str()),
+            (FastVerdict::Deny, "system.engine-unavailable.net.request")
+        );
+        let next = compile(&[], &first.doc.rules, true);
+        let (v, _) = verdict(
+            &next,
+            WireActionClass::NetRequest,
+            WireControlPoint::Hook,
+            "https://example.com",
+        );
+        assert_eq!(
+            v,
+            FastVerdict::Allow,
+            "a removed pack must not leave a class denied"
+        );
+        assert!(
+            next.doc
+                .rules
+                .iter()
+                .any(|rule| rule.rule_id == "egress.block"),
+            "pattern rows still never weaken (D-02)"
+        );
     }
 }

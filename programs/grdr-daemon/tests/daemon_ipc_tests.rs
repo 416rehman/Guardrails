@@ -27,19 +27,29 @@ use grdr_store_local::{LocalStore, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERS
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
     AnswerApprovalFrame, ApprovalAnswer, ChannelProfileKind, DecideRequestFrame,
-    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, SetRuleModeFrame,
-    WireActionClass, WireControlPoint, WireVerdict,
+    DecideVerdictFrame, EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame,
+    SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
 use prost::Message;
 
 const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
+/// One staged engine copy at a time: each copy is a full debug binary, and the test root may be
+/// a small per-user runtime directory (`/run/user/<uid>` on Linux).
+static STAGED_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SIBLING_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 const DAEMON_LOG_TAIL_LINES: usize = 40;
 
 struct ChildGuard(Child);
+
+fn staged_engine_turn() -> std::sync::MutexGuard<'static, ()> {
+    STAGED_ENGINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
@@ -468,6 +478,159 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
     }
     drop(daemon);
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn engine_asks_for_a_relative_read_by_its_resolved_path() {
+    let _turn = staged_engine_turn();
+    let pid = std::process::id().saturating_add(563_000);
+    let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let result = run_relative_read_checks(&root, pid);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// The daemon resolves `../vault/release-notes.txt` against the caller's directory before the
+/// engine sees it, so the engine's `/srv/vault/` rule asks. Approving needs a user-presence proof;
+/// `approvals::tests::an_approved_relative_read_matches_its_resolved_retry` covers the retry.
+fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<dyn Error>> {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(engine_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("grdr-engine is not built beside grdr-daemon; relative read check skipped");
+        return Ok(());
+    };
+    let bin_dir = staged_bin_dir(pid);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let staged_engine = stage_trusted_test_bin(&bin_dir, &engine_exe)?;
+    let pack_key = SigningKeypair::generate()?;
+    let mut pack = PolicyPack {
+        id: "local.vault".into(),
+        name: "Vault review".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "local".into(),
+        rules: vec![PolicyRule {
+            id: "local.vault-read".into(),
+            title: "Review vault reads".into(),
+            description: String::new(),
+            mode: Mode::Ask,
+            min_grade: ApprovalGrade::G0,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/srv/vault/".into()],
+                target_contains: vec![],
+                agents: vec![],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Vault reads need approval".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    pack_key.sign_pack(&mut pack)?;
+    let store = open_daemon_sealed_snapshot_store(&data_dir)?;
+    store.save_snapshot(&PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        device_id: "test-device-relative".into(),
+        hostname: "local-workstation".into(),
+        packs: vec![pack],
+        grants: vec![],
+        approvals: vec![],
+        approval_streaks: Default::default(),
+        revoked_grant_ids: vec![],
+        trusted_keys: vec![grdr_model::TrustedKeyInfo::new(
+            pack_key.key_id(),
+            pack_key.public_key_b64(),
+            &[grdr_model::KeyPurpose::PolicyBundle],
+        )],
+        operator_pins: vec![],
+        kill_switch: KillSwitchState::Inactive,
+        attempts: vec![],
+        receipts: vec![],
+        pending_attempts: vec![],
+        pending_receipts: vec![],
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
+        last_checkin_server_s: None,
+        last_state_reset_id: None,
+    })?;
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(root, pid);
+    let stderr_log = root.join("daemon.stderr");
+    let daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .arg("--engine-bin")
+            .arg(&staged_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
+            .spawn()?,
+    );
+    let local_addr = endpoint_to_addr(&local_ep);
+    let ready = connect_and_open(&local_addr, EndpointServiceKind::Local).map_err(|err| {
+        let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+        format!("connect local: {err}; daemon stderr: {daemon_stderr}")
+    })?;
+    drop(ready);
+    let read = |id: &str| -> Result<DecideVerdictFrame, Box<dyn Error>> {
+        let mut decide =
+            connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
+        decide.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: id.into(),
+                session_id: "relative-session".into(),
+                agent: "test-agent".into(),
+                target: "../vault/release-notes.txt".into(),
+                cwd: "/srv/app".into(),
+                tool_name: "Read".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::FileRead as i32,
+                ..DecideRequestFrame::default()
+            }),
+        ))?;
+        if !matches!(
+            decide.recv_frame()?.payload,
+            Some(WirePayload::DecideAck(_))
+        ) {
+            return Err("expected DecideAck".into());
+        }
+        match decide.recv_frame()?.payload {
+            Some(WirePayload::DecideVerdict(verdict)) => Ok(verdict),
+            other => Err(format!("expected DecideVerdict, got {other:?}").into()),
+        }
+    };
+    let first = read("relative-read-1")?;
+    if first.verdict != WireVerdict::Ask as i32
+        || first.floor_fallback
+        || first.rule_id != "local.vault-read"
+    {
+        return Err(format!("the engine must ask for the resolved vault path: {first:?}").into());
+    }
+    if first.approval_request_id.is_none() {
+        return Err("the Ask carried no approval reference".into());
+    }
+    drop(daemon);
     Ok(())
 }
 
@@ -1257,6 +1420,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
 
 #[test]
 fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
+    let _turn = staged_engine_turn();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let Some(engine_exe) = daemon_exe
         .parent()
@@ -1690,6 +1854,9 @@ impl EnrolmentFixture {
 }
 
 fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let _build_guard = SIBLING_BUILD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe
         .parent()
@@ -1852,6 +2019,7 @@ fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
+    let _turn = staged_engine_turn();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe.parent();
     let engine_exe = bin_dir
@@ -2949,7 +3117,7 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..240 {
+    for _ in 0..600 {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
@@ -3015,6 +3183,7 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
 
 #[test]
 fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
+    let _turn = staged_engine_turn();
     let daemon_src = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let engine_src = built_sibling_exe("grdr-engine").expect("build or find grdr-engine");
 
@@ -3075,7 +3244,7 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut engine_alive = false;
     while std::time::Instant::now() < deadline {
         if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)

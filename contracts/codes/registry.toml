@@ -166,6 +166,9 @@ GRDR-DAEM-0014 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/super
 GRDR-DAEM-0015 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/child_loop/pinned_binary.rs" }
 GRDR-DAEM-0016 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0017 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/engine_bundle.rs" }
+GRDR-DAEM-0018 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
+GRDR-DAEM-0019 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor_compiler.rs" }
+GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -231,6 +234,7 @@ GRDR-ENGINE-0004 = { owner = "grdr-engine", file = "programs/grdr-engine/src/mai
 GRDR-ENGINE-0005 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0006 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0007 = { owner = "grdr-engine", file = "programs/grdr-engine/src/infer_client.rs" }
+GRDR-ENGINE-0008 = { owner = "grdr-engine", file = "programs/grdr-engine/src/reply_fit.rs" }
 GRDR-EXT-0001 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0002 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0003 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
@@ -340,6 +344,7 @@ GRDR-HOOK-0004 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan
 GRDR-HOOK-0005 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0006 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0007 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
+GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_client.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }

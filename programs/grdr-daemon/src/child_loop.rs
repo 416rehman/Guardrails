@@ -341,6 +341,25 @@ pub(crate) fn retire_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
     kill_slot_inner(slot_mutex, true);
 }
 
+/// Whether an install must run the policy engine. The one answer for startup (a Protected
+/// daemon never serves without one) and for the floor's engine-unavailable rows (D-15).
+pub(crate) const fn engine_required(profile: InstallProfile) -> bool {
+    matches!(profile, InstallProfile::Protected)
+}
+
+pub(crate) fn resolve_engine_bin(
+    cli_engine_bin: Option<PathBuf>,
+    profile: InstallProfile,
+    state_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, DaemonError> {
+    if !engine_required(profile) {
+        return Ok(cli_engine_bin);
+    }
+    crate::runtime_loops::discover_trusted_worker_for_state_dir("grdr-engine", true, state_dir)
+        .map(Some)
+        .map_err(DaemonError::EngineMissing)
+}
+
 pub(crate) fn build_engine_args(
     device_id: &str,
     infer_bin: Option<&Path>,

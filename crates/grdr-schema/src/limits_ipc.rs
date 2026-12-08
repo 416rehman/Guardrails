@@ -19,6 +19,7 @@ pub(crate) const IPC_KEYS: &[&str] = &[
     "child_required_queue_max",
     "child_hang_factor",
     "child_credit_skip_max",
+    "decide_field_max_bytes",
     "bundle_resend_initial_backoff_ms",
     "bundle_resend_max_backoff_ms",
     "bundle_resend_max_attempts",
@@ -38,6 +39,7 @@ pub struct EndpointIpcLimits {
     pub child_required_queue_max: u32,
     pub child_hang_factor: u32,
     pub child_credit_skip_max: u32,
+    pub decide_field_max_bytes: usize,
     pub bundle_resend_initial_backoff_ms: u64,
     pub bundle_resend_max_backoff_ms: u64,
     pub bundle_resend_max_attempts: u32,
@@ -53,6 +55,7 @@ pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, 
         child_required_queue_max: req_u32(sections, IPC_SECTION, "child_required_queue_max")?,
         child_hang_factor: req_u32(sections, IPC_SECTION, "child_hang_factor")?,
         child_credit_skip_max: req_u32(sections, IPC_SECTION, "child_credit_skip_max")?,
+        decide_field_max_bytes: req_usize(sections, IPC_SECTION, "decide_field_max_bytes")?,
         bundle_resend_initial_backoff_ms: req_u64(
             sections,
             IPC_SECTION,
@@ -72,6 +75,14 @@ pub(crate) fn validate_ipc(ipc: &EndpointIpcLimits) -> Result<(), LimitsError> {
         return Err(bound_err(
             "endpoint.ipc.max_frame_bytes",
             "must be in [1024, 67108864]",
+        ));
+    }
+    if ipc.decide_field_max_bytes == 0
+        || ipc.decide_field_max_bytes > ipc.max_frame_bytes.saturating_div(4)
+    {
+        return Err(bound_err(
+            "endpoint.ipc.decide_field_max_bytes",
+            "must be in [1, max_frame_bytes / 4] so a whole decision request fits one frame",
         ));
     }
     for (k, v) in [
@@ -134,12 +145,21 @@ mod tests {
             child_required_queue_max: 64,
             child_hang_factor: 3,
             child_credit_skip_max: 16,
+            decide_field_max_bytes: 262_144,
             bundle_resend_initial_backoff_ms: 1_000,
             bundle_resend_max_backoff_ms: 30_000,
             bundle_resend_max_attempts: 6,
         };
         assert!(validate_ipc(&good).is_ok());
         for bad in [
+            EndpointIpcLimits {
+                decide_field_max_bytes: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                decide_field_max_bytes: good.max_frame_bytes.saturating_div(4).saturating_add(1),
+                ..good.clone()
+            },
             EndpointIpcLimits {
                 bundle_resend_initial_backoff_ms: 0,
                 ..good.clone()

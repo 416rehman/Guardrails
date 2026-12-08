@@ -53,6 +53,51 @@ pub(crate) fn resolve_worker_lookup_context(
     })
 }
 
+pub(crate) fn discover_trusted_worker_result_with_layout(
+    exe_path: &Path,
+    base_name: &str,
+    protected: bool,
+    layout: &InstallLayout,
+    authority: UpdateAuthorityKind,
+    active_slot: Option<&str>,
+) -> Result<PathBuf, String> {
+    let filename = worker_binary_filename(base_name, layout.platform);
+    let dirs = worker_search_dirs(exe_path, layout, authority, active_slot);
+    let mut refusals = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let candidate = dir.join(&filename);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => match verify_binary_ancestors_and_file(&candidate, protected) {
+                Ok(_) => return Ok(candidate),
+                Err(reason) => {
+                    tracing::warn!(
+                        path = %redact_path_label(&candidate),
+                        detail = %reason,
+                        "refusing untrusted sibling binary"
+                    );
+                    return Err(reason);
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                refusals.push(format!("{}: not found", redact_path_label(&candidate)));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %redact_path_label(&candidate),
+                    error = %err,
+                    "failed to inspect candidate worker binary"
+                );
+                return Err(format!("{}: {err}", redact_path_label(&candidate)));
+            }
+        }
+    }
+    if refusals.is_empty() {
+        Err(format!("{filename}: not found"))
+    } else {
+        Err(refusals.join("; "))
+    }
+}
+
 pub(crate) fn discover_trusted_worker_with_layout(
     exe_path: &Path,
     base_name: &str,
@@ -61,33 +106,36 @@ pub(crate) fn discover_trusted_worker_with_layout(
     authority: UpdateAuthorityKind,
     active_slot: Option<&str>,
 ) -> Option<PathBuf> {
-    let filename = worker_binary_filename(base_name, layout.platform);
-    for dir in worker_search_dirs(exe_path, layout, authority, active_slot) {
-        let candidate = dir.join(&filename);
-        match std::fs::symlink_metadata(&candidate) {
-            Ok(_) => match verify_binary_ancestors_and_file(&candidate, protected) {
-                Ok(_) => return Some(candidate),
-                Err(reason) => {
-                    tracing::warn!(
-                        path = %redact_path_label(&candidate),
-                        detail = %reason,
-                        "refusing untrusted sibling binary"
-                    );
-                    return None;
-                }
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => {
-                tracing::warn!(
-                    path = %redact_path_label(&candidate),
-                    error = %err,
-                    "failed to inspect candidate worker binary"
-                );
-                return None;
-            }
-        }
-    }
-    None
+    discover_trusted_worker_result_with_layout(
+        exe_path,
+        base_name,
+        protected,
+        layout,
+        authority,
+        active_slot,
+    )
+    .ok()
+}
+
+pub(crate) fn discover_trusted_worker_for_state_dir(
+    base_name: &str,
+    protected: bool,
+    state_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("daemon path unavailable: {e}"))?;
+    let Some(lookup) = resolve_worker_lookup_context(state_dir) else {
+        return Err(format!(
+            "{base_name}: install layout unavailable (not found)"
+        ));
+    };
+    discover_trusted_worker_result_with_layout(
+        &exe,
+        base_name,
+        protected,
+        &lookup.layout,
+        lookup.authority,
+        lookup.active_slot.as_deref(),
+    )
 }
 
 pub(crate) fn discover_trusted_sibling(

@@ -17,6 +17,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod cli;
 mod data_dir_lock;
 mod decision;
 mod decision_outcome;
@@ -69,29 +70,27 @@ mod uplink;
 mod uplink_launch;
 mod uplink_transport;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use clap::{Parser, ValueEnum};
-use grdr_model::InstallProfile;
+use clap::Parser;
 use grdr_os_clock::SystemClock;
 use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
 };
 use grdr_os_service::win_scm::{ScmState, report_scm_state};
-use grdr_wire::data_dirs::{DataDirs, data_dirs};
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
+    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, resolve_engine_bin,
+    retire_slot, supervise_children,
 };
+use crate::cli::{Args, CliProfile, has_protected_override, profiles, resolve_dirs};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
@@ -110,69 +109,10 @@ pub(crate) enum DaemonError {
     InitFailed(String),
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-enum CliProfile {
-    Protected,
-    User,
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "grdr-daemon",
-    about = "Guardrails ADR privileged endpoint daemon"
-)]
-// grdr:allow-s4 independent CLI boolean flags parsed by clap
-struct Args {
-    #[arg(long, value_enum, default_value = "user")]
-    profile: CliProfile,
-    #[arg(long)]
-    data_dir: Option<PathBuf>,
-    #[arg(long)]
-    state_dir: Option<PathBuf>,
-    #[arg(long)]
-    decide_endpoint: Option<String>,
-    #[arg(long)]
-    local_endpoint: Option<String>,
-    #[arg(long)]
-    sensor_ingest_endpoint: Option<String>,
-    #[arg(long)]
-    engine_bin: Option<PathBuf>,
-    #[arg(long)]
-    uplink_bin: Option<PathBuf>,
-    #[arg(long)]
-    updater_bin: Option<PathBuf>,
-    #[arg(long)]
-    proxy_bin: Option<PathBuf>,
-    #[arg(long)]
-    infer_bin: Option<PathBuf>,
-    #[arg(long)]
-    server: Option<String>,
-    /// Connect to the Windows Service Control Manager.
-    #[cfg(windows)]
-    #[arg(long, conflicts_with = "self_test")]
-    service: bool,
-    #[arg(long)]
-    isolated: bool,
-    #[arg(long)]
-    deployment_id: Option<String>,
-    #[arg(long)]
-    pinned_key: Vec<String>,
-    /// Register a public Windows Hello credential from an elevated terminal.
-    #[arg(long, value_name = "FILE", conflicts_with = "self_test")]
-    enrol_approver: Option<PathBuf>,
-    /// Device ID shown by the daemon whose Windows Hello key is being registered.
-    #[arg(long, requires = "enrol_approver")]
-    approval_device_id: Option<String>,
-    #[arg(long = "spki-pin")]
-    spki_pin: Vec<String>,
-    #[arg(long)]
-    self_test: bool,
-    /// Ask the daemon to move its saved state aside and seal an empty one at its next start; run
-    /// with the service stopped.
-    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
-    reset_state: bool,
+    #[error(
+        "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
+    )]
+    EngineMissing(String),
 }
 
 fn main() -> ExitCode {
@@ -233,41 +173,6 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
     Ok(())
 }
 
-const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
-    match profile {
-        CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
-        CliProfile::User => (InstallProfile::User, Profile::User),
-    }
-}
-
-fn resolve_dirs(args: &Args, profile: Profile) -> Result<(PathBuf, PathBuf), DaemonError> {
-    let defaults = data_dirs(profile).ok_or_else(|| {
-        DaemonError::InitFailed("brand manifest names no data directory".to_string())
-    })?;
-    let (data_dir, default_state_dir) = match args.data_dir.clone() {
-        Some(dir) => {
-            let under = DataDirs::under(dir);
-            (under.data_dir, under.state_dir)
-        }
-        None => (defaults.data_dir, defaults.state_dir),
-    };
-    let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
-    Ok((data_dir, state_dir))
-}
-
-fn has_protected_override(args: &Args) -> bool {
-    args.decide_endpoint.is_some()
-        || args.local_endpoint.is_some()
-        || args.sensor_ingest_endpoint.is_some()
-        || args.engine_bin.is_some()
-        || args.uplink_bin.is_some()
-        || args.updater_bin.is_some()
-        || args.proxy_bin.is_some()
-        || args.infer_bin.is_some()
-        || args.server.is_some()
-        || args.deployment_id.is_some()
-}
-
 fn launch_daemon(args: Args) -> Result<(), DaemonError> {
     let brand = brand_identity().map_err(DaemonError::InitFailed)?;
     #[cfg(windows)]
@@ -297,8 +202,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     let cli_pinned_keys =
         pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
-
     let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let engine_bin =
+        resolve_engine_bin(args.engine_bin.clone(), install_profile, Some(&state_dir))?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
     crate::dir_guard::ensure_data_dir_for_state(
         &data_dir,
@@ -335,7 +241,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         WorkerOverrides {
             uplink: args.uplink_bin.as_ref(),
             infer: args.infer_bin.as_ref(),
-            engine: args.engine_bin.as_ref(),
+            engine: engine_bin.as_ref(),
             updater: args.updater_bin.as_ref(),
             proxy: args.proxy_bin.as_ref(),
         },
@@ -385,8 +291,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             slot.last_ladder_rung = child.ladder.rung();
             slot.child = Some(child);
         }
-    } else if is_protected {
-        crate::state_health::mark_engine_binary_missing(&state);
     }
 
     if let Some(ref updater_path) = workers.updater {

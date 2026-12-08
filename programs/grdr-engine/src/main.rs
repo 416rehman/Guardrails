@@ -12,6 +12,7 @@ mod detections;
 mod infer_client;
 mod intel_match;
 mod pipeline;
+mod reply_fit;
 mod types;
 
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ use grdr_wire::peer_auth::{
 };
 
 use crate::pipeline::StatelessEngine;
+use crate::reply_fit::fit_engine_result;
 use crate::types::{
     Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
     ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
@@ -290,8 +292,7 @@ fn run_inherited_loop(
             Some(WirePayload::EngineForward(fwd)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let res = engine.evaluate_forward(&fwd, now_wall)?;
-                let reply =
-                    WireFrame::with_payload(frame.stream_id, 0, WirePayload::EngineResult(res));
+                let reply = fit_engine_result(frame.stream_id, res, max_frame_bytes);
                 send_with_credit_grant(&mut chan, reply)?;
             }
             Some(_) => {

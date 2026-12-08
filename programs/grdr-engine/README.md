@@ -10,8 +10,10 @@ Only the daemon. You do not start it yourself except to test.
 
 - Reads framed messages from standard input and writes answers to standard output, over pipes the daemon created.
 - Runs the policy engine ([`grdr-core`](../../crates/grdr-core/)) with the loaded packs, Grants and kill switch.
+- Resolves a relative file path against the working directory the daemon forwards, so path rules see where the file really is.
 - Answers an attempt sent under an older or newer policy without deciding it, so a policy change that crosses a decision on the pipe never stops the engine; the daemon then fails that one attempt closed.
 - Keeps session state, such as what a session already read, in a bounded least-recently-used table (`--max-sessions`).
+- Answers every request in one frame: a reply whose records would not fit is replaced by a Block for the same request (`system.request-too-large`, `GRDR-ENGINE-0008`), so one oversized action never costs the channel or a restart.
 - Holds no signing keys. It returns unsigned results and records, and the daemon signs and stores them.
 
 ## Use it
