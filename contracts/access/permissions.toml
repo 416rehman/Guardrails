@@ -320,6 +320,22 @@ widens = true
 summary = "Roll a provider baseline out to the next ring of organisations"
 
 [[permission]]
+id = "support_access.read"
+realm = "console"
+resource = "Organisation"
+kind = "read"
+widens = false
+summary = "See operator support access history and pending requests"
+
+[[permission]]
+id = "support.approve"
+realm = "console"
+resource = "Organisation"
+kind = "write"
+widens = true
+summary = "Approve, decline or revoke operator support access and break-glass settings"
+
+[[permission]]
 id = "deployment.read"
 realm = "operator"
 resource = "Deployment"
@@ -390,6 +406,46 @@ resource = "SigningKey"
 kind = "read"
 widens = false
 summary = "See the deployment's signing and enrolment keys"
+
+[[permission]]
+id = "support_grants.read"
+realm = "operator"
+resource = "SupportGrant"
+kind = "read"
+widens = false
+summary = "See support access grants and the operator log of support access"
+
+[[permission]]
+id = "support_access.request"
+realm = "operator"
+resource = "SupportGrant"
+kind = "write"
+widens = false
+summary = "Ask for and end your own operator support access requests"
+
+[[permission]]
+id = "support_access.meta.read"
+realm = "operator"
+resource = "SupportGrant"
+kind = "read"
+widens = false
+summary = "Read an organisation's overview and audit log under an active support grant"
+
+[[permission]]
+id = "break_glass.approve"
+realm = "operator"
+resource = "SupportGrant"
+kind = "write"
+widens = true
+summary = "Give the second approval that opens emergency operator access"
+
+[[permission]]
+id = "break_glass.revoke"
+realm = "operator"
+resource = "SupportGrant"
+kind = "write"
+widens = false
+summary = "End an open emergency operator access grant"
 
 [[permission]]
 id = "device.self.enrol"

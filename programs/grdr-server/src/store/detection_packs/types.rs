@@ -14,11 +14,10 @@ use grdr_core::detect::modes::{
     resolve_mode_with_default,
 };
 use grdr_core::detect::types::{FindingCeiling, LoadReport, RuleOrigin, SigmaStatus};
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
+use grdr_core::policy::resolve_layer_setting;
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{CodedError, LayerKind, LayerLock, LayerModeSetting, Mode};
-
-use crate::auth::{AuthContext, AuthPlane};
 
 const SECS_PER_DAY: i64 = 86_400;
 const PROMOTION_WINDOW_DAYS: i64 = 7;
@@ -115,6 +114,12 @@ pub struct DetectionRuleModeChange<'a> {
     pub setting: LayerModeSetting,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SettingTransition {
+    pub previous: LayerModeSetting,
+    pub next: LayerModeSetting,
+}
+
 pub(super) fn pack_storage_key(org_id: &str, pack_id: &str) -> String {
     format!("{org_id}::{pack_id}")
 }
@@ -155,13 +160,14 @@ pub(super) fn get_stored_rule<'a>(
         })
 }
 
-pub(super) fn resolve_from_scoped(
+pub(super) fn resolve_from_scoped_up_to(
     pack_id: &str,
     scoped: &[ScopedDetectionLayer],
+    max_layer: LayerKind,
 ) -> Result<ResolvedDetectionPackModes, CodedError> {
     let settings: Vec<DetectionLayerSetting> = scoped
         .iter()
-        .filter(|entry| entry.pack_id == pack_id)
+        .filter(|entry| entry.pack_id == pack_id && entry.setting.layer <= max_layer)
         .map(|entry| entry.setting.clone())
         .collect();
     resolve_detection_layer_modes(Mode::Watch, &settings).map_err(|err| {
@@ -171,6 +177,13 @@ pub(super) fn resolve_from_scoped(
             "Keep locked parent layer modes intact.",
         )
     })
+}
+
+pub(super) fn resolve_from_scoped(
+    pack_id: &str,
+    scoped: &[ScopedDetectionLayer],
+) -> Result<ResolvedDetectionPackModes, CodedError> {
+    resolve_from_scoped_up_to(pack_id, scoped, LayerKind::User)
 }
 
 pub(super) fn resolve_pack_modes(
@@ -186,6 +199,34 @@ pub(super) fn resolve_pack_modes(
     resolve_from_scoped(pack_id, layers)
 }
 
+fn find_scoped_layer<'a>(
+    scoped: &'a [ScopedDetectionLayer],
+    pack_id: &str,
+    layer: LayerKind,
+) -> Option<&'a ScopedDetectionLayer> {
+    scoped
+        .iter()
+        .find(|entry| entry.pack_id == pack_id && entry.setting.layer == layer)
+}
+
+pub(super) fn same_layer_pack_mode(
+    scoped: &[ScopedDetectionLayer],
+    pack_id: &str,
+    layer: LayerKind,
+) -> Option<LayerModeSetting> {
+    find_scoped_layer(scoped, pack_id, layer).and_then(|entry| entry.setting.pack_mode)
+}
+
+pub(super) fn same_layer_rule_mode(
+    scoped: &[ScopedDetectionLayer],
+    pack_id: &str,
+    rule_id: &str,
+    layer: LayerKind,
+) -> Option<LayerModeSetting> {
+    find_scoped_layer(scoped, pack_id, layer)
+        .and_then(|entry| entry.setting.rule_modes.get(rule_id).copied())
+}
+
 pub(super) fn effective_stored_rule_mode(
     rule: &StoredDetectionRule,
     resolved: &ResolvedDetectionPackModes,
@@ -197,16 +238,56 @@ pub(super) fn effective_stored_rule_mode(
     )
 }
 
+fn validate_same_layer_setting(
+    existing: Option<LayerModeSetting>,
+    next: LayerModeSetting,
+    subject: &str,
+    layer: LayerKind,
+) -> Result<(), CodedError> {
+    let Some(prev) = existing else {
+        return Ok(());
+    };
+    if prev.lock != LayerLock::Locked {
+        return Ok(());
+    }
+    if resolve_layer_setting(prev, next).is_none() {
+        return Err(CodedError::new(
+            CODE_CONFLICT,
+            format!(
+                "Cannot weaken locked {subject} from {} to {} at {:?} layer.",
+                prev.mode.label(),
+                next.mode.label(),
+                layer
+            ),
+            "Keep locked floor settings at or above their locked mode.",
+        ));
+    }
+    if next.lock == LayerLock::Default {
+        return Err(CodedError::new(
+            CODE_CONFLICT,
+            format!("Cannot unlock locked {subject} at {:?} layer.", layer),
+            "Keep LayerLock::Locked intact on locked floor settings.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn upsert_layer_pack_mode(
     layers: &mut Vec<ScopedDetectionLayer>,
     pack_id: &str,
     layer: LayerKind,
     setting: LayerModeSetting,
-) {
+) -> Result<(), CodedError> {
     if let Some(existing) = layers
         .iter_mut()
         .find(|l| l.pack_id == pack_id && l.setting.layer == layer)
     {
+        validate_same_layer_setting(
+            existing.setting.pack_mode,
+            setting,
+            "detection pack mode",
+            layer,
+        )?;
         existing.setting.pack_mode = Some(setting);
     } else {
         layers.push(ScopedDetectionLayer {
@@ -218,6 +299,7 @@ pub(super) fn upsert_layer_pack_mode(
             },
         });
     }
+    Ok(())
 }
 
 pub(super) fn upsert_layer_rule_mode(
@@ -226,11 +308,17 @@ pub(super) fn upsert_layer_rule_mode(
     rule_id: &str,
     layer: LayerKind,
     setting: LayerModeSetting,
-) {
+) -> Result<(), CodedError> {
     if let Some(existing) = layers
         .iter_mut()
         .find(|l| l.pack_id == pack_id && l.setting.layer == layer)
     {
+        validate_same_layer_setting(
+            existing.setting.rule_modes.get(rule_id).copied(),
+            setting,
+            "detection rule mode",
+            layer,
+        )?;
         existing
             .setting
             .rule_modes
@@ -247,6 +335,7 @@ pub(super) fn upsert_layer_rule_mode(
             },
         });
     }
+    Ok(())
 }
 
 pub(super) fn count_rule_hits_7d(
@@ -333,64 +422,4 @@ pub(super) fn trim_simulated_hits(hits: &mut Vec<SimulatedDetectionRecord>) {
         let drop_count = hits.len().saturating_sub(max_hits);
         hits.drain(..drop_count);
     }
-}
-
-pub(super) fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result<(), CodedError> {
-    if auth.plane != AuthPlane::Console {
-        return Err(CodedError::new(
-            CODE_UNAUTHORIZED,
-            "Detection pack configuration requires Console realm credentials.",
-            "Authenticate on the tenant Console plane.",
-        ));
-    }
-    if org_id.trim().is_empty() || auth.tenant_id != org_id {
-        return Err(CodedError::new(
-            CODE_UNAUTHORIZED,
-            "Detection pack changes must target the authenticated organisation.",
-            "Target your own tenant organisation id.",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn enforce_approver_for_transition(
-    roles: &dyn crate::access::RoleSource,
-    auth: &AuthContext,
-    pack_id: &str,
-    installed_by: &str,
-    previous: Mode,
-    next: Mode,
-) -> Result<(), CodedError> {
-    let needs_approver = matches!(next, Mode::Ask | Mode::Block)
-        || (previous == Mode::Watch && next != Mode::Watch)
-        || next > previous;
-    if !needs_approver {
-        return Ok(());
-    }
-    crate::access::require_on(
-        roles,
-        auth,
-        crate::access::perm::POLICY_CHANGE_APPROVE,
-        crate::access::Target::PolicyChange {
-            id: pack_id,
-            author: installed_by,
-            author_sponsor: None,
-        },
-    )
-    .map_err(|err| {
-        CodedError::new(
-            CODE_UNAUTHORIZED,
-            format!(
-                "Transitioning detection mode from {} to {} requires `{}` ({}).",
-                previous.label(),
-                next.label(),
-                crate::access::perm::POLICY_CHANGE_APPROVE,
-                err.reason(),
-            ),
-            format!(
-                "Authenticate with another principal holding `{}` before promoting out of Watch or to Block.",
-                crate::access::perm::POLICY_CHANGE_APPROVE,
-            ),
-        )
-    })
 }

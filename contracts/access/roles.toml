@@ -17,6 +17,7 @@ permissions = [
   "idp.read", "idp.manage", "account.read", "role.read", "role.assign", "audit.read",
   "compliance.read", "compliance.export", "access.evaluate", "step_up.request",
   "report.read", "delegation.use", "baseline.assign",
+  "support_access.read", "support.approve",
 ]
 
 [[role]]
@@ -87,7 +88,7 @@ summary = "Reads everything except content, including the audit log. Changes not
 permissions = [
   "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
   "keys.read", "integration.read", "idp.read", "account.read", "role.read", "audit.read",
-  "privacy.settings.read", "compliance.read",
+  "privacy.settings.read", "compliance.read", "support_access.read",
 ]
 
 [[role]]
@@ -163,3 +164,17 @@ realm = "operator"
 name = "Platform observer"
 summary = "Sees deployment health, settings, keys and the Operator audit log. Changes nothing."
 permissions = ["deployment.read", "setting.read", "operator_audit.read", "key.read"]
+
+[[role]]
+id = "support-staff"
+realm = "operator"
+name = "Support staff"
+summary = "Asks for and uses support grants to view an organisation's overview and audit log under approval or emergency access."
+permissions = ["support_grants.read", "support_access.request", "support_access.meta.read"]
+
+[[role]]
+id = "security-oncall"
+realm = "operator"
+name = "Security on-call"
+summary = "Second approver who opens or ends operator emergency access."
+permissions = ["support_grants.read", "break_glass.approve", "break_glass.revoke"]

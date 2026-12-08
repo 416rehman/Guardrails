@@ -11,8 +11,10 @@ People who write policies and packs, and the tools that check them.
 - `v1alpha1.cedarschema`: the endpoint plane, namespace `Grdr`. It defines the types a decision is made about (a session or process as the principal, actions such as `file.write`, `exec` or `net.request`, and resources such as paths, executables and configuration targets) and the context fields a rule may read.
 - `console_v1alpha1.cedarschema`: the entity types of the Console plane, namespace `Grdr::Console`: organisations, users, service accounts, agent sessions, roles, permissions and the records they act on.
 - `operator_v1alpha1.cedarschema`: the entity types of the Operator plane, namespace `Grdr::Operator`, kept separate from the Console.
+- `console_support_base_v1alpha1.cedar`: the fixed rule for an organisation's side of support access. Only the organisation owner, signed in as a person and confirmed with a passkey in the last five minutes, approves support access or allows operator break-glass; a token or an agent session never does.
+- `operator_support_base_v1alpha1.cedar`: the fixed rules every support access request is checked against. An operator reads an organisation only under an active grant they hold for that organisation; break-glass needs a second person who confirmed with a passkey in the last five minutes, never the requester, a token or the bootstrap account.
 
-The actions of the Console and Operator planes are not written here. `grdr-schema` generates one action per permission in [`contracts/access/permissions.toml`](../access/), so the permission catalogue is the only list of them.
+The actions of the Console and Operator planes come from [`contracts/access/permissions.toml`](../access/), so `grdr-schema` generates one Cedar action per catalogue permission and the permission catalogue is the single list of them.
 
 The schemas are embedded in the program by [`grdr-schema`](../../crates/grdr-schema/).
 

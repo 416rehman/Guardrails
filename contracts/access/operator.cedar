@@ -4,10 +4,11 @@
 // are what a refused caller is told.
 //
 // Design/21 section 7 invariants 3 (no `session.content.read` for the platform operator) and 5 (no
-// operator access to organisation resources without a support grant) hold by construction: the
-// Operator schema declares no tenant content, organisation or re-identification entity and the
-// catalogue gives the realm no such permission, so no Operator policy or role can name one, and a
-// Console permission is never decided for an Operator principal.
+// operator access to organisation resources without a support grant) hold by construction: no
+// Operator catalogue permission or role names a tenant content, organisation or re-identification
+// entity (`Organisation` in `Grdr::Operator` is bound only to the `support.*` actions decided by
+// `operator_support_base_v1alpha1.cedar`), and a Console permission is never decided for an
+// Operator principal.
 
 // Applying or rolling back a configuration revision from an Operator browser session needs a
 // person's passkey proof from the last five minutes (design/21 section 17); the session's request

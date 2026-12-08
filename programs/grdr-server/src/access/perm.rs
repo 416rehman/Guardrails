@@ -12,6 +12,7 @@ pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
 pub(crate) const FINDING_READ: &str = "finding.read";
 pub(crate) const IDP_READ: &str = "idp.read";
 pub(crate) const INVENTORY_READ: &str = "inventory.read";
+pub(crate) const OVERVIEW_READ: &str = "overview.read";
 pub(crate) const POLICY_CHANGE_APPROVE: &str = "policy.change.approve";
 pub(crate) const POLICY_CHANGE_PROPOSE: &str = "policy.change.propose";
 pub(crate) const POLICY_DRAFT_WRITE: &str = "policy.draft.write";
@@ -24,6 +25,8 @@ pub(crate) const RESPONSE_EXECUTE_WIDE: &str = "response.execute.wide";
 pub(crate) const ROLE_READ: &str = "role.read";
 pub(crate) const SESSION_METADATA_READ: &str = "session.metadata.read";
 pub(crate) const SETTING_WRITE: &str = "setting.write";
+pub(crate) const SUPPORT_ACCESS_READ: &str = "support_access.read";
+pub(crate) const SUPPORT_APPROVE: &str = "support.approve";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
@@ -33,6 +36,7 @@ pub(crate) const ALL: &[&str] = &[
     FINDING_READ,
     IDP_READ,
     INVENTORY_READ,
+    OVERVIEW_READ,
     POLICY_CHANGE_APPROVE,
     POLICY_CHANGE_PROPOSE,
     POLICY_DRAFT_WRITE,
@@ -44,4 +48,6 @@ pub(crate) const ALL: &[&str] = &[
     ROLE_READ,
     SESSION_METADATA_READ,
     SETTING_WRITE,
+    SUPPORT_ACCESS_READ,
+    SUPPORT_APPROVE,
 ];

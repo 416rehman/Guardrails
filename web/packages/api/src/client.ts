@@ -4,6 +4,7 @@
 import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
 import { roleApi } from "./client-roles";
 import { surfaceApi } from "./client-surfaces";
+import { supportApi } from "./client-support";
 import {
   normAgent,
   normApproval,
@@ -547,4 +548,5 @@ export const api = {
     ),
   ...surfaceApi,
   ...roleApi,
+  ...supportApi,
 };

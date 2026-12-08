@@ -3767,9 +3767,57 @@
       "permission": "policy.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ListSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListSupportAccess",
+      "permission": "support_access.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ListActiveSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
+      "permission": "overview.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ApproveSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
+      "permission": "support.approve",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "DenySupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess",
+      "permission": "support.approve",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "RevokeSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess",
+      "permission": "support.approve",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "UpdateSupportAccessSettings",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings",
+      "permission": "support.approve",
+      "idempotency": "Unknown",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 41,
+  "x-grdr-descriptor-files": 43,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

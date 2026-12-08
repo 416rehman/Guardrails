@@ -35,8 +35,7 @@ fn the_embedded_catalogue_parses_and_every_realm_compiles_to_cedar() {
 fn the_operator_realm_can_name_no_organisation_resource() {
     let schema = realm_schema(CedarPlane::Operator).unwrap();
     let types: Vec<String> = schema.entity_types().map(ToString::to_string).collect();
-    for console_only in [
-        "Organisation",
+    for tenant_content in [
         "Session",
         "Finding",
         "Reidentification",
@@ -46,16 +45,28 @@ fn the_operator_realm_can_name_no_organisation_resource() {
         assert!(
             !types
                 .iter()
-                .any(|t| t.ends_with(&format!("::{console_only}"))),
-            "the Operator schema declares `{console_only}`"
+                .any(|t| t.ends_with(&format!("::{tenant_content}"))),
+            "the Operator schema declares `{tenant_content}`"
         );
     }
     let catalogue = catalogue().unwrap();
-    assert!(
-        catalogue
-            .realm_permissions(Realm::Operator)
-            .all(|p| !p.id.starts_with("session.") && !p.id.starts_with("reidentify."))
-    );
+    for p in catalogue.realm_permissions(Realm::Operator) {
+        assert!(
+            !matches!(
+                p.resource.as_str(),
+                "Organisation"
+                    | "Session"
+                    | "Finding"
+                    | "Reidentification"
+                    | "PolicyChange"
+                    | "AuditLog"
+            ),
+            "Operator catalogue permission `{}` names organisation resource `{}`",
+            p.id,
+            p.resource
+        );
+        assert!(!p.id.starts_with("session.") && !p.id.starts_with("reidentify."));
+    }
 }
 
 #[test]

@@ -75,6 +75,7 @@ impl Bff {
             return Err(Error::Forbidden);
         }
         self.bind_sign_in(&account, &source)?;
+        super::bootstrap::record_operator_sign_in(self)?;
         let limits = &self.app.limits.server.rest;
         let lifetime = limits.console_session_secs;
         let now = Timestamp::now().as_second();
