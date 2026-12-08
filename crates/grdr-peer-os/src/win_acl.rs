@@ -684,7 +684,8 @@ mod tests {
         assert!(
             validate_private_file_dacl(
                 "D:P(A;;FA;;;SY)(XA;;FR;;;WD;(Exists x))",
-                Some("S-1-5-21-7-8-9-1001")
+                Some("S-1-5-21-7-8-9-1001"),
+                false,
             )
             .is_err()
         );
