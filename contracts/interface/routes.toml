@@ -60,6 +60,10 @@ id = "privacy.updated"
 query_keys = ["privacyConfig", "users", "usersPage", "userDetail"]
 
 [[topic]]
+id = "support.access"
+query_keys = ["supportAccess"]
+
+[[topic]]
 id = "uplink.batch"
 invalidates_all = true
 
@@ -1559,7 +1563,7 @@ order = 1
 title = "route.settings.privacy"
 purpose = "route.settings.privacy.purpose"
 permission = "privacy.settings.write"
-live_topics = ["privacy.updated"]
+live_topics = ["privacy.updated", "support.access"]
 renderers = ["web", "desktop", "tray"]
 
 [[route]]
@@ -2077,6 +2081,22 @@ scopes = ["operator"]
 requires = "operator-api"
 permission = "operator.settings.read"
 default_child = "op.settings.runtime"
+renderers = ["web"]
+
+[[route]]
+id = "op.support"
+parent = "operator"
+kind = "area"
+segment = "support"
+template = "collection"
+group = "op.operate"
+order = 6
+title = "operator.route.support"
+purpose = "operator.route.support.purpose"
+icon = "nav.operator_support"
+scopes = ["operator"]
+requires = "operator-api"
+permission = "operator.support.manage"
 renderers = ["web"]
 
 [[route]]

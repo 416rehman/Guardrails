@@ -7,9 +7,7 @@ use std::time::Instant;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_compat::{
-    CompatMatrix, NegotiationOutcome, NegotiationRequest, SemVer, negotiate_compatibility,
-};
+use grdr_compat::{SemVer, UpgradePreflightStatus, evaluate_upgrade_preflight};
 use grdr_crypto::{domain_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
@@ -367,7 +365,6 @@ pub(crate) fn compute_compat_matrix(
     op: &OperatorGovernanceState,
     target_version: &str,
 ) -> Result<(Vec<CompatCheckEntry>, bool), CodedError> {
-    let matrix = CompatMatrix::default_v1();
     let parsed_target = SemVer::parse(target_version.trim()).map_err(|err| {
         CodedError::new(
             CODE_INVALID_INPUT,
@@ -375,82 +372,41 @@ pub(crate) fn compute_compat_matrix(
             "Provide a valid semantic version like 0.3.0.",
         )
     })?;
-    let mut entries = Vec::new();
-    let mut all_ok = true;
     let core_targets_healthy = op
         .targets
         .iter()
         .filter(|t| t.tier <= 1)
         .all(|t| t.status != TargetHealthLifecycle::OpenCircuit);
-
-    for spec in &matrix.entries {
-        let current_ver = env!("CARGO_PKG_VERSION").to_owned();
-        let advertised = if core_targets_healthy {
-            spec.required_capabilities.clone()
-        } else {
-            Vec::new()
-        };
-
-        let req = NegotiationRequest {
-            component: spec.component.clone(),
-            client_version: parsed_target,
-            advertised_capabilities: advertised,
-        };
-        let outcome = negotiate_compatibility(&matrix, &req);
-        let (status, agreed, warnings, remediation) = match outcome {
-            NegotiationOutcome::Compatible {
-                agreed_capabilities,
-            } => (
-                CompatOutcomeKind::Compatible,
-                agreed_capabilities
-                    .into_iter()
-                    .map(|c| format!("{c:?}"))
-                    .collect(),
-                Vec::new(),
-                "Ready for rolling promotion".to_owned(),
-            ),
-            NegotiationOutcome::CompatibleWithWarnings {
-                agreed_capabilities,
-                warnings,
-            } => (
-                CompatOutcomeKind::CompatibleWithWarnings,
-                agreed_capabilities
-                    .into_iter()
-                    .map(|c| format!("{c:?}"))
-                    .collect(),
-                warnings,
-                "Review degraded capability flags before promotion".to_owned(),
-            ),
-            NegotiationOutcome::Incompatible { code, reason } => {
-                all_ok = false;
-                (
-                    CompatOutcomeKind::Incompatible,
-                    Vec::new(),
-                    vec![format!("{code}: {reason}")],
-                    "Upgrade endpoint component to stay within supported matrix".to_owned(),
-                )
-            }
-        };
-
-        let max_lbl = spec
-            .range
-            .max_exclusive
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "*".to_owned());
-
-        entries.push(CompatCheckEntry {
-            component: spec.component.clone(),
-            current_version: current_ver,
-            target_version: parsed_target.to_string(),
-            supported_range: format!("[{}, {max_lbl})", spec.range.min_inclusive),
-            status: status as i32,
-            agreed_capabilities: agreed,
-            warnings,
-            remediation,
-        });
-    }
-
-    Ok((entries, all_ok))
+    let current_ver = SemVer::parse(env!("CARGO_PKG_VERSION")).ok();
+    let eval = evaluate_upgrade_preflight(current_ver, parsed_target, None, core_targets_healthy)
+        .map_err(|err| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            err.to_string(),
+            "Verify lifecycle.toml, contracts/support.toml, and contracts/upgrade-path.json.",
+        )
+    })?;
+    let entries = eval
+        .checks
+        .into_iter()
+        .map(|row| CompatCheckEntry {
+            component: row.component,
+            current_version: row.current_version.to_string(),
+            target_version: row.target_version.to_string(),
+            supported_range: row.supported_range,
+            status: match row.status {
+                UpgradePreflightStatus::Compatible => CompatOutcomeKind::Compatible as i32,
+                UpgradePreflightStatus::CompatibleWithWarnings => {
+                    CompatOutcomeKind::CompatibleWithWarnings as i32
+                }
+                UpgradePreflightStatus::Incompatible => CompatOutcomeKind::Incompatible as i32,
+            },
+            agreed_capabilities: row.agreed_capabilities,
+            warnings: row.warnings,
+            remediation: row.remediation,
+        })
+        .collect();
+    Ok((entries, eval.overall_compatible))
 }
 
 pub(crate) fn target_to_proto(t: &TargetHealthRecord) -> TargetHealthEntry {

@@ -486,12 +486,12 @@ mod tests {
         assert!(parse_dist_toml(&empty_item).is_err());
 
         let escaped = EMBEDDED_DIST_TOML.replace(
-            "channel_default = \"broad\"",
-            "channel_default = \"br\\\"oad\"",
+            "channel_default = \"stable\"",
+            "channel_default = \"sta\\\"ble\"",
         );
         assert_eq!(
             parse_dist_toml(&escaped).unwrap().channel_default,
-            "br\"oad"
+            "sta\"ble"
         );
 
         assert!(

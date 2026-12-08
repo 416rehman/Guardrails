@@ -16,11 +16,11 @@ use grdr_update::{
     OperatorResumeStatement, PROJECT_ROOT_KEYS, PackKind, PqPolicyActivation, PqPublicKeyRecord,
     PqSignatureEntry, PqVerifierBackend, ProjectCustodian, ReleasePublishStatus,
     ResumeAuthorization, RollbackTargetKind, RolloutCoordinator, RolloutGatePolicy, RolloutPhase,
-    RolloutScope, RootCeremonyBundle, RootDraft, RootKeyRole, RootMetadata, SignatureAlgorithm,
-    SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor, TargetsMetadata, TufRole,
-    TufRootKind, UpdateError, YankReason, admit_device_at, canonical_sha256,
-    check_project_root_separation, combine_draft, contribute, default_canary_rings,
-    draft_deployment_root, draft_project_root, evaluate_mirror_convergence,
+    RolloutScope, RootCeremonyBundle, RootDraft, RootKeyRole, RootMetadata, SignDraftRequest,
+    SignatureAlgorithm, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
+    TargetsMetadata, TufRole, TufRootKind, UpdateError, YankReason, admit_device_at,
+    canonical_sha256, check_project_root_separation, combine_draft, contribute,
+    default_canary_rings, draft_deployment_root, draft_project_root, evaluate_mirror_convergence,
     evaluate_mirror_convergence_scoped, evaluate_offer_handshake, issue_freshness_vouch,
     ml_dsa_65_signing_message, plan_mirror_export, run_fips_startup_self_test, sign_draft,
     sign_metadata, verify_dual_signed_payload,
@@ -307,17 +307,29 @@ fn deployment_root(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let draft = draft_deployment_root(ceremony_id, &contributions, threshold, expires, now)?;
+    let expires_days =
+        u32::try_from((expires.as_second() - now.as_second()).max(1) / 86_400).unwrap_or(1);
     let signatures = custodians
         .iter()
         .enumerate()
         .map(|(idx, kp)| {
-            sign_draft(
-                &draft,
-                &draft,
-                &format!("custodian-{idx}"),
-                &format!("site-{idx}"),
-                kp,
-            )
+            let role = format!("custodian-{idx}");
+            let env = format!("site-{idx}");
+            let digest = contributions
+                .get(idx)
+                .ok_or_else(|| format!("missing contribution {idx}"))?
+                .sha256()?;
+            let digests = BTreeMap::from([(role.clone(), digest)]);
+            Ok::<_, Box<dyn Error>>(sign_draft(&SignDraftRequest {
+                draft: &draft,
+                expected: &draft,
+                role: &role,
+                environment: &env,
+                keypair: kp,
+                now,
+                expires_days,
+                env_contribution_digests: &digests,
+            })?)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(combine_draft(&draft, &signatures, now)?)
@@ -374,19 +386,232 @@ fn project_contributions(
         .collect()
 }
 
+fn env_digests(
+    draft: &RootDraft,
+    env: &str,
+    keys: &ProjectKeys,
+) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
+    let mut out = BTreeMap::new();
+    let target = env.trim().to_ascii_lowercase();
+    for c in &draft.contributions {
+        if c.environment.trim().to_ascii_lowercase() != target {
+            continue;
+        }
+        let kp = project_key(keys, c.role.as_str())?;
+        let d = contribute(&draft.ceremony_id, draft.root.root_kind, &c.role, env, kp)?.sha256()?;
+        out.insert(c.role.clone(), d);
+    }
+    Ok(out)
+}
+
 fn sign_as(
     draft: &RootDraft,
     role: &str,
     env: &str,
     keys: &ProjectKeys,
 ) -> Result<DraftSignature, Box<dyn Error>> {
-    Ok(sign_draft(
+    let digests = env_digests(draft, env, keys)?;
+    Ok(sign_draft(&SignDraftRequest {
         draft,
-        draft,
+        expected: draft,
         role,
-        env,
-        project_key(keys, role)?,
-    )?)
+        environment: env,
+        keypair: project_key(keys, role)?,
+        now: draft.created_at,
+        expires_days: 365,
+        env_contribution_digests: &digests,
+    })?)
+}
+
+fn check_sign_time_and_keys(
+    contributions: &[CeremonyContribution],
+    draft: &RootDraft,
+    keys: &ProjectKeys,
+    now: Timestamp,
+) -> Result<(), Box<dyn Error>> {
+    let signer_digests = env_digests(draft, "release-signer", keys)?;
+    let root_kp = project_key(keys, "release-signer-root")?;
+
+    let too_long_expires = ts(now.as_second() + 731 * 86_400);
+    check(
+        draft_project_root("ceremony-2026", contributions, too_long_expires, now).is_err(),
+        "draft_project_root must reject lifetime > max_root_expires_days",
+    )?;
+
+    let future_created = ts(now.as_second() + 301);
+    let future_expires = ts(future_created.as_second() + 365 * 86_400);
+    let future_draft = draft_project_root(
+        "ceremony-2026",
+        contributions,
+        future_expires,
+        future_created,
+    )?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &future_draft,
+            expected: &future_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse a draft with future created_at beyond skew",
+    )?;
+
+    let stale_created = ts(now.as_second() - 301);
+    let stale_expires = ts(stale_created.as_second() + 365 * 86_400);
+    let stale_draft =
+        draft_project_root("ceremony-2026", contributions, stale_expires, stale_created)?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &stale_draft,
+            expected: &stale_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse a draft with stale created_at beyond skew",
+    )?;
+
+    let over_request = ts(now.as_second() + 365 * 86_400 + 1);
+    let over_draft = draft_project_root("ceremony-2026", contributions, over_request, now)?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &over_draft,
+            expected: &over_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse a draft expiring beyond now + expires_days",
+    )?;
+
+    let within_skew_future = ts(now.as_second() + 60);
+    let within_skew_expires = ts(within_skew_future.as_second() + 365 * 86_400);
+    let within_skew_draft = draft_project_root(
+        "ceremony-2026",
+        contributions,
+        within_skew_expires,
+        within_skew_future,
+    )?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &within_skew_draft,
+            expected: &within_skew_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse even small forward skew if expiry exceeds now + expires_days",
+    )?;
+
+    let lagged_created = ts(now.as_second() - 60);
+    let lagged_expires = ts(lagged_created.as_second() + 365 * 86_400);
+    let lagged_draft = draft_project_root(
+        "ceremony-2026",
+        contributions,
+        lagged_expires,
+        lagged_created,
+    )?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &lagged_draft,
+            expected: &lagged_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_ok(),
+        "sign_draft must accept a draft generated within allowed negative skew",
+    )?;
+
+    let max_days_draft = draft_project_root(
+        "ceremony-2026",
+        contributions,
+        ts(now.as_second() + 730 * 86_400),
+        now,
+    )?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &max_days_draft,
+            expected: &max_days_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 731,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse expires_days above max_root_expires_days",
+    )?;
+
+    let mut sub_contributions = contributions.to_vec();
+    let rogue = SigningKeypair::generate()?;
+    if let Some(c) = sub_contributions
+        .iter_mut()
+        .find(|c| c.role == "release-signer-content")
+    {
+        *c = contribute(
+            "ceremony-2026",
+            TufRootKind::Project,
+            "release-signer-content",
+            "release-signer",
+            &rogue,
+        )?;
+    }
+    let sub_draft =
+        draft_project_root("ceremony-2026", &sub_contributions, draft.root.expires, now)?;
+    check(
+        sign_draft(&SignDraftRequest {
+            draft: &sub_draft,
+            expected: &sub_draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse substituted non-root contribution in its environment",
+    )?;
+
+    let mut partial_digests = signer_digests;
+    partial_digests.remove("release-signer-content");
+    check(
+        sign_draft(&SignDraftRequest {
+            draft,
+            expected: draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: root_kp,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &partial_digests,
+        })
+        .is_err(),
+        "sign_draft must refuse signing when an environment contribution lacks a verified digest",
+    )?;
+    Ok(())
 }
 
 fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
@@ -459,14 +684,19 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     }
     let signer_sig = sign_as(&draft, "release-signer-root", "release-signer", &keys)?;
     let rebuilder_sig = sign_as(&draft, "rebuilder-root", "rebuilder", &keys)?;
+    let signer_digests = env_digests(&draft, "release-signer", &keys)?;
+    let rebuilder_digests = env_digests(&draft, "rebuilder", &keys)?;
     check(
-        sign_draft(
-            &draft,
-            &draft,
-            "release-signer-root",
-            "release-signer",
-            &SigningKeypair::generate()?,
-        )
+        sign_draft(&SignDraftRequest {
+            draft: &draft,
+            expected: &draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: &SigningKeypair::generate()?,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
         .is_err(),
         "non-contributor cannot sign the draft",
     )?;
@@ -479,13 +709,16 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
         "a custodian signs only as the environment it contributed from",
     )?;
     check(
-        sign_draft(
-            &draft,
-            &draft,
-            "rebuilder-root",
-            "rebuilder",
-            project_key(&keys, "release-signer-root")?,
-        )
+        sign_draft(&SignDraftRequest {
+            draft: &draft,
+            expected: &draft,
+            role: "rebuilder-root",
+            environment: "rebuilder",
+            keypair: project_key(&keys, "release-signer-root")?,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &rebuilder_digests,
+        })
         .is_err(),
         "a substituted key does not sign as another custodian",
     )?;
@@ -495,29 +728,36 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     }
     check(
         matches!(
-            sign_draft(
-                &weakened,
-                &draft,
-                "release-signer-root",
-                "release-signer",
-                project_key(&keys, "release-signer-root")?,
-            ),
+            sign_draft(&SignDraftRequest {
+                draft: &weakened,
+                expected: &draft,
+                role: "release-signer-root",
+                environment: "release-signer",
+                keypair: project_key(&keys, "release-signer-root")?,
+                now,
+                expires_days: 365,
+                env_contribution_digests: &signer_digests,
+            }),
             Err(UpdateError::MixAndMatchDetected(_))
         ),
         "a tampered draft is never signed",
     )?;
     let longer = draft_project_root("ceremony-2026", &contributions, ts(1_790_000_000), now)?;
     check(
-        sign_draft(
-            &longer,
-            &draft,
-            "release-signer-root",
-            "release-signer",
-            project_key(&keys, "release-signer-root")?,
-        )
+        sign_draft(&SignDraftRequest {
+            draft: &longer,
+            expected: &draft,
+            role: "release-signer-root",
+            environment: "release-signer",
+            keypair: project_key(&keys, "release-signer-root")?,
+            now,
+            expires_days: 365,
+            env_contribution_digests: &signer_digests,
+        })
         .is_err(),
         "a draft with another expiry is never signed",
     )?;
+    check_sign_time_and_keys(&contributions, &draft, &keys, now)?;
     check(
         combine_draft(&draft, std::slice::from_ref(&signer_sig), now).is_err(),
         "one environment alone cannot complete the 2-of-2 root",
@@ -565,6 +805,12 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "deployment custodians sharing one environment must be rejected for threshold >= 2",
+    )?;
+    let excessive_expires = ts(now.as_second() + 731 * 86_400);
+    let sample_dep = same_dep_env.get(..1).ok_or("missing deployment sample")?;
+    check(
+        draft_deployment_root("dep-too-long", sample_dep, 1, excessive_expires, now).is_err(),
+        "deployment draft exceeding max_root_expires_days must be rejected",
     )?;
     let dep = deployment_root("dep-cer", &[&dep_k1, &dep_k2], 2, expires, now)?;
 

@@ -772,7 +772,7 @@ fn session_rules_taint_and_baseline_enforce_non_shadowing_thresholds_url_bounds_
     state.record_outcome(
         &cred,
         &classify_target(cred.action_class, &cred.target),
-        Verdict::StepUp,
+        Verdict::Allow,
     );
     for i in 1..12_i64 {
         let cu = make_att(i, ActionClass::CredUse, "aws_sts");

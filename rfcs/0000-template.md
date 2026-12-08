@@ -19,7 +19,7 @@ One concise paragraph explaining the proposed change and why existing mechanisms
 
 - Data structures, wire/schema additions, CLI/IPC flags, or policy semantics.
 - Dynamic content-driven alignment (`P14`): confirm zero hardcoded domain lists or static enumerations.
-- Upgrade, downgrade, and rollback impact (`lifecycle.toml` and `upgrade-path.json`).
+- Upgrade, downgrade, and rollback impact (`lifecycle.toml` and `contracts/upgrade-path.json`).
 
 ## 4. Security, Privacy, and Tenancy Review
 
