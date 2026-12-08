@@ -901,6 +901,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
             secondary_actions: Vec::new(),
             skill_used: None,
             compaction: false,
+            attributes: std::collections::BTreeMap::new(),
         };
         let receipt =
             policy::evaluate(&attempt, &store.packs, &[], &KillSwitchState::Inactive, now);
@@ -1485,4 +1486,63 @@ async fn concurrent_create_idempotent_aborts_unused_candidate_audit_entry() {
     assert!(!entries.iter().any(|entry| {
         entry.kind == "operator.change.aborted" && entry.target == primary_intent.id
     }));
+}
+
+#[test]
+fn register_deployment_keys_merges_across_replicas_and_preserves_kids() {
+    use grdr_model::{KeyPurpose, SigningKeypairExt as _};
+
+    let app = tenant("MergeKeys", "acc_mk");
+    let second = Organisation::new("Merge Target", OwnerOfRecord::Customer, "opr".into()).unwrap();
+    app.organisation_directory
+        .insert_test_organisation(&second)
+        .unwrap();
+
+    let kp1 = grdr_crypto::SigningKeypair::generate().unwrap();
+    let kp2 = grdr_crypto::SigningKeypair::generate().unwrap();
+    let kp1_info = kp1.public_info_for(&KeyPurpose::fleet_delegable());
+    let kp2_info = kp2.public_info_for(&KeyPurpose::fleet_delegable());
+
+    app.operator_plane
+        .register_deployment_keys(&second.id, std::slice::from_ref(&kp1_info))
+        .unwrap();
+    app.operator_plane
+        .register_deployment_keys(&second.id, std::slice::from_ref(&kp2_info))
+        .unwrap();
+
+    let keys = app.operator_plane.list_deployment_keys().unwrap();
+    assert!(keys.iter().any(|k| k.key_id == kp1_info.key_id));
+    assert!(keys.iter().any(|k| k.key_id == kp2_info.key_id));
+    assert_eq!(
+        app.operator_plane
+            .deployment_key_organisation(&kp1_info.key_id)
+            .unwrap()
+            .as_ref()
+            .map(|(org, _)| org),
+        Some(&second.id)
+    );
+    assert_eq!(
+        app.operator_plane
+            .deployment_key_organisation(&kp2_info.key_id)
+            .unwrap()
+            .as_ref()
+            .map(|(org, _)| org),
+        Some(&second.id)
+    );
+
+    app.operator_plane
+        .remove_deployment_keys(&second.id)
+        .unwrap();
+    assert!(
+        app.operator_plane
+            .deployment_key_organisation(&kp1_info.key_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.operator_plane
+            .deployment_key_organisation(&kp2_info.key_id)
+            .unwrap()
+            .is_none()
+    );
 }

@@ -69,6 +69,15 @@ pub struct DeviceRequestProof {
     pub binding: String,
 }
 
+pub struct SignedDeviceHeaders<'a> {
+    pub target: DeviceRequestTarget<'a>,
+    pub device_id: &'a str,
+    pub certificate: &'a str,
+    pub content_digest: &'a str,
+    pub signature_input: &'a str,
+    pub signature: &'a str,
+}
+
 pub struct SignedDeviceRequest<'a> {
     pub target: DeviceRequestTarget<'a>,
     pub body: &'a [u8],
@@ -228,15 +237,16 @@ impl TransportKeyCertificate {
         Ok(STANDARD.encode(json))
     }
 
-    pub fn deployment_id_from_header_b64(b64: &str) -> Option<String> {
-        let raw = STANDARD.decode(b64.trim()).ok()?;
-        let parsed: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-        parsed
-            .get("deployment_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
+    /// Decode and cryptographically validate a `Grdr-Cert` header value against `now_unix_s`.
+    pub fn from_verified_header_b64(b64: &str, now_unix_s: i64) -> Result<Self, WireError> {
+        let trimmed = b64.trim();
+        if trimmed.len() > 4096 {
+            return Err(invalid_request());
+        }
+        let raw = STANDARD.decode(trimmed).map_err(|_| invalid_request())?;
+        let cert: Self = serde_json::from_slice(&raw).map_err(|_| invalid_request())?;
+        cert.validate(Some(now_unix_s))?;
+        Ok(cert)
     }
 
     pub fn canonical_payload(&self) -> Result<Vec<u8>, WireError> {
@@ -404,7 +414,7 @@ pub fn sign_device_request(
     })
 }
 
-impl SignedDeviceRequest<'_> {
+impl SignedDeviceHeaders<'_> {
     pub fn verify(&self, deployment_id: &str, now: i64) -> Result<DeviceRequestProof, WireError> {
         let bad = invalid_request;
         let params = self.signature_input.strip_prefix("sig1=").ok_or_else(bad)?;
@@ -437,14 +447,10 @@ impl SignedDeviceRequest<'_> {
                 .target
                 .enrol_token
                 .is_some_and(|token| !valid_header_value(token))
-            || self.content_digest != compute_rfc9530_sha256_digest(self.body)
-            || self.certificate.len() > 4096
         {
             return Err(bad());
         }
-        let encoded = STANDARD.decode(self.certificate).map_err(|_| bad())?;
-        let cert: TransportKeyCertificate = serde_json::from_slice(&encoded).map_err(|_| bad())?;
-        cert.validate(Some(now))?;
+        let cert = TransportKeyCertificate::from_verified_header_b64(self.certificate, now)?;
         if self.device_id != cert.device_id
             || cert.deployment_id != deployment_id
             || created < cert.not_before_unix_s
@@ -490,6 +496,28 @@ impl SignedDeviceRequest<'_> {
             expires_at: expires,
             binding: STANDARD.encode(sha256_digest(sig_b64.as_bytes())),
         })
+    }
+}
+
+impl SignedDeviceRequest<'_> {
+    pub fn verify(&self, deployment_id: &str, now: i64) -> Result<DeviceRequestProof, WireError> {
+        if self.content_digest != compute_rfc9530_sha256_digest(self.body) {
+            return Err(invalid_request());
+        }
+        SignedDeviceHeaders {
+            target: DeviceRequestTarget {
+                method: self.target.method,
+                uri: self.target.uri,
+                content_type: self.target.content_type,
+                enrol_token: self.target.enrol_token,
+            },
+            device_id: self.device_id,
+            certificate: self.certificate,
+            content_digest: self.content_digest,
+            signature_input: self.signature_input,
+            signature: self.signature,
+        }
+        .verify(deployment_id, now)
     }
 }
 

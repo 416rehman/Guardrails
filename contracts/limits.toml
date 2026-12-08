@@ -407,6 +407,8 @@ organisation_per_window = 20000
 # Memory bounds of the limiter: one organisation's principals never push out another's.
 buckets_per_organisation = 1024
 organisations_tracked = 10000
+# Hard ceiling per replica on simultaneously open secondary organisations (bounds Postgres pools).
+open_organisations_ceiling = 32
 # Locks that serialise the mutations of one collection of one organisation (AIP-154 If-Match).
 write_lock_stripes = 256
 # AIP-155: an Idempotency-Key is a UUID or another printable key of at most this many characters.

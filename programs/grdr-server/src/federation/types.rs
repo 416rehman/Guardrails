@@ -44,6 +44,7 @@ pub enum DeviceFlowStatus {
     Authorized,
     Denied,
     Expired,
+    Consumed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,8 +203,6 @@ pub struct FederationRuntime {
     pub device_hmac_key: Zeroizing<[u8; 32]>,
     pub snapshot_key: AeadKey,
     pub key_ring: TokenKeyRing,
-    pub device_codes: BTreeMap<String, DeviceCodeRecord>,
-    pub user_code_index: BTreeMap<String, String>,
     pub tenants: BTreeMap<String, TenantFederationState>,
 }
 

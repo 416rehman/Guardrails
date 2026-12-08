@@ -68,7 +68,7 @@ pub(super) fn purge_disk_local(
     Ok(())
 }
 
-pub(super) fn purge_local_files(dir: &Path, org: &OrgId) -> Result<(), CodedError> {
+pub(crate) fn purge_local_files(dir: &Path, org: &OrgId) -> Result<(), CodedError> {
     for name in ORGANISATION_SQLITE_FILES {
         purge_organisation_file(&dir.join(name), org)?;
     }
@@ -87,7 +87,7 @@ pub(super) fn purge_local_files(dir: &Path, org: &OrgId) -> Result<(), CodedErro
     }
 }
 
-pub(super) fn removal_failed(path: &Path, err: &std::io::Error) -> CodedError {
+pub(crate) fn removal_failed(path: &Path, err: &std::io::Error) -> CodedError {
     CodedError::new(
         CODE_STORE_IO,
         format!(

@@ -111,7 +111,13 @@ impl AppState {
                         key_id: None,
                         signature: None,
                     };
-                    let _ = self.signing_key.sign_grant(&mut grant);
+                    self.signing_key.sign_grant(&mut grant).map_err(|_| {
+                        CodedError::new(
+                            grdr_model::error::CODE_STORE_IO,
+                            "Could not sign the approval grant.",
+                            "Check the server signing key and retry.",
+                        )
+                    })?;
                     guard.grants.insert(0, grant);
                     ApprovalState::Approved {
                         grant_id,
@@ -227,7 +233,9 @@ impl AppState {
         &self,
         mut input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
-        if input.scope == KillScope::Organisation && input.target_id.is_empty() {
+        if input.scope == KillScope::Organisation
+            && (input.target_id.is_empty() || input.target_id == "*")
+        {
             input.target_id = self.org_id().to_string();
         }
         if input.action != KillAction::Release || !input.target_id.is_empty() {

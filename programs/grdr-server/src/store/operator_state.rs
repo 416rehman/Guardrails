@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -18,11 +18,10 @@ use jiff::Timestamp;
 use tokio::sync::broadcast;
 
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
+use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::proto_conv::server_health_to_proto;
-use grdr_model::{CodedError, TrustedKeyInfo};
 use grdr_ports::OrgId;
-use grdr_ports::operator_namespaces::{OPERATOR_DEPLOYMENT_KEYS, OPERATOR_ORG_DEPLOYMENTS};
 use grdr_proto::api::overview::GetHealthResponse;
 use grdr_proto::common::{CollectionKind, RevisionMeta};
 use grdr_schema::limits::LimitsConfig;
@@ -32,10 +31,10 @@ use crate::auth::AuthContext;
 use crate::rpc::RpcState;
 
 use super::StorageBackend;
-use super::kv::{DurableKv, Expect, KvError};
+use super::kv::{DurableKv, KvError};
 use super::operator_ceiling::{CeilingCell, OperatorCeiling};
 use super::operator_realm::OperatorRealmStore;
-use super::organisation::{OrganisationDirectory, OrganisationState};
+use super::organisation::OrganisationDirectory;
 
 const OPERATOR_COOKIE_REALM: &str = "bff.operator.v1";
 
@@ -81,6 +80,7 @@ pub struct OperatorPlaneState {
     pub(crate) replica_id: String,
     pub(crate) tenant_port: Arc<Mutex<Option<Arc<dyn TenantPort>>>>,
     pub(crate) delete_locks: Arc<Mutex<BTreeMap<OrgId, Arc<tokio::sync::Mutex<()>>>>>,
+    pub(crate) disk_create_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) org_lifecycle_tx: broadcast::Sender<OrgId>,
 }
 
@@ -146,6 +146,7 @@ impl OperatorPlaneState {
             replica_id: format!("grdr-server/{}", uuid::Uuid::new_v4()),
             tenant_port: Arc::new(Mutex::new(None)),
             delete_locks: Arc::new(Mutex::new(BTreeMap::new())),
+            disk_create_lock: Arc::new(tokio::sync::Mutex::new(())),
             org_lifecycle_tx: broadcast::channel(64).0,
         })
     }
@@ -194,212 +195,6 @@ impl OperatorPlaneState {
         }
     }
 
-    pub(crate) fn register_deployment_keys(
-        &self,
-        org: &OrgId,
-        keys: &[TrustedKeyInfo],
-    ) -> Result<(), CodedError> {
-        let existing = self
-            .kv
-            .get::<Vec<TrustedKeyInfo>>(OPERATOR_DEPLOYMENT_KEYS, org.as_str())
-            .map_err(kv_error)?;
-        self.kv
-            .put(OPERATOR_DEPLOYMENT_KEYS, org.as_str(), Expect::Any, &keys)
-            .map(|_| ())
-            .map_err(kv_error)?;
-        if let Some(previous) = existing {
-            for old in previous.value {
-                if !keys.iter().any(|k| k.key_id == old.key_id) {
-                    let _ = self.kv.delete(
-                        OPERATOR_ORG_DEPLOYMENTS,
-                        &deployment_key_org_key(&old.key_id),
-                    );
-                }
-            }
-        }
-        for key in keys {
-            let org_str = org.as_str().to_owned();
-            self.kv
-                .put(
-                    OPERATOR_ORG_DEPLOYMENTS,
-                    &deployment_key_org_key(&key.key_id),
-                    Expect::Any,
-                    &org_str,
-                )
-                .map_err(kv_error)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn remove_deployment_keys(&self, org: &OrgId) -> Result<(), CodedError> {
-        if let Some(stored) = self
-            .kv
-            .get::<Vec<TrustedKeyInfo>>(OPERATOR_DEPLOYMENT_KEYS, org.as_str())
-            .map_err(kv_error)?
-        {
-            for key in stored.value {
-                self.kv
-                    .delete(
-                        OPERATOR_ORG_DEPLOYMENTS,
-                        &deployment_key_org_key(&key.key_id),
-                    )
-                    .map_err(kv_error)?;
-            }
-        }
-        if let Some(dep) = self
-            .kv
-            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &org_deployment_key(org))
-            .map_err(kv_error)?
-        {
-            self.kv
-                .delete(OPERATOR_ORG_DEPLOYMENTS, &deployment_org_key(&dep.value))
-                .map_err(kv_error)?;
-            self.kv
-                .delete(OPERATOR_ORG_DEPLOYMENTS, &org_deployment_key(org))
-                .map_err(kv_error)?;
-        }
-        self.kv
-            .delete(OPERATOR_DEPLOYMENT_KEYS, org.as_str())
-            .map_err(kv_error)
-    }
-
-    pub(crate) fn ensure_organisation_deployment_id(
-        &self,
-        org: &OrgId,
-        local_dir: Option<&Path>,
-    ) -> Result<String, CodedError> {
-        let org_key = org_deployment_key(org);
-        let org_str = org.as_str().to_owned();
-        if let Some(existing) = self
-            .kv
-            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &org_key)
-            .map_err(kv_error)?
-        {
-            if let Some(dir) = local_dir {
-                let path = dir.join(grdr_server_config::state_layout::DEPLOYMENT_ID_FILE);
-                if std::fs::read_to_string(&path)
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    != Some(existing.value.clone())
-                {
-                    crate::fleet_reply::write_deployment_id(dir, &existing.value)?;
-                }
-            }
-            self.kv
-                .put(
-                    OPERATOR_ORG_DEPLOYMENTS,
-                    &deployment_org_key(&existing.value),
-                    Expect::Any,
-                    &org_str,
-                )
-                .map_err(kv_error)?;
-            return Ok(existing.value);
-        }
-        let proposed = crate::fleet_reply::load_or_create_deployment_id(local_dir)?;
-        match self.kv.put(
-            OPERATOR_ORG_DEPLOYMENTS,
-            &org_key,
-            Expect::Absent,
-            &proposed,
-        ) {
-            Ok(_) => {
-                self.kv
-                    .put(
-                        OPERATOR_ORG_DEPLOYMENTS,
-                        &deployment_org_key(&proposed),
-                        Expect::Any,
-                        &org_str,
-                    )
-                    .map_err(kv_error)?;
-                Ok(proposed)
-            }
-            Err(KvError::Mismatch { .. }) => {
-                let winner = self
-                    .kv
-                    .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &org_key)
-                    .map_err(kv_error)?
-                    .ok_or_else(|| kv_error(KvError::Mismatch { current: None }))?
-                    .value;
-                if let Some(dir) = local_dir
-                    && winner != proposed
-                {
-                    crate::fleet_reply::write_deployment_id(dir, &winner)?;
-                }
-                self.kv
-                    .put(
-                        OPERATOR_ORG_DEPLOYMENTS,
-                        &deployment_org_key(&winner),
-                        Expect::Any,
-                        &org_str,
-                    )
-                    .map_err(kv_error)?;
-                Ok(winner)
-            }
-            Err(err) => Err(kv_error(err)),
-        }
-    }
-
-    pub(crate) fn deployment_organisation(
-        &self,
-        deployment_id: &str,
-    ) -> Result<Option<OrgId>, CodedError> {
-        let Some(stored) = self
-            .kv
-            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &deployment_org_key(deployment_id))
-            .map_err(kv_error)?
-        else {
-            return Ok(None);
-        };
-        Ok(OrgId::new(stored.value).ok())
-    }
-
-    pub(crate) fn deployment_key_organisation(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<(OrgId, TrustedKeyInfo)>, CodedError> {
-        let Some(org_entry) = self
-            .kv
-            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &deployment_key_org_key(key_id))
-            .map_err(kv_error)?
-        else {
-            return Ok(None);
-        };
-        let Ok(org) = OrgId::new(org_entry.value) else {
-            return Ok(None);
-        };
-        let Some(keys) = self
-            .kv
-            .get::<Vec<TrustedKeyInfo>>(OPERATOR_DEPLOYMENT_KEYS, org.as_str())
-            .map_err(kv_error)?
-        else {
-            return Ok(None);
-        };
-        Ok(keys
-            .value
-            .into_iter()
-            .find(|key| key.key_id == key_id)
-            .map(|key| (org, key)))
-    }
-
-    pub(crate) fn list_deployment_keys(&self) -> Result<Vec<TrustedKeyInfo>, CodedError> {
-        let mut keys = Vec::new();
-        for org in self.organisation_directory.list()? {
-            if org.state == OrganisationState::Deleted {
-                continue;
-            }
-            let stored = self
-                .kv
-                .get::<Vec<TrustedKeyInfo>>(OPERATOR_DEPLOYMENT_KEYS, org.id.as_str())
-                .map_err(kv_error)?;
-            for key in stored.map(|entry| entry.value).unwrap_or_default() {
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-        Ok(keys)
-    }
-
     pub(crate) fn delete_lock_for(&self, org: &OrgId) -> Arc<tokio::sync::Mutex<()>> {
         if let Ok(mut locks) = self.delete_locks.lock() {
             return locks
@@ -445,7 +240,7 @@ fn key_error(message: String) -> CodedError {
     )
 }
 
-fn kv_error(err: KvError) -> CodedError {
+pub(super) fn kv_error(err: KvError) -> CodedError {
     match err {
         KvError::Storage(coded) => coded,
         KvError::Mismatch { .. } => CodedError::new(
@@ -454,16 +249,4 @@ fn kv_error(err: KvError) -> CodedError {
             "Retry the operator request.",
         ),
     }
-}
-
-fn org_deployment_key(org: &OrgId) -> String {
-    format!("org/{}", org.as_str())
-}
-
-fn deployment_org_key(deployment_id: &str) -> String {
-    format!("dep/{deployment_id}")
-}
-
-fn deployment_key_org_key(key_id: &str) -> String {
-    format!("kid/{key_id}")
 }

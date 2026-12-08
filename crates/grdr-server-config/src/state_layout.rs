@@ -41,12 +41,6 @@ pub const CLUSTER_OBJECTS_SUBDIR: &str = "blobs";
 /// for the embedded profile, in the database lease table for the cluster profiles.
 pub const EVENT_STORE_LEASE: &str = "event-store";
 
-/// The event-store writer lease of one organisation, so organisations sharing a cluster
-/// database never contend for one writer.
-pub fn event_store_lease(organisation: &str) -> String {
-    format!("{EVENT_STORE_LEASE}/{organisation}")
-}
-
 /// The deployment-scoped lease `grdr server migrate` holds in the target database until the
 /// import completes; a cluster server refuses to start while it is held.
 pub const IMPORT_LEASE: &str = "server-migrate-import";
@@ -159,6 +153,13 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     ),
 ];
 
+/// The object-store and state directories of an `ha` or `distributed` server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterDirs {
+    pub object_store_dir: PathBuf,
+    pub state_dir: PathBuf,
+}
+
 const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> LayoutEntry {
     LayoutEntry {
         name,
@@ -169,6 +170,12 @@ const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> Lay
 
 const fn state(home: ClusterHome) -> Migration {
     Migration::Copy(home)
+}
+
+/// The event-store writer lease of one organisation, so organisations sharing a cluster
+/// database never contend for one writer.
+pub fn event_store_lease(organisation: &str) -> String {
+    format!("{EVENT_STORE_LEASE}/{organisation}")
 }
 
 /// The layout entry a directory entry name belongs to, counting SQLite sidecar files as
@@ -196,13 +203,6 @@ pub fn refuse_unfinished_import<J: JobPort + ?Sized>(
         )),
         LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
     }
-}
-
-/// The object-store and state directories of an `ha` or `distributed` server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterDirs {
-    pub object_store_dir: PathBuf,
-    pub state_dir: PathBuf,
 }
 
 /// Resolves the cluster directories from `server.data_dir` and `storage.object_store.dir`

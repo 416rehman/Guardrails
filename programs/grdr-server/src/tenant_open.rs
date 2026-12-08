@@ -14,10 +14,9 @@
 //! Replicas therefore:
 //! - Never open secondary organisations eagerly during periodic `reconcile`.
 //! - Never open or query the directory for unauthenticated `x-grdr-org` / `?org_id=` hints.
-//! - Open secondary organisations only on verified credential demand (`Target::Credential`),
-//!   capped at `limits.server.rpc.organisations_tracked.clamp(1, OPEN_ORG_PG_POOL_CEILING)` open
-//!   secondary organisations per replica (ceiling 32 => <= 256 Postgres pool connections per
-//!   replica) using least-recently-used eviction via `close()`.
+//! - Open secondary organisations only on verified credential demand (`Target::Verified`),
+//!   capped at `limits.server.rpc.organisations_tracked.clamp(1, limits.server.rpc.open_organisations_ceiling)`
+//!   open secondary organisations per replica using least-recently-used eviction via `close()`.
 
 use std::sync::{Arc, Weak};
 
@@ -36,20 +35,13 @@ use crate::routes::build_console_router_with_federation;
 use crate::rpc::permission_denied_err;
 use crate::store::organisation::Organisation;
 use crate::store::outbox::OutboxWorker;
-use crate::store::{AppState, LeaseStart, StorageBackend};
-
-/// Hard ceiling per replica on simultaneously open secondary organisations (32 * 8-conn pool = 256
-/// connections max alongside `limits.server.rpc.organisations_tracked`).
-const OPEN_ORG_PG_POOL_CEILING: usize = 32;
+use crate::store::{AppState, LeaseStart, OpenOrganisationArgs, StorageBackend};
 
 impl TenantListener {
     fn max_open_organisations(&self) -> usize {
-        self.primary
-            .limits
-            .server
-            .rpc
-            .organisations_tracked
-            .clamp(1, OPEN_ORG_PG_POOL_CEILING)
+        let rpc = &self.primary.limits.server.rpc;
+        rpc.organisations_tracked
+            .clamp(1, rpc.open_organisations_ceiling.max(1))
     }
 
     async fn touch_lru(&self, id: &OrgId) {
@@ -189,14 +181,7 @@ impl TenantListener {
                 return Ok(());
             }
         }
-        let flight = self
-            .opening
-            .lock()
-            .await
-            .entry(record.id.clone())
-            .or_default()
-            .clone();
-        let _opening = flight.lock().await;
+        let _disk_guard = self.disk_primary_lock.lock().await;
         let Some(latest) = self.primary.organisation_directory.initial()? else {
             return Ok(());
         };
@@ -278,9 +263,9 @@ impl TenantListener {
             self.touch_lru(&id).await;
             return Ok(router);
         }
+        let backend = self.primary.operator_plane.backend.for_organisation(&id)?;
         let keep_slots = self.max_open_organisations().saturating_sub(1);
         self.evict_if_over_budget(keep_slots).await;
-        let backend = self.primary.operator_plane.backend.for_organisation(&id)?;
         let mut security = self.security.clone();
         security.api_token = None;
         security.console_launch = None;
@@ -318,20 +303,20 @@ impl TenantListener {
         let bus_credentials = self.primary.boot_bus_credentials.clone();
         let object_store_endpoint = self.primary.boot_object_store_endpoint.clone();
         let app = tokio::task::spawn_blocking(move || {
-            AppState::open_organisation_with_dir_lock(
+            AppState::open_organisation_with_operator(OpenOrganisationArgs {
                 backend,
-                record,
-                directory,
-                operator,
-                crate::store::SeedMode::Empty,
-                crate::store::BackendTrust {
+                organisation: record,
+                organisation_directory: directory,
+                operator_plane: operator,
+                seed: crate::store::SeedMode::Empty,
+                trust: crate::store::BackendTrust {
                     ca_pem: ca_pem.as_deref(),
                     bus_credentials: bus_credentials.as_deref().map(|secret| secret.as_str()),
                     object_store_endpoint: object_store_endpoint.as_deref(),
                 },
                 lease_start,
                 reused_dir_lock,
-            )
+            })
         })
         .await
         .map_err(join_failed)??;
@@ -485,6 +470,7 @@ mod tests {
             declared_webhook_orgs: BTreeMap::new(),
             webhook_orgs: Mutex::new(BTreeMap::new()),
             opening: Mutex::new(BTreeMap::new()),
+            disk_primary_lock: Mutex::new(()),
             web_dir: None,
             security,
         })
@@ -656,6 +642,7 @@ mod tests {
             declared_webhook_orgs: declared.clone(),
             webhook_orgs: Mutex::new(declared),
             opening: Mutex::new(BTreeMap::new()),
+            disk_primary_lock: Mutex::new(()),
             web_dir: None,
             security: ServerSecurityConfig::default(),
         });
@@ -671,26 +658,96 @@ mod tests {
             Some(&None)
         );
 
-        // Device cert resolves unopened org_b as Target::Verified across replicas; unrecognised cert
-        // with x-grdr-org stays Target::Hint.
+        // Unauthenticated grdr-cert alone must never resolve Target::Verified; spoofed x-grdr-org
+        // stays Target::Hint. An enrolled device with a valid RFC 9421 signature resolves cold.
         let device_kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        let transport_kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        let dev_id = grdr_wire::device_request::device_id_for_key(&device_kp.public_key_b64());
         let now_s = jiff::Timestamp::now().as_second();
-        let cert = grdr_wire::device_request::TransportKeyCertificate::issue(
-            &kp, "dev-b-1", &dep_r2, &device_kp, now_s, 3600,
+        let unauth_cert = grdr_wire::device_request::TransportKeyCertificate::issue(
+            &kp,
+            "dev-b-unauth",
+            &dep_r2,
+            &transport_kp,
+            now_s,
+            3600,
         )
         .unwrap();
-        let mut dev_headers = axum::http::HeaderMap::new();
-        dev_headers.insert("grdr-cert", cert.to_header_b64().unwrap().parse().unwrap());
+        let unauth_req = axum::extract::Request::builder()
+            .method("POST")
+            .uri(grdr_wire::device_request::CHECKIN_PATH)
+            .header("grdr-cert", unauth_cert.to_header_b64().unwrap())
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert!(
+            super::super::tenant_dispatch::resolve_device_org(
+                &listener,
+                &unauth_req,
+                grdr_wire::device_request::CHECKIN_PATH,
+            )
+            .is_none()
+        );
+
+        let spoofed_req = axum::extract::Request::builder()
+            .method("POST")
+            .uri(grdr_wire::device_request::CHECKIN_PATH)
+            .header("x-grdr-org", org_b.id.as_str())
+            .body(axum::body::Body::empty())
+            .unwrap();
         assert!(matches!(
-            super::super::tenant_dispatch::resolve_device_org(&listener, &dev_headers).await,
-            Some(Target::Verified(ref id)) if id == org_b.id.as_str()
+            super::super::tenant_dispatch::resolve_device_org(
+                &listener,
+                &spoofed_req,
+                grdr_wire::device_request::CHECKIN_PATH,
+            ),
+            Some(Target::Hint(ref id)) if id == org_b.id.as_str()
         ));
 
-        let mut spoofed_headers = axum::http::HeaderMap::new();
-        spoofed_headers.insert("x-grdr-org", org_b.id.as_str().parse().unwrap());
+        let dev_info =
+            grdr_model::TrustedKeyInfo::device_key(device_kp.key_id(), device_kp.public_key_b64());
+        primary
+            .operator_plane
+            .register_enrolled_device(&dep_r2, &org_b.id, &dev_id, &dev_info)
+            .unwrap();
+        let enrolled_cert = grdr_wire::device_request::TransportKeyCertificate::issue(
+            &device_kp,
+            &dev_id,
+            &dep_r2,
+            &transport_kp,
+            now_s,
+            3600,
+        )
+        .unwrap();
+        let signed = grdr_wire::device_request::sign_device_request(
+            &transport_kp,
+            &enrolled_cert,
+            grdr_wire::device_request::DeviceRequestTarget {
+                method: "POST",
+                uri: &format!(
+                    "https://fleet.example.test{}",
+                    grdr_wire::device_request::CHECKIN_PATH
+                ),
+                content_type: "application/json",
+                enrol_token: None,
+            },
+            b"{}",
+            now_s,
+            Some("nonce-verified-cold"),
+        )
+        .unwrap();
+        let signed_req = crate::device_auth_tests::request_with_proof(
+            grdr_wire::device_request::CHECKIN_PATH,
+            b"{}".to_vec(),
+            &signed,
+            None,
+        );
         assert!(matches!(
-            super::super::tenant_dispatch::resolve_device_org(&listener, &spoofed_headers).await,
-            Some(Target::Hint(ref id)) if id == org_b.id.as_str()
+            super::super::tenant_dispatch::resolve_device_org(
+                &listener,
+                &signed_req,
+                grdr_wire::device_request::CHECKIN_PATH,
+            ),
+            Some(Target::Verified(ref id)) if id == org_b.id.as_str()
         ));
 
         // Signed JWT resolves org_b via OPERATOR_DEPLOYMENT_KEYS; tampered JWT is rejected.
@@ -714,23 +771,49 @@ mod tests {
         let ring = grdr_identity::jwt_keys::TokenKeyRing::from_active(Arc::new(kp.clone()));
         let jwt = ring.sign_jwt("at+jwt", &claims).unwrap();
         assert_eq!(
-            super::super::tenant_dispatch::resolve_operator_jwt_org(&listener, &jwt).as_deref(),
+            super::super::tenant_dispatch::resolve_operator_jwt_org_for_test(&listener, &jwt)
+                .as_deref(),
             Some(org_b.id.as_str())
         );
         let tampered = format!("{jwt}x");
         assert_eq!(
-            super::super::tenant_dispatch::resolve_operator_jwt_org(&listener, &tampered),
+            super::super::tenant_dispatch::resolve_operator_jwt_org_for_test(&listener, &tampered),
             None
         );
 
-        // Device code containing dep_id resolves as Target::Verified cold on another replica.
-        let dc_req = axum::extract::Request::builder()
+        // Fabricated device_code never promotes to Target::Verified; real issued device_code does.
+        let bogus_dc_req = axum::extract::Request::builder()
             .method("POST")
             .uri("/oauth2/token")
             .body(axum::body::Body::from(
                 serde_json::json!({
                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
                     "device_code": format!("dvc_{dep_r2}_0123456789abcdef"),
+                    "client_id": "cli_test"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (_, bogus_target) = super::super::tenant_dispatch::resolve_federation_body_org(
+            &listener,
+            bogus_dc_req,
+            None,
+        )
+        .await;
+        assert!(!matches!(bogus_target, Some(Target::Verified(_))));
+
+        let real_dc = format!("dvc_{dep_r2}_livecode0123456789abcdef");
+        primary
+            .operator_plane
+            .register_device_code(&org_b.id, &real_dc, now_s + 300)
+            .unwrap();
+        let dc_req = axum::extract::Request::builder()
+            .method("POST")
+            .uri("/oauth2/token")
+            .body(axum::body::Body::from(
+                serde_json::json!({
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "device_code": real_dc,
                     "client_id": "cli_test"
                 })
                 .to_string(),
@@ -815,6 +898,353 @@ mod tests {
                 .deployment_key_organisation(kp.key_id())
                 .unwrap()
                 .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn evicted_secondary_org_enrols_via_console_deployment_key_and_unverified_dep_id_cannot_evict()
+     {
+        use crate::auth::PrincipalIdentity;
+        use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
+        use tower::ServiceExt as _;
+
+        let dir = std::env::temp_dir().join(format!("grdr-b4-h1-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary_org =
+            Organisation::new("Primary", OwnerOfRecord::Customer, "opr".into()).unwrap();
+        let directory = Arc::new(
+            crate::store::organisation::OrganisationDirectory::open_embedded(Some(&dir)).unwrap(),
+        );
+        directory.insert_initial(&primary_org).unwrap();
+
+        let limits = Arc::new(grdr_schema::limits::load_embedded_limits().unwrap());
+        let operator = Arc::new(
+            crate::store::OperatorPlaneState::open(
+                &StorageBackend::Memory,
+                directory.clone(),
+                limits,
+            )
+            .unwrap(),
+        );
+        let mut primary = AppState::open_organisation_with_operator(OpenOrganisationArgs {
+            backend: StorageBackend::Memory,
+            organisation: primary_org,
+            organisation_directory: directory.clone(),
+            operator_plane: operator,
+            seed: crate::store::SeedMode::Empty,
+            trust: crate::store::BackendTrust::default(),
+            lease_start: LeaseStart::AwaitExpiry,
+            reused_dir_lock: None,
+        })
+        .unwrap();
+        let mut custom_limits = (*primary.limits).clone();
+        custom_limits.server.rpc.organisations_tracked = 1;
+        primary.limits = Arc::new(custom_limits);
+
+        let mut org_b =
+            Organisation::new("Secondary B", OwnerOfRecord::Customer, "opr".into()).unwrap();
+        org_b.id = OrgId::new("org_evict_b").unwrap();
+        let mut org_c =
+            Organisation::new("Secondary C", OwnerOfRecord::Customer, "opr".into()).unwrap();
+        org_c.id = OrgId::new("org_evict_c").unwrap();
+        directory.insert_test_organisation(&org_b).unwrap();
+        directory.insert_test_organisation(&org_c).unwrap();
+
+        let org_b_app = AppState::open_organisation_with_operator(OpenOrganisationArgs {
+            backend: StorageBackend::Memory,
+            organisation: org_b.clone(),
+            organisation_directory: directory.clone(),
+            operator_plane: primary.operator_plane.clone(),
+            seed: crate::store::SeedMode::Empty,
+            trust: crate::store::BackendTrust::default(),
+            lease_start: LeaseStart::AwaitExpiry,
+            reused_dir_lock: None,
+        })
+        .unwrap();
+        let org_c_app = AppState::open_organisation_with_operator(OpenOrganisationArgs {
+            backend: StorageBackend::Memory,
+            organisation: org_c.clone(),
+            organisation_directory: directory.clone(),
+            operator_plane: primary.operator_plane.clone(),
+            seed: crate::store::SeedMode::Empty,
+            trust: crate::store::BackendTrust::default(),
+            lease_start: LeaseStart::AwaitExpiry,
+            reused_dir_lock: None,
+        })
+        .unwrap();
+        let mut security = ServerSecurityConfig {
+            api_token: Some("primary-console".into()),
+            ..Default::default()
+        };
+        security.principal_tokens.insert(
+            "tok-b".into(),
+            PrincipalIdentity {
+                principal_id: "acc_b".into(),
+                tenant_id: org_b.id.to_string(),
+                plane: AuthPlane::Console,
+                scopes: vec![
+                    "connect:write".into(),
+                    "inventory:read".into(),
+                    "keys:write".into(),
+                ],
+                assurance: crate::auth::ConfirmAssertion::None,
+            },
+        );
+        security.principal_tokens.insert(
+            "tok-c".into(),
+            PrincipalIdentity {
+                principal_id: "acc_c".into(),
+                tenant_id: org_c.id.to_string(),
+                plane: AuthPlane::Console,
+                scopes: vec![
+                    "connect:write".into(),
+                    "inventory:read".into(),
+                    "keys:write".into(),
+                ],
+                assurance: crate::auth::ConfirmAssertion::None,
+            },
+        );
+        let mut org_b_sec = security.clone();
+        org_b_sec.api_token = None;
+        org_b_sec
+            .principal_tokens
+            .retain(|_, p| p.tenant_id == org_b.id.as_str());
+        let org_b_router = crate::routes::build_console_router_with_federation(
+            org_b_app.clone(),
+            None,
+            org_b_sec,
+            FederationState::from_app(org_b_app.clone()),
+        );
+        let mut org_c_sec = security.clone();
+        org_c_sec.api_token = None;
+        org_c_sec
+            .principal_tokens
+            .retain(|_, p| p.tenant_id == org_c.id.as_str());
+        let org_c_router = crate::routes::build_console_router_with_federation(
+            org_c_app.clone(),
+            None,
+            org_c_sec,
+            FederationState::from_app(org_c_app.clone()),
+        );
+        let (listener, router) = super::super::tenant_dispatch::build_tenant_listener_with_state(
+            primary.clone(),
+            None,
+            security,
+            FederationState::from_app(primary.clone()),
+        );
+        listener
+            .others
+            .lock()
+            .await
+            .insert(org_b.id.clone(), org_b_router.clone());
+        listener.touch_lru(&org_b.id).await;
+
+        // Issue a Console deployment key for org_b, verify routing hash exists, then evict org_b by opening org_c.
+        let create_key_req = axum::extract::Request::post(
+            "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
+        )
+        .header("authorization", "Bearer tok-b")
+        .header("content-type", "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed")
+        .body(axum::body::Body::from(
+            serde_json::json!({
+                "label": "Secondary Fleet",
+                "installProfile": "user",
+                "maxUses": 3,
+                "ttlDays": 1
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        let key_res = router.clone().oneshot(create_key_req).await.unwrap();
+        let key_status = key_res.status();
+        let key_bytes = axum::body::to_bytes(key_res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            key_status,
+            axum::http::StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&key_bytes)
+        );
+        let key_json: serde_json::Value = serde_json::from_slice(&key_bytes).unwrap();
+        let plaintext_token = key_json["plaintextToken"].as_str().unwrap().to_owned();
+        let key_id = key_json["key"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            primary
+                .operator_plane
+                .enrolment_token_organisation(&plaintext_token)
+                .unwrap(),
+            Some(org_b.id.clone())
+        );
+        let dep_b = primary
+            .operator_plane
+            .ensure_organisation_deployment_id(&org_b.id, None)
+            .unwrap();
+        let dep_c = primary
+            .operator_plane
+            .ensure_organisation_deployment_id(&org_c.id, None)
+            .unwrap();
+
+        listener
+            .others
+            .lock()
+            .await
+            .insert(org_c.id.clone(), org_c_router);
+        listener.touch_lru(&org_c.id).await;
+        listener.evict_if_over_budget(1).await;
+        assert!(primary.tenant_routers.lock().await.contains_key(&org_c.id));
+        assert!(!primary.tenant_routers.lock().await.contains_key(&org_b.id));
+
+        // H1: unauthenticated grdr-cert and fabricated device_code with dep_b must NOT resolve Verified, open org_b, or evict org_c.
+        let bogus_kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        let bogus_cert = grdr_wire::device_request::TransportKeyCertificate::issue(
+            &bogus_kp,
+            "dev-bogus",
+            &dep_b,
+            &bogus_kp,
+            jiff::Timestamp::now().as_second(),
+            600,
+        )
+        .unwrap();
+        let unauth_checkin_probe = axum::extract::Request::post(CHECKIN_PATH)
+            .header("grdr-cert", bogus_cert.to_header_b64().unwrap())
+            .header("grdr-device", "dev-bogus")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert!(
+            super::super::tenant_dispatch::resolve_device_org(
+                &listener,
+                &unauth_checkin_probe,
+                CHECKIN_PATH,
+            )
+            .is_none()
+        );
+        let unauth_checkin = axum::extract::Request::post(CHECKIN_PATH)
+            .header("grdr-cert", bogus_cert.to_header_b64().unwrap())
+            .header("grdr-device", "dev-bogus")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let _unauth_res = router.clone().oneshot(unauth_checkin).await.unwrap();
+        assert!(primary.tenant_routers.lock().await.contains_key(&org_c.id));
+        assert!(!primary.tenant_routers.lock().await.contains_key(&org_b.id));
+
+        let forged_dc_body = serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": format!("dvc_{dep_b}_forged0123456789abcdef"),
+            "client_id": "cli_forged"
+        })
+        .to_string();
+        let forged_dc_probe = axum::extract::Request::post("/oauth2/token")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(forged_dc_body.clone()))
+            .unwrap();
+        let (_, forged_target) = super::super::tenant_dispatch::resolve_federation_body_org(
+            &listener,
+            forged_dc_probe,
+            None,
+        )
+        .await;
+        assert!(!matches!(forged_target, Some(Target::Verified(_))));
+        let forged_dc = axum::extract::Request::post("/oauth2/token")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(forged_dc_body))
+            .unwrap();
+        let _forged_dc_res = router.clone().oneshot(forged_dc).await.unwrap();
+        assert!(primary.tenant_routers.lock().await.contains_key(&org_c.id));
+        assert!(!primary.tenant_routers.lock().await.contains_key(&org_b.id));
+
+        // B4: EnrolDevice with Console deployment key (and no x-grdr-org hint!) resolves org_b even while evicted.
+        let endpoint_b = crate::device_auth_tests::TestEndpoint::named(&org_b_app, "dev-evicted-b");
+        let enrol_probe = endpoint_b.request(
+            ENROL_DEVICE_PATH,
+            &endpoint_b.report("host-evicted-b"),
+            Some(&plaintext_token),
+        );
+        assert_eq!(
+            super::super::tenant_dispatch::resolve_credential_org(
+                &listener,
+                &enrol_probe,
+                ENROL_DEVICE_PATH,
+                primary.org_id(),
+            ),
+            Some(org_b.id.to_string())
+        );
+        let enrol_req = endpoint_b.request(
+            ENROL_DEVICE_PATH,
+            &endpoint_b.report("host-evicted-b"),
+            Some(&plaintext_token),
+        );
+        let enrol_res = org_b_router.clone().oneshot(enrol_req).await.unwrap();
+        assert_eq!(enrol_res.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            primary
+                .operator_plane
+                .enrolled_device_organisation(&dep_b, &endpoint_b.id)
+                .unwrap()
+                .map(|(org, _)| org),
+            Some(org_b.id.clone())
+        );
+        assert!(matches!(
+            super::super::tenant_dispatch::resolve_device_org(
+                &listener,
+                &endpoint_b.request(CHECKIN_PATH, &endpoint_b.report("host-evicted-b"), None),
+                CHECKIN_PATH,
+            ),
+            Some(Target::Verified(ref id)) if id == org_b.id.as_str()
+        ));
+        assert_eq!(
+            primary
+                .operator_plane
+                .deployment_organisation(&dep_c)
+                .unwrap(),
+            Some(org_c.id)
+        );
+
+        // Revoking the deployment key unregisters its operator routing token hash.
+        listener
+            .others
+            .lock()
+            .await
+            .insert(org_b.id.clone(), org_b_router);
+        let revoke_req = axum::extract::Request::post(
+            "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
+        )
+        .header("authorization", "Bearer tok-b")
+        .header("content-type", "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed")
+        .body(axum::body::Body::from(
+            serde_json::json!({"id": key_id}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(
+            router.clone().oneshot(revoke_req).await.unwrap().status(),
+            axum::http::StatusCode::OK
+        );
+        assert_eq!(
+            primary
+                .operator_plane
+                .enrolment_token_organisation(&plaintext_token)
+                .unwrap(),
+            None
+        );
+        let enrol_after_revoke = endpoint_b.request(
+            ENROL_DEVICE_PATH,
+            &endpoint_b.report("host-evicted-b"),
+            Some(&plaintext_token),
+        );
+        assert_eq!(
+            super::super::tenant_dispatch::resolve_credential_org(
+                &listener,
+                &enrol_after_revoke,
+                ENROL_DEVICE_PATH,
+                primary.org_id(),
+            ),
+            None
         );
 
         let _ = std::fs::remove_dir_all(&dir);

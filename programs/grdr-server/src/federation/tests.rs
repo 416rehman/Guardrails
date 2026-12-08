@@ -2538,3 +2538,191 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn device_code_cross_replica_visibility_and_single_use_cas_consumption() {
+    let rep1 =
+        crate::store::organisation_tests::tenant_with_id("MultiReplica", "usr_rep", "org-default");
+    let mut rep2 =
+        crate::store::organisation_tests::tenant_with_id("MultiReplica", "usr_rep", "org-default");
+    rep2.kv = rep1.kv.clone();
+    rep2.operator_plane = rep1.operator_plane.clone();
+
+    let fed1 = FederationState::from_app(rep1.clone());
+    let fed2 = FederationState::from_app(rep2.clone());
+    let app1 = routes::build_console_router_with_federation(
+        rep1.clone(),
+        None,
+        test_security_config(),
+        fed1.clone(),
+    );
+    let app2 = routes::build_console_router_with_federation(
+        rep2.clone(),
+        None,
+        test_security_config(),
+        fed2.clone(),
+    );
+    let auth_tok = Some("console-secret");
+
+    // 1) Issue on Replica 1, authorize on Replica 2, then race two concurrent token polls across both.
+    let (st_dev, dev) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({"client_id": "cli_multi", "scope": "broker:lease"})),
+    )
+    .await;
+    assert_eq!(st_dev, StatusCode::OK, "{dev}");
+    let dvc = dev["device_code"].as_str().expect("device_code").to_owned();
+    let usr = dev["user_code"].as_str().expect("user_code").to_owned();
+
+    let (st_pending, _) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_multi",
+            "device_code": dvc,
+        })),
+    )
+    .await;
+    assert_eq!(st_pending, StatusCode::BAD_REQUEST);
+
+    let (st_authz, _) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/device_authorize",
+        auth_tok,
+        &[],
+        Some(serde_json::json!({
+            "user_code": usr,
+            "os_username": "alice_local",
+            "idp_subject": "alice@multi.test",
+            "approve": true
+        })),
+    )
+    .await;
+    assert_eq!(st_authz, StatusCode::OK);
+
+    let req_body = serde_json::json!({
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "client_id": "cli_multi",
+        "device_code": dvc,
+        "instance_agi_id": "agi_race_1"
+    });
+    let ((st1, b1), (st2, b2)) = tokio::join!(
+        send_json(
+            &app1,
+            "POST",
+            "/oauth2/token",
+            None,
+            &[],
+            Some(req_body.clone())
+        ),
+        send_json(&app2, "POST", "/oauth2/token", None, &[], Some(req_body)),
+    );
+    let statuses = [st1, st2];
+    assert_eq!(
+        statuses.iter().filter(|&&s| s == StatusCode::OK).count(),
+        1,
+        "exactly one replica may mint a token: ({st1}: {b1}, {st2}: {b2})"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|&&s| s == StatusCode::NOT_FOUND)
+            .count(),
+        1,
+        "losing replica must observe consumed device_code: ({st1}: {b1}, {st2}: {b2})"
+    );
+
+    // 2) Denial on Replica 2 is visible immediately on Replica 1.
+    let (st_den_dev, den_dev) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({"client_id": "cli_multi", "scope": "broker:lease"})),
+    )
+    .await;
+    assert_eq!(st_den_dev, StatusCode::OK);
+    let den_dvc = den_dev["device_code"].as_str().expect("dvc").to_owned();
+    let den_usr = den_dev["user_code"].as_str().expect("usr").to_owned();
+    let (st_deny, _) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/device_authorize",
+        auth_tok,
+        &[],
+        Some(serde_json::json!({
+            "user_code": den_usr,
+            "os_username": "alice_local",
+            "idp_subject": "alice@multi.test",
+            "approve": false
+        })),
+    )
+    .await;
+    assert_eq!(st_deny, StatusCode::FORBIDDEN);
+    let (st_poll_denied, poll_denied) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_multi",
+            "device_code": den_dvc,
+        })),
+    )
+    .await;
+    assert_eq!(st_poll_denied, StatusCode::BAD_REQUEST, "{poll_denied}");
+
+    // 3) Expiry in shared KV is observed immediately by Replica 2 without local cache interference.
+    let (st_exp_dev, exp_dev) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({"client_id": "cli_multi", "scope": "broker:lease"})),
+    )
+    .await;
+    assert_eq!(st_exp_dev, StatusCode::OK);
+    let exp_dvc = exp_dev["device_code"].as_str().expect("dvc").to_owned();
+    let kv_key = format!("dvc/{exp_dvc}");
+    let mut stored = rep1
+        .kv
+        .get::<super::types::DeviceCodeRecord>("federation.device_codes.v1", &kv_key)
+        .unwrap()
+        .unwrap();
+    stored.value.expires_at = Timestamp::now().as_second().saturating_sub(10);
+    rep1.kv
+        .put(
+            "federation.device_codes.v1",
+            &kv_key,
+            crate::store::kv::Expect::Version(stored.version),
+            &stored.value,
+        )
+        .unwrap();
+    let (st_poll_exp, poll_exp) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_multi",
+            "device_code": exp_dvc,
+        })),
+    )
+    .await;
+    assert_eq!(st_poll_exp, StatusCode::BAD_REQUEST, "{poll_exp}");
+}

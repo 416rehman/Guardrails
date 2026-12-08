@@ -16,6 +16,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
+use crate::connect_error::ApiError;
+use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::runtime::{
     api_bad_request, api_denied, api_internal, api_not_found, auth_actor, random_token_hex,
@@ -167,38 +169,57 @@ pub async fn post_device_authorization(
     )?;
     let user_code = random_user_code()?;
 
-    let mut rt = st.runtime.write().await;
-    let requested_scope = req
-        .scope
-        .unwrap_or_else(|| rt.limits.federation.default_oidc_scopes.join(" "));
+    let (
+        allowed_scopes,
+        default_scopes,
+        max_device_codes,
+        device_expires_secs,
+        poll_interval,
+        issuer,
+    ) = {
+        let rt = st.runtime.read().await;
+        (
+            rt.limits.federation.allowed_oidc_scopes.clone(),
+            rt.limits.federation.default_oidc_scopes.clone(),
+            rt.limits.federation.max_device_codes,
+            rt.limits.federation.device_expires_secs,
+            rt.limits.federation.device_poll_interval_secs,
+            rt.issuer_url.trim_end_matches('/').to_owned(),
+        )
+    };
+    let requested_scope = req.scope.unwrap_or_else(|| default_scopes.join(" "));
     let scopes: Vec<&str> = requested_scope.split_whitespace().collect();
     if scopes.is_empty()
-        || !scopes.iter().all(|s| {
-            rt.limits
-                .federation
-                .allowed_oidc_scopes
-                .iter()
-                .any(|ok| ok == s)
-        })
+        || !scopes
+            .iter()
+            .all(|s| allowed_scopes.iter().any(|ok| ok == s))
     {
         return Err(api_bad_request(
             "requested device_authorization scope contains disallowed scope",
         ));
     }
 
-    rt.device_codes.retain(|_, rec| rec.expires_at > now_sec);
-    let active_codes: std::collections::BTreeSet<String> =
-        rt.device_codes.keys().cloned().collect();
-    rt.user_code_index.retain(|_, dc| active_codes.contains(dc));
-    if rt.device_codes.len() >= rt.limits.federation.max_device_codes {
+    let existing = st
+        .app
+        .kv
+        .list::<DeviceCodeRecord>(FED_DEVICE_CODE_NS, "dvc/")
+        .map_err(|_| api_internal("failed listing device_code state"))?;
+    let mut active_count = 0_usize;
+    for (_, entry) in existing {
+        if entry.value.expires_at <= now_sec || entry.value.status == DeviceFlowStatus::Consumed {
+            delete_device_code(&st, &entry.value)?;
+        } else {
+            active_count = active_count.saturating_add(1);
+        }
+    }
+    if active_count >= max_device_codes {
         return Err(api_denied(
             "device authorization capacity reached; retry later",
         ));
     }
 
-    let expires_in = i64::from(rt.limits.federation.device_expires_secs);
-    let interval = u64::from(rt.limits.federation.device_poll_interval_secs);
-    let issuer = rt.issuer_url.trim_end_matches('/').to_owned();
+    let expires_in = i64::from(device_expires_secs);
+    let interval = u64::from(poll_interval);
     let record = DeviceCodeRecord {
         device_code: device_code.clone(),
         user_code: user_code.clone(),
@@ -210,10 +231,7 @@ pub async fn post_device_authorization(
         device_pseudonym: None,
         pseudonym_sub: None,
     };
-    persist_device_code(&st, &record)?;
-    rt.user_code_index
-        .insert(user_code.clone(), device_code.clone());
-    rt.device_codes.insert(device_code.clone(), record);
+    persist_new_device_code(&st, &record)?;
     let verification_uri = format!("{issuer}/login");
     let verification_uri_complete = format!("{verification_uri}?user_code={user_code}");
     Ok(Json(DeviceAuthorizationResponse {
@@ -237,45 +255,61 @@ pub async fn post_device_authorize(
         return Err(api_bad_request("os_username and idp_subject are required"));
     }
     let normalized_user_code = req.user_code.trim().to_ascii_uppercase();
-    ensure_user_code_loaded(&st, &normalized_user_code).await?;
     let now = Timestamp::now();
-    let mut rt = st.runtime.write().await;
-    let device_code = rt
-        .user_code_index
-        .get(&normalized_user_code)
-        .cloned()
+    let device_code = st
+        .app
+        .kv
+        .get::<String>(FED_DEVICE_CODE_NS, &usr_key(&normalized_user_code))
+        .map_err(|_| api_internal("failed loading device user_code"))?
+        .map(|entry| entry.value)
         .ok_or_else(|| api_not_found("unknown device user_code"))?;
-    let org_key = *rt.org_hmac_key;
-    let dev_key = *rt.device_hmac_key;
+    let entry = load_device_code_versioned(&st, &device_code)?
+        .ok_or_else(|| api_not_found("device_code record missing"))?;
+    if entry.value.status == DeviceFlowStatus::Consumed {
+        return Err(api_denied("device_code has already been consumed"));
+    }
+    if entry.value.status == DeviceFlowStatus::Denied {
+        return Err(api_denied("device authorization denied by user"));
+    }
+    if entry.value.status == DeviceFlowStatus::Expired {
+        return Err(api_denied("device_code has expired"));
+    }
+    if entry.value.expires_at <= now.as_second() {
+        let mut expired = entry.value.clone();
+        expired.status = DeviceFlowStatus::Expired;
+        let _updated = cas_update_device_code(&st, entry.version, &expired)?;
+        return Err(api_denied("device_code has expired"));
+    }
+    if req.approve == Some(false) {
+        let mut denied = entry.value.clone();
+        denied.status = DeviceFlowStatus::Denied;
+        if !cas_update_device_code(&st, entry.version, &denied)? {
+            return Err(api_denied("device_code state changed concurrently"));
+        }
+        return Err(api_denied("device authorization denied by user"));
+    }
+    if entry.value.status != DeviceFlowStatus::AuthorizationPending {
+        return Err(api_denied("device_code is no longer pending"));
+    }
+
+    let (org_key, dev_key) = {
+        let rt = st.runtime.read().await;
+        (*rt.org_hmac_key, *rt.device_hmac_key)
+    };
     let dev_pseud = derive_device_pseudonym(&dev_key, req.idp_subject.trim());
     let org_pseud = re_pseudonymize_for_org(&org_key, 1, &dev_pseud);
 
-    let updated = {
-        let Some(record) = rt.device_codes.get_mut(&device_code) else {
-            return Err(api_not_found("device_code record missing"));
-        };
-        if record.expires_at <= now.as_second() {
-            record.status = DeviceFlowStatus::Expired;
-            let snapshot = record.clone();
-            drop(rt);
-            let _ = persist_device_code(&st, &snapshot);
-            return Err(api_denied("device_code has expired"));
-        }
-        if req.approve == Some(false) {
-            record.status = DeviceFlowStatus::Denied;
-            let snapshot = record.clone();
-            drop(rt);
-            let _ = persist_device_code(&st, &snapshot);
-            return Err(api_denied("device authorization denied by user"));
-        }
-        record.status = DeviceFlowStatus::Authorized;
-        record.tenant_id = Some(ctx.tenant_id.clone());
-        record.device_pseudonym = Some(dev_pseud.clone());
-        record.pseudonym_sub = Some(org_pseud.clone());
-        record.clone()
-    };
+    let mut updated = entry.value;
+    updated.status = DeviceFlowStatus::Authorized;
+    updated.tenant_id = Some(ctx.tenant_id.clone());
+    updated.device_pseudonym = Some(dev_pseud.clone());
+    updated.pseudonym_sub = Some(org_pseud.clone());
+    if !cas_update_device_code(&st, entry.version, &updated)? {
+        return Err(api_denied("device_code state changed concurrently"));
+    }
 
     {
+        let mut rt = st.runtime.write().await;
         let tenant = rt.tenant_mut(&ctx.tenant_id);
         tenant.user_bindings.insert(
             dev_pseud.clone(),
@@ -285,10 +319,8 @@ pub async fn post_device_authorize(
                 bound_at: now,
             },
         );
+        st.persist_runtime(&rt)?;
     }
-    persist_device_code(&st, &updated)?;
-    st.persist_runtime(&rt)?;
-    drop(rt);
     st.append_audit(
         "identity.device_login.bound",
         auth_actor(auth.as_deref()),
@@ -337,89 +369,107 @@ pub(crate) fn device_code_deployment_id(code: &str) -> Option<&str> {
         .filter(|dep_id| !dep_id.is_empty())
 }
 
-pub(super) async fn ensure_device_code_loaded(
+pub(crate) fn has_live_device_code(
     st: &FederationState,
     code: &str,
-) -> Result<(), FedError> {
-    if st.runtime.read().await.device_codes.contains_key(code) {
-        return Ok(());
+    now_sec: i64,
+) -> Result<bool, ApiError> {
+    let entry = load_device_code_versioned(st, code).map_err(|err| err.0)?;
+    Ok(entry.is_some_and(|rec| {
+        rec.value.expires_at > now_sec && rec.value.status != DeviceFlowStatus::Consumed
+    }))
+}
+
+pub(super) fn load_device_code_versioned(
+    st: &FederationState,
+    code: &str,
+) -> Result<Option<Versioned<DeviceCodeRecord>>, FedError> {
+    st.app
+        .kv
+        .get::<DeviceCodeRecord>(FED_DEVICE_CODE_NS, &dvc_key(code))
+        .map_err(|_| api_internal("failed reading device_code"))
+}
+
+pub(super) fn cas_update_device_code(
+    st: &FederationState,
+    version: u64,
+    record: &DeviceCodeRecord,
+) -> Result<bool, FedError> {
+    match st.app.kv.put(
+        FED_DEVICE_CODE_NS,
+        &dvc_key(&record.device_code),
+        Expect::Version(version),
+        record,
+    ) {
+        Ok(_) => Ok(true),
+        Err(KvError::Mismatch { .. }) => Ok(false),
+        Err(KvError::Storage(_)) => Err(api_internal("failed persisting device_code")),
     }
-    let Some(record) = load_device_code(st, code)? else {
-        return Ok(());
-    };
-    let mut rt = st.runtime.write().await;
-    rt.user_code_index
-        .insert(record.user_code.clone(), record.device_code.clone());
-    rt.device_codes
-        .entry(record.device_code.clone())
-        .or_insert(record);
+}
+
+pub(super) fn delete_device_code(
+    st: &FederationState,
+    record: &DeviceCodeRecord,
+) -> Result<(), FedError> {
+    st.app
+        .kv
+        .delete(FED_DEVICE_CODE_NS, &dvc_key(&record.device_code))
+        .map_err(|_| api_internal("failed deleting device_code"))?;
+    st.app
+        .kv
+        .delete(FED_DEVICE_CODE_NS, &usr_key(&record.user_code))
+        .map_err(|_| api_internal("failed deleting device user_code"))?;
+    st.app
+        .operator_plane
+        .unregister_device_code(st.app.org_id(), &record.device_code)
+        .map_err(|_| api_internal("failed unregistering device_code route"))?;
     Ok(())
 }
 
-async fn ensure_user_code_loaded(st: &FederationState, user_code: &str) -> Result<(), FedError> {
-    if st
-        .runtime
-        .read()
-        .await
-        .user_code_index
-        .contains_key(user_code)
-    {
-        return Ok(());
-    }
-    let Some(code) = st
-        .app
-        .kv
-        .get::<String>(FED_DEVICE_CODE_NS, &usr_key(user_code))
-        .map_err(|_| api_internal("failed loading device user_code"))?
-        .map(|entry| entry.value)
-    else {
-        return Ok(());
-    };
-    ensure_device_code_loaded(st, &code).await
-}
-
-fn persist_device_code(st: &FederationState, record: &DeviceCodeRecord) -> Result<(), FedError> {
+fn persist_new_device_code(
+    st: &FederationState,
+    record: &DeviceCodeRecord,
+) -> Result<(), FedError> {
     st.app
         .kv
         .put(
             FED_DEVICE_CODE_NS,
             &dvc_key(&record.device_code),
-            crate::store::kv::Expect::Any,
+            Expect::Absent,
             record,
         )
         .map_err(|_| api_internal("failed persisting device_code"))?;
-    st.app
-        .kv
-        .put(
-            FED_DEVICE_CODE_NS,
-            &usr_key(&record.user_code),
-            crate::store::kv::Expect::Any,
-            &record.device_code,
-        )
-        .map_err(|_| api_internal("failed indexing device user_code"))?;
+    if let Err(err) = st.app.kv.put(
+        FED_DEVICE_CODE_NS,
+        &usr_key(&record.user_code),
+        Expect::Absent,
+        &record.device_code,
+    ) {
+        st.app
+            .kv
+            .delete(FED_DEVICE_CODE_NS, &dvc_key(&record.device_code))
+            .map_err(|_| api_internal("failed rolling back device_code after user_code failure"))?;
+        return Err(match err {
+            KvError::Mismatch { .. } => api_internal("device user_code collision"),
+            KvError::Storage(_) => api_internal("failed indexing device user_code"),
+        });
+    }
+    if let Err(_err) = st.app.operator_plane.register_device_code(
+        st.app.org_id(),
+        &record.device_code,
+        record.expires_at,
+    ) {
+        st.app
+            .kv
+            .delete(FED_DEVICE_CODE_NS, &dvc_key(&record.device_code))
+            .map_err(|_| api_internal("failed rolling back device_code route"))?;
+        st.app
+            .kv
+            .delete(FED_DEVICE_CODE_NS, &usr_key(&record.user_code))
+            .map_err(|_| api_internal("failed rolling back device user_code route"))?;
+        return Err(api_internal("failed registering device_code route"));
+    }
     Ok(())
-}
-
-fn load_device_code(
-    st: &FederationState,
-    code: &str,
-) -> Result<Option<DeviceCodeRecord>, FedError> {
-    st.app
-        .kv
-        .get::<DeviceCodeRecord>(FED_DEVICE_CODE_NS, &dvc_key(code))
-        .map(|opt| opt.map(|entry| entry.value))
-        .map_err(|_| api_internal("failed reading device_code"))
-}
-
-pub(super) fn delete_device_code(st: &FederationState, record: &DeviceCodeRecord) {
-    let _ = st
-        .app
-        .kv
-        .delete(FED_DEVICE_CODE_NS, &dvc_key(&record.device_code));
-    let _ = st
-        .app
-        .kv
-        .delete(FED_DEVICE_CODE_NS, &usr_key(&record.user_code));
 }
 
 fn dvc_key(code: &str) -> String {

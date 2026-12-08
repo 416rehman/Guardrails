@@ -160,20 +160,21 @@ impl Organisation {
     }
 
     fn bootstrap_record(name: Option<String>, naming: BootstrapNaming) -> Result<Self, CodedError> {
-        let machine_name = || {
-            std::env::var("COMPUTERNAME")
-                .ok()
-                .or_else(|| std::env::var("HOSTNAME").ok())
-                .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        };
-        let name = name
-            .filter(|name| !name.trim().is_empty())
+        Self::bootstrap_record_with(name, naming, host_machine_name)
+    }
+
+    fn bootstrap_record_with(
+        name: Option<String>,
+        naming: BootstrapNaming,
+        machine_name: impl FnOnce() -> Option<String>,
+    ) -> Result<Self, CodedError> {
+        let name = non_empty_trimmed(name)
             .or_else(|| {
                 (naming == BootstrapNaming::MachineNameFallback)
                     .then(machine_name)
                     .flatten()
+                    .and_then(|value| non_empty_trimmed(Some(value)))
             })
-            .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| {
                 CodedError::new(
                     CODE_TENANT_INVALID_ID,
@@ -285,7 +286,7 @@ impl OrganisationDirectory {
             .ok_or_else(|| storage_error("bootstrap record is missing"))
     }
 
-    pub(super) fn insert_initial(&self, org: &Organisation) -> Result<(), CodedError> {
+    pub(crate) fn insert_initial(&self, org: &Organisation) -> Result<(), CodedError> {
         let record = serde_json::to_string(&org).map_err(storage_error)?;
         match &self.backend {
             DirectoryBackend::Embedded(conn) => {
@@ -432,4 +433,64 @@ pub(super) fn storage_error(error: impl std::fmt::Display) -> CodedError {
         format!("Organisation directory: {error}"),
         "Check the data directory and retry.",
     )
+}
+
+fn non_empty_trimmed(raw: Option<String>) -> Option<String> {
+    raw.map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+}
+
+fn host_machine_name() -> Option<String> {
+    let base = non_empty_trimmed(std::env::var("COMPUTERNAME").ok())
+        .or_else(|| non_empty_trimmed(std::env::var("HOSTNAME").ok()))
+        .or_else(|| non_empty_trimmed(std::fs::read_to_string("/etc/hostname").ok()))
+        .or_else(|| non_empty_trimmed(command_stdout("hostname", &[])));
+    #[cfg(target_os = "macos")]
+    {
+        base.or_else(|| non_empty_trimmed(command_stdout("scutil", &["--get", "LocalHostName"])))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_uses_trimmed_machine_fallback_when_name_absent() {
+        let org =
+            Organisation::bootstrap_record_with(None, BootstrapNaming::MachineNameFallback, || {
+                Some("  mac-runner.local \n".into())
+            })
+            .expect("fallback hostname must bootstrap");
+        assert_eq!(org.name, "mac-runner.local");
+
+        let blank_err =
+            Organisation::bootstrap_record_with(None, BootstrapNaming::MachineNameFallback, || {
+                Some("   \n".into())
+            })
+            .unwrap_err();
+        assert_eq!(blank_err.code, CODE_TENANT_INVALID_ID);
+
+        let configured_err =
+            Organisation::bootstrap_record_with(None, BootstrapNaming::ConfiguredOnly, || {
+                Some("ignored".into())
+            })
+            .unwrap_err();
+        assert_eq!(configured_err.code, CODE_TENANT_INVALID_ID);
+
+        assert!(host_machine_name().is_some());
+    }
 }

@@ -268,8 +268,6 @@ fn empty_runtime(
         device_hmac_key,
         snapshot_key,
         key_ring,
-        device_codes: BTreeMap::new(),
-        user_code_index: BTreeMap::new(),
         tenants: BTreeMap::new(),
     }
 }

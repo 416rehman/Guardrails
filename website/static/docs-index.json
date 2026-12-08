@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "4d3b841ffb4974f88ac677537585e7e9efa5232e7f219ccc7570bc58336ab23a",
-      "bytes": 2127
+      "sha256": "f65e8004f976a0e7d5f67f1fcc36cba0eccb3fcfcb6e8edbcbe65d3891e450a1",
+      "bytes": 2156
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",

@@ -181,6 +181,24 @@ impl AppState {
         )
     }
 
+    fn sync_enrolled_device(
+        &self,
+        device_id: &str,
+        key: Option<&TrustedKeyInfo>,
+    ) -> Result<(), CodedError> {
+        let dep_id = self.fleet_replies.deployment_id();
+        match key {
+            Some(key) => {
+                self.operator_plane
+                    .register_enrolled_device(dep_id, self.org_id(), device_id, key)
+            }
+            None => {
+                self.operator_plane
+                    .unregister_enrolled_device(dep_id, self.org_id(), device_id)
+            }
+        }
+    }
+
     pub(crate) fn admit_endpoint(
         &self,
         deployment_key_id: &str,
@@ -193,7 +211,8 @@ impl AppState {
             return Err(invalid_proof());
         }
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
-        self.update_credentials(|credentials| {
+        let normalized = TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
+        let outcome = self.update_credentials(|credentials| {
             if credentials.devices.contains_key(device_id) {
                 return Err(forbidden("Device ID is unavailable for enrollment."));
             }
@@ -215,12 +234,10 @@ impl AppState {
                 })?;
             validate_deployment_key(&entry.key)?;
             let deployment_key = use_deployment_key(entry, Timestamp::now())?;
-            let normalized =
-                TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
             credentials.devices.insert(
                 device_id.to_owned(),
                 DeviceCredential {
-                    key: normalized,
+                    key: normalized.clone(),
                     previous_keys: Vec::new(),
                     deployment_key_id: deployment_key.id.clone(),
                     status: CredentialStatus::Active,
@@ -231,7 +248,14 @@ impl AppState {
                 deployment_key_id: deployment_key.id.clone(),
             };
             Ok((deployment_key, rollback))
-        })
+        })?;
+        if let Err(err) = self.sync_enrolled_device(device_id, Some(&normalized)) {
+            if let Err(revert_err) = self.revert_endpoint_enrolment(device_id, &outcome.1) {
+                tracing::warn!(code = %revert_err.code, "Could not revert admitted endpoint");
+            }
+            return Err(err);
+        }
+        Ok(outcome)
     }
 
     pub(crate) fn enrol_endpoint(
@@ -264,7 +288,7 @@ impl AppState {
                 return Err(forbidden("Deployment key is unavailable for enrollment."));
             }
         }
-        self.update_credentials(|credentials| {
+        let (normalized, rollback) = self.update_credentials(|credentials| {
             let device_id = &proof.device_id;
             check_enrol_slot(credentials, device_id, key, existing_inventory, max_devices)?;
             let entry = find_deployment_key_mut(&mut credentials.deployment_keys, &token_hash)
@@ -298,7 +322,14 @@ impl AppState {
                     deployment_key_id: deployment_key.id,
                 },
             ))
-        })
+        })?;
+        if let Err(err) = self.sync_enrolled_device(&proof.device_id, Some(&normalized)) {
+            if let Err(revert_err) = self.revert_endpoint_enrolment(&proof.device_id, &rollback) {
+                tracing::warn!(code = %revert_err.code, "Could not revert endpoint enrolment");
+            }
+            return Err(err);
+        }
+        Ok((normalized, rollback))
     }
 
     pub(crate) fn revert_endpoint_enrolment(
@@ -324,7 +355,13 @@ impl AppState {
                 entry.key.used_count = entry.key.used_count.saturating_sub(1);
             }
             Ok(())
-        })
+        })?;
+        let active_key = rollback
+            .prior_device
+            .as_ref()
+            .filter(|device| matches!(device.status, CredentialStatus::Active))
+            .map(|device| &device.key);
+        self.sync_enrolled_device(device_id, active_key)
     }
 
     pub(crate) fn verify_enrolled_endpoint_no_nonce(
@@ -363,7 +400,7 @@ impl AppState {
         valid_key(new_key)?;
         // Check-in and ingest hold the same lock while using the current key.
         let _inventory = self.inner.write().await;
-        self.update_credentials(|credentials| {
+        let rotated = self.update_credentials(|credentials| {
             if used_key(credentials, &proof.device_id, new_key) {
                 return Err(forbidden("The proposed device key is already registered."));
             }
@@ -393,10 +430,12 @@ impl AppState {
                 .map_err(|_| invalid_proof())?;
             }
             device.previous_keys.push(device.key.clone());
-            device.key =
+            let rotated =
                 TrustedKeyInfo::device_key(new_key.key_id.clone(), new_key.public_key_b64.clone());
-            Ok(())
-        })
+            device.key = rotated.clone();
+            Ok(rotated)
+        })?;
+        self.sync_enrolled_device(&proof.device_id, Some(&rotated))
     }
 
     pub(crate) async fn revoke_endpoint(&self, id: &str) -> Result<(), CodedError> {
@@ -406,6 +445,7 @@ impl AppState {
             device.status = CredentialStatus::Revoked;
             Ok(())
         })?;
+        self.sync_enrolled_device(id, None)?;
         if let Err(err) = self.forget_device_tls_pins(id) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not drop a revoked device's server certificate report");
         }
@@ -436,7 +476,8 @@ impl AppState {
                 key.public_key_b64.clone(),
             ));
             Ok(())
-        })
+        })?;
+        self.sync_enrolled_device(id, None)
     }
 
     pub(super) fn receipt_device_keys(

@@ -131,7 +131,9 @@ impl AppState {
             timestamp: now,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.remove_deployment_credential(&key.id);
+            if let Err(revert_err) = self.remove_deployment_credential(&key.id) {
+                tracing::warn!(code = %revert_err.code, key_id = %key.id, "Could not revert deployment credential");
+            }
             return Err(err);
         }
 
@@ -156,7 +158,9 @@ impl AppState {
             timestamp: now,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.restore_deployment_status(&updated.id, previous_status);
+            if let Err(revert_err) = self.restore_deployment_status(&updated.id, previous_status) {
+                tracing::warn!(code = %revert_err.code, key_id = %updated.id, "Could not restore deployment status");
+            }
             return Err(err);
         }
         Ok(updated)

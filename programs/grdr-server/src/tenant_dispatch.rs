@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "tenant_verify.rs"]
+mod verify;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,14 +13,11 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::verify_ed25519_raw;
-use grdr_identity::jwt_keys::split_jwt_raw;
 use grdr_ports::OrgId;
 use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH, TransportKeyCertificate,
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
 };
+use jiff::Timestamp;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
@@ -32,6 +32,11 @@ use crate::connect_error::{WireEncoding, encode_connect_error};
 use crate::federation::{self, FederationState};
 use crate::routes::build_console_router_with_federation;
 use crate::store::AppState;
+#[cfg(test)]
+pub(super) use verify::resolve_operator_jwt_org as resolve_operator_jwt_org_for_test;
+use verify::{
+    resolve_enrolment_token_org, resolve_operator_jwt_org, verify_enrolled_device_request,
+};
 
 const REST_INGEST_PATH: &str = "/v1/ingest";
 
@@ -61,17 +66,10 @@ pub(super) struct TenantListener {
     /// One lock per organisation, held while it opens, so the routing maps above are never
     /// locked across an open.
     pub(super) opening: Mutex<BTreeMap<OrgId, Arc<Mutex<()>>>>,
+    /// Serialises embedded `Disk` primary replacement across concurrent directory updates.
+    pub(super) disk_primary_lock: Mutex<()>,
     pub(super) web_dir: Option<PathBuf>,
     pub(super) security: ServerSecurityConfig,
-}
-
-impl Drop for TenantListener {
-    fn drop(&mut self) {
-        crate::store::outbox::OutboxWorker::retire_owned_workers(self.primary.org_id());
-        if let Ok(active) = self.active_primary.try_read() {
-            crate::store::outbox::OutboxWorker::retire_owned_workers(active.app.org_id());
-        }
-    }
 }
 
 /// Where a request said it belongs. Only a verified credential, signed token, session/flow cookie,
@@ -83,12 +81,30 @@ pub(super) enum Target {
     Hint(String),
 }
 
+impl Drop for TenantListener {
+    fn drop(&mut self) {
+        crate::store::outbox::OutboxWorker::retire_owned_workers(self.primary.org_id());
+        if let Ok(active) = self.active_primary.try_read() {
+            crate::store::outbox::OutboxWorker::retire_owned_workers(active.app.org_id());
+        }
+    }
+}
+
 pub(crate) fn build_tenant_listener(
     primary: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     federation: FederationState,
 ) -> Router {
+    build_tenant_listener_with_state(primary, web_dir, security, federation).1
+}
+
+pub(super) fn build_tenant_listener_with_state(
+    primary: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    federation: FederationState,
+) -> (Arc<TenantListener>, Router) {
     let primary_bff = security.bff.clone();
     let primary_router = build_console_router_with_federation(
         primary.clone(),
@@ -140,13 +156,17 @@ pub(crate) fn build_tenant_listener(
         declared_webhook_orgs,
         webhook_orgs: Mutex::new(webhook_map),
         opening: Mutex::new(BTreeMap::new()),
+        disk_primary_lock: Mutex::new(()),
         web_dir,
         security,
     });
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn(TenantListener::reconcile_forever(Arc::downgrade(&listener)));
     }
-    Router::new().fallback(dispatch).with_state(listener)
+    let router = Router::new()
+        .fallback(dispatch)
+        .with_state(listener.clone());
+    (listener, router)
 }
 
 /// Adds instances to the webhook routing map. VPA instances and chat callbacks share the map, so
@@ -199,7 +219,7 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
     {
         Some(Target::Verified(id))
     } else if is_device_route(&path) {
-        resolve_device_org(&listener, request.headers()).await
+        resolve_device_org(&listener, &request, &path)
     } else if let Some(ticket) = live_ticket(&request) {
         ticket
             .split_once('.')
@@ -254,7 +274,7 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
     }
 }
 
-fn resolve_credential_org(
+pub(super) fn resolve_credential_org(
     listener: &TenantListener,
     request: &Request,
     path: &str,
@@ -264,8 +284,15 @@ fn resolve_credential_org(
     if matches!(path, ENROL_DEVICE_PATH | DEVICE_CHECKIN | DEVICE_INGEST)
         && headers.contains_key(ENROLL_HEADER)
     {
-        return resolve_enrolment_principal(&listener.security, headers, default_org, path)
-            .map(|c| c.tenant_id);
+        if let Some(ctx) =
+            resolve_enrolment_principal(&listener.security, headers, default_org, path)
+        {
+            return Some(ctx.tenant_id);
+        }
+        if path == ENROL_DEVICE_PATH {
+            return resolve_enrolment_token_org(listener, headers);
+        }
+        return None;
     }
     let token = bearer_token(headers)?;
     if let Some(ctx) = resolve_console_principal(&listener.security, token, headers, default_org) {
@@ -274,54 +301,17 @@ fn resolve_credential_org(
     resolve_operator_jwt_org(listener, token)
 }
 
-pub(super) fn resolve_operator_jwt_org(listener: &TenantListener, token: &str) -> Option<String> {
-    let (header, _, signing_input, sig_arr) = split_jwt_raw(token).ok()?;
-    if header.alg != "EdDSA" {
-        return None;
-    }
-    let kid = header
-        .kid
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())?;
-    let (org, key_info) = listener
-        .primary
-        .operator_plane
-        .deployment_key_organisation(kid)
-        .ok()??;
-    let raw_pk: [u8; 32] = STANDARD
-        .decode(key_info.public_key_b64.trim())
-        .ok()?
-        .try_into()
-        .ok()?;
-    verify_ed25519_raw(&raw_pk, signing_input.as_bytes(), &sig_arr).ok()?;
-    Some(org.to_string())
-}
-
-pub(super) async fn resolve_device_org(
+pub(super) fn resolve_device_org(
     listener: &TenantListener,
-    headers: &HeaderMap,
+    request: &Request,
+    path: &str,
 ) -> Option<Target> {
-    if let Some(cert) = single_header(headers, "grdr-cert")
-        && let Some(dep_id) = TransportKeyCertificate::deployment_id_from_header_b64(cert)
+    if path != ENROL_DEVICE_PATH
+        && let Some(verified) = verify_enrolled_device_request(listener, request)
     {
-        if let Some(org) = listener.deployment_orgs.lock().await.get(&dep_id).cloned() {
-            return Some(Target::Verified(org.to_string()));
-        }
-        if let Ok(Some(org)) = listener
-            .primary
-            .operator_plane
-            .deployment_organisation(&dep_id)
-        {
-            listener
-                .deployment_orgs
-                .lock()
-                .await
-                .insert(dep_id, org.clone());
-            return Some(Target::Verified(org.to_string()));
-        }
+        return Some(Target::Verified(verified));
     }
-    explicit_org_hint(headers, None).map(Target::Hint)
+    explicit_org_hint(request.headers(), None).map(Target::Hint)
 }
 
 async fn resolve_bff_session_org(
@@ -361,42 +351,32 @@ pub(super) async fn resolve_federation_body_org(
     let mut resolved = None;
     if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
         if let Some(device_code) = val.get("device_code").and_then(serde_json::Value::as_str) {
-            if let Some(dep_id) = federation::device_code_deployment_id(device_code) {
-                if let Some(org) = listener.deployment_orgs.lock().await.get(dep_id).cloned() {
+            let now_sec = Timestamp::now().as_second();
+            let fed_entries: Vec<(OrgId, FederationState)> = listener
+                .federations
+                .lock()
+                .await
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (org, fed) in fed_entries {
+                if matches!(
+                    federation::has_live_device_code(&fed, device_code, now_sec),
+                    Ok(true)
+                ) {
                     resolved = Some(Target::Verified(org.to_string()));
-                } else if let Ok(Some(org)) = listener
-                    .primary
-                    .operator_plane
-                    .deployment_organisation(dep_id)
-                {
-                    listener
-                        .deployment_orgs
-                        .lock()
-                        .await
-                        .insert(dep_id.to_owned(), org.clone());
-                    resolved = Some(Target::Verified(org.to_string()));
+                    break;
                 }
             }
-            if resolved.is_none() {
-                let fed_entries: Vec<(OrgId, FederationState)> = listener
-                    .federations
-                    .lock()
-                    .await
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                for (org, fed) in fed_entries {
-                    if fed
-                        .runtime
-                        .read()
-                        .await
-                        .device_codes
-                        .contains_key(device_code)
-                    {
-                        resolved = Some(Target::Hint(org.to_string()));
-                        break;
-                    }
-                }
+            if resolved.is_none()
+                && let Some(dep_id) = federation::device_code_deployment_id(device_code)
+                && let Ok(Some(org)) = listener.primary.operator_plane.device_code_organisation(
+                    device_code,
+                    dep_id,
+                    now_sec,
+                )
+            {
+                resolved = Some(Target::Verified(org.to_string()));
             }
         }
         if resolved.is_none()

@@ -33,9 +33,8 @@ use super::persistence::EmbeddedStorage;
 use super::persistence::lake_ops::{collect_ha_lake_holds_from_ports, served_elsewhere_via};
 use super::profile::existing_organisation_state_dir;
 use super::{AppState, LiveStreamTicket, StorageBackend, StoreData, surfaces_respond_store};
-use files::{
-    disk_holds_local_state, join_error, purge_disk_local, purge_local_files, removal_failed,
-};
+use files::{disk_holds_local_state, join_error, purge_disk_local};
+pub(crate) use files::{purge_local_files, removal_failed};
 
 const STATE_NAMESPACE: &str = "server_state";
 const SURFACES_KEY: &str = "surfaces";

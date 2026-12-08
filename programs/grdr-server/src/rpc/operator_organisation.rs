@@ -33,6 +33,11 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
         state,
         request,
         |state, auth, req: CreateOrganisationRequest| async move {
+            let _disk_guard = if matches!(&state.backend, StorageBackend::Disk(_)) {
+                Some(state.disk_create_lock.lock().await)
+            } else {
+                None
+            };
             let request_id = Some(req.request_id.trim().to_owned()).filter(|id| !id.is_empty());
             if let Some(id) = &request_id
                 && let Some(existing) = state
@@ -60,6 +65,33 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                 auth.principal_id.clone(),
             )?;
             org.request_id = request_id;
+            if let StorageBackend::Disk(dir) = &state.backend {
+                for record in state.organisation_directory.list()? {
+                    if record.state == crate::store::organisation::OrganisationState::Deleted {
+                        let delete_lock = state.delete_lock_for(&record.id);
+                        let _del_guard = delete_lock.lock().await;
+                        crate::store::organisation_purge::purge_local_files(dir, &record.id)?;
+                        state.organisation_directory.put_operator_kv(
+                            OPERATOR_DISK_PURGES,
+                            record.id.as_str(),
+                            "true",
+                        )?;
+                    }
+                }
+                let marker = dir.join(grdr_server_config::state_layout::ORGANISATION_DELETED_FILE);
+                match std::fs::remove_file(&marker) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(crate::store::organisation_purge::removal_failed(
+                            &marker, &err,
+                        )
+                        .into());
+                    }
+                }
+                grdr_lake::LocalLakeKek::open(dir)?
+                    .clear_destroyed_marker_for_new_organisation()?;
+            }
             let outcome = state
                 .audited_when(
                     "operator.organisation.created",
@@ -75,26 +107,12 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                 .await?;
             let org = match outcome {
                 CreateOutcome::Created(created) => {
-                    if let StorageBackend::Disk(dir) = &state.backend {
-                        for record in state.organisation_directory.list()? {
-                            if record.id != created.id
-                                && record.state
-                                    == crate::store::organisation::OrganisationState::Deleted
-                            {
-                                state.organisation_directory.put_operator_kv(
-                                    OPERATOR_DISK_PURGES,
-                                    record.id.as_str(),
-                                    "true",
-                                )?;
-                            }
-                        }
-                        let marker =
-                            dir.join(grdr_server_config::state_layout::ORGANISATION_DELETED_FILE);
-                        let _ = std::fs::remove_file(marker);
-                        grdr_lake::LocalLakeKek::open(dir)?
-                            .clear_destroyed_marker_for_new_organisation()?;
+                    if let Err(err) = state.org_lifecycle_tx.send(created.id.clone()) {
+                        tracing::debug!(
+                            org = %err.0,
+                            "No active lifecycle subscriber for created organisation"
+                        );
                     }
-                    let _ = state.org_lifecycle_tx.send(created.id.clone());
                     created
                 }
                 CreateOutcome::Existing(existing) => existing,

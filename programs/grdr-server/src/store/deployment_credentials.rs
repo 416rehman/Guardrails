@@ -74,29 +74,52 @@ impl AppState {
         token: &str,
     ) -> Result<(), CodedError> {
         let token_hash = sha256_hex(token.as_bytes());
-        self.update_credentials(|credentials| {
-            if !credentials
+        let inserted = self.update_credentials(|credentials| {
+            if credentials
                 .deployment_keys
                 .values()
                 .any(|entry| crate::auth::constant_time_eq(&entry.token_hash, &token_hash))
             {
-                credentials.deployment_keys.insert(
-                    key.id.clone(),
-                    DeploymentCredential {
-                        key: key.clone(),
-                        token_hash: token_hash.clone(),
-                    },
+                return Ok(false);
+            }
+            credentials.deployment_keys.insert(
+                key.id.clone(),
+                DeploymentCredential {
+                    key: key.clone(),
+                    token_hash: token_hash.clone(),
+                },
+            );
+            Ok(true)
+        })?;
+        if inserted
+            && key.status == DeploymentKeyStatus::Active
+            && let Err(err) = self
+                .operator_plane
+                .register_enrolment_token(self.org_id(), &token_hash)
+        {
+            if let Err(revert_err) = self.update_credentials(|credentials| {
+                credentials.deployment_keys.remove(&key.id);
+                Ok(())
+            }) {
+                tracing::warn!(
+                    code = %revert_err.code,
+                    key_id = %key.id,
+                    "Could not roll back local deployment credential after operator registration failed"
                 );
             }
-            Ok(())
-        })
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(crate) fn remove_deployment_credential(&self, id: &str) -> Result<(), CodedError> {
-        self.update_credentials(|credentials| {
-            credentials.deployment_keys.remove(id);
-            Ok(())
-        })
+        let removed =
+            self.update_credentials(|credentials| Ok(credentials.deployment_keys.remove(id)))?;
+        if let Some(entry) = removed {
+            self.operator_plane
+                .unregister_enrolment_token(self.org_id(), &entry.token_hash)?;
+        }
+        Ok(())
     }
 
     /// Reads the stored device-credentials record without writing, so a corrupt record
@@ -148,7 +171,7 @@ impl AppState {
         &self,
         id: &str,
     ) -> Result<(DeploymentKey, DeploymentKeyStatus), CodedError> {
-        self.update_credentials(|credentials| {
+        let (updated, previous, token_hash) = self.update_credentials(|credentials| {
             let entry = credentials.deployment_keys.get_mut(id).ok_or_else(|| {
                 CodedError::new(
                     CODE_NOT_FOUND,
@@ -158,8 +181,27 @@ impl AppState {
             })?;
             let previous = entry.key.status;
             entry.key.status = DeploymentKeyStatus::Revoked;
-            Ok((entry.key.clone(), previous))
-        })
+            Ok((entry.key.clone(), previous, entry.token_hash.clone()))
+        })?;
+        if let Err(err) = self
+            .operator_plane
+            .unregister_enrolment_token(self.org_id(), &token_hash)
+        {
+            if let Err(revert_err) = self.update_credentials(|credentials| {
+                if let Some(entry) = credentials.deployment_keys.get_mut(id) {
+                    entry.key.status = previous;
+                }
+                Ok(())
+            }) {
+                tracing::warn!(
+                    code = %revert_err.code,
+                    key_id = %id,
+                    "Could not restore deployment key status after operator removal failed"
+                );
+            }
+            return Err(err);
+        }
+        Ok((updated, previous))
     }
 
     pub(crate) fn restore_deployment_status(
@@ -167,12 +209,23 @@ impl AppState {
         id: &str,
         status: DeploymentKeyStatus,
     ) -> Result<(), CodedError> {
-        self.update_credentials(|credentials| {
-            if let Some(entry) = credentials.deployment_keys.get_mut(id) {
-                entry.key.status = status;
+        let token_hash = self.update_credentials(|credentials| {
+            let Some(entry) = credentials.deployment_keys.get_mut(id) else {
+                return Ok(None);
+            };
+            entry.key.status = status;
+            Ok(Some(entry.token_hash.clone()))
+        })?;
+        if let Some(hash) = token_hash {
+            if status == DeploymentKeyStatus::Active {
+                self.operator_plane
+                    .register_enrolment_token(self.org_id(), &hash)?;
+            } else {
+                self.operator_plane
+                    .unregister_enrolment_token(self.org_id(), &hash)?;
             }
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
     pub(crate) fn verify_active_deployment_token(

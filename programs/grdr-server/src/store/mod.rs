@@ -26,6 +26,7 @@ mod integrity_tests;
 pub(crate) mod kv;
 pub(crate) mod operations;
 mod operator_ceiling;
+mod operator_deployments;
 mod operator_realm;
 pub(crate) mod operator_state;
 pub(crate) mod organisation;
@@ -41,7 +42,7 @@ mod organisation_ha_pg_tests;
 mod organisation_isolation_tests;
 mod organisation_lifecycle;
 mod organisation_operator_kv;
-mod organisation_purge;
+pub(crate) mod organisation_purge;
 #[cfg(test)]
 pub(crate) mod organisation_tests;
 mod overview;
@@ -139,6 +140,7 @@ mod transport_parity_tests;
 pub(crate) mod users;
 mod write_revision;
 
+pub(crate) use init::OpenOrganisationArgs;
 pub(crate) use operator_state::OperatorPlaneState;
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;

@@ -28,6 +28,17 @@ use super::{
     surfaces_respond_store, validate_backend_endpoints, write_revision,
 };
 
+pub(crate) struct OpenOrganisationArgs<'a> {
+    pub(crate) backend: StorageBackend,
+    pub(crate) organisation: Organisation,
+    pub(crate) organisation_directory: Arc<OrganisationDirectory>,
+    pub(crate) operator_plane: Arc<OperatorPlaneState>,
+    pub(crate) seed: SeedMode,
+    pub(crate) trust: BackendTrust<'a>,
+    pub(crate) lease_start: LeaseStart,
+    pub(crate) reused_dir_lock: Option<Arc<grdr_server_config::dir_lock::DirLock>>,
+}
+
 impl AppState {
     #[cfg(test)]
     pub fn init(backend: StorageBackend, demo_seed: bool) -> Result<Self, CodedError> {
@@ -120,15 +131,16 @@ impl AppState {
             directory.clone(),
             limits,
         )?);
-        let app = Self::open_organisation_with_operator(
+        let app = Self::open_organisation_with_operator(OpenOrganisationArgs {
             backend,
             organisation,
-            directory,
-            operator_plane.clone(),
+            organisation_directory: directory,
+            operator_plane: operator_plane.clone(),
             seed,
             trust,
-            LeaseStart::AwaitExpiry,
-        )?;
+            lease_start: LeaseStart::AwaitExpiry,
+            reused_dir_lock: None,
+        })?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
     }
@@ -174,30 +186,24 @@ impl AppState {
             organisation_directory.clone(),
             limits,
         )?);
-        let app = Self::open_organisation_with_operator(
+        let app = Self::open_organisation_with_operator(OpenOrganisationArgs {
             backend,
             organisation,
             organisation_directory,
-            operator_plane.clone(),
+            operator_plane: operator_plane.clone(),
             seed,
             trust,
-            LeaseStart::AwaitExpiry,
-        )?;
+            lease_start: LeaseStart::AwaitExpiry,
+            reused_dir_lock: None,
+        })?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_organisation_with_operator(
-        backend: StorageBackend,
-        organisation: Organisation,
-        organisation_directory: Arc<OrganisationDirectory>,
-        operator_plane: Arc<OperatorPlaneState>,
-        seed: SeedMode,
-        trust: BackendTrust<'_>,
-        lease_start: LeaseStart,
+        args: OpenOrganisationArgs<'_>,
     ) -> Result<Self, CodedError> {
-        Self::open_organisation_with_dir_lock(
+        let OpenOrganisationArgs {
             backend,
             organisation,
             organisation_directory,
@@ -205,21 +211,8 @@ impl AppState {
             seed,
             trust,
             lease_start,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_organisation_with_dir_lock(
-        backend: StorageBackend,
-        organisation: Organisation,
-        organisation_directory: Arc<OrganisationDirectory>,
-        operator_plane: Arc<OperatorPlaneState>,
-        seed: SeedMode,
-        trust: BackendTrust<'_>,
-        lease_start: LeaseStart,
-        reused_dir_lock: Option<Arc<grdr_server_config::dir_lock::DirLock>>,
-    ) -> Result<Self, CodedError> {
+            reused_dir_lock,
+        } = args;
         let org = &organisation.id;
         let now = Timestamp::now();
         // A shredded organisation keeps only its tombstone: nothing of it is opened or recreated,

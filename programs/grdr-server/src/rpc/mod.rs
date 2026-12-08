@@ -72,6 +72,24 @@ pub(crate) trait RpcState {
     ) -> Result<(), grdr_model::CodedError>;
 }
 
+/// One call past authorisation and its quota.
+struct Call {
+    desc: &'static MethodDescriptor,
+    auth: AuthContext,
+    rpc_contract: RpcContract,
+    request_id: String,
+    encoding: WireEncoding,
+}
+
+/// A decoded call past its replay lookup.
+struct Execution<S> {
+    call: Call,
+    state: S,
+    parts: Parts,
+    enc: WireEncoding,
+    replay: Replay,
+}
+
 impl RpcState for AppState {
     fn organisation(&self) -> Option<&grdr_ports::OrgId> {
         Some(self.org_id())
@@ -198,24 +216,6 @@ where
     };
     let response = call.serve(state, parts, body, handler).await;
     contract::with_quota(response, quota.as_ref(), &limits)
-}
-
-/// One call past authorisation and its quota.
-struct Call {
-    desc: &'static MethodDescriptor,
-    auth: AuthContext,
-    rpc_contract: RpcContract,
-    request_id: String,
-    encoding: WireEncoding,
-}
-
-/// A decoded call past its replay lookup.
-struct Execution<S> {
-    call: Call,
-    state: S,
-    parts: Parts,
-    enc: WireEncoding,
-    replay: Replay,
 }
 
 impl Call {

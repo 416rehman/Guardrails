@@ -155,6 +155,7 @@ async fn seed_tenant_data(app: &AppState, org: &OrgId) {
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        attributes: std::collections::BTreeMap::new(),
     };
     app.storage
         .as_ref()
@@ -937,5 +938,121 @@ async fn embedded_disk_recreated_organisation_is_not_wiped_and_serves_before_res
         OrganisationState::Deleted
     );
     drop(reborn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn concurrent_disk_primary_replacement_serializes_cleanup_and_sync() {
+    use grdr_proto::api::operator_organisation::CREATE;
+
+    let dir = std::env::temp_dir().join(format!("grdr-emb-conc-replace-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let initial_org = Organisation::new(
+        "Initial Conc Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&initial_org)
+        .unwrap();
+    let app = open_disk(&dir);
+    let old_org_id = app.org_id().clone();
+    seed_tenant_data(&app, &old_org_id).await;
+
+    let security = with_second_operator(ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    });
+    let operator =
+        crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
+    let console = crate::routes::build_tenant_listener(
+        app.clone(),
+        None,
+        security,
+        crate::federation::FederationState::from_app(app.clone()),
+    );
+
+    let delete_req = json!({
+        "organisationId": old_org_id.as_str(),
+        "confirmation": old_org_id.as_str()
+    });
+    assert_eq!(
+        call(&operator, DELETE, "operator", delete_req.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&operator, DELETE, "operator-2", delete_req).await.0,
+        StatusCode::OK
+    );
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(app.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.operator_plane.sweep_deletions(future).await.unwrap(),
+        vec![old_org_id.clone()]
+    );
+    assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+
+    // Race two distinct replacement creates alongside concurrent console reads triggering
+    // `sync_disk_primary`: only one create may win and pre-publish cleanup completes first.
+    let (r1, r2, c1, c2) = tokio::join!(
+        call(
+            &operator,
+            CREATE,
+            "operator",
+            json!({"name": "Concurrent Replace A", "requestId": "req-conc-a"}),
+        ),
+        call(
+            &operator,
+            CREATE,
+            "operator",
+            json!({"name": "Concurrent Replace B", "requestId": "req-conc-b"}),
+        ),
+        call(&console, PEOPLE, "console", json!({})),
+        call(&console, PEOPLE, "console", json!({})),
+    );
+    let create_statuses = [r1.0, r2.0];
+    assert_eq!(
+        create_statuses
+            .iter()
+            .filter(|&&s| s == StatusCode::OK)
+            .count(),
+        1,
+        "exactly one concurrent replacement create must win: ({:?}, {:?})",
+        r1,
+        r2
+    );
+    assert_eq!(
+        create_statuses
+            .iter()
+            .filter(|&&s| s == StatusCode::PRECONDITION_FAILED)
+            .count(),
+        1,
+        "second concurrent create must fail precondition: ({:?}, {:?})",
+        r1,
+        r2
+    );
+    assert!(matches!(c1.0, StatusCode::OK | StatusCode::FORBIDDEN));
+    assert!(matches!(c2.0, StatusCode::OK | StatusCode::FORBIDDEN));
+    assert!(!dir.join(state_layout::ORGANISATION_DELETED_FILE).exists());
+
+    let (post_status, people) = call(&console, PEOPLE, "console", json!({})).await;
+    assert_eq!(post_status, StatusCode::OK, "{people}");
+    assert!(
+        !people.to_string().contains("usr_old"),
+        "replacement primary must not inherit purged old-org rows: {people}"
+    );
+    assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
+
+    drop(console);
+    drop(operator);
+    drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

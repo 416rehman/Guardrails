@@ -60,6 +60,14 @@ struct VersionOnly {
 
 struct OperatorTokenUseRepo;
 
+/// Handle to durable state. Every read goes to the shared store, so a replica never serves a
+/// cached copy; `gate` serialises read-modify-write sequences inside one process.
+#[derive(Clone)]
+pub struct DurableKv {
+    backend: KvBackend,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
 fn operator_token_use_unavailable() -> CodedError {
     CodedError::new(
         CODE_STORE_IO,
@@ -111,14 +119,6 @@ impl grdr_ports::TokenUseRepo for OperatorTokenUseRepo {
     fn prune_expired_token_uses(&self, _now_secs: i64) -> Result<u64, CodedError> {
         Err(operator_token_use_unavailable())
     }
-}
-
-/// Handle to durable state. Every read goes to the shared store, so a replica never serves a
-/// cached copy; `gate` serialises read-modify-write sequences inside one process.
-#[derive(Clone)]
-pub struct DurableKv {
-    backend: KvBackend,
-    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl DurableKv {

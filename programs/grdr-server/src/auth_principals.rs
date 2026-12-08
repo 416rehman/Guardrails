@@ -18,6 +18,7 @@ use crate::auth::{
     bearer_token, constant_time_eq, is_operator_credential, single_header,
 };
 use grdr_server_config::valid_bearer_token;
+use grdr_wire::device_request::ENROL_DEVICE_PATH;
 
 impl ServerSecurityConfig {
     pub(crate) fn is_admin_token(&self, token: &str) -> bool {
@@ -119,7 +120,7 @@ pub(crate) fn resolve_enrolment_principal(
     bootstrap_org: &grdr_ports::OrgId,
     path: &str,
 ) -> Option<AuthContext> {
-    if !matches!(path, DEVICE_CHECKIN | DEVICE_INGEST) {
+    if !matches!(path, ENROL_DEVICE_PATH | DEVICE_CHECKIN | DEVICE_INGEST) {
         return None;
     }
     let scope = grdr_proto::common::find_method(path)?.scope;

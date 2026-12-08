@@ -26,6 +26,24 @@ pub struct OperatorCeiling {
     default_preset: RetentionPreset,
 }
 
+/// Tenant collections whose effective value the ceiling narrows.
+const NARROWED_COLLECTIONS: [CollectionKind; 4] = [
+    CollectionKind::PrivacyConfig,
+    CollectionKind::ComplianceWorkspace,
+    CollectionKind::Users,
+    CollectionKind::ConnectConfig,
+];
+
+/// The applied ceiling, shared by the operator plane that sets it and every organisation that
+/// reads it, so a newly applied revision narrows every tenant read at once.
+#[derive(Debug, Clone, Default)]
+pub struct CeilingCell {
+    ceiling: Arc<RwLock<OperatorCeiling>>,
+    /// Each organisation's revision counters, bumped when the ceiling changes so cached ETags
+    /// of a narrowed collection go stale. Counters only: no tenant content is reachable.
+    readers: Arc<Mutex<Vec<Weak<RevisionTable>>>>,
+}
+
 impl Default for OperatorCeiling {
     fn default() -> Self {
         Self {
@@ -111,24 +129,6 @@ impl OperatorCeiling {
         }
         effective
     }
-}
-
-/// Tenant collections whose effective value the ceiling narrows.
-const NARROWED_COLLECTIONS: [CollectionKind; 4] = [
-    CollectionKind::PrivacyConfig,
-    CollectionKind::ComplianceWorkspace,
-    CollectionKind::Users,
-    CollectionKind::ConnectConfig,
-];
-
-/// The applied ceiling, shared by the operator plane that sets it and every organisation that
-/// reads it, so a newly applied revision narrows every tenant read at once.
-#[derive(Debug, Clone, Default)]
-pub struct CeilingCell {
-    ceiling: Arc<RwLock<OperatorCeiling>>,
-    /// Each organisation's revision counters, bumped when the ceiling changes so cached ETags
-    /// of a narrowed collection go stale. Counters only: no tenant content is reachable.
-    readers: Arc<Mutex<Vec<Weak<RevisionTable>>>>,
 }
 
 impl CeilingCell {
