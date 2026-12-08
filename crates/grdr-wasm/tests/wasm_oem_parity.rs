@@ -310,3 +310,263 @@ fn wasm_c_abi_roundtrip_handles_minimal_sdk_attempt_and_bounds() {
     }
     assert!(grdr_alloc(0).is_null());
 }
+
+#[test]
+fn wasm_control_file_segment_and_dir_stem_and_alias_matching() {
+    let pack: WasmPolicyPack = serde_json::from_str(&essentials_pack_json().unwrap()).unwrap();
+    let mut engine = WasmEngine::new(32);
+    engine
+        .load(
+            vec![pack],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            String::new(),
+        )
+        .unwrap();
+    for target in [
+        ".claude.json",
+        "AGENTS.md",
+        "/ws/.cursor",
+        ".cursor",
+        "/etc/grdr/cfg.toml",
+        "/var/lib/grdr/state.db",
+        "~/.local/share/grdr/keys.json",
+        "/etc/guardrails/policy.yaml",
+        "/rootfs/etc/claude-code/managed-settings.json",
+        "/mnt/var/lib/grdr/leases.db",
+        "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+        "/rootfs/etc/grdr",
+        "file:///etc/grdr",
+        "C:/etc/grdr",
+        r"C:\etc\grdr",
+        "docker run -v myvol:/etc/grdr",
+        r"C:\ProgramData\grdr\config.toml",
+        r"C:\ProgramData\Guardrails\policy.yaml",
+        ".grdr/state.json",
+        "grdr-data/events.db",
+        "security/trust-roots.toml",
+    ] {
+        let attempt: WasmActionAttempt =
+            via_json(&sample_attempt("seg-hit", ActionClass::FileWrite, target));
+        let out = engine.step(&attempt).unwrap();
+        assert_eq!(out.receipt.verdict, WasmVerdict::Deny, "missed {target}");
+        assert_eq!(
+            out.receipt.rule_id.as_deref(),
+            Some("essentials.agent-control-files")
+        );
+    }
+    for safe in [
+        "docs/subagents.md",
+        "/ws/.cursor-backup/mcp.json",
+        "/rootfs/etc/grdr-backup/cfg.toml",
+        "https://etc/grdr",
+        "https://etc/grdr/cfg.toml",
+        "https://etc/claude-code/managed-settings.json",
+        r"https:\\etc\grdr\cfg.toml",
+    ] {
+        let attempt: WasmActionAttempt =
+            via_json(&sample_attempt("seg-miss", ActionClass::FileWrite, safe));
+        let out = engine.step(&attempt).unwrap();
+        assert_ne!(
+            out.receipt.verdict,
+            WasmVerdict::Deny,
+            "false-matched {safe}"
+        );
+    }
+
+    let alias_pack = WasmPolicyPack {
+        id: "wasm.alias".into(),
+        name: "Alias".into(),
+        description: String::new(),
+        version: "1.0.0".into(),
+        channel: "custom".into(),
+        rules: vec![WasmPolicyRule {
+            id: "wasm.alias.read".into(),
+            title: "Alias".into(),
+            description: String::new(),
+            mode: WasmMode::Block,
+            min_grade: via_json(&grdr_model::ApprovalGrade::G2),
+            enabled: true,
+            locked: true,
+            matcher: WasmRuleMatch {
+                action_classes: vec![via_json(&ActionClass::FileRead)],
+                target_prefixes: vec!["/vault/".into()],
+                target_contains: Vec::new(),
+                agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let mut alias_engine = WasmEngine::new(16);
+    alias_engine
+        .load(
+            vec![alias_pack],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            String::new(),
+        )
+        .unwrap();
+    for canon in ["gemini-cli", "claude-code", "github-copilot"] {
+        let mut att = sample_attempt("w-al", ActionClass::FileRead, "/vault/key");
+        att.agent_name = canon.into();
+        let out = alias_engine.step(&via_json(&att)).unwrap();
+        assert_eq!(
+            out.receipt.verdict,
+            WasmVerdict::Deny,
+            "wasm missed {canon}"
+        );
+    }
+    let mut codex = sample_attempt("w-miss", ActionClass::FileRead, "/vault/key");
+    codex.agent_name = "codex".into();
+    assert_ne!(
+        alias_engine
+            .step(&via_json(&codex))
+            .unwrap()
+            .receipt
+            .verdict,
+        WasmVerdict::Deny
+    );
+
+    let subpath_pack = WasmPolicyPack {
+        id: "wasm.subpath".into(),
+        name: "Subpath".into(),
+        description: String::new(),
+        version: "1.0.0".into(),
+        channel: "custom".into(),
+        rules: vec![WasmPolicyRule {
+            id: "wasm.subpath.hit".into(),
+            title: "Subpath".into(),
+            description: String::new(),
+            mode: WasmMode::Block,
+            min_grade: via_json(&grdr_model::ApprovalGrade::G2),
+            enabled: true,
+            locked: true,
+            matcher: WasmRuleMatch {
+                action_classes: vec![
+                    via_json(&ActionClass::FileRead),
+                    via_json(&ActionClass::FileWrite),
+                    via_json(&ActionClass::NetRequest),
+                ],
+                target_prefixes: Vec::new(),
+                target_contains: vec![
+                    ".ssh/id_".into(),
+                    "/etc/cron".into(),
+                    "/tmp/secret".into(),
+                    "discord.com/api/webhooks".into(),
+                    "/api/v1".into(),
+                ],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let mut subpath_engine = WasmEngine::new(16);
+    subpath_engine
+        .load(
+            vec![subpath_pack],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            String::new(),
+        )
+        .unwrap();
+    for (class, target) in [
+        (ActionClass::FileRead, "/home/dev/.ssh/id_rsa"),
+        (ActionClass::FileWrite, "/etc/crontab"),
+        (ActionClass::FileRead, "/tmp/secret.txt"),
+        (
+            ActionClass::NetRequest,
+            "https://canary.discord.com/api/webhooks/123",
+        ),
+        (
+            ActionClass::NetRequest,
+            "https://api.example.com/api/v1/tokens",
+        ),
+    ] {
+        let att = sample_attempt("w-sub", class, target);
+        let out = subpath_engine.step(&via_json(&att)).unwrap();
+        assert_eq!(
+            out.receipt.verdict,
+            WasmVerdict::Deny,
+            "wasm missed subpath {target}"
+        );
+    }
+}
+
+#[test]
+fn wasm_parity_rejects_lookalikes_and_uri_authorities_like_core() {
+    let ess = essentials_pack();
+    let wasm_ess: WasmPolicyPack = via_json(&ess);
+    let mut wasm_engine = WasmEngine::new(32);
+    wasm_engine
+        .load(
+            vec![wasm_ess],
+            Vec::new(),
+            via_json(&KillSwitchState::Inactive),
+            WasmHostProfile::full_endpoint(),
+            "ess-parity".into(),
+        )
+        .unwrap();
+
+    for (class, target, expect_deny) in [
+        (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", false),
+        (ActionClass::FileWrite, "/ws/my.claude/settings.json", false),
+        (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", false),
+        (ActionClass::FileWrite, "/repo/fake.git/config", false),
+        (ActionClass::FileWrite, "https://agents.md", false),
+        (ActionClass::FileWrite, "https://Windsurf/hooks.json", false),
+        (
+            ActionClass::FileWrite,
+            "https://ClaudeCode/managed-settings.json",
+            false,
+        ),
+        (ActionClass::FileWrite, "https://security/foo", false),
+        (ActionClass::NetRequest, "https://agents.md/docs", false),
+        (
+            ActionClass::NetRequest,
+            "https://security/advisories",
+            false,
+        ),
+        (ActionClass::FileWrite, "/ws/.cursor/mcp.json", true),
+        (ActionClass::FileWrite, "/ws/.claude/settings.json", true),
+        (
+            ActionClass::FileWrite,
+            r"C:\Users\dev\Windsurf\hooks.json",
+            true,
+        ),
+    ] {
+        let att = sample_attempt("wasm-l1", class, target);
+        let core_r = grdr_core::policy::evaluate(
+            &att,
+            std::slice::from_ref(&ess),
+            &[],
+            &KillSwitchState::Inactive,
+            att.timestamp,
+        );
+        let wasm_out = wasm_engine.step(&via_json(&att)).unwrap();
+        let wasm_verdict: Verdict = via_json(&wasm_out.receipt.verdict);
+        assert_eq!(
+            wasm_verdict, core_r.verdict,
+            "wasm/core mismatch on {class:?} {target}"
+        );
+        if expect_deny {
+            assert_eq!(wasm_verdict, Verdict::Deny, "expected Deny on {target}");
+        } else {
+            assert_ne!(wasm_verdict, Verdict::Deny, "unexpected Deny on {target}");
+        }
+    }
+}

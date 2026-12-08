@@ -132,25 +132,6 @@ impl<'a> Cursor<'a> {
     }
 }
 
-pub(crate) fn ascii_starts_with_icase(haystack: &str, needle: &str) -> bool {
-    let hb = haystack.as_bytes();
-    let nb = needle.as_bytes();
-    if nb.len() > hb.len() {
-        return false;
-    }
-    hb.get(..nb.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(nb))
-}
-
-pub(crate) fn ascii_contains_icase(haystack: &str, needle: &str) -> bool {
-    let hb = haystack.as_bytes();
-    let nb = needle.as_bytes();
-    if nb.is_empty() {
-        return true;
-    }
-    hb.windows(nb.len()).any(|win| win.eq_ignore_ascii_case(nb))
-}
-
 pub(crate) fn decode_floor_rule(cursor: &mut Cursor<'_>) -> Result<FloorRuleRecord, FloorBinError> {
     let action_class = decode_action_class(cursor.read_u8()?)?;
     let verdict = decode_verdict(cursor.read_u8()?)?;
