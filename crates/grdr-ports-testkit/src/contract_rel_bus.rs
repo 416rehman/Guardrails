@@ -334,6 +334,18 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     {
         return Err("operator_kv listing failed".into());
     }
+    if store
+        .delete_operator_kv_if_unchanged("operator.governance", "state", "{\"ok\":false}")
+        .map_err(|e| e.to_string())?
+    {
+        return Err("operator_kv delete_if_unchanged must reject mismatched value".into());
+    }
+    if !store
+        .delete_operator_kv_if_unchanged("operator.governance", "state", "{\"ok\":true}")
+        .map_err(|e| e.to_string())?
+    {
+        return Err("operator_kv delete_if_unchanged failed on matching value".into());
+    }
     store
         .delete_operator_kv("operator.governance", "state")
         .map_err(|e| e.to_string())?;

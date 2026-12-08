@@ -25,6 +25,7 @@ grdr-blob = { version = "0.1.0", path = "crates/grdr-blob" }
 grdr-broker = { version = "0.1.0", path = "crates/grdr-broker" }
 grdr-bus-log = { version = "0.1.0", path = "crates/grdr-bus-log" }
 grdr-bus-nats = { version = "0.1.0", path = "crates/grdr-bus-nats" }
+grdr-cabi-testkit = { version = "0.1.0", path = "crates/grdr-cabi-testkit" }
 grdr-compat = { version = "0.1.0", path = "crates/grdr-compat" }
 grdr-comply = { version = "0.1.0", path = "crates/grdr-comply" }
 grdr-conformance = { version = "0.1.0", path = "crates/grdr-conformance" }
