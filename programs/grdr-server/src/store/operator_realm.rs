@@ -27,7 +27,9 @@ use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::surfaces_types::OperatorGovernanceState;
 
-pub(crate) use ledger::{OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
+pub(crate) use ledger::{
+    CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec,
+};
 
 const KEY_OPERATOR_STATE: &str = "state";
 const MAX_CAS_ATTEMPTS: usize = 4;

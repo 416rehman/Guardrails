@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::proto_enum_codec;
+use crate::proto_enum_codec_from_table;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -59,24 +60,26 @@ pub enum ActionClass {
     UiAct = 14,
     DataFlow = 15,
 }
-proto_enum_codec!(ActionClass, action_class_serde, [
-    ActionClass::Unspecified => "ACTION_CLASS_UNSPECIFIED",
-    ActionClass::Exec => "ACTION_CLASS_EXEC" | "exec",
-    ActionClass::FileRead => "ACTION_CLASS_FILE_READ" | "file.read" | "file_read",
-    ActionClass::FileWrite => "ACTION_CLASS_FILE_WRITE" | "file.write" | "file_write",
-    ActionClass::FileDelete => "ACTION_CLASS_FILE_DELETE" | "file.delete" | "file_delete",
-    ActionClass::NetConnect => "ACTION_CLASS_NET_CONNECT" | "net.connect" | "net_connect",
-    ActionClass::NetRequest => "ACTION_CLASS_NET_REQUEST" | "net.request" | "net_request",
-    ActionClass::LlmRequest => "ACTION_CLASS_LLM_REQUEST" | "llm.request" | "llm_request",
-    ActionClass::McpConnect => "ACTION_CLASS_MCP_CONNECT" | "mcp.connect" | "mcp_connect",
-    ActionClass::McpCall => "ACTION_CLASS_MCP_CALL" | "mcp.call" | "mcp_call",
-    ActionClass::CredUse => "ACTION_CLASS_CRED_USE" | "cred.use" | "cred_use",
-    ActionClass::AgentSpawn => "ACTION_CLASS_AGENT_SPAWN" | "agent.spawn" | "agent_spawn",
-    ActionClass::ConfigChange => "ACTION_CLASS_CONFIG_CHANGE" | "config.change" | "config_change",
-    ActionClass::Elevate => "ACTION_CLASS_ELEVATE" | "elevate",
-    ActionClass::UiAct => "ACTION_CLASS_UI_ACT" | "ui.act" | "ui_act",
-    ActionClass::DataFlow => "ACTION_CLASS_DATA_FLOW" | "data.flow" | "data_flow",
-]);
+proto_enum_codec_from_table!(
+    ActionClass,
+    action_class_serde,
+    super::enum_tables::ACTION_CLASS_VALUES,
+    aliases: [
+        "file_read" => ActionClass::FileRead,
+        "file_write" => ActionClass::FileWrite,
+        "file_delete" => ActionClass::FileDelete,
+        "net_connect" => ActionClass::NetConnect,
+        "net_request" => ActionClass::NetRequest,
+        "llm_request" => ActionClass::LlmRequest,
+        "mcp_connect" => ActionClass::McpConnect,
+        "mcp_call" => ActionClass::McpCall,
+        "cred_use" => ActionClass::CredUse,
+        "agent_spawn" => ActionClass::AgentSpawn,
+        "config_change" => ActionClass::ConfigChange,
+        "ui_act" => ActionClass::UiAct,
+        "data_flow" => ActionClass::DataFlow,
+    ]
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -91,17 +94,12 @@ pub enum ControlPoint {
     Gateway = 7,
     Connector = 8,
 }
-proto_enum_codec!(ControlPoint, control_point_serde, [
-    ControlPoint::Unspecified => "CONTROL_POINT_UNSPECIFIED",
-    ControlPoint::Hook => "CONTROL_POINT_HOOK" | "hook",
-    ControlPoint::McpBroker => "CONTROL_POINT_MCP_BROKER" | "mcp-broker" | "mcp_broker",
-    ControlPoint::Proxy => "CONTROL_POINT_PROXY" | "proxy",
-    ControlPoint::Sandbox => "CONTROL_POINT_SANDBOX" | "sandbox",
-    ControlPoint::Sensor => "CONTROL_POINT_SENSOR" | "sensor",
-    ControlPoint::Browser => "CONTROL_POINT_BROWSER" | "browser",
-    ControlPoint::Gateway => "CONTROL_POINT_GATEWAY" | "gateway",
-    ControlPoint::Connector => "CONTROL_POINT_CONNECTOR" | "connector",
-]);
+proto_enum_codec_from_table!(
+    ControlPoint,
+    control_point_serde,
+    super::enum_tables::CONTROL_POINT_VALUES,
+    aliases: ["mcp-broker" => ControlPoint::McpBroker]
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -175,14 +173,11 @@ pub enum AssuranceLevel {
     Al3 = 4,
     Al4 = 5,
 }
-proto_enum_codec!(AssuranceLevel, assurance_level_serde, [
-    AssuranceLevel::Unspecified => "ASSURANCE_LEVEL_UNSPECIFIED",
-    AssuranceLevel::Al0 => "ASSURANCE_LEVEL_AL0" | "al0",
-    AssuranceLevel::Al1 => "ASSURANCE_LEVEL_AL1" | "al1",
-    AssuranceLevel::Al2 => "ASSURANCE_LEVEL_AL2" | "al2",
-    AssuranceLevel::Al3 => "ASSURANCE_LEVEL_AL3" | "al3",
-    AssuranceLevel::Al4 => "ASSURANCE_LEVEL_AL4" | "al4",
-]);
+proto_enum_codec_from_table!(
+    AssuranceLevel,
+    assurance_level_serde,
+    super::enum_tables::ASSURANCE_LEVEL_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -191,11 +186,11 @@ pub enum InstallProfile {
     User = 1,
     Protected = 2,
 }
-proto_enum_codec!(InstallProfile, install_profile_serde, [
-    InstallProfile::Unspecified => "INSTALL_PROFILE_UNSPECIFIED",
-    InstallProfile::User => "INSTALL_PROFILE_USER" | "user",
-    InstallProfile::Protected => "INSTALL_PROFILE_PROTECTED" | "protected",
-]);
+proto_enum_codec_from_table!(
+    InstallProfile,
+    install_profile_serde,
+    super::enum_tables::INSTALL_PROFILE_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -206,13 +201,11 @@ pub enum ApprovalGrade {
     G2 = 3,
     G3 = 4,
 }
-proto_enum_codec!(ApprovalGrade, approval_grade_serde, [
-    ApprovalGrade::Unspecified => "APPROVAL_GRADE_UNSPECIFIED",
-    ApprovalGrade::G0 => "APPROVAL_GRADE_G0" | "g0",
-    ApprovalGrade::G1 => "APPROVAL_GRADE_G1" | "g1",
-    ApprovalGrade::G2 => "APPROVAL_GRADE_G2" | "g2",
-    ApprovalGrade::G3 => "APPROVAL_GRADE_G3" | "g3",
-]);
+proto_enum_codec_from_table!(
+    ApprovalGrade,
+    approval_grade_serde,
+    super::enum_tables::APPROVAL_GRADE_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -238,13 +231,11 @@ pub enum ApprovalStatus {
     Denied = 3,
     Expired = 4,
 }
-proto_enum_codec!(ApprovalStatus, approval_status_serde, [
-    ApprovalStatus::Unspecified => "APPROVAL_STATUS_UNSPECIFIED",
-    ApprovalStatus::Pending => "APPROVAL_STATUS_PENDING" | "pending",
-    ApprovalStatus::Approved => "APPROVAL_STATUS_APPROVED" | "approved",
-    ApprovalStatus::Denied => "APPROVAL_STATUS_DENIED" | "denied",
-    ApprovalStatus::Expired => "APPROVAL_STATUS_EXPIRED" | "expired",
-]);
+proto_enum_codec_from_table!(
+    ApprovalStatus,
+    approval_status_serde,
+    super::enum_tables::APPROVAL_STATUS_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]

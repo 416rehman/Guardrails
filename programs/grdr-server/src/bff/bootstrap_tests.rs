@@ -746,18 +746,23 @@ async fn the_worker_reissues_a_lost_token_and_stops_after_registration() {
     let bff = replica(&app, Delivery::LocalFile(path.clone()));
     assert!(shows_file(&bff));
     let first = file_token(&path);
-    let first_digest = digest(&bff);
     std::fs::remove_file(&path).unwrap();
 
     bff.start_bootstrap_worker();
     assert!(
         eventually(|| {
-            path.exists()
-                && matches!(
-                    bff.kv.get::<Bootstrap>(bff.realm, SLOT),
-                    Ok(Some(Versioned { value: Bootstrap::Available { ref digest, .. }, .. }))
-                        if *digest != first_digest
-                )
+            let Ok(Some(bytes)) =
+                read_verified_key_bytes(&path, MAX_KEY_FILE_BYTES, KeyFileScope::User)
+            else {
+                return false;
+            };
+            matches!(
+                read(&bff),
+                Ok(Some(Versioned {
+                    value: Bootstrap::Available { digest, .. },
+                    ..
+                })) if digest == sha256_hex(&bytes)
+            )
         })
         .await
     );

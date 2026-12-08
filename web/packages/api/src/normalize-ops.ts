@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import { enumWireValue } from "./enum_helpers";
+import {
+  APPROVAL_GRADE_VALUES,
+  APPROVAL_STATUS_VALUES,
+  BROWSER_DLP_CLASS_VALUES,
+  DEPLOYMENT_KEY_STATUS_VALUES,
+  FINDING_CLASS_VALUES,
+  FINDING_LIFECYCLE_VALUES,
+  FINDING_SEVERITY_VALUES,
+  GRANT_SCOPE_VALUES,
+  IDENTITY_MODE_VALUES,
+  INTEGRATION_CATEGORY_VALUES,
+  INTEGRATION_HEALTH_STATE_VALUES,
+  KILL_SCOPE_VALUES,
+  KILL_STATE_VALUES,
+  MDM_FORMAT_VALUES,
+  SERVER_HEALTH_VALUES,
+  SESSION_LABEL_VALUES,
+  STORAGE_KIND_VALUES,
+} from "./enum_tables";
 import {
   normActionClass,
   normArtifact,
@@ -17,7 +37,6 @@ import {
   recArr,
   str,
   strArr,
-  stripEnum,
   type RawRecord,
 } from "./normalize";
 import { normConfigOptionsList } from "./normalize-surfaces";
@@ -62,19 +81,20 @@ import type {
 } from "./types-connect";
 
 function normGrade(v: unknown): string {
-  const s = stripEnum(v, "APPROVAL_GRADE_", "g1").toUpperCase();
-  return s === "UNSPECIFIED" ? "G1" : s;
+  return enumWireValue(APPROVAL_GRADE_VALUES, v, "g1").toUpperCase();
 }
 
 function normGrantScope(v: unknown): GrantScope {
-  const s = stripEnum(v, "GRANT_SCOPE_", "once");
-  if (s === "once" || s === "session" || s === "one_hour") return s;
-  return "once";
+  return enumWireValue(GRANT_SCOPE_VALUES, v, "once") as GrantScope;
 }
 
 export function normPrivacyConfig(raw: RawRecord): OrgPrivacyConfig {
   return {
-    identity_mode: stripEnum(raw.identityMode ?? raw.identity_mode, "IDENTITY_MODE_", "named") as IdentityMode,
+    identity_mode: enumWireValue(
+      IDENTITY_MODE_VALUES,
+      raw.identityMode ?? raw.identity_mode,
+      "named",
+    ) as IdentityMode,
     user_risk_scoring: Boolean(raw.userRiskScoring ?? raw.user_risk_scoring),
   };
 }
@@ -122,7 +142,7 @@ export function normApproval(raw: RawRecord): ApprovalRequest {
   if (typeof rawState.status === "string") {
     state = rawState as unknown as ApprovalState;
   } else {
-    const status = stripEnum(raw.status, "APPROVAL_STATUS_", "pending");
+    const status = enumWireValue(APPROVAL_STATUS_VALUES, raw.status, "pending");
     if (status === "approved") {
       state = {
         status: "approved",
@@ -168,9 +188,13 @@ export function normFinding(raw: RawRecord): Finding {
     device_id: str(raw.deviceId ?? raw.device_id),
     device_name: str(raw.deviceName ?? raw.device_name),
     agent_name: str(raw.agentName ?? raw.agent_name),
-    class: stripEnum(raw.findingClass ?? raw.finding_class ?? raw.class, "FINDING_CLASS_", "policy_violation"),
-    severity: stripEnum(raw.severity, "FINDING_SEVERITY_", "medium"),
-    lifecycle: stripEnum(raw.lifecycle, "FINDING_LIFECYCLE_", "open") as FindingLifecycle,
+    class: enumWireValue(
+      FINDING_CLASS_VALUES,
+      raw.findingClass ?? raw.finding_class ?? raw.class,
+      "policy_violation",
+    ),
+    severity: enumWireValue(FINDING_SEVERITY_VALUES, raw.severity, "medium"),
+    lifecycle: enumWireValue(FINDING_LIFECYCLE_VALUES, raw.lifecycle, "open") as FindingLifecycle,
     rule_id: optStr(raw.ruleId ?? raw.rule_id),
     title: str(raw.title),
     summary: str(raw.summary),
@@ -189,12 +213,13 @@ export function normIncident(raw: RawRecord): Incident {
     agent_name: str(raw.agentName ?? raw.agent_name),
     title: str(raw.title),
     summary: str(raw.summary),
-    severity: stripEnum(raw.severity, "FINDING_SEVERITY_", "high"),
-    lifecycle: stripEnum(raw.lifecycle, "FINDING_LIFECYCLE_", "open") as FindingLifecycle,
+    severity: enumWireValue(FINDING_SEVERITY_VALUES, raw.severity, "high"),
+    lifecycle: enumWireValue(FINDING_LIFECYCLE_VALUES, raw.lifecycle, "open") as FindingLifecycle,
     finding_ids: strArr(raw.findingIds ?? raw.finding_ids),
     finding_count: num(raw.findingCount ?? raw.finding_count),
     labels: (Array.isArray(rawLabels) ? rawLabels : []).map(
-      (l: unknown) => stripEnum(l, "SESSION_LABEL_", "credential_accessed") as SessionLabel,
+      (l: unknown) =>
+        enumWireValue(SESSION_LABEL_VALUES, l, "credential_accessed") as SessionLabel,
     ),
     first_seen: str(raw.firstSeen ?? raw.first_seen),
     last_seen: str(raw.lastSeen ?? raw.last_seen),
@@ -203,8 +228,8 @@ export function normIncident(raw: RawRecord): Incident {
 
 export function normKillSwitch(raw: RawRecord | undefined): KillSwitchState {
   if (!raw) return { state: "inactive" };
-  const s = stripEnum(raw.state, "KILL_STATE_", "inactive");
-  const scope = stripEnum(raw.scope, "KILL_SCOPE_", "organisation") as KillScope;
+  const s = enumWireValue(KILL_STATE_VALUES, raw.state, "inactive");
+  const scope = enumWireValue(KILL_SCOPE_VALUES, raw.scope, "organisation") as KillScope;
   if (s === "frozen") {
     return {
       state: "frozen",
@@ -229,7 +254,11 @@ export function normKillSwitch(raw: RawRecord | undefined): KillSwitchState {
 
 export function normOverview(raw: RawRecord): OverviewResponse {
   return {
-    server_status: stripEnum(raw.serverStatus ?? raw.server_status, "SERVER_HEALTH_", "healthy") as ServerHealth,
+    server_status: enumWireValue(
+      SERVER_HEALTH_VALUES,
+      raw.serverStatus ?? raw.server_status,
+      "healthy",
+    ) as ServerHealth,
     total_devices: num(raw.totalDevices ?? raw.total_devices),
     online_devices: num(raw.onlineDevices ?? raw.online_devices),
     total_agents: num(raw.totalAgents ?? raw.total_agents),
@@ -259,7 +288,7 @@ export function normOverview(raw: RawRecord): OverviewResponse {
 
 export function normHealth(raw: RawRecord): HealthResponse {
   const sm = rec(raw.storageMode ?? raw.storage_mode);
-  const kind = stripEnum(sm.kind, "STORAGE_KIND_", "memory");
+  const kind = enumWireValue(STORAGE_KIND_VALUES, sm.kind, "memory");
   const schemaVersion = num(sm.schemaVersion ?? sm.schema_version);
   const schema = schemaVersion > 0 ? { schema_version: schemaVersion } : {};
   const storage_mode: StorageMode =
@@ -269,7 +298,7 @@ export function normHealth(raw: RawRecord): HealthResponse {
         ? { kind: "postgres", ...schema }
         : { kind: "memory" };
   return {
-    status: stripEnum(raw.status, "SERVER_HEALTH_", "healthy") as ServerHealth,
+    status: enumWireValue(SERVER_HEALTH_VALUES, raw.status, "healthy") as ServerHealth,
     version: str(raw.version),
     storage_mode,
     timestamp: str(raw.timestamp),
@@ -338,7 +367,11 @@ export function normDeploymentKey(raw: RawRecord): DeploymentKey {
     wave: str(raw.wave),
     max_uses: num(raw.maxUses ?? raw.max_uses),
     used_count: num(raw.usedCount ?? raw.used_count),
-    status: stripEnum(raw.status, "DEPLOYMENT_KEY_STATUS_", "active") as DeploymentKeyStatus,
+    status: enumWireValue(
+      DEPLOYMENT_KEY_STATUS_VALUES,
+      raw.status,
+      "active",
+    ) as DeploymentKeyStatus,
     created_at: str(raw.createdAt ?? raw.created_at),
     expires_at: str(raw.expiresAt ?? raw.expires_at),
     created_by: str(raw.createdBy ?? raw.created_by),
@@ -350,8 +383,16 @@ export function normIntegration(raw: RawRecord): IntegrationEntry {
     id: str(raw.id),
     name: str(raw.name),
     provider: str(raw.provider),
-    category: stripEnum(raw.category, "INTEGRATION_CATEGORY_", "directory_sync") as IntegrationCategory,
-    state: stripEnum(raw.state, "INTEGRATION_HEALTH_STATE_", "not_configured") as IntegrationHealthState,
+    category: enumWireValue(
+      INTEGRATION_CATEGORY_VALUES,
+      raw.category,
+      "directory_sync",
+    ) as IntegrationCategory,
+    state: enumWireValue(
+      INTEGRATION_HEALTH_STATE_VALUES,
+      raw.state,
+      "not_configured",
+    ) as IntegrationHealthState,
     synced_users: num(raw.syncedUsers ?? raw.synced_users),
     last_sync_at: optStr(raw.lastSyncAt ?? raw.last_sync_at),
     credential_expires_in_days:
@@ -418,7 +459,7 @@ export function normCreateDeploymentKey(raw: RawRecord): CreateDeploymentKeyResp
 
 export function normMdmRender(raw: RawRecord): MdmRenderResponse {
   return {
-    format: stripEnum(raw.format, "MDM_FORMAT_", "intune_win32") as MdmFormat,
+    format: enumWireValue(MDM_FORMAT_VALUES, raw.format, "intune_win32") as MdmFormat,
     filename: str(raw.filename),
     content_type: str(raw.contentType ?? raw.content_type),
     payload: str(raw.payload),
@@ -447,7 +488,11 @@ export function normBrowserEvaluate(raw: RawRecord): BrowserEvaluateResponse {
     verdict: normVerdict(raw.verdict),
     rule_id: optStr(raw.ruleId ?? raw.rule_id),
     reason: str(raw.reason),
-    dlp_class: stripEnum(raw.dlpClass ?? raw.dlp_class, "BROWSER_DLP_CLASS_", "file_upload") as BrowserDlpClass,
+    dlp_class: enumWireValue(
+      BROWSER_DLP_CLASS_VALUES,
+      raw.dlpClass ?? raw.dlp_class,
+      "file_upload",
+    ) as BrowserDlpClass,
   };
 }
 
@@ -460,6 +505,10 @@ export function normUserDetail(raw: RawRecord): UserDetailResponse {
     receipts: recArr(raw.receipts).map(normReceipt),
     findings: recArr(raw.findings).map(normFinding),
     artifacts: recArr(raw.artifacts).map(normArtifact),
-    identity_mode: stripEnum(raw.identityMode ?? raw.identity_mode, "IDENTITY_MODE_", "named") as IdentityMode,
+    identity_mode: enumWireValue(
+      IDENTITY_MODE_VALUES,
+      raw.identityMode ?? raw.identity_mode,
+      "named",
+    ) as IdentityMode,
   };
 }

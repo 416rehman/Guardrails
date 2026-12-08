@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+import { enumWireValue } from "./enum_helpers";
+import {
+  BACKUP_DRILL_STATUS_VALUES,
+  COMPAT_OUTCOME_KIND_VALUES,
+  CONFIG_REVISION_LIFECYCLE_VALUES,
+  PROVIDER_ORG_STATUS_VALUES,
+  REID_REQUEST_STATUS_VALUES,
+  REVIEW_CLUSTER_STATUS_VALUES,
+  SUBJECT_REQUEST_STATUS_VALUES,
+  TARGET_HEALTH_STATUS_VALUES,
+} from "./enum_tables";
 import {
   normMode,
   normVerdict,
@@ -9,7 +20,6 @@ import {
   recArr,
   str,
   strArr,
-  stripEnum,
   type RawRecord,
 } from "./normalize";
 import type {
@@ -121,7 +131,7 @@ export function normReviewCluster(raw: RawRecord): ReviewCluster {
     bucketRaw === "worth_a_look" || bucketRaw === "routine" || bucketRaw === "noise"
       ? bucketRaw
       : "routine";
-  const stRaw = stripEnum(raw.status, "REVIEW_CLUSTER_STATUS_", "open");
+  const stRaw = enumWireValue(REVIEW_CLUSTER_STATUS_VALUES, raw.status, "open");
   const status: ReviewStatus =
     stRaw === "open" ||
     stRaw === "promoted" ||
@@ -198,7 +208,7 @@ export function normLegalHold(raw: RawRecord): LegalHoldEntry {
 }
 
 export function normReidRequest(raw: RawRecord): ReidentificationRequestEntry {
-  const st = stripEnum(raw.status, "REID_REQUEST_STATUS_", "pending_quorum");
+  const st = enumWireValue(REID_REQUEST_STATUS_VALUES, raw.status, "pending_quorum");
   return {
     request_id: str(raw.requestId ?? raw.request_id),
     pseudonym_id: str(raw.pseudonymId ?? raw.pseudonym_id),
@@ -249,7 +259,7 @@ export function normComplianceWorkspace(raw: RawRecord): ComplianceWorkspaceResp
     signature_status: str(e.signatureStatus ?? e.signature_status),
   }));
   const subject_requests: SubjectRequestEntry[] = recArr(raw.subjectRequests ?? raw.subject_requests).map((s) => {
-    const st = stripEnum(s.status, "SUBJECT_REQUEST_STATUS_", "executed");
+    const st = enumWireValue(SUBJECT_REQUEST_STATUS_VALUES, s.status, "executed");
     return {
       request_id: str(s.requestId ?? s.request_id),
       kind: str(s.kind),
@@ -342,7 +352,7 @@ export function normProviderRing(raw: RawRecord): ProviderRingSummary {
 
 export function normProviderWorkspace(raw: RawRecord): ProviderWorkspaceResponse {
   const orgs: ProviderOrgEntry[] = recArr(raw.orgs).map((o) => {
-    const st = stripEnum(o.status, "PROVIDER_ORG_STATUS_", "healthy");
+    const st = enumWireValue(PROVIDER_ORG_STATUS_VALUES, o.status, "healthy");
     return {
       org_id: str(o.orgId ?? o.org_id),
       name: str(o.name),
@@ -384,7 +394,11 @@ export function normOperatorConfig(raw: RawRecord): OperatorRuntimeConfig {
 }
 
 export function normConfigRevision(raw: RawRecord): ConfigRevisionEntry {
-  const st = stripEnum(raw.state, "CONFIG_REVISION_LIFECYCLE_", "applied") as ConfigRevisionState;
+  const st = enumWireValue(
+    CONFIG_REVISION_LIFECYCLE_VALUES,
+    raw.state,
+    "applied",
+  ) as ConfigRevisionState;
   const diffs: ConfigDiffEntry[] = recArr(raw.diffLines ?? raw.diff_lines).map((d) => ({
     field: str(d.field),
     previous: str(d.previous),
@@ -404,7 +418,7 @@ export function normConfigRevision(raw: RawRecord): ConfigRevisionEntry {
 }
 
 export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
-  const st = stripEnum(raw.status, "COMPAT_OUTCOME_KIND_", "compatible");
+  const st = enumWireValue(COMPAT_OUTCOME_KIND_VALUES, raw.status, "compatible");
   return {
     component: str(raw.component),
     current_version: str(raw.currentVersion ?? raw.current_version),
@@ -418,7 +432,7 @@ export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
 }
 
 export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
-  const st = stripEnum(raw.status, "TARGET_HEALTH_STATUS_", "healthy");
+  const st = enumWireValue(TARGET_HEALTH_STATUS_VALUES, raw.status, "healthy");
   return {
     id: str(raw.id),
     name: str(raw.name),
@@ -434,7 +448,7 @@ export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
 }
 
 export function normBackupDrill(raw: RawRecord): BackupDrillRecord {
-  const st = stripEnum(raw.status, "BACKUP_DRILL_STATUS_", "passed");
+  const st = enumWireValue(BACKUP_DRILL_STATUS_VALUES, raw.status, "passed");
   return {
     drill_id: str(raw.drillId ?? raw.drill_id),
     kind: str(raw.kind, "backup"),

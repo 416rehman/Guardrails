@@ -334,6 +334,25 @@ max_config_revisions = 32
 max_backup_drills = 64
 max_operator_note_chars = 512
 max_audit_entries = 500
+# Support access to an organisation (design/21 sections 8 and 17): a customer-approved grant
+# lasts the default unless the request asks for less or more, never past the maximum (at most
+# 72); operator break-glass lasts a fixed window (at most 4); ticket references and reasons are
+# capped. A request nobody decides lapses after support_pending_hours, one operator may hold only
+# a few open requests, and asks for at most support_requests_per_requester_day in any 24 hours.
+support_grant_default_hours = 24
+support_grant_max_hours = 72
+break_glass_hours = 4
+support_text_max_chars = 256
+support_requests_per_requester_day = 10
+support_pending_hours = 72
+support_pending_per_requester = 5
+support_decision_attempts = 8
+support_quota_release_attempts = 8
+support_request_window_hours = 24
+# Support records in an organisation's log sit outside its shared count cap, and grants ended
+# that long ago are dropped from the grant list: both are kept for support_record_retention_days
+# (design/21 section 12: 13 months), by age only, so no amount of new requests pushes them out.
+support_record_retention_days = 396
 
 [server.rest]
 rate_limit_default_per_min = 120
