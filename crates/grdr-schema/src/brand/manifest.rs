@@ -14,6 +14,7 @@ pub struct BrandManifest {
     pub addresses: BrandAddresses,
     pub os_identity: BrandOsIdentity,
     pub display: BrandDisplay,
+    pub windows_display: BrandWindowsDisplay,
     pub links: BrandLinks,
     pub assets: BrandAssets,
     pub tokens: BrandTokens,
@@ -89,6 +90,8 @@ pub struct BrandOsIdentity {
     /// Folder next to the WSL plug-in that holds the guest helper on the host.
     pub windows_wsl_guest_install_dir: String,
     pub windows_msi_upgrade_code: String,
+    pub windows_etw_session_name: String,
+    pub windows_etw_session_guid: String,
     pub linux_systemd_unit_prefix: String,
     pub linux_service_user: String,
     pub linux_engine_user: String,
@@ -104,6 +107,23 @@ pub struct BrandDisplay {
     pub tagline: String,
     pub vendor: String,
     pub privacy_notice_title: String,
+}
+
+/// `[windows_display]`: Class B/C display strings and WFP rule names for Windows components.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrandWindowsDisplay {
+    pub wfp_provider_name: String,
+    pub wfp_provider_description: String,
+    pub wfp_sublayer_name: String,
+    pub wfp_sublayer_description: String,
+    pub wfp_rule_description: String,
+    pub wfp_session_egress_block: String,
+    pub wfp_session_proxy_permit: String,
+    pub wfp_session_console_loopback_block: String,
+    pub wfp_session_inbound_block: String,
+    pub wfp_service_egress_block: String,
+    pub amsi_display_name: String,
 }
 
 /// `[links]`: display-only Class C links (design/36: never an endpoint a program calls).

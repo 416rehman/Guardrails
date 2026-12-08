@@ -20,5 +20,6 @@ pub use load::{
 };
 pub use manifest::{
     BrandAddresses, BrandAssets, BrandDataDirs, BrandDisplay, BrandHosts, BrandIdentity,
-    BrandLegal, BrandLinks, BrandManifest, BrandOsIdentity, BrandTokens, DomainBound,
+    BrandLegal, BrandLinks, BrandManifest, BrandOsIdentity, BrandTokens, BrandWindowsDisplay,
+    DomainBound,
 };

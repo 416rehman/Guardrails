@@ -23,5 +23,5 @@
 - [Hosted SaaS Cells & Portability](docs/product/operate/saas-cells.md): Regional cell sharding, org migration bundles, and billing reconciliation
 - [Operational Runbooks](docs/runbooks/RB-INDEX.md): Recovery runbooks and fleet verification checklist
 - [Extending Guardrails](docs/extending/README.md): Authoring agent manifests, Cedar packs, and `grdr-ports` adapters
-- [Lifecycle & Upgrade Manifests](lifecycle.toml): Release lines alongside [upgrade-path.json](upgrade-path.json), [contracts/upgrade-path.json](contracts/upgrade-path.json), [contracts/support.toml](contracts/support.toml), and [contracts/plans.toml](contracts/plans.toml)
+- [Lifecycle & Upgrade Manifests](lifecycle.toml): Release lines alongside [contracts/upgrade-path.json](contracts/upgrade-path.json), [contracts/support.toml](contracts/support.toml), and [contracts/plans.toml](contracts/plans.toml)
 - [Offline Corpus (generated during docs build)](website/static/llms-full.txt): Concatenated canonical docs with [website/static/docs-index.json](website/static/docs-index.json)

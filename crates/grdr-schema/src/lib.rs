@@ -44,8 +44,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use brand::{
-    BrandDataDirs, BrandError, BrandIdentity, BrandManifest, is_valid_brand_domain,
-    is_valid_brand_namespace, schema_base_uri,
+    BrandDataDirs, BrandError, BrandIdentity, BrandManifest, BrandWindowsDisplay,
+    is_valid_brand_domain, is_valid_brand_namespace, schema_base_uri,
 };
 pub use privacy::{AuditLane, CommitmentClass, ContentKind, DataClass, FiveWayCommitments};
 

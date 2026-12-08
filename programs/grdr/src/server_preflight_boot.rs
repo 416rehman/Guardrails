@@ -84,6 +84,18 @@ pub struct PreflightArgs {
     #[arg(long)]
     restore_drill_marker: Option<PathBuf>,
 
+    /// Target release version to verify against lifecycle and upgrade-path rules.
+    #[arg(long)]
+    target: Option<String>,
+
+    /// Current release version override (defaults to lifecycle.toml `[current].version`).
+    #[arg(long)]
+    from_version: Option<String>,
+
+    /// Explicit stepped upgrade hops from current to target (comma-separated semver values).
+    #[arg(long, value_delimiter = ',')]
+    hops: Vec<String>,
+
     #[arg(long, default_value_t = false)]
     json: bool,
 
@@ -212,6 +224,9 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
         ObjectStoreDataProbe::Skip
     };
     opts.restore_drill_marker = args.restore_drill_marker.as_deref();
+    opts.from_version = args.from_version.as_deref();
+    opts.target_version = args.target.as_deref();
+    opts.upgrade_hops = &args.hops;
     run_preflight(&opts, args.json, args.strict)
 }
 
@@ -583,5 +598,28 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_preflight_target_and_hops_flags_refuse_forbidden_jump() {
+        let forbidden = parse(&["--profile", "embedded", "--target", "0.4.0", "--json"]);
+        assert_eq!(forbidden.target.as_deref(), Some("0.4.0"));
+        assert_eq!(run_preflight_command(&forbidden), ExitCode::FAILURE);
+
+        let stepped = parse(&[
+            "--profile",
+            "embedded",
+            "--target",
+            "0.4.0",
+            "--hops",
+            "0.1.0,0.3.0,0.4.0",
+            "--json",
+        ]);
+        assert_eq!(
+            stepped.hops,
+            vec!["0.1.0".to_owned(), "0.3.0".to_owned(), "0.4.0".to_owned()]
+        );
+        // Embedded without --strict yields Warn -> ExitCode::SUCCESS when upgrade-path passes.
+        assert_eq!(run_preflight_command(&stepped), ExitCode::SUCCESS);
     }
 }

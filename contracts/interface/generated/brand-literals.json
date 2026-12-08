@@ -6,12 +6,24 @@
       "key": "display.tagline"
     },
     {
+      "value": "Dedicated high-weight Guardrails containment sublayer",
+      "key": "windows_display.wfp_sublayer_description"
+    },
+    {
       "value": "Open-source agent detection and response platform",
       "key": "identity.description"
     },
     {
+      "value": "Guardrails ADR network containment provider",
+      "key": "windows_display.wfp_provider_description"
+    },
+    {
       "value": "7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101",
       "key": "os_identity.windows_msi_upgrade_code"
+    },
+    {
+      "value": "Guardrails session containment rule",
+      "key": "windows_display.wfp_rule_description"
     },
     {
       "value": "/mnt/wsl/grdr-guest/grdr-wsl-guest",
@@ -26,8 +38,16 @@
       "key": "links.status"
     },
     {
+      "value": "Guardrails Session Containment",
+      "key": "windows_display.wfp_sublayer_name"
+    },
+    {
       "value": "https://docs.guardrailshq.com",
       "key": "links.docs"
+    },
+    {
+      "value": "Guardrails ADR AMSI Provider",
+      "key": "windows_display.amsi_display_name"
     },
     {
       "value": "com.guardrailshq.grdr.daemon",
@@ -104,6 +124,10 @@
     {
       "value": "Guardrails ADR.app",
       "key": "os_identity.app_bundle_name"
+    },
+    {
+      "value": "Grdr-Sensor-Trace",
+      "key": "os_identity.windows_etw_session_name"
     },
     {
       "value": "com.guardrailshq",

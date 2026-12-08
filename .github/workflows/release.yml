@@ -12,10 +12,10 @@ on:
         type: string
         default: '[]'
       channel:
-        description: Release channel (nightly, canary, beta, broad, lts)
+        description: Release channel (nightly, canary, beta, stable, lts, airgap)
         required: false
         type: string
-        default: broad
+        default: stable
       ceremony:
         description: Optional TUF root ceremony mode (none, root-rotation)
         required: false
@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: Release channel (nightly, canary, beta, broad, lts)
+        description: Release channel (nightly, canary, beta, stable, lts, airgap)
         required: false
         type: string
         default: canary
@@ -123,7 +123,7 @@ jobs:
           fi
       - id: meta
         env:
-          CHANNEL: ${{ inputs.channel || 'broad' }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
         run: |
           ver=$(tr -d ' \r\n' < deploy/release/VERSION)
           tag=$(python3 -I -B deploy/release/release_tools.py bundle-tag --version "$ver")

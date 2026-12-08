@@ -128,13 +128,17 @@ fn run_keys_command(cmd: KeysCommand) -> Result<ExitCode, AirgapCliError> {
         print_json_pretty(&outcome)?;
     } else {
         println!(
-            "Ceremony {} phase `{}` wrote {}{}{}",
+            "Ceremony {} phase `{}` wrote {}{}{}{}",
             args.ceremony_args.ceremony_id,
             outcome.phase,
             outcome.output,
             outcome
                 .key_id
                 .map(|k| format!(" (key {k})"))
+                .unwrap_or_default(),
+            outcome
+                .contribution_sha256
+                .map(|d| format!(" (contribution sha256 {d})"))
                 .unwrap_or_default(),
             outcome
                 .root_fingerprint
