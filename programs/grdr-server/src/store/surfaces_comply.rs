@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
-
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
     DrillDownAuditRecord, NoticeLocale, OversightQualityReport, PrivacyCeilingProfile,
-    RecordOfProcessing, RetentionPreset, RetentionProposal, format_utc_quarter,
-    resolve_retention_policy, validate_purpose_bound_drill_down,
+    RecordOfProcessing, format_utc_quarter, parse_privacy_profile,
+    validate_purpose_bound_drill_down,
 };
 use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_model::error::CODE_INVALID_INPUT;
@@ -23,9 +21,12 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::{AuthContext, DEFAULT_TENANT};
 
+use super::defaults_source::{
+    collect_recorded_bases_and_resolve, parse_preset_list, record_compliance_policy_sources,
+    validate_option_value,
+};
 use super::surfaces_comply_helpers::{
-    build_first_run_state, clean_customer_basis, comply_to_coded, parse_privacy_profile,
-    parse_retention_preset, retention_summary_from_policy,
+    build_first_run_state, clean_customer_basis, comply_to_coded, retention_summary_from_policy,
 };
 use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::surfaces_exports::{OutboxMode, outbox::OutboxWorker, tenant_evidence};
@@ -133,15 +134,8 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<RetentionStateSummary, CodedError> {
         let now = Timestamp::now();
-        let profile = parse_privacy_profile(&req.privacy_profile)?;
-        let presets = if req.presets.is_empty() {
-            vec![RetentionPreset::Default]
-        } else {
-            req.presets
-                .iter()
-                .map(|p| parse_retention_preset(p))
-                .collect::<Result<Vec<_>, _>>()?
-        };
+        let profile = parse_privacy_profile(&req.privacy_profile).map_err(comply_to_coded)?;
+        let presets = parse_preset_list(&req.presets, &self.defaults)?;
 
         let caller_basis = req
             .override_legal_basis
@@ -150,44 +144,13 @@ impl AppState {
             .filter(|s| !s.is_empty())
             .map(sanitize_inert_text);
 
-        let mut basis_map = BTreeMap::new();
-        let mut recorded_updates = BTreeMap::new();
-        for p in &presets {
-            let spec = grdr_comply::preset_spec(*p).map_err(comply_to_coded)?;
-            if spec.requires_recorded_basis {
-                let basis = caller_basis.clone().ok_or_else(|| {
-                    CodedError::new(
-                        CODE_INVALID_INPUT,
-                        format!(
-                            "Preset `{:?}` ({}) requires an explicit recorded legal basis.",
-                            spec.preset, spec.clause_id
-                        ),
-                        "Provide override_legal_basis before enabling this regulated preset.",
-                    )
-                })?;
-                recorded_updates.insert(*p, basis.clone());
-                basis_map.insert(*p, basis);
-            } else {
-                let basis = caller_basis
-                    .clone()
-                    .unwrap_or_else(|| clean_customer_basis(&spec.legal_basis));
-                basis_map.insert(*p, basis);
-            }
-        }
-
-        let resolved = resolve_retention_policy(&RetentionProposal {
-            organisation: auth.tenant_id.clone(),
-            presets: presets.clone(),
-            ceiling_profile: profile,
-            legal_basis: basis_map,
-            override_legal_basis: caller_basis.clone(),
-            content_days: None,
-            activity_days: None,
-            decision_days: None,
-            audit_days: None,
-            hot_days: None,
-        })
-        .map_err(comply_to_coded)?;
+        let (recorded_updates, resolved) = collect_recorded_bases_and_resolve(
+            &presets,
+            profile,
+            &auth.tenant_id,
+            caller_basis.as_deref(),
+            &self.defaults,
+        )?;
 
         let requested_capture = req
             .capture_level
@@ -277,7 +240,11 @@ impl AppState {
         }
 
         let mut notice_note = String::new();
+        let mut effective_capture = self.defaults.config.capture.level.clone();
         if let Some(ref mut comp) = guard.surfaces.compliance {
+            let prev_profile = comp.privacy_profile;
+            let prev_presets = comp.presets.clone();
+            let prev_capture = comp.capture_level.clone();
             notice_note = policy::apply_capture_schedule_update(
                 comp,
                 profile,
@@ -289,6 +256,8 @@ impl AppState {
             comp.presets = presets;
             comp.override_legal_basis = caller_basis;
             comp.recorded_legal_bases.extend(recorded_updates);
+            record_compliance_policy_sources(comp, prev_profile, &prev_presets, &prev_capture);
+            effective_capture = comp.capture_level.clone();
             comp.disclosures.insert(
                 0,
                 DisclosureRecord {
@@ -308,7 +277,7 @@ impl AppState {
             );
         }
 
-        let summary = retention_summary_from_policy(&resolved);
+        let summary = retention_summary_from_policy(&resolved, &effective_capture);
         guard.audit.insert(
             0,
             AuditEntry {
@@ -342,17 +311,11 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<FirstRunState, CodedError> {
         let now = Timestamp::now();
-        let prof_norm = req.profile.trim().to_ascii_lowercase();
-        let profile = match prof_norm.as_str() {
-            "protected" | "user" => prof_norm,
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Unsupported onboarding profile `{}`.", req.profile),
-                    "Select `protected` or `user`.",
-                ));
-            }
-        };
+        let profile = validate_option_value(
+            &self.defaults.config.options.install_profiles,
+            &req.profile,
+            "onboarding profile",
+        )?;
 
         let mut guard = self.inner.write().await;
         guard.surfaces.first_run.selected_profile = profile.clone();

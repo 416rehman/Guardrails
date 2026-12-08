@@ -86,8 +86,18 @@ pub struct UpdatePrivacyConfigInput {
 
 impl Default for OrgPrivacyConfig {
     fn default() -> Self {
+        let identity_mode = grdr_schema::defaults::load_embedded_defaults()
+            .ok()
+            .map(|d| d.config.privacy.identity_mode)
+            .map_or(IdentityMode::Named, |raw| {
+                if raw.trim().eq_ignore_ascii_case("pseudonymous") {
+                    IdentityMode::Pseudonymous
+                } else {
+                    IdentityMode::Named
+                }
+            });
         Self {
-            identity_mode: IdentityMode::Named,
+            identity_mode,
             user_risk_scoring: true,
         }
     }

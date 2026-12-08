@@ -1,4 +1,5 @@
-# Product Plan Quotas, Retention, Regions, and Support Terms (P11, docs/design/36 section 3).
+# Product Plan Quotas, Retention Ceilings, Regions, and Support Terms (P11, docs/design/36 section 3).
+# Starting retention defaults live in contracts/defaults.toml; this file declares plan ceilings only.
 # Invariant: ZERO code-path toggles or feature flags here; SSO, SCIM, RBAC, audit,
 # customer-managed keys, Provider tier, and full console ship in every plan and shape.
 schema = "grdr.plans.v1"
@@ -8,8 +9,8 @@ display_name = "Free"
 shown_by_default = true
 max_organisations = 1
 max_active_endpoints = 10
-structural_retention_days = 30
-receipt_retention_days = 395
+max_structural_retention_days = 184
+max_receipt_retention_days = 396
 audit_retention_days = 0 # unlimited; audit chain is never truncated
 regions = ["default"]
 support_tier = "community"
@@ -22,8 +23,8 @@ display_name = "Team"
 shown_by_default = true
 max_organisations = 10
 max_active_endpoints = 5000
-structural_retention_days = 184
-receipt_retention_days = 395
+max_structural_retention_days = 184
+max_receipt_retention_days = 396
 audit_retention_days = 0
 regions = ["us", "eu"]
 support_tier = "email_2_business_days"
@@ -37,8 +38,8 @@ display_name = "Enterprise"
 shown_by_default = false
 max_organisations = 1000
 max_active_endpoints = 100000
-structural_retention_days = 365
-receipt_retention_days = 730
+max_structural_retention_days = 365
+max_receipt_retention_days = 730
 audit_retention_days = 0
 regions = ["us", "eu", "uk", "dedicated"]
 support_tier = "named_contact_priority"
@@ -50,8 +51,8 @@ display_name = "Provider"
 shown_by_default = false
 max_organisations = 500
 nfr_endpoints = 25
-structural_retention_days = 184
-receipt_retention_days = 395
+max_structural_retention_days = 184
+max_receipt_retention_days = 396
 audit_retention_days = 0
 regions = ["us", "eu", "uk"]
 support_tier = "partner_channel"

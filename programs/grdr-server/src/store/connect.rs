@@ -18,8 +18,6 @@ use super::connect_mdm::{
 };
 
 const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
-const MAX_KEY_USES: u32 = 50_000;
-const MAX_KEY_TTL_DAYS: u32 = 365;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 impl AppState {
@@ -46,6 +44,16 @@ impl AppState {
                 otlp
             },
             integrations,
+            deployment_key_profile_options: self
+                .defaults
+                .config
+                .options
+                .deployment_key_profiles
+                .clone(),
+            default_key_profile: self.defaults.config.deployment_key.default_profile.clone(),
+            default_key_wave: self.defaults.config.deployment_key.default_wave.clone(),
+            default_key_max_uses: self.defaults.config.deployment_key.default_max_uses,
+            default_key_ttl_days: self.defaults.config.deployment_key.default_ttl_days,
         })
     }
 
@@ -53,6 +61,7 @@ impl AppState {
         &self,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        let key_defaults = &self.defaults.config.deployment_key;
         let label = req.label.trim();
         if label.is_empty() {
             return Err(CodedError::new(
@@ -61,18 +70,27 @@ impl AppState {
                 "Provide a descriptive wave label such as `Finance Pilot`.",
             ));
         }
-        if req.max_uses == 0 || req.max_uses > MAX_KEY_USES {
+        if req.max_uses == 0 || req.max_uses > key_defaults.max_uses_limit {
             return Err(CodedError::new(
                 CODE_CONNECT_INVALID,
-                "Deployment key max_uses must be between 1 and 50000.",
+                format!(
+                    "Deployment key max_uses must be between 1 and {}.",
+                    key_defaults.max_uses_limit
+                ),
                 "Choose a wave quota within the allowed range.",
             ));
         }
-        if req.ttl_days == 0 || req.ttl_days > MAX_KEY_TTL_DAYS {
+        if req.ttl_days == 0 || req.ttl_days > key_defaults.max_ttl_days_limit {
             return Err(CodedError::new(
                 CODE_CONNECT_INVALID,
-                "Deployment key ttl_days must be between 1 and 365.",
-                "Specify an expiration window between 1 and 365 days.",
+                format!(
+                    "Deployment key ttl_days must be between 1 and {}.",
+                    key_defaults.max_ttl_days_limit
+                ),
+                format!(
+                    "Specify an expiration window between 1 and {} days.",
+                    key_defaults.max_ttl_days_limit
+                ),
             ));
         }
 
@@ -99,12 +117,12 @@ impl AppState {
             label: label.to_string(),
             token_preview: format!("grdr_wk_{preview_part}"),
             install_profile: if req.install_profile.trim().is_empty() {
-                "standard".into()
+                key_defaults.default_profile.clone()
             } else {
                 req.install_profile.trim().to_string()
             },
             wave: if req.wave.trim().is_empty() {
-                "wave-custom".into()
+                key_defaults.default_wave.clone()
             } else {
                 req.wave.trim().to_string()
             },

@@ -162,19 +162,29 @@ export function FirstRunPage({
               <UiSdkSegmentedControl
                 ariaLabel="Protection install profile"
                 value={profile}
-                onChange={(next) => setProfile(next)}
-                options={[
-                  {
-                    value: "protected",
-                    label: "Protected boundary",
-                    icon: <GrdrIcon name="shield-check" size={14} />,
-                  },
-                  {
-                    value: "user",
-                    label: "User mode (requests only)",
-                    icon: <GrdrIcon name="shield" size={14} />,
-                  },
-                ]}
+                onChange={(next) => setProfile(next === "user" ? "user" : "protected")}
+                options={(
+                  workspaceQuery.data?.config_options?.install_profiles.length
+                    ? workspaceQuery.data.config_options.install_profiles
+                    : [
+                        { value: "protected", label: "Protected" },
+                        { value: "user", label: "User" },
+                      ]
+                ).map((opt) => ({
+                  value: opt.value,
+                  label:
+                    opt.value === "protected"
+                      ? `${opt.label} boundary`
+                      : opt.value === "user"
+                        ? `${opt.label} mode (requests only)`
+                        : opt.label,
+                  icon: (
+                    <GrdrIcon
+                      name={opt.value === "protected" ? "shield-check" : "shield"}
+                      size={14}
+                    />
+                  ),
+                }))}
               />
             </VStack>
 

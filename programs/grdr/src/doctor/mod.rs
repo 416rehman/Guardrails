@@ -347,10 +347,22 @@ pub fn load_enrolment_readonly(
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let local_org_id = grdr_wire::defaults::load_effective_defaults()
+                .map(|d| d.config.install.local_org_id)
+                .unwrap_or_default();
+            let capture_level = grdr_wire::defaults::load_effective_defaults()
+                .ok()
+                .and_then(|d| {
+                    grdr_wire::defaults::parse_endpoint_capture_level(
+                        &d.config.capture.endpoint_level,
+                    )
+                    .ok()
+                })
+                .unwrap_or(CaptureLevel::Metadata);
             EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
                 profile,
-                capture_level: CaptureLevel::Metadata,
-                local_org_id: "org_local_standalone".to_owned(),
+                capture_level,
+                local_org_id,
                 history_preserved_entries: 0,
                 updated_at: Timestamp::now(),
             })

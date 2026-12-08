@@ -113,12 +113,14 @@ pub async fn update_compliance_policy(
         request,
         |state, auth, req: UpdateCompliancePolicyRequest| async move {
             let retention = state.update_compliance_policy(req, &auth).await?;
+            let setting_sources = state.compliance_setting_sources(&auth.tenant_id).await;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::PrivacyConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateCompliancePolicyResponse {
                     retention: Some(retention),
+                    setting_sources,
                 },
                 None,
             ))

@@ -35,6 +35,7 @@ pub(crate) fn stage_or_complete_downgrade(
     input: DowngradeProposal<'_>,
 ) -> Result<Option<RetentionStateSummary>, CodedError> {
     let mut staged_summary: Option<RetentionStateSummary> = None;
+    let retention_defaults = guard.defaults.config.retention.clone();
     if let Some(ref mut comp) = guard.surfaces.compliance {
         match comp.pending_profile_downgrade.clone() {
             None => {
@@ -61,7 +62,11 @@ pub(crate) fn stage_or_complete_downgrade(
                             .to_owned(),
                     },
                 );
-                staged_summary = Some(build_retention_summary(comp, input.tenant_id));
+                staged_summary = Some(build_retention_summary(
+                    comp,
+                    input.tenant_id,
+                    &retention_defaults,
+                ));
             }
             Some(pending) => {
                 if pending.presets.as_slice() != input.presets

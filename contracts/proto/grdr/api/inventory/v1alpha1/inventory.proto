@@ -340,6 +340,16 @@ message GetConnectConfigResponse {
   repeated IntegrationEntry integrations = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Revision and ETag metadata.
   grdr.common.v1alpha1.RevisionMeta revision = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Allowed deployment key profile options served from defaults.toml.
+  repeated grdr.common.v1alpha1.ConfigOption deployment_key_profile_options = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Default deployment key profile identifier.
+  string default_key_profile = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Default rollout wave label for newly issued deployment keys.
+  string default_key_wave = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Default max-uses count for newly issued deployment keys.
+  uint32 default_key_max_uses = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Default TTL in days for newly issued deployment keys.
+  uint32 default_key_ttl_days = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
