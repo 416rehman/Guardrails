@@ -41,6 +41,11 @@ pub(crate) struct UnaryDecompressArgs {
     pub(crate) expect_json: bool,
 }
 
+struct UnaryJsonSignals {
+    tool_names: BTreeSet<String>,
+    markdown_urls: Result<Vec<String>, ProxyError>,
+}
+
 pub(crate) fn request_encodings(
     headers: &HeaderMap,
 ) -> Result<Vec<ContentEncodingKind>, ProxyError> {
@@ -340,11 +345,6 @@ pub(crate) fn first_non_ascii_ws_byte(bytes: &[u8]) -> Option<u8> {
 #[must_use]
 pub(crate) fn is_json_leading_byte(byte: u8) -> bool {
     matches!(byte, b'{' | b'[')
-}
-
-struct UnaryJsonSignals {
-    tool_names: BTreeSet<String>,
-    markdown_urls: Result<Vec<String>, ProxyError>,
 }
 
 pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'static>(
