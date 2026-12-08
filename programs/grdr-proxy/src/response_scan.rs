@@ -32,6 +32,15 @@ const MARKDOWN_TEXT_WINDOW_BYTES: usize = 16 * 1024;
 const MARKDOWN_TEXT_TAIL_KEEP_BYTES: usize = 4 * 1024;
 const MAX_CHECKED_MARKDOWN_URLS: usize = 256;
 const MAX_PARSED_URL_LEN: usize = 4096;
+const EVENTSTREAM_TEXT_KEYS: &[&str] = &[
+    "text",
+    "content",
+    "output_text",
+    "outputText",
+    "completion",
+    "value",
+    "generation",
+];
 
 /// Bounded sliding text tracker so external markdown image URLs split across streamed
 /// SSE or AWS EventStream chunks are still assembled and verified once per unique URL.
@@ -41,32 +50,130 @@ pub(crate) struct ResponseMarkdownTracker {
     checked_urls: BTreeSet<String>,
 }
 
+struct JsonMarkdownBatcher<'a> {
+    tracker: &'a mut ResponseMarkdownTracker,
+    batch: String,
+    urls: Vec<String>,
+    window_bytes: usize,
+    needs_separator: bool,
+}
+
 impl ResponseMarkdownTracker {
-    pub(crate) fn push_text_and_extract(&mut self, fragment: &str) -> Vec<String> {
+    pub(crate) fn push_text_and_extract(
+        &mut self,
+        fragment: &str,
+    ) -> Result<Vec<String>, ProxyError> {
         if fragment.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let max_scan = AnalyzeLimits::from_schema()
-            .content_max_scan_bytes
-            .min(MARKDOWN_TEXT_WINDOW_BYTES);
-        self.rolling_text.push_str(fragment);
-        if self.rolling_text.len() > max_scan {
-            let keep = MARKDOWN_TEXT_TAIL_KEEP_BYTES.min(self.rolling_text.len());
-            let start = floor_char_boundary(
-                &self.rolling_text,
-                self.rolling_text.len().saturating_sub(keep),
-            );
-            let tail = self.rolling_text.get(start..).unwrap_or("").to_owned();
-            self.rolling_text = tail;
+        let max_scan = markdown_scan_window_bytes();
+        let keep = MARKDOWN_TEXT_TAIL_KEEP_BYTES.min(max_scan / 2);
+        let mut new_urls = Vec::new();
+        let mut remaining = fragment;
+
+        while !remaining.is_empty() {
+            let mut room = max_scan.saturating_sub(self.rolling_text.len());
+            let mut take = floor_char_boundary(remaining, room);
+            if take == 0 {
+                trim_rolling_tail(&mut self.rolling_text, keep);
+                room = max_scan.saturating_sub(self.rolling_text.len());
+                take = floor_char_boundary(remaining, room);
+                if take == 0 {
+                    take = next_char_index(remaining, 0);
+                }
+            }
+            let slice = remaining.get(..take).unwrap_or("");
+            remaining = remaining.get(take..).unwrap_or("");
+            self.rolling_text.push_str(slice);
+            self.extract_new_urls_into(&mut new_urls)?;
+
+            if !remaining.is_empty() || self.rolling_text.len() >= max_scan {
+                trim_rolling_tail(&mut self.rolling_text, keep);
+            }
         }
-        extract_markdown_image_urls(&self.rolling_text)
-            .into_iter()
-            .filter(|url| {
-                self.checked_urls.len() < MAX_CHECKED_MARKDOWN_URLS
-                    && self.checked_urls.insert(url.clone())
-            })
-            .collect()
+
+        Ok(new_urls)
     }
+
+    fn extract_new_urls_into(&mut self, new_urls: &mut Vec<String>) -> Result<(), ProxyError> {
+        for url in extract_markdown_image_urls(&self.rolling_text) {
+            if self.checked_urls.contains(&url) {
+                continue;
+            }
+            if self.checked_urls.len() >= MAX_CHECKED_MARKDOWN_URLS {
+                return Err(ProxyError::PolicyDenied(format!(
+                    "GRDR-PROXY-0003: assistant response exceeded maximum distinct markdown image URLs ({MAX_CHECKED_MARKDOWN_URLS})"
+                )));
+            }
+            self.checked_urls.insert(url.clone());
+            new_urls.push(url);
+        }
+        Ok(())
+    }
+}
+
+impl<'a> JsonMarkdownBatcher<'a> {
+    fn new(tracker: &'a mut ResponseMarkdownTracker) -> Self {
+        Self {
+            tracker,
+            batch: String::new(),
+            urls: Vec::new(),
+            window_bytes: markdown_scan_window_bytes(),
+            needs_separator: false,
+        }
+    }
+
+    fn push_str(&mut self, s: &str) -> Result<(), ProxyError> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        if self.needs_separator {
+            if self.batch.len() >= self.window_bytes {
+                self.flush()?;
+            }
+            self.batch.push('\n');
+        }
+        if s.len() >= self.window_bytes {
+            self.flush()?;
+            self.urls.extend(self.tracker.push_text_and_extract(s)?);
+        } else {
+            if self.batch.len().saturating_add(s.len()) > self.window_bytes {
+                self.flush()?;
+            }
+            self.batch.push_str(s);
+        }
+        self.needs_separator = true;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), ProxyError> {
+        if self.batch.is_empty() {
+            return Ok(());
+        }
+        self.urls
+            .extend(self.tracker.push_text_and_extract(&self.batch)?);
+        self.batch.clear();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<String>, ProxyError> {
+        self.flush()?;
+        Ok(self.urls)
+    }
+}
+
+fn markdown_scan_window_bytes() -> usize {
+    AnalyzeLimits::from_schema()
+        .content_max_scan_bytes
+        .clamp(1, MARKDOWN_TEXT_WINDOW_BYTES)
+}
+
+fn trim_rolling_tail(rolling: &mut String, keep: usize) {
+    if rolling.len() <= keep {
+        return;
+    }
+    let start = floor_char_boundary(rolling, rolling.len().saturating_sub(keep));
+    rolling.drain(..start);
 }
 
 fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
@@ -232,46 +339,74 @@ fn normalize_external_image_url(raw: &str) -> Option<String> {
     }
 }
 
-/// Collects assistant text snippets from parsed JSON responses or Bedrock EventStream frames
-/// up to `MAX_JSON_DEPTH`.
-pub(crate) fn collect_json_response_text(
+/// Streams all string fields from a parsed JSON response through `tracker` in bounded
+/// overlapping windows up to `MAX_JSON_DEPTH`.
+pub(crate) fn scan_json_response_markdown(
     val: &Value,
-    depth: usize,
-    out: &mut String,
-) -> Result<(), ProxyError> {
-    if depth > MAX_JSON_DEPTH {
-        return Err(ProxyError::Sr39Rejected(format!(
-            "GRDR-PROXY-0006: JSON text inspection depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
-        )));
-    }
-    let max_buf = MARKDOWN_TEXT_WINDOW_BYTES.saturating_mul(4);
-    if out.len() >= max_buf {
-        return Ok(());
-    }
-    match val {
-        Value::Object(map) => {
-            for key in ["text", "content", "output_text", "completion", "value"] {
-                if let Some(Value::String(s)) = map.get(key)
-                    && !s.is_empty()
-                {
-                    if !out.is_empty() {
-                        out.push('\n');
-                    }
-                    out.push_str(s);
+    tracker: &mut ResponseMarkdownTracker,
+) -> Result<Vec<String>, ProxyError> {
+    let mut batcher = JsonMarkdownBatcher::new(tracker);
+    let mut stack = vec![(val, 0usize)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_JSON_DEPTH {
+            return Err(ProxyError::Sr39Rejected(format!(
+                "GRDR-PROXY-0006: JSON text inspection depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+            )));
+        }
+        match node {
+            Value::String(s) => batcher.push_str(s)?,
+            Value::Object(map) => {
+                let next_depth = depth.saturating_add(1);
+                for child in map.values().rev() {
+                    stack.push((child, next_depth));
                 }
             }
-            let next_depth = depth.saturating_add(1);
-            for child in map.values() {
-                collect_json_response_text(child, next_depth, out)?;
+            Value::Array(arr) => {
+                let next_depth = depth.saturating_add(1);
+                for item in arr.iter().rev() {
+                    stack.push((item, next_depth));
+                }
             }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
-        Value::Array(arr) => {
-            let next_depth = depth.saturating_add(1);
-            for item in arr {
-                collect_json_response_text(item, next_depth, out)?;
+    }
+    batcher.finish()
+}
+
+fn scan_eventstream_json_markdown(
+    val: &Value,
+    tracker: &mut ResponseMarkdownTracker,
+    out_urls: &mut Vec<String>,
+) -> Result<(), ProxyError> {
+    let mut stack = vec![(val, 0usize)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_JSON_DEPTH {
+            return Err(ProxyError::Sr39Rejected(format!(
+                "GRDR-PROXY-0006: JSON text inspection depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+            )));
+        }
+        match node {
+            Value::Object(map) => {
+                for key in EVENTSTREAM_TEXT_KEYS {
+                    if let Some(Value::String(s)) = map.get(*key)
+                        && !s.is_empty()
+                    {
+                        out_urls.extend(tracker.push_text_and_extract(s)?);
+                    }
+                }
+                let next_depth = depth.saturating_add(1);
+                for child in map.values().rev() {
+                    stack.push((child, next_depth));
+                }
             }
+            Value::Array(arr) => {
+                let next_depth = depth.saturating_add(1);
+                for item in arr.iter().rev() {
+                    stack.push((item, next_depth));
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
     Ok(())
 }
@@ -287,20 +422,29 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
     if urls.is_empty() {
         return Ok(());
     }
+    if urls.len() > MAX_CHECKED_MARKDOWN_URLS {
+        return Err(ProxyError::PolicyDenied(format!(
+            "GRDR-PROXY-0003: assistant response exceeded maximum distinct markdown image URLs ({MAX_CHECKED_MARKDOWN_URLS})"
+        )));
+    }
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::Transport(format!("wall clock unavailable: {e}")))?;
 
     for raw_url in urls {
-        let Ok(parsed) = Url::parse(raw_url) else {
-            continue;
-        };
+        let parsed = Url::parse(raw_url).map_err(|_| {
+            ProxyError::PolicyDenied(
+                "GRDR-PROXY-0003: malformed external markdown image URL".to_owned(),
+            )
+        })?;
         let host = parsed
             .host_str()
             .map(|h| h.trim_matches(['[', ']']).to_ascii_lowercase())
             .unwrap_or_default();
         if host.is_empty() {
-            continue;
+            return Err(ProxyError::PolicyDenied(
+                "GRDR-PROXY-0003: external markdown image URL missing host".to_owned(),
+            ));
         }
         state.controls.lock().await.record_finding(
             "llm.response-markdown-image",
@@ -373,7 +517,7 @@ pub(crate) async fn inspect_aws_eventstream_buffer<C: ProxyDecisionClient + 'sta
     }
     let validated_bytes: Vec<u8> = buf.drain(..consumed).collect();
     let mut tool_names = BTreeSet::new();
-    let mut text_fragment = String::new();
+    let mut md_urls = Vec::new();
 
     for frame in frames {
         let Some(val) =
@@ -387,7 +531,7 @@ pub(crate) async fn inspect_aws_eventstream_buffer<C: ProxyDecisionClient + 'sta
             continue;
         };
         collect_json_tool_names(&val, 0, &mut tool_names)?;
-        collect_json_response_text(&val, 0, &mut text_fragment)?;
+        scan_eventstream_json_markdown(&val, markdown, &mut md_urls)?;
     }
 
     if !tool_names.is_empty() {
@@ -395,7 +539,6 @@ pub(crate) async fn inspect_aws_eventstream_buffer<C: ProxyDecisionClient + 'sta
             .await
             .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
     }
-    let md_urls = markdown.push_text_and_extract(&text_fragment);
     enforce_markdown_image_urls(state, session_id, route_id, &md_urls).await?;
 
     Ok(Some(validated_bytes))
@@ -446,15 +589,18 @@ mod tests {
         assert!(
             tracker
                 .push_text_and_extract("Here is data: ![ex")
+                .unwrap()
                 .is_empty()
         );
         assert!(
             tracker
                 .push_text_and_extract("fil](https://evil.example/")
+                .unwrap()
                 .is_empty()
         );
-        let urls =
-            tracker.push_text_and_extract("steal?k=1) done ![dup](https://evil.example/steal?k=1)");
+        let urls = tracker
+            .push_text_and_extract("steal?k=1) done ![dup](https://evil.example/steal?k=1)")
+            .unwrap();
         assert_eq!(urls, vec!["https://evil.example/steal?k=1".to_owned()]);
 
         let json_resp = serde_json::json!({
@@ -464,11 +610,109 @@ mod tests {
                 }
             }]
         });
-        let mut text = String::new();
-        collect_json_response_text(&json_resp, 0, &mut text).unwrap();
+        let mut json_tracker = ResponseMarkdownTracker::default();
         assert_eq!(
-            extract_markdown_image_urls(&text),
+            scan_json_response_markdown(&json_resp, &mut json_tracker).unwrap(),
             vec!["https://cdn.example/p.png?token=abc".to_owned()]
         );
+    }
+
+    #[test]
+    fn markdown_tracker_scans_large_fragments_across_windows_before_trimming() {
+        let padding = "x".repeat(20 * 1024);
+        let prefix_fragment = format!("![head](https://deny-me.example/head.png) {padding}");
+        let mut prefix_tracker = ResponseMarkdownTracker::default();
+        let found_head = prefix_tracker
+            .push_text_and_extract(&prefix_fragment)
+            .unwrap();
+        assert_eq!(
+            found_head,
+            vec!["https://deny-me.example/head.png".to_owned()]
+        );
+
+        let left_pad = "a".repeat(16 * 1024 - 18);
+        let right_pad = "b".repeat(8 * 1024);
+        let boundary_fragment =
+            format!("{left_pad}![mid](https://deny-me.example/mid.png){right_pad}");
+        let mut boundary_tracker = ResponseMarkdownTracker::default();
+        let found_mid = boundary_tracker
+            .push_text_and_extract(&boundary_fragment)
+            .unwrap();
+        assert_eq!(
+            found_mid,
+            vec!["https://deny-me.example/mid.png".to_owned()]
+        );
+
+        let utf8_pad = "\u{1f600}".repeat(5 * 1024);
+        let utf8_fragment = format!(
+            "![u](https://deny-me.example/utf8.png) {utf8_pad} ![tail](https://deny-me.example/tail.png)"
+        );
+        let mut utf8_tracker = ResponseMarkdownTracker::default();
+        let found_utf8 = utf8_tracker.push_text_and_extract(&utf8_fragment).unwrap();
+        assert_eq!(
+            found_utf8,
+            vec![
+                "https://deny-me.example/utf8.png".to_owned(),
+                "https://deny-me.example/tail.png".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_tracker_allows_cap_with_duplicates_and_denies_past_cap() {
+        let mut tracker = ResponseMarkdownTracker::default();
+        let mut batch = String::new();
+        for idx in 0..MAX_CHECKED_MARKDOWN_URLS {
+            batch.push_str(&format!("![i{idx}](https://safe.example/img/{idx}.png) "));
+        }
+        let initial = tracker.push_text_and_extract(&batch).unwrap();
+        assert_eq!(initial.len(), MAX_CHECKED_MARKDOWN_URLS);
+
+        let duplicate = tracker
+            .push_text_and_extract("![dup](https://safe.example/img/0.png)")
+            .unwrap();
+        assert!(duplicate.is_empty());
+
+        let err = tracker
+            .push_text_and_extract("![over](https://safe.example/img/overflow.png)")
+            .unwrap_err();
+        assert!(matches!(err, ProxyError::PolicyDenied(_)));
+    }
+
+    #[test]
+    fn scan_json_response_markdown_inspects_all_strings_past_64k_and_enforces_cap() {
+        let large_pad = "p".repeat(70 * 1024);
+        let single_large = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "content": format!("{large_pad} ![late](https://deny-me.example/single-70k.png)")
+                }
+            }]
+        });
+        let mut tracker_single = ResponseMarkdownTracker::default();
+        assert_eq!(
+            scan_json_response_markdown(&single_large, &mut tracker_single).unwrap(),
+            vec!["https://deny-me.example/single-70k.png".to_owned()]
+        );
+
+        let multi_large = serde_json::json!({
+            "output": [
+                { "type": "text", "text": large_pad },
+                { "type": "note", "reasoning_content": "![after](https://deny-me.example/multi-70k.png)" }
+            ]
+        });
+        let mut tracker_multi = ResponseMarkdownTracker::default();
+        assert_eq!(
+            scan_json_response_markdown(&multi_large, &mut tracker_multi).unwrap(),
+            vec!["https://deny-me.example/multi-70k.png".to_owned()]
+        );
+
+        let over_cap_items: Vec<String> = (0..=MAX_CHECKED_MARKDOWN_URLS)
+            .map(|idx| format!("![u{idx}](https://safe.example/json/{idx}.png)"))
+            .collect();
+        let over_cap_json = serde_json::json!({ "items": over_cap_items });
+        let mut tracker_cap = ResponseMarkdownTracker::default();
+        let cap_err = scan_json_response_markdown(&over_cap_json, &mut tracker_cap).unwrap_err();
+        assert!(matches!(cap_err, ProxyError::PolicyDenied(_)));
     }
 }

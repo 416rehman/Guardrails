@@ -306,16 +306,14 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
                     .push_sse_chunk(raw_event_buf)
                     .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
                 enforce_sse_deltas_with_tracker(state, session_id, route_id, &deltas, markdown)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
+                    .await?;
             }
             if let Some(delta) = inspector
                 .finish_sse()
                 .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?
             {
                 enforce_sse_deltas_with_tracker(state, session_id, route_id, &[delta], markdown)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
+                    .await?;
             }
             if raw_event_buf.is_empty() {
                 Ok(None)
@@ -415,8 +413,7 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
                     ));
                 }
                 enforce_sse_deltas_with_tracker(state, session_id, route_id, &deltas, markdown)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
+                    .await?;
                 ready.push(Frame::data(Bytes::from(event_bytes)));
             }
             Ok(ready)

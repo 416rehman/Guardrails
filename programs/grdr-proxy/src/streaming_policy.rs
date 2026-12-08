@@ -125,13 +125,30 @@ pub(crate) fn build_safe_response(
     out
 }
 
+pub(crate) fn proxy_error_to_io(err: ProxyError) -> std::io::Error {
+    match &err {
+        ProxyError::Sr39Rejected(_) => {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string())
+        }
+        ProxyError::PolicyDenied(_)
+        | ProxyError::SsrfDenied(_)
+        | ProxyError::CredentialDenied(_)
+        | ProxyError::SessionEgressCut(_) => {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
+        }
+        ProxyError::Transport(_) | ProxyError::DaemonDegraded(_) | ProxyError::SniMismatch(_) => {
+            std::io::Error::other(err.to_string())
+        }
+    }
+}
+
 pub(crate) async fn enforce_sse_deltas_with_tracker<C: ProxyDecisionClient + 'static>(
     state: &Arc<ProxyGatewayState<C>>,
     session_id: &str,
     route_id: &str,
     deltas: &[LlmStreamDelta],
     markdown: &mut crate::response_scan::ResponseMarkdownTracker,
-) -> Result<(), std::io::Error> {
+) -> Result<(), ProxyError> {
     let mut names = BTreeSet::new();
     let mut text_fragment = String::new();
     for delta in deltas {
@@ -148,15 +165,14 @@ pub(crate) async fn enforce_sse_deltas_with_tracker<C: ProxyDecisionClient + 'st
         }
     }
     if !names.is_empty() {
-        enforce_streamed_tool_calls(state, session_id, route_id, &names).await?;
+        enforce_streamed_tool_calls(state, session_id, route_id, &names)
+            .await
+            .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
     }
     if !text_fragment.is_empty() {
-        let md_urls = markdown.push_text_and_extract(&text_fragment);
+        let md_urls = markdown.push_text_and_extract(&text_fragment)?;
         crate::response_scan::enforce_markdown_image_urls(state, session_id, route_id, &md_urls)
-            .await
-            .map_err(|err| {
-                std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
-            })?;
+            .await?;
     }
     Ok(())
 }
@@ -340,9 +356,8 @@ pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'st
             .await
             .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
     }
-    let mut text_buf = String::new();
-    crate::response_scan::collect_json_response_text(&parsed, 0, &mut text_buf)?;
-    let md_urls = crate::response_scan::extract_markdown_image_urls(&text_buf);
+    let mut tracker = crate::response_scan::ResponseMarkdownTracker::default();
+    let md_urls = crate::response_scan::scan_json_response_markdown(&parsed, &mut tracker)?;
     crate::response_scan::enforce_markdown_image_urls(state, session_id, route_id, &md_urls)
         .await?;
     Ok(())
