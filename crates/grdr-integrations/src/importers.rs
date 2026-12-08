@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::{
     ActionClass, ApprovalGrade, AssuranceLevel, Mode, PolicyPack, PolicyRule, ProvenanceSource,
     RuleMatch,

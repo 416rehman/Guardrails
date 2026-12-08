@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::detect::config_integrity::ConfigBaselineEntry;
 use crate::detect::config_parse::{record_endpoint_url, record_env_pair, record_env_pair_scoped};
-use crate::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 
 const MAX_JSON_DEPTH: usize = 64;
 

@@ -3,11 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use grdr_core::discover::{
-    BehaviorVerdict, BehavioralObservation, ClassifierConfig, ExecutionEnvironmentSignal,
-    IdentityHints, Pass1MatchState, ProgramIdentity, ScanBlockedReason, classify_agentic_loop,
-    evaluate_pass1_routes,
-};
 use grdr_core::session::{
     AttributionRecord, ChildSpawnRequest, CorrelationKeyKind, DivergenceKind, EdgeKind,
     EvidenceGrade, GraphNodeKind, HookObservation, HostSharingMode, JoinCandidate,
@@ -16,6 +11,11 @@ use grdr_core::session::{
     SessionCloseTrigger, SessionConstraints, SessionLifecyclePhase, SessionRegistry, StartBasis,
     grade_for_evidence, reconcile_session_evidence, resolve_correlation_join,
     satisfies_unless_floor, supersede_attribution, try_format_outward_identity,
+};
+use grdr_discover::discover::{
+    BehaviorVerdict, BehavioralObservation, ClassifierConfig, ExecutionEnvironmentSignal,
+    IdentityHints, Pass1MatchState, ProgramIdentity, ScanBlockedReason, classify_agentic_loop,
+    evaluate_pass1_routes,
 };
 use grdr_model::{ActionClass, ApprovalGrade, IdentityMode, Mode};
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use grdr_agents::BuildingBlockScanResult;
-use grdr_core::discover::{
+use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, BuildingBlockRole, ClassifierConfig,
     CouldNotLookReason, DiscoveryVisibilityTier as Visibility, classify_behavioral_loop_v2,
 };

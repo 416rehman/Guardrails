@@ -2,7 +2,7 @@
 
 The Rust libraries of Guardrails. The programs you run are in [`programs/`](../programs/). Every crate here is a member of the root Cargo workspace.
 
-The 18 crates marked `publish = true` in [`contracts/surfaces.toml`](../contracts/surfaces.toml) name their README in `Cargo.toml` (`readme = "README.md"`). `grdr-messages` and the other crates marked `publish = false` do not, because they are not published.
+The 19 crates marked `publish = true` in [`contracts/surfaces.toml`](../contracts/surfaces.toml) name their README in `Cargo.toml` (`readme = "README.md"`). `grdr-messages` and the other crates marked `publish = false` do not, because they are not published.
 
 Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and the dependency rules are in [`docs/crates`](../docs/crates/README.md).
 
@@ -36,6 +36,7 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 
 | Crate | What it is |
 | --- | --- |
+| [`grdr-discover`](grdr-discover/) | Identifies AI agents, scores behavioural loops and parses YAML manifests |
 | [`grdr-agents`](grdr-agents/) | Finds agents and installs hooks |
 | [`grdr-identity`](grdr-identity/) | Agent identity, brokered credentials and secret storage |
 | [`grdr-sandbox-engine`](grdr-sandbox-engine/) | Runs commands with containment |

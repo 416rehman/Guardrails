@@ -29,8 +29,13 @@ Run the [discovery recall lab](examples/discovery_recall/README.md) to see how
 often passes 2 and 3 recognize generated coding agents and how often they flag
 LLM clients that don't follow model tool requests.
 
+## Features
+
+- `content-scan` (enabled by default): includes `grdr-core` for `build_credential_inventory_record` deterministic secret scanning. Disable default features (`--no-default-features`) to drop `grdr-core` while keeping discovery, catalogues, hook dialects and codecs, install/uninstall, canary checks, building blocks, ABOM, triage, importers and credential locator loading.
+
 ## Related
 
+- [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
 - [`packs/catalogue`](../../packs/catalogue/): the agent list.
 - [`grdr`](../../programs/grdr/): the command line that calls this crate.
 - [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md): the walkthrough.

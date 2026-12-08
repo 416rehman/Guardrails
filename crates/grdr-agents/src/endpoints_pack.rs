@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 
 const EMBEDDED_MODEL_ENDPOINTS_YAML: &str =
@@ -26,6 +26,7 @@ pub(crate) struct ApiShapeRule {
 #[derive(Debug, Clone)]
 pub(crate) struct ModelEndpointsPack {
     pub(crate) base_url_allowlist: Vec<String>,
+    #[cfg(feature = "content-scan")]
     pub(crate) honeytoken_prefixes: Vec<String>,
     pub(crate) api_shapes: Vec<ApiShapeRule>,
 }
@@ -85,6 +86,7 @@ fn parse_model_endpoints_pack() -> Result<ModelEndpointsPack, String> {
         .as_map()
         .ok_or_else(|| "model-endpoints.yaml root must be a YAML map".to_owned())?;
     let base_url_allowlist = str_list(map, "base_url_allowlist", false);
+    #[cfg(feature = "content-scan")]
     let honeytoken_prefixes = str_list(map, "honeytoken_prefixes", false);
     let api_shapes = map
         .get("api_shapes")
@@ -105,6 +107,7 @@ fn parse_model_endpoints_pack() -> Result<ModelEndpointsPack, String> {
         .collect();
     Ok(ModelEndpointsPack {
         base_url_allowlist,
+        #[cfg(feature = "content-scan")]
         honeytoken_prefixes,
         api_shapes,
     })

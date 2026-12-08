@@ -1266,7 +1266,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:547c1b487002fc8a508fdf4b81d136e8fb88d808d1f7effd92d16e6e6972beb2 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:647abcf1bc4bffa64a0565e317c2c3de4d3cd19efaf93310c33e52698a06de53 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1467,8 +1467,8 @@ Generated automatically from `contracts/codes/registry.toml` (668 registered cod
 | `GRDR-DETECT-0005` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0007` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
-| `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
-| `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
+| `GRDR-DISC-0001` | `grdr-discover` | `crates/grdr-discover/src/discover/behavior.rs` |
+| `GRDR-DISC-0002` | `grdr-discover` | `crates/grdr-discover/src/discover/behavior.rs` |
 | `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
 | `GRDR-DISC-0101` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/cells.rs` |
 | `GRDR-DISC-0102` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/replay.rs` |
@@ -1961,7 +1961,7 @@ Generated automatically from `contracts/codes/registry.toml` (668 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:b84429400fec0f69967ccdf1cdabe26b6e45cd5877a3bacc938a4b4acc9d3a65 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:51482109b22a4839fefaaaa6b81fe9d370180f316e3d0aa2bd7156bfaea909a8 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1981,7 +1981,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (71 registered crates).
+Generated automatically from `contracts/architecture.toml` (72 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -1990,6 +1990,7 @@ Generated automatically from `contracts/architecture.toml` (71 registered crates
 | `1` | `grdr-compat` |
 | `1` | `grdr-core` |
 | `1` | `grdr-crypto` |
+| `1` | `grdr-discover` |
 | `1` | `grdr-fastpath` |
 | `1` | `grdr-fastpath-ffi` |
 | `1` | `grdr-ffi` |
@@ -2057,7 +2058,7 @@ Generated automatically from `contracts/architecture.toml` (71 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:1a603d13f09cb2f03a3722c8ee8f660c27268cfd2897aedefcf77d459a2ffbb7 -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:7215f90c9a7c9c0b98a594adf66af91ecf5be3568f04865d75f151102b633cf2 -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2090,7 +2091,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -2099,6 +2100,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
 | `grdr-core` | `experimental` | `Pure evaluation, session state, fastpath compilation, and audit chain verification; Cedar types tracked.` |
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
+| `grdr-discover` | `experimental` | `Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser.` |
 | `grdr-fastpath` | `experimental` | `no_std floor evaluator and bounded field scanner.` |
 | `grdr-fastpath-ffi` | `experimental` | `C ABI fastpath entrypoints.` |
 | `grdr-ffi` | `experimental` | `C ABI JSON engine facade.` |

@@ -9,13 +9,21 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use grdr_agents::AgentCatalogue;
+#[cfg(feature = "content-scan")]
 use grdr_agents::derived_lists::{AGENT_CONTROL_LIST_PATH, agent_control_paths};
-use grdr_agents::{AgentCatalogue, AgentSupportTier, HookDialectTable, HookFormatState};
+#[cfg(feature = "content-scan")]
+use grdr_agents::{AgentSupportTier, HookDialectTable, HookFormatState};
+#[cfg(feature = "content-scan")]
 use grdr_core::analyze::pack_lists::{ProtectedPathCatalog, ProtectedPathClass};
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+#[cfg(feature = "content-scan")]
 use grdr_core::policy::{canonical_essentials_pack, essentials_pack, evaluate};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
+#[cfg(feature = "content-scan")]
 use grdr_fastpath::{FastActionClass, FastVerdict, evaluate_failsafe};
+#[cfg(feature = "content-scan")]
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, KillSwitchState, Verdict};
+#[cfg(feature = "content-scan")]
 use jiff::Timestamp;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -24,6 +32,7 @@ fn ensure(cond: bool, msg: impl Into<String>) -> TestResult {
     if cond { Ok(()) } else { Err(msg.into().into()) }
 }
 
+#[cfg(feature = "content-scan")]
 const NEW_AGENT: &str = "schema: grdr.catalogue/v1alpha1
 id: acme-coder
 aliases: [acme]
@@ -61,6 +70,7 @@ const CEDAR_AGENT_ENTITY: &str = "Grdr::Agent::\"";
 /// Agent control paths the hand-kept lists protected before the catalogue derived them (#372): the
 /// `protected-paths.yaml`, `signal-patterns.yaml`, `agent-control-files.yaml` and Essentials
 /// `agent_control` entries, as files under each.
+#[cfg(feature = "content-scan")]
 const PROTECTED_BEFORE_372: [&str; 19] = [
     "/home/u/.claude/settings.json",
     "/home/u/.claude/settings.local.json",
@@ -83,6 +93,7 @@ const PROTECTED_BEFORE_372: [&str; 19] = [
     "/repo/.rules",
 ];
 /// Files whose names contain an agent file name but are not agent control files.
+#[cfg(feature = "content-scan")]
 const LOOKALIKES: [&str; 4] = [
     "/repo/src/eslint.rules.js",
     "/repo/docs/code-conventions.md",
@@ -96,10 +107,12 @@ fn repo_root() -> TestResult<PathBuf> {
         .canonicalize()?)
 }
 
+#[cfg(feature = "content-scan")]
 fn read_repo(rel: &str) -> TestResult<String> {
     Ok(fs::read_to_string(repo_root()?.join(rel))?)
 }
 
+#[cfg(feature = "content-scan")]
 fn catalogue_with_new_agent() -> TestResult<AgentCatalogue> {
     let mut docs = Vec::new();
     for entry in fs::read_dir(repo_root()?.join("packs/catalogue/agents"))? {
@@ -114,6 +127,7 @@ fn catalogue_with_new_agent() -> TestResult<AgentCatalogue> {
     )?)
 }
 
+#[cfg(feature = "content-scan")]
 fn protected_paths(
     essentials_yaml: &str,
     agent_list_yaml: &str,
@@ -126,6 +140,7 @@ fn protected_paths(
     )?)
 }
 
+#[cfg(feature = "content-scan")]
 fn shipped_protected_paths() -> TestResult<ProtectedPathCatalog> {
     protected_paths(
         &read_repo("packs/essentials/lists/protected-paths.yaml")?,
@@ -133,16 +148,19 @@ fn shipped_protected_paths() -> TestResult<ProtectedPathCatalog> {
     )
 }
 
+#[cfg(feature = "content-scan")]
 fn is_agent_control(paths: &ProtectedPathCatalog, target: &str) -> bool {
     paths
         .classify(target)
         .contains(&ProtectedPathClass::AgentControl)
 }
 
+#[cfg(feature = "content-scan")]
 fn now() -> Timestamp {
     Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
+#[cfg(feature = "content-scan")]
 fn attempt(class: ActionClass, target: &str) -> ActionAttempt {
     ActionAttempt {
         id: "att".into(),
@@ -161,6 +179,7 @@ fn attempt(class: ActionClass, target: &str) -> ActionAttempt {
 
 /// Whether the native fast floor, the Cedar Essentials rules and the fast-path fail-safe deny a
 /// write to `target`, in that order.
+#[cfg(feature = "content-scan")]
 fn write_denied(target: &str) -> TestResult<[bool; 3]> {
     let deny = |packs: &[grdr_model::PolicyPack]| {
         evaluate(
@@ -182,6 +201,7 @@ fn write_denied(target: &str) -> TestResult<[bool; 3]> {
     ])
 }
 
+#[cfg(feature = "content-scan")]
 #[test]
 fn every_agent_path_protected_before_the_catalogue_derived_it_still_is() -> TestResult {
     let paths = shipped_protected_paths()?;
@@ -194,6 +214,7 @@ fn every_agent_path_protected_before_the_catalogue_derived_it_still_is() -> Test
     Ok(())
 }
 
+#[cfg(feature = "content-scan")]
 #[test]
 fn bare_agent_file_names_match_whole_names_only() -> TestResult {
     let paths = shipped_protected_paths()?;
@@ -257,6 +278,7 @@ fn bare_agent_file_names_match_whole_names_only() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "content-scan")]
 #[test]
 fn the_signed_essentials_list_adds_nothing_the_catalogue_does_not_derive() -> TestResult {
     let without_essentials = protected_paths(
@@ -279,6 +301,7 @@ fn the_signed_essentials_list_adds_nothing_the_catalogue_does_not_derive() -> Te
     Ok(())
 }
 
+#[cfg(feature = "content-scan")]
 #[test]
 fn a_new_catalogue_entry_is_protected_hooked_and_shown_with_no_other_edit() -> TestResult {
     let catalogue = catalogue_with_new_agent()?;
@@ -333,6 +356,7 @@ fn a_new_catalogue_entry_is_protected_hooked_and_shown_with_no_other_edit() -> T
     Ok(())
 }
 
+#[cfg(feature = "content-scan")]
 #[test]
 fn shipped_lists_protect_every_catalogue_control_path() -> TestResult {
     let catalogue = AgentCatalogue::embedded()?;
@@ -347,6 +371,7 @@ fn shipped_lists_protect_every_catalogue_control_path() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "content-scan")]
 #[test]
 fn essentials_denies_writes_to_every_hook_file() -> TestResult {
     let catalogue = AgentCatalogue::embedded()?;

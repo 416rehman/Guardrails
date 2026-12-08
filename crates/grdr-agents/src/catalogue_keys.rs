@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use grdr_core::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
 use crate::catalogue_parse::cat_err;

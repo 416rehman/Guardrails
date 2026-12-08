@@ -171,15 +171,15 @@ GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
 GRDR-DESK-0002 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
-GRDR-DETECT-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
+GRDR-DETECT-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs", shared_with = ["grdr-discover"] }
 GRDR-DETECT-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0004 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0005 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0006 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0007 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
-GRDR-DISC-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/discover.rs" }
-GRDR-DISC-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/discover.rs" }
+GRDR-DISC-0001 = { owner = "grdr-discover", file = "crates/grdr-discover/src/discover/behavior.rs" }
+GRDR-DISC-0002 = { owner = "grdr-discover", file = "crates/grdr-discover/src/discover/behavior.rs" }
 GRDR-DISC-0100 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/main.rs" }
 GRDR-DISC-0101 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/cells.rs" }
 GRDR-DISC-0102 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/replay.rs" }
@@ -544,7 +544,7 @@ GRDR-SENSOR-0005 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-lin
 GRDR-SENSOR-0006 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
 GRDR-SESS-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/session/lifecycle.rs" }
 GRDR-SESS-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/session/lifecycle.rs" }
-GRDR-SESS-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/session/graph.rs" }
+GRDR-SESS-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/session/graph.rs", shared_with = ["grdr-discover"] }
 GRDR-SESS-0004 = { owner = "grdr-core", file = "crates/grdr-core/src/session/reconcile.rs" }
 GRDR-STORE-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-STORE-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }

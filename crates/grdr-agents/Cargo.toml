@@ -10,9 +10,14 @@ privilege = "none"
 surface = "internal"
 renders = "none"
 
+[features]
+default = ["content-scan"]
+content-scan = ["dep:grdr-core"]
+
 [dependencies]
-grdr-core = { workspace = true }
+grdr-core = { workspace = true, optional = true }
 grdr-crypto = { workspace = true }
+grdr-discover = { workspace = true }
 grdr-model = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }

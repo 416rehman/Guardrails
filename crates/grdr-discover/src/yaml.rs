@@ -4,18 +4,23 @@
 //! Zero-dependency pure-Rust YAML 1.2 subset parser for Sigma detection and session rules (`D-09`).
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::OnceLock;
 
+use grdr_model::CodedError;
 use grdr_schema::limits::load_embedded_limits;
 
-use crate::detect::types::DetectError;
-use crate::detect::yaml_scalar::{
+use crate::yaml_scalar::{
     MAX_YAML_NESTING_DEPTH, ParseBudget, insert_unique_key, parse_inline_or_scalar, split_map_key,
     strip_unquoted_comment,
 };
 
+pub const CODE_YAML_INVALID: &str = "GRDR-DETECT-0001";
 const MAX_YAML_LINES: usize = 32_768;
 const BYTES_PER_MIB: usize = 1_048_576;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YamlError(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum YamlValue {
@@ -31,6 +36,28 @@ pub enum YamlValue {
 struct YamlLine {
     indent: usize,
     content: String,
+}
+
+impl fmt::Display for YamlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{CODE_YAML_INVALID}: invalid Sigma/YAML detection rule: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for YamlError {}
+
+impl From<YamlError> for CodedError {
+    fn from(err: YamlError) -> Self {
+        Self::new(
+            CODE_YAML_INVALID,
+            err.to_string(),
+            "Inspect YAML syntax, nesting depth, and key uniqueness.",
+        )
+    }
 }
 
 impl YamlValue {
@@ -98,7 +125,7 @@ impl YamlValue {
         }
     }
 
-    pub fn try_to_string_list(&self) -> Result<Vec<String>, DetectError> {
+    pub fn try_to_string_list(&self) -> Result<Vec<String>, YamlError> {
         match self {
             Self::Str(s) => Ok(vec![s.clone()]),
             Self::Int(v) => Ok(vec![v.to_string()]),
@@ -111,15 +138,13 @@ impl YamlValue {
                         Self::Int(v) => out.push(v.to_string()),
                         Self::Bool(b) => out.push(b.to_string()),
                         Self::Null | Self::Seq(_) | Self::Map(_) => {
-                            return Err(DetectError::InvalidRule(
-                                "YAML string list item must be a scalar".into(),
-                            ));
+                            return Err(YamlError("YAML string list item must be a scalar".into()));
                         }
                     }
                 }
                 Ok(out)
             }
-            Self::Null | Self::Map(_) => Err(DetectError::InvalidRule(
+            Self::Null | Self::Map(_) => Err(YamlError(
                 "expected YAML scalar or sequence for string list".into(),
             )),
         }
@@ -138,10 +163,10 @@ fn yaml_max_bytes_cached() -> usize {
 }
 
 /// Parses bounded indentation-structured YAML documents cleanly in pure Rust.
-pub fn parse_yaml(raw: &str) -> Result<YamlValue, DetectError> {
+pub fn parse_yaml(raw: &str) -> Result<YamlValue, YamlError> {
     let max_bytes = yaml_max_bytes_cached();
     if raw.len() > max_bytes {
-        return Err(DetectError::InvalidRule(format!(
+        return Err(YamlError(format!(
             "YAML input exceeds schema packs.detections_max_mb ({max_bytes} bytes)"
         )));
     }
@@ -153,14 +178,12 @@ pub fn parse_yaml(raw: &str) -> Result<YamlValue, DetectError> {
     let first_indent = lines.first().map_or(0, |l| l.indent);
     let (val, next_idx) = parse_block(&lines, 0, first_indent, 0, &mut budget)?;
     if next_idx < lines.len() {
-        return Err(DetectError::InvalidRule(
-            "unexpected trailing YAML content".into(),
-        ));
+        return Err(YamlError("unexpected trailing YAML content".into()));
     }
     Ok(val)
 }
 
-fn preprocess_lines(raw: &str) -> Result<Vec<YamlLine>, DetectError> {
+fn preprocess_lines(raw: &str) -> Result<Vec<YamlLine>, YamlError> {
     let mut lines = Vec::new();
     let mut saw_content = false;
     let mut saw_doc_end = false;
@@ -170,7 +193,7 @@ fn preprocess_lines(raw: &str) -> Result<Vec<YamlLine>, DetectError> {
         let t = stripped.trim();
         if t == "---" {
             if saw_content {
-                return Err(DetectError::InvalidRule(
+                return Err(YamlError(
                     "multi-document YAML `---` separator not allowed".into(),
                 ));
             }
@@ -184,7 +207,7 @@ fn preprocess_lines(raw: &str) -> Result<Vec<YamlLine>, DetectError> {
             continue;
         }
         if saw_doc_end {
-            return Err(DetectError::InvalidRule(
+            return Err(YamlError(
                 "unexpected YAML content after `...` document end".into(),
             ));
         }
@@ -195,12 +218,12 @@ fn preprocess_lines(raw: &str) -> Result<Vec<YamlLine>, DetectError> {
             .take_while(|b| *b == b' ' || *b == b'\t')
             .any(|b| b == b'\t')
         {
-            return Err(DetectError::InvalidRule(
+            return Err(YamlError(
                 "YAML indentation cannot use tab characters".into(),
             ));
         }
         if lines.len() >= MAX_YAML_LINES {
-            return Err(DetectError::InvalidRule("YAML line limit exceeded".into()));
+            return Err(YamlError("YAML line limit exceeded".into()));
         }
         let content = stripped.get(indent..).unwrap_or("").trim_end().to_owned();
         lines.push(YamlLine { indent, content });
@@ -214,11 +237,9 @@ fn parse_block(
     base_indent: usize,
     depth: usize,
     budget: &mut ParseBudget,
-) -> Result<(YamlValue, usize), DetectError> {
+) -> Result<(YamlValue, usize), YamlError> {
     if depth >= MAX_YAML_NESTING_DEPTH {
-        return Err(DetectError::InvalidRule(
-            "YAML nesting depth exceeded".into(),
-        ));
+        return Err(YamlError("YAML nesting depth exceeded".into()));
     }
     let Some(first) = lines.get(start) else {
         return Ok((YamlValue::Null, start));
@@ -236,11 +257,9 @@ fn parse_sequence(
     base_indent: usize,
     depth: usize,
     budget: &mut ParseBudget,
-) -> Result<(YamlValue, usize), DetectError> {
+) -> Result<(YamlValue, usize), YamlError> {
     if depth >= MAX_YAML_NESTING_DEPTH {
-        return Err(DetectError::InvalidRule(
-            "YAML nesting depth exceeded".into(),
-        ));
+        return Err(YamlError("YAML nesting depth exceeded".into()));
     }
     let mut items = Vec::new();
     while let Some(line) = lines.get(idx) {
@@ -248,9 +267,7 @@ fn parse_sequence(
             break;
         }
         if line.indent > base_indent {
-            return Err(DetectError::InvalidRule(
-                "over-indented sibling YAML sequence item".into(),
-            ));
+            return Err(YamlError("over-indented sibling YAML sequence item".into()));
         }
         budget.take_node()?;
         let after_dash = line.content.strip_prefix('-').unwrap_or("").trim_start();
@@ -283,7 +300,7 @@ fn parse_sequence(
                     let (v, next_idx) =
                         parse_block(lines, idx, child.indent, depth.saturating_add(1), budget)?;
                     if next_idx <= idx {
-                        return Err(DetectError::InvalidRule(
+                        return Err(YamlError(
                             "YAML sequence child failed to advance parser".into(),
                         ));
                     }
@@ -307,7 +324,7 @@ fn parse_sequence(
                     break;
                 }
                 if next_line.indent > item_indent || is_seq_line(&next_line.content) {
-                    return Err(DetectError::InvalidRule(
+                    return Err(YamlError(
                         "unexpected indented sequence or scalar inside YAML sequence mapping"
                             .into(),
                     ));
@@ -320,7 +337,7 @@ fn parse_sequence(
                     budget,
                 )?;
                 if next_idx <= idx {
-                    return Err(DetectError::InvalidRule(
+                    return Err(YamlError(
                         "YAML sequence mapping failed to advance parser".into(),
                     ));
                 }
@@ -348,7 +365,7 @@ fn parse_mapping(
     base_indent: usize,
     depth: usize,
     budget: &mut ParseBudget,
-) -> Result<(YamlValue, usize), DetectError> {
+) -> Result<(YamlValue, usize), YamlError> {
     let (map, next_idx) = parse_mapping_entries_until(lines, start, base_indent, depth, budget)?;
     Ok((YamlValue::Map(map), next_idx))
 }
@@ -359,11 +376,9 @@ fn parse_mapping_entries_until(
     base_indent: usize,
     depth: usize,
     budget: &mut ParseBudget,
-) -> Result<(BTreeMap<String, YamlValue>, usize), DetectError> {
+) -> Result<(BTreeMap<String, YamlValue>, usize), YamlError> {
     if depth >= MAX_YAML_NESTING_DEPTH {
-        return Err(DetectError::InvalidRule(
-            "YAML nesting depth exceeded".into(),
-        ));
+        return Err(YamlError("YAML nesting depth exceeded".into()));
     }
     let mut map = BTreeMap::new();
     while let Some(line) = lines.get(idx) {
@@ -371,7 +386,7 @@ fn parse_mapping_entries_until(
             break;
         }
         let Some((key, rest)) = split_map_key(&line.content)? else {
-            return Err(DetectError::InvalidRule(format!(
+            return Err(YamlError(format!(
                 "expected `key: value` on YAML line `{}`",
                 line.content
             )));
@@ -386,7 +401,7 @@ fn parse_mapping_entries_until(
                 let (val, next_idx) =
                     parse_block(lines, idx, child.indent, depth.saturating_add(1), budget)?;
                 if next_idx <= idx {
-                    return Err(DetectError::InvalidRule(
+                    return Err(YamlError(
                         "YAML mapping child failed to advance parser".into(),
                     ));
                 }

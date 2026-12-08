@@ -32,6 +32,12 @@ stability = "experimental"
 publish = true
 notes = "Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom (ARCH-006)."
 
+[crates.grdr-discover]
+layer = 1
+stability = "experimental"
+publish = true
+notes = "Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser."
+
 [crates.grdr-fastpath]
 layer = 1
 stability = "experimental"

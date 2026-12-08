@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use grdr_model::{CodedError, Mode};
 use serde::{Deserialize, Serialize};
 
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 use super::graph::EdgeKind;
 use super::join::{EvidenceGrade, ProvenanceKind, SessionActorKind};

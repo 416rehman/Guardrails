@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use grdr_agents::{
     BuildingBlockCatalogue, BuildingBlockScanResult, scan_workspace_building_blocks,
 };
-use grdr_core::discover::DiscoveryVisibilityTier;
+use grdr_discover::discover::DiscoveryVisibilityTier;
 use grdr_model::CodedError;
 use grdr_peer_os::OsLocalFs;
 
