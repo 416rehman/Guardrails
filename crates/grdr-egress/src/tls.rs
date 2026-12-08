@@ -5,15 +5,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grdr_wire::tls_fips::{FipsStartupMode, FipsTlsPolicy, startup_fips_mode_from_env};
-use rustls::ClientConfig;
+use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use rustls::crypto::CryptoProvider;
-use rustls_pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, ServerName};
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use crate::EgressError;
+use crate::policy::embedded_limits_config;
 use crate::target::PinnedSocket;
 
 /// Builds the workspace `aws-lc-rs` `CryptoProvider`, filtering suites and kx groups when FIPS is required.
@@ -54,6 +57,66 @@ pub fn default_tls_client_config() -> Result<Arc<ClientConfig>, EgressError> {
         .map_err(|e| EgressError::Settings(format!("TLS protocol setup failed: {e}")))?
         .with_platform_verifier()
         .map_err(|e| EgressError::Settings(format!("TLS verifier setup failed: {e}")))?
+        .with_no_client_auth();
+    Ok(Arc::new(cfg))
+}
+
+/// Parses and validates PEM-encoded CA certificates as non-empty X.509 CA anchors.
+pub(crate) fn parse_pem_ca_roots(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, EgressError> {
+    let max_pem_bytes =
+        usize::try_from(embedded_limits_config()?.server.tls.max_pem_bytes).unwrap_or(usize::MAX);
+    if pem.len() > max_pem_bytes {
+        return Err(EgressError::Settings(format!(
+            "custom CA PEM length {} exceeds {max_pem_bytes} byte cap",
+            pem.len()
+        )));
+    }
+    let mut certs = Vec::new();
+    for item in CertificateDer::pem_slice_iter(pem) {
+        let cert = item.map_err(|e| {
+            EgressError::Settings(format!("custom CA PEM could not be decoded: {e}"))
+        })?;
+        parse_x509_ca_constraints_der(cert.as_ref()).map_err(|reason| {
+            EgressError::Settings(format!("custom CA certificate rejected: {reason}"))
+        })?;
+        certs.push(cert);
+    }
+    if certs.is_empty() {
+        return Err(EgressError::Settings(
+            "custom CA PEM contained no certificates".to_owned(),
+        ));
+    }
+    root_store_from_certs(&certs)?;
+    Ok(certs)
+}
+
+pub(crate) fn root_store_from_certs(
+    certs: &[CertificateDer<'static>],
+) -> Result<RootCertStore, EgressError> {
+    let mut roots = RootCertStore::empty();
+    for cert in certs {
+        roots
+            .add(cert.clone())
+            .map_err(|e| EgressError::Settings(format!("custom CA certificate is invalid: {e}")))?;
+    }
+    Ok(roots)
+}
+
+/// TLS client settings that trust only the supplied root CA certificates.
+pub fn tls_client_config_with_roots(
+    certs: &[CertificateDer<'static>],
+) -> Result<Arc<ClientConfig>, EgressError> {
+    if certs.is_empty() {
+        return Err(EgressError::Settings(
+            "custom TLS root store requires at least one CA certificate".to_owned(),
+        ));
+    }
+    let roots = root_store_from_certs(certs)?;
+    let provider = fips_rustls_provider()?;
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| EgressError::Settings(format!("TLS protocol setup failed: {e}")))?
+        .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(cfg))
 }

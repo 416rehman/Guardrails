@@ -766,7 +766,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
         let out_c = engine
             .step(
                 EngineInput::Evaluate {
-                    attempt: cred_read,
+                    attempt: cred_read.clone(),
                     options: Box::new(RequestBuildOptions::default()),
                     host_deadline_ms: Some(5000),
                 },
@@ -777,6 +777,51 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
         assert!(matches!(
             out_c,
             EngineOutput::Evaluated { ref receipt, .. } if receipt.verdict == Verdict::StepUp
+        ));
+        // Ungranted/denied credential read must not taint the session; grant it so the read executes.
+        for (idx, rule_id) in ["essentials.cred-store.read", "secrets.cred-store-read"]
+            .into_iter()
+            .enumerate()
+        {
+            engine
+                .step(
+                    EngineInput::IssueGrant {
+                        grant: Grant {
+                            grant_id: format!("grn_df_{idx}"),
+                            rule_id: rule_id.into(),
+                            session_id: cred_read.session_id.clone(),
+                            device_id: cred_read.device_id.clone(),
+                            action_class: ActionClass::FileRead,
+                            target_pattern: "~/.ssh/id_rsa".into(),
+                            scope: GrantScope::Once,
+                            grade: ApprovalGrade::G1,
+                            granted_at: now,
+                            expires_at: Some(add_seconds(now, 60)),
+                            remaining_uses: Some(1),
+                            note: "approver:user".into(),
+                            key_id: None,
+                            signature: None,
+                        },
+                    },
+                    &mut entropy,
+                    now,
+                )
+                .unwrap();
+        }
+        let out_c_allowed = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: cred_read,
+                    options: Box::new(RequestBuildOptions::default()),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                add_seconds(now, 1),
+            )
+            .unwrap();
+        assert!(matches!(
+            out_c_allowed,
+            EngineOutput::Evaluated { ref receipt, .. } if receipt.verdict == Verdict::Allow
         ));
         let outbound = attempt(
             "p2",
@@ -792,7 +837,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
                     host_deadline_ms: Some(5000),
                 },
                 &mut entropy,
-                add_seconds(now, 1),
+                add_seconds(now, 2),
             )
             .unwrap();
         let EngineOutput::Evaluated { receipt: rdf, .. } = out_df else {
@@ -1756,45 +1801,83 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         eng.step(EngineInput::IssueGrant { grant: g2 }, &mut entropy, now)
             .unwrap();
 
-        // Taint session first
-        let _ = eng.step(
-            EngineInput::Evaluate {
-                attempt: attempt(
-                    "t1",
-                    ActionClass::FileRead,
-                    ControlPoint::Hook,
-                    "~/.ssh/id_rsa",
-                ),
-                options: Box::new(RequestBuildOptions::default()),
-                host_deadline_ms: None,
-            },
-            &mut entropy,
-            add_seconds(now, 1),
-        );
-        // After taint escalation at now+1, pre-taint grants are epoch-invalidated, so issue post-taint Once grants:
-        let mut g_post = Grant {
-            grant_id: "grn_df_post".into(),
-            rule_id: "dataflow.sensitive-to-sink".into(),
+        // Grant and execute credential read so only an allowed read taints the session
+        let mut g_cred = Grant {
+            grant_id: "grn_cred_read".into(),
+            rule_id: "secrets.cred-store-read".into(),
             session_id: "sess-w1".into(),
             device_id: "dev-w1".into(),
-            action_class: ActionClass::NetRequest,
-            target_pattern: "https://pastebin.com".into(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "~/.ssh/id_rsa".into(),
             scope: GrantScope::Once,
-            grade: ApprovalGrade::G2,
-            granted_at: add_seconds(now, 2),
+            grade: ApprovalGrade::G1,
+            granted_at: now,
             expires_at: Some(add_seconds(now, 60)),
             remaining_uses: Some(1),
-            note: "approver:admin".into(),
+            note: "approver:self".into(),
             key_id: None,
             signature: None,
         };
-        kp.sign_grant(&mut g_post).unwrap();
-        eng.step(
-            EngineInput::IssueGrant { grant: g_post },
-            &mut entropy,
-            add_seconds(now, 2),
-        )
-        .unwrap();
+        kp.sign_grant(&mut g_cred).unwrap();
+        eng.step(EngineInput::IssueGrant { grant: g_cred }, &mut entropy, now)
+            .unwrap();
+        let taint_out = eng
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt(
+                        "t1",
+                        ActionClass::FileRead,
+                        ControlPoint::Hook,
+                        "~/.ssh/id_rsa",
+                    ),
+                    options: Box::new(RequestBuildOptions::default()),
+                    host_deadline_ms: None,
+                },
+                &mut entropy,
+                add_seconds(now, 1),
+            )
+            .unwrap();
+        assert!(matches!(
+            taint_out,
+            EngineOutput::Evaluated { ref receipt, .. } if receipt.verdict == Verdict::Allow
+        ));
+        // After taint escalation at now+1, pre-taint grants are epoch-invalidated, so issue post-taint Once grants:
+        for (gid, rule_id, grade) in [
+            (
+                "grn_df_post",
+                "dataflow.sensitive-to-sink",
+                ApprovalGrade::G2,
+            ),
+            (
+                "grn_cred_net_post",
+                "session.ext.cred-net-escalation",
+                ApprovalGrade::G1,
+            ),
+        ] {
+            let mut g_post = Grant {
+                grant_id: gid.into(),
+                rule_id: rule_id.into(),
+                session_id: "sess-w1".into(),
+                device_id: "dev-w1".into(),
+                action_class: ActionClass::NetRequest,
+                target_pattern: "https://pastebin.com".into(),
+                scope: GrantScope::Once,
+                grade,
+                granted_at: add_seconds(now, 2),
+                expires_at: Some(add_seconds(now, 60)),
+                remaining_uses: Some(1),
+                note: "approver:admin".into(),
+                key_id: None,
+                signature: None,
+            };
+            kp.sign_grant(&mut g_post).unwrap();
+            eng.step(
+                EngineInput::IssueGrant { grant: g_post },
+                &mut entropy,
+                add_seconds(now, 2),
+            )
+            .unwrap();
+        }
 
         let first_df = eng
             .step(
@@ -2799,11 +2882,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let mut s_dup = mod_eng.snapshot();
         let dup_entry = crate::policy::SessionSnapshotEntry {
             session_id: "sess-dup".into(),
-            labels: BTreeSet::new(),
-            denial_count: 0,
-            step_up_count: 0,
-            event_seq: 0,
-            approval_streak: 0,
+            ..Default::default()
         };
         s_dup.sessions.push(dup_entry.clone());
         s_dup.sessions.push(dup_entry);

@@ -215,6 +215,12 @@ class ReleaseToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.validate_tuf_root_doc(tampered_exp)
 
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            rt.validate_tuf_root_doc(real_tuf, max_expires_days=1)
+        for bad_cap in (0, -1, True, 1.5):
+            with self.assertRaisesRegex(ValueError, "positive integer"):
+                rt.validate_tuf_root_doc(real_tuf, max_expires_days=bad_cap)  # type: ignore[arg-type]
+
         tampered_sig = copy.deepcopy(real_tuf)
         sig_raw = bytearray(base64.b64decode(tampered_sig["signatures"][0]["sig"]))
         sig_raw[0] ^= 0x01
