@@ -351,74 +351,97 @@ impl SessionSummaryRepo for PostgresRelationalStore {
     }
 }
 
+pub(crate) fn wire_finding_statements(
+    org: &str,
+    finding: &Finding,
+) -> Result<Vec<WireStatement<'static>>, CodedError> {
+    let payload = encode_json(finding)?;
+    let parent_key = format!("finding:{}", finding.id);
+    let sev_json = encode_json(&finding.severity)?;
+    let life_json = encode_json(&finding.lifecycle)?;
+
+    let search_rows = vec![(
+        EntityKind::Finding,
+        finding.id.as_str(),
+        finding.title.as_str(),
+        finding.target.as_str(),
+    )];
+    let mut stmts = vec![WireStatement {
+        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::UpsertFinding),
+        params: vec![
+            Some(org.to_string()),
+            Some(finding.id.clone()),
+            Some(finding.session_id.clone()),
+            Some(finding.device_id.clone()),
+            Some(sev_json),
+            Some(life_json),
+            Some(finding.detected_at.to_string()),
+            Some(payload),
+        ],
+    }];
+    stmts.extend(search_sync_statements(org, &parent_key, &search_rows));
+    Ok(stmts)
+}
+
+pub(crate) fn write_finding(
+    conn: &rusqlite::Transaction<'_>,
+    org: &str,
+    finding: &Finding,
+) -> Result<(), CodedError> {
+    let payload = encode_json(finding)?;
+    let parent_key = format!("finding:{}", finding.id);
+    let sev_json = encode_json(&finding.severity)?;
+    let life_json = encode_json(&finding.lifecycle)?;
+
+    conn.execute(
+        "INSERT INTO finding (organisation_id, finding_id, session_id, device_id, severity, lifecycle, detected_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(organisation_id, finding_id) DO UPDATE SET
+           session_id = excluded.session_id,
+           device_id = excluded.device_id,
+           severity = excluded.severity,
+           lifecycle = excluded.lifecycle,
+           detected_at = excluded.detected_at,
+           payload_json = excluded.payload_json",
+        rusqlite::params![
+            org,
+            finding.id,
+            finding.session_id,
+            finding.device_id,
+            sev_json,
+            life_json,
+            finding.detected_at.to_string(),
+            payload
+        ],
+    )
+    .map_err(pg_sql_err)?;
+    delete_search_parent(conn, org, &parent_key)?;
+    insert_search_row(
+        conn,
+        org,
+        EntityKind::Finding,
+        &finding.id,
+        &parent_key,
+        &finding.title,
+        &finding.target,
+    )?;
+    Ok(())
+}
+
 impl FindingRepo for PostgresRelationalStore {
     fn upsert_finding(&self, ctx: &SingleCtx, finding: &Finding) -> Result<(), CodedError> {
         let rls = self.rls_guard_sql_for_write(ctx)?;
-        let payload = encode_json(finding)?;
         let org = ctx.organisation_id().as_str();
-        let parent_key = format!("finding:{}", finding.id);
-        let sev_json = encode_json(&finding.severity)?;
-        let life_json = encode_json(&finding.lifecycle)?;
 
         if matches!(self.backend, StoreBackend::WireTcp) {
-            let search_rows = vec![(
-                EntityKind::Finding,
-                finding.id.as_str(),
-                finding.title.as_str(),
-                finding.target.as_str(),
-            )];
-            let mut stmts = vec![WireStatement {
-                sql: PostgresSqlRegistry::sql_for(PostgresStatementId::UpsertFinding),
-                params: vec![
-                    Some(org.to_string()),
-                    Some(finding.id.clone()),
-                    Some(finding.session_id.clone()),
-                    Some(finding.device_id.clone()),
-                    Some(sev_json),
-                    Some(life_json),
-                    Some(finding.detected_at.to_string()),
-                    Some(payload),
-                ],
-            }];
-            stmts.extend(search_sync_statements(org, &parent_key, &search_rows));
+            let stmts = wire_finding_statements(org, finding)?;
             let _ = self.execute_wire_statements(&rls, &stmts)?;
             return Ok(());
         }
 
         let mut conn = self.lock_offline()?;
         let tx = conn.transaction().map_err(pg_sql_err)?;
-        tx.execute(
-            "INSERT INTO finding (organisation_id, finding_id, session_id, device_id, severity, lifecycle, detected_at, payload_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(organisation_id, finding_id) DO UPDATE SET
-               session_id = excluded.session_id,
-               device_id = excluded.device_id,
-               severity = excluded.severity,
-               lifecycle = excluded.lifecycle,
-               detected_at = excluded.detected_at,
-               payload_json = excluded.payload_json",
-            rusqlite::params![
-                org,
-                finding.id,
-                finding.session_id,
-                finding.device_id,
-                sev_json,
-                life_json,
-                finding.detected_at.to_string(),
-                payload
-            ],
-        )
-        .map_err(pg_sql_err)?;
-        delete_search_parent(&tx, org, &parent_key)?;
-        insert_search_row(
-            &tx,
-            org,
-            EntityKind::Finding,
-            &finding.id,
-            &parent_key,
-            &finding.title,
-            &finding.target,
-        )?;
+        write_finding(&tx, org, finding)?;
         tx.commit().map_err(pg_sql_err)?;
         Ok(())
     }

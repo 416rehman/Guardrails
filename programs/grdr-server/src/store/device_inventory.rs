@@ -137,6 +137,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} refused a check-in reply ({code})", device.id),
                     target: device.id.clone(),
+                    policy_change: None,
                 });
             }
             if endpoint.enrol_token.is_some() || previous.is_none() {
@@ -158,6 +159,7 @@ impl AppState {
                             device.agents.len()
                         ),
                         target: device.id.clone(),
+                        policy_change: None,
                     },
                 );
             }
