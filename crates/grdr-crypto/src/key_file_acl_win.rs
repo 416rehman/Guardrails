@@ -302,13 +302,22 @@ pub(crate) fn write_private_windows(
 }
 
 pub(crate) fn sid_to_string(sid: PSID) -> Result<String, CryptoError> {
+    if sid.is_null() {
+        return Err(CryptoError::Io("null Win32 SID pointer".into()));
+    }
     let mut wide_ptr: *mut u16 = null_mut();
     #[allow(
         unsafe_code,
-        reason = "Convert validated SID bytes to canonical SDDL SID string."
+        reason = "Validate SID and convert validated SID bytes to canonical SDDL SID string."
     )]
-    // SAFETY: sid points to a validated SID and wide_ptr is freed by LocalFreeGuard.
-    let ok = unsafe { ConvertSidToStringSidW(sid, &mut wide_ptr) };
+    // SAFETY: sid was checked non-null and validated by IsValidSid before ConvertSidToStringSidW; wide_ptr is freed by LocalFreeGuard.
+    let ok = unsafe {
+        if IsValidSid(sid) == 0 {
+            0
+        } else {
+            ConvertSidToStringSidW(sid, &mut wide_ptr)
+        }
+    };
     if ok == 0 || wide_ptr.is_null() {
         return Err(CryptoError::Io("ConvertSidToStringSidW failed".into()));
     }
@@ -376,10 +385,7 @@ pub(crate) fn verify_owner_sid(
                     .as_ref()
                     .is_some_and(|tok_owner| equal_sid(owner_sid, tok_owner.as_ptr() as PSID))
         }
-        KeyFileScope::Protected => {
-            is_well_known(owner_sid, WinLocalSystemSid)
-                || is_well_known(owner_sid, WinBuiltinAdministratorsSid)
-        }
+        KeyFileScope::Protected => is_protected_scope_sid(owner_sid),
     };
     if !valid_owner {
         return Err(CryptoError::InsecurePermissions(format!(
@@ -391,11 +397,33 @@ pub(crate) fn verify_owner_sid(
     Ok(())
 }
 
+pub(crate) fn is_nt_service_sid_str(sid: &str) -> bool {
+    sid.starts_with("S-1-5-80-")
+}
+
+pub(crate) fn is_protected_scope_sid(sid: PSID) -> bool {
+    is_well_known(sid, WinLocalSystemSid)
+        || is_well_known(sid, WinBuiltinAdministratorsSid)
+        || sid_to_string(sid).is_ok_and(|s| is_nt_service_sid_str(&s))
+}
+
 fn build_scope_sddl(scope: KeyFileScope, principal: &TokenPrincipal) -> String {
     match scope {
         KeyFileScope::User => format!("D:P(A;;FA;;;{})", principal.user_sid_str),
+        KeyFileScope::Protected if principal.is_service => {
+            format!(
+                "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})",
+                principal.user_sid_str
+            )
+        }
         KeyFileScope::Protected => "D:P(A;;FA;;;SY)(A;;FA;;;BA)".to_string(),
     }
+}
+
+/// Returns the protected-scope DACL SDDL matching the current Win32 process principal.
+pub fn protected_key_sddl_for_current_principal() -> Result<String, CryptoError> {
+    let principal = current_token_principal()?;
+    Ok(build_scope_sddl(KeyFileScope::Protected, &principal))
 }
 
 pub(crate) fn encode_wide_nul(s: &OsStr) -> Result<Vec<u16>, CryptoError> {

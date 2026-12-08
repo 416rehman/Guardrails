@@ -141,13 +141,14 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
         trust,
         PathTrust::PrivateFile | PathTrust::ProtectedPrivateFile
     ) {
-        if !private_file_principal(&sec.owner_sid, caller_sid.as_deref())
-            && !owner_token
-                .is_some_and(|owner| private_file_principal(owner, caller_sid.as_deref()))
+        if !private_file_principal(&sec.owner_sid, caller_sid.as_deref(), protected)
+            && !owner_token.is_some_and(|owner| {
+                private_file_principal(owner, caller_sid.as_deref(), protected)
+            })
         {
             return Err(PeerError::PathForeign);
         }
-        return validate_private_file_dacl(&sec.dacl_sddl, caller_sid.as_deref());
+        return validate_private_file_dacl(&sec.dacl_sddl, caller_sid.as_deref(), protected);
     }
     validate_owner_sid(
         &sec.owner_sid,
@@ -164,7 +165,11 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
     )
 }
 
-fn validate_private_file_dacl(sddl: &str, caller_sid: Option<&str>) -> Result<(), PeerError> {
+fn validate_private_file_dacl(
+    sddl: &str,
+    caller_sid: Option<&str>,
+    allow_service_sid: bool,
+) -> Result<(), PeerError> {
     let Some(header) = sddl
         .strip_prefix("D:")
         .map(|rest| rest.split('(').next().unwrap_or_default())
@@ -186,15 +191,19 @@ fn validate_private_file_dacl(sddl: &str, caller_sid: Option<&str>) -> Result<()
         if matches!(kind, "D" | "OD" | "XD" | "ZD") || ace_has_flag(flags, b"IO") {
             continue;
         }
-        if !matches!(trustee, "OW" | "S-1-3-4") && !private_file_principal(trustee, caller_sid) {
+        if !matches!(trustee, "OW" | "S-1-3-4")
+            && !private_file_principal(trustee, caller_sid, allow_service_sid)
+        {
             return Err(PeerError::PathForeign);
         }
     }
     Ok(())
 }
 
-fn private_file_principal(sid: &str, caller_sid: Option<&str>) -> bool {
-    matches!(sid, "SY" | "BA" | "LA" | "S-1-5-18" | "S-1-5-32-544") || caller_sid == Some(sid)
+fn private_file_principal(sid: &str, caller_sid: Option<&str>, allow_service_sid: bool) -> bool {
+    matches!(sid, "SY" | "BA" | "LA" | "S-1-5-18" | "S-1-5-32-544")
+        || (allow_service_sid && sid.starts_with("S-1-5-80-"))
+        || caller_sid == Some(sid)
 }
 
 pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
@@ -590,28 +599,53 @@ mod tests {
         assert!(
             validate_private_file_dacl(
                 &format!("D:P(A;;FA;;;SY)(A;;FR;;;{service})"),
-                Some(service)
+                Some(service),
+                false,
             )
             .is_ok()
         );
         assert!(
             validate_private_file_dacl(
                 &format!("D:PAI(A;;FA;;;SY)(A;;FR;;;{service})"),
-                Some(service)
+                Some(service),
+                false,
             )
             .is_ok()
         );
         assert!(
             validate_private_file_dacl(
                 &format!("D:AI(A;ID;FA;;;SY)(A;ID;FR;;;{service})"),
-                Some(service)
+                Some(service),
+                false,
             )
             .is_err()
         );
-        assert!(validate_private_file_dacl("D:(A;;FA;;;SY)", Some(service)).is_err());
-        assert!(validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;AU)", Some(service)).is_err());
-        assert!(validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;NS)", Some(service)).is_err());
-        assert!(validate_private_file_dacl("D:NO_ACCESS_CONTROL", Some(service)).is_err());
+        assert!(validate_private_file_dacl("D:(A;;FA;;;SY)", Some(service), false).is_err());
+        assert!(
+            validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;AU)", Some(service), false)
+                .is_err()
+        );
+        assert!(
+            validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;NS)", Some(service), false)
+                .is_err()
+        );
+        assert!(validate_private_file_dacl("D:NO_ACCESS_CONTROL", Some(service), false).is_err());
+        assert!(
+            validate_private_file_dacl(
+                "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-80-111-222)",
+                None,
+                true,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_private_file_dacl(
+                "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-80-111-222)",
+                Some(service),
+                false,
+            )
+            .is_err()
+        );
     }
 
     #[test]

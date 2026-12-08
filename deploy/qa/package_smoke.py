@@ -77,8 +77,23 @@ def _load_meta() -> dict[str, Any]:
     }
 
 
-def _run(cmd: list[str], *, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+def _run(
+    cmd: list[str],
+    *,
+    check: bool = True,
+    timeout: int = 300,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        cwd=cwd,
+        env=env,
+    )
     if check and proc.returncode != 0:
         parts = [p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip()]
         detail = "\n".join(parts)
@@ -139,6 +154,47 @@ def _check_doctor_payload(raw_json: str, expected_profile: str = "protected") ->
     if details.get("kind") != "reachable" or details.get("engine") != "running":
         raise AssertionError(f"doctor daemon details unexpected: {details}")
     return data
+
+
+def _isolated_doctor_env(clean_home: Path) -> dict[str, str]:
+    """Build an environment whose user-home directories do not leak repo or runner agent configs."""
+    clean_home.mkdir(parents=True, exist_ok=True)
+    appdata = clean_home / "appdata"
+    local_appdata = clean_home / "localappdata"
+    xdg_config = clean_home / "xdg-config"
+    xdg_data = clean_home / "xdg-data"
+    for path in (appdata, local_appdata, xdg_config, xdg_data):
+        path.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.update({
+        "HOME": str(clean_home),
+        "USERPROFILE": str(clean_home),
+        "APPDATA": str(appdata),
+        "LOCALAPPDATA": str(local_appdata),
+        "XDG_CONFIG_HOME": str(xdg_config),
+        "XDG_DATA_HOME": str(xdg_data),
+    })
+    return env
+
+
+def _run_doctor_protected(
+    grdr_bin: Path,
+    work_dir: Path,
+    expected_profile: str = "protected",
+) -> dict[str, Any]:
+    clean_home = work_dir / "doctor-home"
+    env = _isolated_doctor_env(clean_home)
+    _run(
+        [str(grdr_bin), "doctor", "--profile", expected_profile, "--plain"],
+        cwd=clean_home,
+        env=env,
+    )
+    doc = _run(
+        [str(grdr_bin), "doctor", "--profile", expected_profile, "--json"],
+        cwd=clean_home,
+        env=env,
+    ).stdout
+    return _check_doctor_payload(doc, expected_profile)
 
 
 def _linux_smoke_script(meta: dict[str, Any], kind: str, v_old: str, v_new: str) -> str:
@@ -418,9 +474,7 @@ def run_windows_msi_smoke(
         )
         if reg_version() != v_old:
             raise AssertionError(f"expected MSI DisplayVersion {v_old!r}, got {reg_version()!r}")
-        _run([str(grdr_exe), "doctor", "--profile", "protected", "--plain"])
-        doc = _run([str(grdr_exe), "doctor", "--profile", "protected", "--json"]).stdout
-        _check_doctor_payload(doc, "protected")
+        _run_doctor_protected(grdr_exe, logs, "protected")
 
         msiexec(["/i", str(msi_new), "ADDLOCAL=Core,Proxy,Tray,Desktop"], logs / "upgrade-new.log")
         _wait_until(
@@ -444,9 +498,7 @@ def run_windows_msi_smoke(
             f"Windows service {svc} or grdr-engine did not restart cleanly",
         )
         assert info_after["ProcessId"] != old_pid
-        _run([str(grdr_exe), "doctor", "--profile", "protected", "--plain"])
-        doc2 = _run([str(grdr_exe), "doctor", "--profile", "protected", "--json"]).stdout
-        _check_doctor_payload(doc2, "protected")
+        _run_doctor_protected(grdr_exe, logs, "protected")
 
         msiexec(["/x", str(msi_new)], logs / "uninstall.log")
         _wait_until(
@@ -512,37 +564,35 @@ def run_macos_pkg_smoke(
         return ""
 
     core_pkg_id = macos_u["package_ids"][0]
-    _install_macos_pkg(pkg_old)
-    _wait_until(
-        lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
-        30,
-        f"LaunchDaemon {daemon_label} or grdr-engine not running after fresh pkg install",
-    )
-    if pkg_version(core_pkg_id) != v_old:
-        raise AssertionError(f"expected pkg version {v_old!r}, got {pkg_version(core_pkg_id)!r}")
-    _run([str(grdr_bin), "doctor", "--profile", "protected", "--plain"])
-    doc = _run([str(grdr_bin), "doctor", "--profile", "protected", "--json"]).stdout
-    _check_doctor_payload(doc, "protected")
+    with tempfile.TemporaryDirectory(prefix="grdr-pkg-smoke-") as tmp:
+        work_dir = Path(tmp)
+        _install_macos_pkg(pkg_old)
+        _wait_until(
+            lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
+            30,
+            f"LaunchDaemon {daemon_label} or grdr-engine not running after fresh pkg install",
+        )
+        if pkg_version(core_pkg_id) != v_old:
+            raise AssertionError(f"expected pkg version {v_old!r}, got {pkg_version(core_pkg_id)!r}")
+        _run_doctor_protected(grdr_bin, work_dir, "protected")
 
-    _install_macos_pkg(pkg_new)
-    _wait_until(
-        lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
-        30,
-        f"LaunchDaemon {daemon_label} or grdr-engine not running after pkg upgrade",
-    )
-    if pkg_version(core_pkg_id) != v_new:
-        raise AssertionError(f"expected upgraded pkg version {v_new!r}, got {pkg_version(core_pkg_id)!r}")
+        _install_macos_pkg(pkg_new)
+        _wait_until(
+            lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
+            30,
+            f"LaunchDaemon {daemon_label} or grdr-engine not running after pkg upgrade",
+        )
+        if pkg_version(core_pkg_id) != v_new:
+            raise AssertionError(f"expected upgraded pkg version {v_new!r}, got {pkg_version(core_pkg_id)!r}")
 
-    old_pid = launchd_pid()
-    _run(["sudo", "launchctl", "kickstart", "-k", f"system/{daemon_label}"])
-    _wait_until(
-        lambda: (pid := launchd_pid()) > 0 and pid != old_pid and proc_running("grdr-engine"),
-        30,
-        f"LaunchDaemon {daemon_label} or grdr-engine did not restart cleanly",
-    )
-    _run([str(grdr_bin), "doctor", "--profile", "protected", "--plain"])
-    doc2 = _run([str(grdr_bin), "doctor", "--profile", "protected", "--json"]).stdout
-    _check_doctor_payload(doc2, "protected")
+        old_pid = launchd_pid()
+        _run(["sudo", "launchctl", "kickstart", "-k", f"system/{daemon_label}"])
+        _wait_until(
+            lambda: (pid := launchd_pid()) > 0 and pid != old_pid and proc_running("grdr-engine"),
+            30,
+            f"LaunchDaemon {daemon_label} or grdr-engine did not restart cleanly",
+        )
+        _run_doctor_protected(grdr_bin, work_dir, "protected")
 
     _run(["sudo", str(uninstall_sh)], timeout=120)
     if launchd_pid() > 0 or proc_running("grdr-daemon") or proc_running("grdr-engine"):

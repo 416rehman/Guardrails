@@ -33,6 +33,8 @@ pub use key_file_acl::{
     write_private_key_bytes, write_private_key_bytes_no_clobber,
 };
 #[cfg(windows)]
+pub use key_file_acl_win::protected_key_sddl_for_current_principal;
+#[cfg(windows)]
 pub use key_file_acl_win_sd::verify_win32_security_descriptor;
 pub use zeroize::Zeroizing;
 pub mod approver;

@@ -1306,6 +1306,20 @@ class DeployManifestTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             ps._check_doctor_payload(bad_payload, "protected")
 
+        with tempfile.TemporaryDirectory(prefix="grdr-env-test-") as tmp:
+            clean_home = pathlib.Path(tmp) / "doctor-home"
+            isolated_env = ps._isolated_doctor_env(clean_home)
+            for key in (
+                "HOME",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+            ):
+                self.assertIn(str(clean_home), isolated_env[key])
+                self.assertTrue(pathlib.Path(isolated_env[key]).is_dir())
+
         meta = ps._load_meta()
         deb_sh = ps._linux_smoke_script(meta, "deb", "0.1.0", "0.1.1")
         rpm_sh = ps._linux_smoke_script(meta, "rpm", "0.1.0", "0.1.1")

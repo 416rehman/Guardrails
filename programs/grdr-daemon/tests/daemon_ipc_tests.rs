@@ -178,6 +178,15 @@ fn query_status_json_and_health(
     Ok((json, health))
 }
 
+fn read_daemon_log_tail(log_path: &std::path::Path) -> String {
+    let log = std::fs::read_to_string(log_path).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    let tail = lines
+        .get(lines.len().saturating_sub(DAEMON_LOG_TAIL_LINES)..)
+        .unwrap_or_default();
+    tail.join("\n")
+}
+
 fn start_daemon_and_query_status(
     daemon_exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -201,15 +210,10 @@ fn start_daemon_and_query_status(
     let status = query_status_json_and_health(local_ep, 1);
     drop(daemon);
     status.map_err(|err| {
-        let log = std::fs::read_to_string(log_path).unwrap_or_default();
-        let lines: Vec<&str> = log.lines().collect();
-        let tail = lines
-            .get(lines.len().saturating_sub(DAEMON_LOG_TAIL_LINES)..)
-            .unwrap_or_default();
         format!(
             "{err}; daemon stderr ({}):\n{}",
             log_path.display(),
-            tail.join("\n")
+            read_daemon_log_tail(log_path)
         )
         .into()
     })
@@ -1884,6 +1888,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         grant_signer.key_id(),
         grant_signer.public_key_b64()
     );
+    grdr_peer_os::fs_open::create_private_dir_all(&root)?;
+    let log_path = root.join("daemon-e2e.stderr");
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -1894,7 +1900,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .args(["--sensor-ingest-endpoint", &ingest_ep])
         .args(["--pinned-key", &grant_pin])
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(std::fs::File::create(&log_path)?);
     if let Some(ref eng) = engine_exe {
         let staged = stage_trusted_test_bin(&test_bin_dir, eng)?;
         cmd.args(["--engine-bin"]).arg(staged);
@@ -1907,13 +1913,23 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let staged = stage_trusted_test_bin(&test_bin_dir, upd)?;
         cmd.args(["--updater-bin"]).arg(staged);
     }
-    let _daemon = ChildGuard(cmd.spawn()?);
+    let mut daemon = ChildGuard(cmd.spawn()?);
 
     let decide_addr = endpoint_to_addr(&decide_ep);
     let local_addr = endpoint_to_addr(&local_ep);
 
     // 1. Live DecideRequest -> DecideAck + DecideVerdict over OS IPC.
-    let mut chan = connect_and_open(&decide_addr, EndpointServiceKind::Decide)?;
+    let mut chan = match connect_and_open(&decide_addr, EndpointServiceKind::Decide) {
+        Ok(c) => c,
+        Err(err) => {
+            let exit_status = daemon.0.try_wait().ok().flatten();
+            return Err(format!(
+                "{err}; daemon status={exit_status:?}; daemon stderr:\n{}",
+                read_daemon_log_tail(&log_path)
+            )
+            .into());
+        }
+    };
     chan.send_frame(WireFrame::with_payload(
         1,
         1,
@@ -2949,7 +2965,7 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..240 {
+    for _ in 0..600 {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)

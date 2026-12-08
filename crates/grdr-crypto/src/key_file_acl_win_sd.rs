@@ -214,11 +214,17 @@ mod tests {
         let label = Path::new("cng-tpm-protected-key");
         let valid_protected = sddl_to_bytes("O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)");
         verify_win32_security_descriptor(&valid_protected, label, KeyFileScope::Protected).unwrap();
+        let valid_service_protected = sddl_to_bytes(
+            "O:S-1-5-80-111-222G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-80-111-222)",
+        );
+        verify_win32_security_descriptor(&valid_service_protected, label, KeyFileScope::Protected)
+            .unwrap();
 
         for bad_sddl in [
             "O:SYG:SYD:P(A;;FA;;;WD)",
             "O:SYG:SYD:P",
             "O:WDG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)",
+            "O:S-1-5-21-100-200-300-1001G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)",
             "O:SYG:SYD:(A;;FA;;;SY)(A;;FA;;;BA)",
         ] {
             let bytes = sddl_to_bytes(bad_sddl);

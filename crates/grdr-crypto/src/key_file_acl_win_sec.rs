@@ -29,7 +29,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use crate::CryptoError;
 use crate::key_file_acl::KeyFileScope;
 use crate::key_file_acl_win::{
-    HandleGuard, LocalFreeGuard, equal_sid, is_well_known, sid_to_string,
+    HandleGuard, LocalFreeGuard, equal_sid, is_nt_service_sid_str, is_protected_scope_sid,
+    is_well_known, sid_to_string,
 };
 
 const MIN_WIN32_SID_BYTES: usize = 8;
@@ -40,6 +41,7 @@ pub(crate) struct TokenPrincipal {
     pub(crate) owner_sid: Option<Vec<u8>>,
     pub(crate) user_sid_str: String,
     pub(crate) is_system: bool,
+    pub(crate) is_service: bool,
     pub(crate) in_admins: bool,
 }
 
@@ -98,6 +100,7 @@ pub(crate) fn current_token_principal() -> Result<TokenPrincipal, CryptoError> {
     };
 
     let is_system = is_well_known(user_sid.as_ptr() as PSID, WinLocalSystemSid);
+    let is_service = is_nt_service_sid_str(&user_sid_str);
     let mut admin_sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut admin_len = SECURITY_MAX_SID_SIZE;
     #[allow(
@@ -126,6 +129,7 @@ pub(crate) fn current_token_principal() -> Result<TokenPrincipal, CryptoError> {
         owner_sid,
         user_sid_str,
         is_system,
+        is_service,
         in_admins,
     })
 }
@@ -527,10 +531,7 @@ fn check_allowed_ace_sid(
             equal_sid(ace_sid, principal.user_sid_ptr())
                 || (principal.is_system && is_well_known(ace_sid, WinLocalSystemSid))
         }
-        KeyFileScope::Protected => {
-            is_well_known(ace_sid, WinLocalSystemSid)
-                || is_well_known(ace_sid, WinBuiltinAdministratorsSid)
-        }
+        KeyFileScope::Protected => is_protected_scope_sid(ace_sid),
     };
     if !permitted {
         return Err(CryptoError::InsecurePermissions(format!(

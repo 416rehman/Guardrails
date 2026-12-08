@@ -53,11 +53,13 @@ fn inspect_unix_chain(
     }
 
     let total = components.len();
-    // Linux opens each folder as `O_PATH`: identity only, so no read access to the folder is
-    // needed and a Landlock ruleset does not refuse the walk.
+    // Linux opens each folder as `O_PATH`, and macOS opens each folder as `O_SEARCH`: identity
+    // or search-only traversal, so traverse-only (`0711`) parent folders succeed without `o+r`.
     #[cfg(target_os = "linux")]
     let dir_flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let dir_flags = libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: static `"/"` C-string opened with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC.
     let root_fd_raw = unsafe { libc::open(c"/".as_ptr(), dir_flags) };
