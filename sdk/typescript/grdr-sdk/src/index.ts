@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 export { GuardrailsClient, SessionHandle } from "./client.ts";
-export type { ClientConfig, LocalFloorEvaluator } from "./client.ts";
+export type { ClientConfig } from "./client.ts";
 export {
   claudeAgentSdkHook,
   declareFrameworkAgent,

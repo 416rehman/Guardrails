@@ -1,9 +1,10 @@
 {
+  "schema": "grdr.collector.etw.v1",
   "providers": [
     {
-      "kind": "kernel_process",
       "provider_name": "Microsoft-Windows-Kernel-Process",
       "provider_guid": "22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716",
+      "decoder_id": "kernel_process",
       "grade": "observed_kernel",
       "agent_lineage_only": false,
       "carries_claimed_pid": true,
@@ -12,9 +13,9 @@
       }
     },
     {
-      "kind": "kernel_network",
       "provider_name": "Microsoft-Windows-Kernel-Network",
       "provider_guid": "7dd42a49-5329-4832-8dfd-43d979153a88",
+      "decoder_id": "kernel_network",
       "grade": "observed_kernel",
       "agent_lineage_only": true,
       "carries_claimed_pid": false,
@@ -24,9 +25,9 @@
       }
     },
     {
-      "kind": "kernel_file",
       "provider_name": "Microsoft-Windows-Kernel-File",
       "provider_guid": "edd08927-9cc4-4e65-b970-c2560fb5c289",
+      "decoder_id": "kernel_file",
       "grade": "observed_kernel",
       "agent_lineage_only": true,
       "carries_claimed_pid": false,
@@ -37,9 +38,9 @@
       }
     },
     {
-      "kind": "kernel_registry",
       "provider_name": "Microsoft-Windows-Kernel-Registry",
       "provider_guid": "70eb4f03-c1de-4f73-a051-33d13d5413bd",
+      "decoder_id": "kernel_registry",
       "grade": "observed_kernel",
       "agent_lineage_only": false,
       "carries_claimed_pid": false,
@@ -51,9 +52,9 @@
       }
     },
     {
-      "kind": "dns_client",
       "provider_name": "Microsoft-Windows-DNS-Client",
       "provider_guid": "1c95126e-7eea-49a9-a3fe-a378b03ddb4d",
+      "decoder_id": "dns_client",
       "grade": "observed_user",
       "agent_lineage_only": true,
       "carries_claimed_pid": false,
@@ -62,9 +63,9 @@
       }
     },
     {
-      "kind": "power_shell_script_block",
       "provider_name": "Microsoft-Windows-PowerShell",
       "provider_guid": "a0c1853b-5c40-4b15-8766-3cf1c58f985a",
+      "decoder_id": "power_shell_script_block",
       "grade": "observed_user",
       "agent_lineage_only": true,
       "carries_claimed_pid": false,
@@ -73,9 +74,9 @@
       }
     },
     {
-      "kind": "wfp_drop",
       "provider_name": "Microsoft-Windows-WFP",
       "provider_guid": "0c478c5b-0351-41b1-8c58-4a6737da3203",
+      "decoder_id": "wfp_drop",
       "grade": "observed_kernel",
       "agent_lineage_only": true,
       "carries_claimed_pid": false,

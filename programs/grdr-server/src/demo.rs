@@ -258,6 +258,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
             secondary_actions: spec.secondary_actions,
             skill_used: spec.skill_used.map(str::to_string),
             compaction: spec.compaction,
+            ..ActionAttempt::default()
         };
         let receipt = policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, ts);
         if receipt.verdict == Verdict::StepUp {
@@ -291,6 +292,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
     }
 
     let audit = vec![AuditEntry {
+        policy_change: None,
         id: "aud-demo-init".into(),
         timestamp: add_seconds(now, -950),
         kind: "policy.pack.loaded".into(),

@@ -70,6 +70,8 @@ key_purposes! {
     /// Compliance evidence and privacy floors.
     Evidence => "evidence", DeviceLocal;
     ModelPack => "model-pack", DeviceLocal;
+    /// An operator's Windows event-source settings.
+    EtwSources => "etw-sources", DeviceLocal;
 }
 
 impl KeyPurpose {

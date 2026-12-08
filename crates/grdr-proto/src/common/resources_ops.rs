@@ -293,6 +293,37 @@ pub struct AuditEntry {
     pub summary: String,
     #[prost(string, tag = "6")]
     pub target: String,
+    #[prost(message, optional, boxed, tag = "7")]
+    #[serde(alias = "policy_change", skip_serializing_if = "Option::is_none")]
+    pub policy_change: Option<Box<PolicyAuditChange>>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PolicyAuditChange {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "change_id")]
+    pub change_id: String,
+    #[prost(string, tag = "2")]
+    pub source: String,
+    #[prost(string, optional, tag = "3")]
+    #[serde(alias = "source_ref", skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "pack_id")]
+    pub pack_id: String,
+    #[prost(string, optional, tag = "6")]
+    #[serde(alias = "revision_digest", skip_serializing_if = "Option::is_none")]
+    pub revision_digest: Option<String>,
+    #[prost(message, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<super::PolicyRule>,
+    #[prost(message, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<super::PolicyRule>,
 }
 
 // grdr:allow-s4 prost enumeration wire representation uses i32 backed by KillState enum codec

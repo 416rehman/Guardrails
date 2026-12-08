@@ -40,6 +40,7 @@ schema = "grdr.architecture.v1"
   "grdr-rel-sqlite",
   "grdr-saas",
   "grdr-sandbox-engine",
+  "grdr-sensor-host",
   "grdr-sensor-linux",
   "grdr-sensor-macos",
   "grdr-sensor-windows",
@@ -88,6 +89,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-ports-testkit" = ["grdr-ports"]
 "grdr-review" = ["grdr-crypto", "grdr-model"]
 "grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
+"grdr-sensor-host" = ["grdr-sensor-linux", "grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
 "grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 

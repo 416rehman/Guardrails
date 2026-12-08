@@ -36,6 +36,22 @@ pub enum BfeTransition {
     Stopped,
 }
 
+/// Observed lifecycle state of the Base Filtering Engine watch across notifications and
+/// client-lag recoveries.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BfeWatchPhase {
+    /// Initial BFE state has not been observed yet.
+    Unknown,
+    /// Last notification observed BFE running.
+    Running,
+    /// Last notification observed BFE stopped; awaiting restart.
+    Stopped,
+    /// Client lag occurred after a running state, so a stop/restart may have happened
+    /// before re-arming.
+    LagAfterRunning,
+}
+
 /// The repair `reconcile` makes for a set of filters BFE reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WfpReconcilePlan {
@@ -89,6 +105,33 @@ pub const fn bfe_transition(was_running: Option<bool>, running: bool) -> Option<
         (Some(false), true) => Some(BfeTransition::Restarted),
         (Some(true), false) => Some(BfeTransition::Stopped),
         _ => None,
+    }
+}
+
+#[cfg(any(windows, test))]
+impl BfeWatchPhase {
+    pub(crate) const fn on_client_lag(self) -> Self {
+        match self {
+            Self::Unknown => Self::Unknown,
+            Self::Stopped => Self::Stopped,
+            Self::Running | Self::LagAfterRunning => Self::LagAfterRunning,
+        }
+    }
+
+    pub(crate) const fn advance(self, running: bool) -> (Self, Option<BfeTransition>) {
+        let was_running = match (self, running) {
+            (Self::Unknown, _) => None,
+            (Self::Running, _) => Some(true),
+            (Self::Stopped, _) => Some(false),
+            (Self::LagAfterRunning, true) => Some(false),
+            (Self::LagAfterRunning, false) => Some(true),
+        };
+        let next = if running {
+            Self::Running
+        } else {
+            Self::Stopped
+        };
+        (next, bfe_transition(was_running, running))
     }
 }
 
@@ -317,5 +360,56 @@ mod tests {
             bfe_transition(Some(true), false),
             Some(BfeTransition::Stopped)
         );
+    }
+
+    #[test]
+    fn client_lag_retains_restart_detection_and_triggers_reconciliation() {
+        let engine = MemoryEngine::default();
+        let mut registry = WfpFenceRegistry::new(&engine);
+        let first = registry
+            .install("sess-a", fence("S-1-5-21-1-2-3-1001"))
+            .unwrap();
+
+        let (phase, initial) = BfeWatchPhase::Unknown.advance(true);
+        assert_eq!(initial, None);
+        assert_eq!(phase, BfeWatchPhase::Running);
+
+        let (phase, stopped) = phase.advance(false);
+        assert_eq!(stopped, Some(BfeTransition::Stopped));
+        assert_eq!(phase, BfeWatchPhase::Stopped);
+
+        let lagged_stopped = phase.on_client_lag();
+        assert_eq!(lagged_stopped, BfeWatchPhase::Stopped);
+        engine.restart();
+
+        let (recovered_phase, restarted) = lagged_stopped.advance(true);
+        assert_eq!(restarted, Some(BfeTransition::Restarted));
+        assert_eq!(recovered_phase, BfeWatchPhase::Running);
+
+        let report = registry.reconcile().unwrap();
+        assert_eq!(report.reapplied, vec!["sess-a"]);
+        assert!(report.failed.is_empty());
+        assert!(
+            first
+                .filter_ids
+                .iter()
+                .all(|id| !engine.filters.borrow().contains(id))
+        );
+
+        let lagged_running = recovered_phase.on_client_lag();
+        assert_eq!(lagged_running, BfeWatchPhase::LagAfterRunning);
+        let (after_missed_bounce, missed_bounce_transition) = lagged_running.advance(true);
+        assert_eq!(missed_bounce_transition, Some(BfeTransition::Restarted));
+        assert_eq!(after_missed_bounce, BfeWatchPhase::Running);
+
+        let (after_lag_stop, lag_stop_transition) =
+            BfeWatchPhase::Running.on_client_lag().advance(false);
+        assert_eq!(lag_stop_transition, Some(BfeTransition::Stopped));
+        assert_eq!(after_lag_stop, BfeWatchPhase::Stopped);
+
+        let (after_unknown_lag, unknown_lag_transition) =
+            BfeWatchPhase::Unknown.on_client_lag().advance(true);
+        assert_eq!(unknown_lag_transition, None);
+        assert_eq!(after_unknown_lag, BfeWatchPhase::Running);
     }
 }
