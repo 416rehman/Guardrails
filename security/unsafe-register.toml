@@ -582,9 +582,9 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
-symbol = "verify_windows_access"
-lines = "68-143"
-invariant = "Validates non-null non-INVALID BorrowedHandle, frees GetSecurityInfo PSECURITY_DESCRIPTOR via LocalAllocGuard, and enforces owner + non-NULL DACL restrictions."
+symbol = "query_handle_security_sddl"
+lines = "74-126"
+invariant = "Validates non-null non-INVALID BorrowedHandle and frees GetSecurityInfo PSECURITY_DESCRIPTOR via LocalAllocGuard before encoding owner and DACL SDDL."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -592,8 +592,17 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "restrict_windows_handle_dacl"
-lines = "186-303"
-invariant = "Validates BorrowedHandle and caller ownership before applying protected SYSTEM/Admin/caller-only DACL via handle-level SetSecurityInfo with LocalAllocGuard cleanup."
+lines = "208-265"
+invariant = "Validates BorrowedHandle and caller ownership before delegating protected SYSTEM/Admin/caller-only DACL update with LocalAllocGuard cleanup."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_acl.rs"
+symbol = "apply_handle_protected_sddl_dacl"
+lines = "267-343"
+invariant = "Validates BorrowedHandle, converts valid SDDL via ConvertStringSecurityDescriptorToSecurityDescriptorW guarded by LocalAllocGuard, and applies PROTECTED_DACL_SECURITY_INFORMATION via handle SetSecurityInfo."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -601,7 +610,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "dacl_to_sddl"
-lines = "305-352"
+lines = "345-392"
 invariant = "Frees SDDL UTF-16 buffer via LocalAllocGuard and scans bounded NUL-terminated code units (<= 65536)."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2923,7 +2932,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "CatAdminGuard::drop"
-lines = "207-215"
+lines = "228-236"
 invariant = "Releases non-zero HCATADMIN handle obtained from CryptCATAdminAcquireContext2 exactly once."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2932,7 +2941,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "CatContextGuard::drop"
-lines = "219-227"
+lines = "240-248"
 invariant = "Releases non-zero HCATINFO handle paired with open HCATADMIN when not already transferred to CryptCATAdminEnumCatalogFromHash."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2941,7 +2950,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "WvtStateGuard::drop"
-lines = "231-248"
+lines = "252-269"
 invariant = "Closes active WinVerifyTrust state handle via WTD_STATEACTION_CLOSE when present."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2950,7 +2959,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_open_handle_not_reparse"
-lines = "336-387"
+lines = "357-408"
 invariant = "Calls GetFileInformationByHandle on an already-open File HANDLE with stack-allocated POD before delegating final-path validation to final_path_by_handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2959,7 +2968,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "run_wvt"
-lines = "436-482"
+lines = "457-503"
 invariant = "Invokes WinVerifyTrust over a subject union the caller keeps alive, with whole-chain revocation unless the configured offline policy asked for a signature-only check after the revocation list was unavailable, and checks the Microsoft OS signer before the state guard closes."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2968,7 +2977,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_catalog_signature"
-lines = "484-572"
+lines = "505-593"
 invariant = "Guards HCATADMIN, single transferring HCATINFO across enum loop, and WinVerifyTrust state via RAII guards; bounds hash buffer length <= 64 bytes and checks Microsoft OS signer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3814,7 +3823,7 @@ verification = ["cargo test -p grdr-wasm"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "final_path_by_handle"
-lines = "252-266"
+lines = "273-287"
 invariant = "Passes an open handle and a stack 1024-WCHAR buffer of exact capacity to GetFinalPathNameByHandleW and decodes only the returned length when non-zero and below capacity."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -4808,3 +4817,39 @@ lines = "59-82"
 invariant = "OpenThread with THREAD_SUSPEND_RESUME is checked for null and owned by OwnedHandle before ResumeThread; a u32::MAX return is reported as an error."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_spool_acl.rs"
+symbol = "lookup_windows_service_sid"
+lines = "36-94"
+invariant = "Validates service name characters, probes LookupAccountNameW required buffer lengths, allocates exact SID and domain buffers bounded by MAX_SID_BYTES, and decodes only validated S-1-5-80-* SIDs."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_spool_acl.rs"
+symbol = "verify_windows_dropbox_claim_file"
+lines = "317-350"
+invariant = "Checks BorrowedHandle is non-null and not INVALID_HANDLE_VALUE and passes stack-allocated zeroed ByHandleFileInformation to GetFileInformationByHandle to reject reparse points, directories, and hardlinks."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/hook_spool_claim.rs"
+symbol = "claim_spool_pinned"
+lines = "67-185"
+invariant = "Uses O_NOFOLLOW open directory fds with NUL-terminated CString filenames on openat, fstatat(AT_SYMLINK_NOFOLLOW), unlinkat, and renameat; wraps newly returned lock_fd immediately in File via FromRawFd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-cabi-testkit"
+file = "crates/grdr-cabi-testkit/src/macros.rs"
+symbol = "<top-level>"
+lines = "6-16"
+invariant = "Compile-time extern C function-pointer type check inside macro_rules! abi_fn so both safe and unsafe ABI exports typecheck; expands no unsafe operations and crate enforces forbid(unsafe_code)."
+owner = "core"
+verification = ["cargo test -p grdr-cabi-testkit --locked"]

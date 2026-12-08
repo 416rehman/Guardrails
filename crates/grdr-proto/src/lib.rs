@@ -9,6 +9,8 @@ pub mod canonical;
 pub mod common;
 pub mod descriptor;
 mod descriptor_wire;
+pub mod enum_codegen;
+pub mod enum_table;
 pub mod serde_proto;
 pub mod unknown_fields;
 mod unknown_fields_nested;
