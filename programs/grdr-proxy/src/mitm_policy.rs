@@ -312,7 +312,10 @@ pub(crate) fn verify_sigv4_immutability(
         ]);
     }
     modified.push("grdr-session".into());
-    for candidate in ["host", "accept-encoding", "content-length"] {
+    for candidate in ["host", "accept-encoding", "content-length"]
+        .into_iter()
+        .chain(meta.signed_headers.iter().map(String::as_str))
+    {
         let in_vals: Vec<&[u8]> = inbound
             .get_all(candidate)
             .iter()
@@ -480,6 +483,59 @@ mod tests {
             verify_host_consistency("api.anthropic.com", 443, &dup, &uri).is_err(),
             "duplicate Host header must be rejected to prevent request smuggling"
         );
+    }
+
+    #[test]
+    fn verify_sigv4_immutability_rejects_stripped_signed_header_and_allows_unconfigured_intact() {
+        let auth = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-expected-bucket-owner, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sigv4 = parse_sigv4_request("/bucket/obj", &[("authorization".into(), auth.into())])
+            .unwrap()
+            .unwrap();
+        let mut inbound = HeaderMap::new();
+        inbound.insert(
+            "host",
+            HeaderValue::from_static("s3.us-east-1.amazonaws.com"),
+        );
+        inbound.insert(
+            "x-amz-expected-bucket-owner",
+            HeaderValue::from_static("111122223333"),
+        );
+
+        // Unconfigured route preserves signed x-amz-expected-bucket-owner cleanly.
+        let mut unconfigured_out = copy_safe_outbound_headers(&inbound);
+        unconfigured_out.insert(
+            "host",
+            HeaderValue::from_static("s3.us-east-1.amazonaws.com"),
+        );
+        verify_sigv4_immutability(
+            Some(&sigv4),
+            &inbound,
+            &unconfigured_out,
+            None,
+            false,
+            false,
+        )
+        .expect("unconfigured route must leave signed AWS SDK header intact");
+
+        // Conflicting AWS policy strips signed x-amz-expected-bucket-owner, so N1.4 rejects.
+        let mut policy = crate::TenantHeaderPolicy::default();
+        policy.insert("x-amz-account-id", "999988887777").unwrap();
+        let mut conflict_out = copy_safe_outbound_headers(&inbound);
+        conflict_out.insert(
+            "host",
+            HeaderValue::from_static("s3.us-east-1.amazonaws.com"),
+        );
+        policy.apply_overwrite(&mut conflict_out).unwrap();
+        let err = verify_sigv4_immutability(
+            Some(&sigv4),
+            &inbound,
+            &conflict_out,
+            Some(&policy),
+            false,
+            false,
+        )
+        .expect_err("stripping signed AWS header on conflict must fail N1.4 check");
+        assert!(err.to_string().contains("x-amz-expected-bucket-owner"));
     }
 
     const DECOY: &str = "grdr-decoy/Zm9v+YmFy==.tail";

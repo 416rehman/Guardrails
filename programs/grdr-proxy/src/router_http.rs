@@ -29,7 +29,9 @@ use crate::request_inspect::{
     ATTR_A2A_PUSH_WEBHOOK_URL, canonical_spec_host, inspect_realtime_ws_frames,
     scan_body_streaming_for_secrets, vet_a2a_push_webhook_url_static,
 };
-use crate::tenant_extract::populate_request_policy_attributes;
+use crate::tenant_extract::{
+    UNCONFIGURED_STRIPPED_TENANT_HEADERS, populate_request_policy_attributes,
+};
 use crate::{ProxyError, TenantHeaderPolicy};
 
 pub struct ProxyAttemptInput<'a> {
@@ -91,6 +93,9 @@ pub fn copy_safe_outbound_headers(headers: &HeaderMap) -> HeaderMap {
         "signature-input".to_owned(),
         "signature-agent".to_owned(),
     ]);
+    for &tenant_hdr in UNCONFIGURED_STRIPPED_TENANT_HEADERS {
+        skip_names.insert(tenant_hdr.to_owned());
+    }
     for conn_val in headers.get_all("connection") {
         if let Ok(raw) = conn_val.to_str() {
             for token in raw.split(',') {
