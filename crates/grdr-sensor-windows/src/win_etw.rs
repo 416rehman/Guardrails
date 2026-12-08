@@ -12,12 +12,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::WindowsSensorError;
+use crate::etw::{EtwDegradation, EtwLossMetrics, EtwSource, RawEtwRecord};
 #[cfg(windows)]
-use crate::etw::EtwProviderKind;
-use crate::etw::{
-    EtwDegradation, EtwLossMetrics, EtwSessionDescriptor, EtwSource, RawEtwRecord,
-    default_etw_session_descriptor,
-};
+use crate::etw_manifest::EtwProviderSpec;
+use crate::etw_manifest::{EtwSessionDescriptor, default_etw_session_descriptor};
 use crate::sensor_limits::windows_sensor_limits;
 use crate::win_etw_lineage::ProcessLineage;
 #[cfg(windows)]
@@ -36,7 +34,7 @@ pub enum EtwSessionState {
     Faulted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParsedGuid {
     pub data1: u32,
     pub data2: u16,
@@ -53,21 +51,13 @@ pub struct LiveEtwSessionStatus {
     pub detail: String,
 }
 
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct EtwProviderEntry {
-    pub(crate) guid: ParsedGuid,
-    pub(crate) kind: EtwProviderKind,
-    pub(crate) carries_claimed_pid: bool,
-}
-
 #[derive(Debug)]
 pub(crate) struct EtwSharedQueue {
     pub(crate) queue: Mutex<VecDeque<RawEtwRecord>>,
     #[cfg(any(windows, test))]
     pub(crate) queue_cap: usize,
     #[cfg(windows)]
-    pub(crate) providers: Vec<EtwProviderEntry>,
+    pub(crate) providers: Arc<[EtwProviderSpec]>,
     #[cfg(windows)]
     pub(crate) session_id: String,
     pub(crate) lineage: Arc<ProcessLineage>,
@@ -92,6 +82,15 @@ pub struct LiveWindowsEtwSource {
     last_event_count: u64,
     #[cfg(windows)]
     platform_handle: Option<crate::win_etw_sys::WinEtwHandle>,
+}
+
+impl ParsedGuid {
+    pub(crate) const NIL: Self = Self {
+        data1: 0,
+        data2: 0,
+        data3: 0,
+        data4: [0; 8],
+    };
 }
 
 impl EtwSharedQueue {
@@ -127,24 +126,12 @@ impl LiveWindowsEtwSource {
     ) -> Result<Self, WindowsSensorError> {
         #[cfg(any(windows, test))]
         let limits = windows_sensor_limits()?;
-        #[cfg(windows)]
-        let mut providers = Vec::with_capacity(descriptor.providers.len());
-        #[cfg(windows)]
-        for spec in &descriptor.providers {
-            if let Ok(parsed) = parse_guid_str(&spec.provider_guid) {
-                providers.push(EtwProviderEntry {
-                    guid: parsed,
-                    kind: spec.kind,
-                    carries_claimed_pid: spec.carries_claimed_pid,
-                });
-            }
-        }
         let shared = Arc::new(EtwSharedQueue {
             queue: Mutex::new(VecDeque::new()),
             #[cfg(any(windows, test))]
             queue_cap: limits.etw_channel_cap,
             #[cfg(windows)]
-            providers,
+            providers: Arc::clone(&descriptor.providers),
             #[cfg(windows)]
             session_id: descriptor.session_name.clone(),
             lineage: Arc::new(lineage),
@@ -222,7 +209,7 @@ impl LiveWindowsEtwSource {
         {
             match crate::win_etw_sys::start_win_etw_session(
                 &self.descriptor.session_name,
-                &self.descriptor.providers,
+                self.descriptor.session_guid,
                 Arc::clone(&self.shared),
             ) {
                 Ok((maybe_handle, status)) => {
@@ -436,7 +423,7 @@ impl LiveWindowsEtwSource {
     pub(crate) fn with_trusted_hints() -> Result<Self, WindowsSensorError> {
         let capacity = windows_sensor_limits()?.etw_agent_keys_max;
         Self::with_lineage(
-            default_etw_session_descriptor().expect("ETW manifest"),
+            default_etw_session_descriptor()?,
             ProcessLineage::new(capacity),
         )
     }
@@ -451,12 +438,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_all_default_etw_provider_guids() {
-        let desc = default_etw_session_descriptor().expect("ETW manifest");
-        for spec in &desc.providers {
-            let parsed = parse_guid_str(&spec.provider_guid).expect("valid provider GUID");
-            assert_ne!(parsed.data1, 0);
-        }
+    fn rejects_malformed_etw_provider_guids() {
         assert!(parse_guid_str("not-a-guid").is_err());
         assert!(parse_guid_str("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e71").is_err());
     }
@@ -504,7 +486,9 @@ mod tests {
         let cap = src.shared.queue_cap;
         for idx in 0..cap.saturating_add(3) {
             src.shared.push_record(RawEtwRecord {
-                provider: crate::etw::EtwProviderKind::KernelFile,
+                provider: crate::etw::EtwDecoderId::KernelFile,
+                grade: crate::etw::EtwProvenanceGrade::ObservedKernel,
+                agent_lineage_only: true,
                 event_id: 1,
                 kernel_header_pid: 1,
                 claimed_pid: crate::etw::ClaimedPid::NotCarried,

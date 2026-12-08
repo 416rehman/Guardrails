@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, params};
 use thiserror::Error;
 
-use crate::fs_hardening::{ensure_private_dir_all, redact_path_label, set_private_file_perms};
+use crate::fs_hardening::{ensure_verified_parent_dir, redact_path_label, set_private_file_perms};
 pub use crate::recorder_activity::RecordOwner;
 use crate::recorder_retention::{
     enforce_cache_cap_rows, enforce_sqlite_sidecars_private, ensure_sqlite_family_not_symlink,
@@ -95,7 +95,7 @@ impl FlightRecorderDb {
         if let Some(parent) = target.parent()
             && !parent.as_os_str().is_empty()
         {
-            ensure_private_dir_all(parent)
+            ensure_verified_parent_dir(parent)
                 .map_err(|detail| RecorderError::InvalidArgument { detail })?;
         }
         ensure_sqlite_family_not_symlink(target)?;

@@ -34,8 +34,8 @@ use grdr_ports::{PORT_SNAPSHOT_VERSION, PortSnapshot, StorePort};
 use serde::{Deserialize, Serialize};
 
 use crate::fs_hardening::{
-    atomic_write_private, ensure_private_dir_all, open_nofollow_append_create,
-    read_bounded_nofollow, redact_path_label,
+    atomic_write_private, ensure_private_dir_all, ensure_verified_parent_dir,
+    open_nofollow_append_create, read_bounded_nofollow, redact_path_label,
 };
 pub use crate::principal_records::{
     StoredContainment, StoredPrincipal, StoredReceiptOwner, StoredSessionOwner,
@@ -176,7 +176,7 @@ impl LocalStore {
             if let Some(hwm_parent) = seal.hwm_path.parent()
                 && !hwm_parent.as_os_str().is_empty()
             {
-                ensure_private_dir_all(hwm_parent).map_err(|detail| StoreError::Io {
+                ensure_verified_parent_dir(hwm_parent).map_err(|detail| StoreError::Io {
                     path: redact_path_label(hwm_parent),
                     detail,
                 })?;
@@ -726,6 +726,66 @@ mod tests {
             forged_bytes
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sealed_and_recorder_preserve_traversable_parent_0711_while_tightening_wide_dirs() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut nonce = [0u8; 8];
+        grdr_crypto::fill_random(&mut nonce).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "grdr-store-local-parent-mode-{}-{}",
+            std::process::id(),
+            grdr_crypto::encode_lower_hex(&nonce)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let snap_dir = data_dir.join("snap");
+        fs::create_dir_all(&snap_dir).unwrap();
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o711)).unwrap();
+
+        let signing_key = grdr_crypto::SigningKeypair::generate().unwrap();
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let store = LocalStore::open_sealed(
+            snap_dir,
+            SnapshotSealConfig {
+                sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
+                signing_key,
+                hwm_path: data_dir.join("snapshot-hwm.sig"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-nested"))
+            .unwrap();
+        let _recorder = crate::recorder::FlightRecorderDb::open(data_dir.join("recorder.db"))
+            .expect("open recorder inside 0o711 data_dir");
+        assert_eq!(
+            fs::symlink_metadata(&data_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o711,
+            "0o711 nested-state data_dir must be preserved"
+        );
+
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::fs_hardening::ensure_verified_parent_dir(&data_dir).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&data_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "world-readable 0o755 data_dir must still be tightened to 0o700"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

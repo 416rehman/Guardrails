@@ -11,17 +11,35 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
     TdhGetProperty, TdhGetPropertySize,
 };
 
-use crate::etw::EtwProviderKind;
-use crate::win_etw_tdh_mof::{DecodedEtwPayload, apply_named_property, decode_fallback_user_data};
+use crate::etw::EtwDecoderId;
+use crate::win_etw_tdh_mof::{
+    DecodedEtwPayload, MofDecoder, apply_named_property, decode_fallback_user_data,
+    decode_network_mof, decode_process_mof,
+};
 
 const MAX_TEI_BYTES: u32 = 65_536;
 const MAX_TDH_PROPS: usize = 64;
 const MAX_PROP_BYTES: u32 = 8_192;
 
-pub(crate) fn decode_event_record_tdh(
-    rec: &EVENT_RECORD,
-    kind: EtwProviderKind,
-) -> DecodedEtwPayload {
+type EventDecoder = fn(&EVENT_RECORD) -> DecodedEtwPayload;
+
+pub(crate) fn event_decoder(id: EtwDecoderId) -> EventDecoder {
+    match id {
+        EtwDecoderId::KernelProcess => {
+            |record| decode_event_record(record, Some(decode_process_mof))
+        }
+        EtwDecoderId::KernelNetwork => {
+            |record| decode_event_record(record, Some(decode_network_mof))
+        }
+        EtwDecoderId::KernelFile
+        | EtwDecoderId::KernelRegistry
+        | EtwDecoderId::DnsClient
+        | EtwDecoderId::PowerShellScriptBlock
+        | EtwDecoderId::WfpDrop => |record| decode_event_record(record, None),
+    }
+}
+
+fn decode_event_record(rec: &EVENT_RECORD, fallback: Option<MofDecoder>) -> DecodedEtwPayload {
     let pointer_size = if (rec.EventHeader.Flags & (EVENT_HEADER_FLAG_32_BIT_HEADER as u16)) != 0 {
         4
     } else {
@@ -41,7 +59,7 @@ pub(crate) fn decode_event_record_tdh(
     // SAFETY: Verified rec.UserData is non-null and UserDataLength <= u16::MAX bytes.
     let user_bytes = unsafe { std::slice::from_raw_parts(rec.UserData as *const u8, user_len) };
     decode_fallback_user_data(
-        kind,
+        fallback,
         rec.EventHeader.EventDescriptor.Id,
         pointer_size,
         user_bytes,
@@ -220,11 +238,11 @@ mod tests {
         rec.UserDataLength = u16::try_from(payload.len()).expect("len");
         rec.UserData = payload.as_mut_ptr().cast();
 
-        let decoded = decode_event_record_tdh(&rec, EtwProviderKind::KernelFile);
+        let decoded = event_decoder(EtwDecoderId::KernelFile)(&rec);
         assert_eq!(decoded.claimed_pid, Some(1234));
         assert_ne!(decoded.claimed_pid, Some(rec.EventHeader.ProcessId));
         assert_eq!(
-            decoded.build_target(EtwProviderKind::KernelFile, 12),
+            decoded.build_target(EtwDecoderId::KernelFile, 12),
             r"C:\Users\dev\.ssh\id_ed25519"
         );
     }
