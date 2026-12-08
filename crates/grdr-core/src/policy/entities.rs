@@ -12,7 +12,9 @@ use grdr_schema::cedar::resource_entity_type_for_action;
 use super::PolicyError;
 use super::compiler::runtime_schema;
 use super::request::{ActorKind, RequestBuildOptions};
-use super::request_ctx::{actor_kind_name, effective_actor_kind, non_empty_or, set_expr};
+use super::request_ctx::{
+    actor_kind_name, agent_entity_id, effective_actor_kind, non_empty_or, set_expr,
+};
 use super::signals::CedarSignals;
 
 pub(crate) struct EntityGraph {
@@ -31,7 +33,7 @@ pub(crate) fn build_entities(
 ) -> Result<EntityGraph, PolicyError> {
     let schema = runtime_schema()?;
     let device_id = non_empty_or(&attempt.device_id, "device-unknown");
-    let agent_lower = attempt.agent_name.trim().to_ascii_lowercase();
+    let agent_lower = agent_entity_id(&attempt.agent_name);
     let agent_id = non_empty_or(&agent_lower, "agent-unknown");
     let instance_id = format!("{device_id}:{agent_id}");
     let session_id = non_empty_or(&attempt.session_id, "session-unknown");
@@ -163,7 +165,7 @@ pub(crate) fn build_entities(
     let resource_type = resource_entity_type_for_action(attempt.action_class.as_str());
     let resource_id = non_empty_or(&attempt.id, "target");
     let resource_uid = if attempt.action_class == ActionClass::AgentSpawn {
-        let child_lower = attempt.target.trim().to_ascii_lowercase();
+        let child_lower = agent_entity_id(&attempt.target);
         let child_id = non_empty_or(&child_lower, "child-agent");
         let child_uid = if child_id == agent_id {
             entity_uid("Grdr::Agent", &format!("{child_id}:child"))?

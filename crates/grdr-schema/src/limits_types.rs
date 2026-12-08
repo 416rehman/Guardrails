@@ -35,6 +35,7 @@ pub struct LimitsConfig {
     pub egress: EgressLimits,
     pub cli: CliLimits,
     pub model: ModelLimits,
+    pub docs: crate::limits_docs::DocsLimits,
 }
 
 /// Bounds of the `grdr` command line program.

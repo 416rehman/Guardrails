@@ -20,53 +20,7 @@ pub(crate) fn contains_any<S: AsRef<str>>(
 }
 
 pub(crate) fn contains_path_segment(haystack: &str, segment: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let mut start = 0usize;
-    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(segment)) {
-        let idx = start.saturating_add(rel);
-        let end = idx.saturating_add(segment.len());
-        let left_ok = idx == 0
-            || bytes.get(idx.saturating_sub(1)).is_some_and(|&b| {
-                b.is_ascii_whitespace()
-                    || matches!(
-                        b,
-                        b'/' | b':'
-                            | b'='
-                            | b'"'
-                            | b'\''
-                            | b'~'
-                            | b'('
-                            | b'`'
-                            | b','
-                            | b'{'
-                            | b'<'
-                            | b'|'
-                    )
-            });
-        let right_ok = bytes.get(end).is_none_or(|&b| {
-            b.is_ascii_whitespace()
-                || matches!(
-                    b,
-                    b'/' | b'"'
-                        | b'\''
-                        | b';'
-                        | b'&'
-                        | b':'
-                        | b'?'
-                        | b')'
-                        | b'`'
-                        | b','
-                        | b'}'
-                        | b'>'
-                        | b'|'
-                )
-        });
-        if left_ok && right_ok {
-            return true;
-        }
-        start = idx.saturating_add(1);
-    }
-    false
+    grdr_fastpath::contains_segment_icase(haystack, segment)
 }
 
 fn has_rec_and_force_flags(args: &[&str]) -> bool {

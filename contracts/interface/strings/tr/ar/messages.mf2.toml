@@ -395,3 +395,108 @@ msg = "المفاتيح"
 
 ["operator.route.backups"]
 msg = "النسخ الاحتياطي"
+
+["docs.site.title"]
+msg = "وثائق {$brand}"
+
+["docs.site.tagline"]
+msg = "السياسات والموافقات وسجلات التدقيق الموقعة لوكلاء البرمجة بالذكاء الاصطناعي"
+
+["docs.nav.docs"]
+msg = "الوثائق"
+
+["docs.nav.home"]
+msg = "الرئيسية"
+
+["docs.nav.menu"]
+msg = "التنقل"
+
+["docs.nav.toc"]
+msg = "في هذه الصفحة"
+
+["docs.nav.next_page"]
+msg = "الصفحة التالية"
+
+["docs.nav.prev_page"]
+msg = "الصفحة السابقة"
+
+["docs.nav.github_label"]
+msg = "مستودع الشيفرة"
+
+["docs.search.trigger"]
+msg = "البحث في الوثائق"
+
+["docs.search.placeholder"]
+msg = "ابحث في الصفحات والعناوين"
+
+["docs.search.empty"]
+msg = "لم يتم العثور على صفحات مطابقة"
+
+["docs.search.shortcut"]
+msg = "Ctrl K"
+
+["docs.version.label"]
+msg = "إصدار الوثائق"
+
+["docs.version.next_label"]
+msg = "التالي (قيد التطوير)"
+
+["docs.locale.label"]
+msg = "لغة الوثائق"
+
+["docs.theme.toggle"]
+msg = "تبديل سمة الألوان"
+
+["docs.theme.light"]
+msg = "فاتح"
+
+["docs.theme.dark"]
+msg = "داكن"
+
+["docs.fallback.notice"]
+msg = "هذه الصفحة غير مترجمة بعد إلى {$locale}. يتم عرض النسخة الإنجليزية."
+
+["docs.page.report_problem"]
+msg = "الإبلاغ عن مشكلة"
+
+["docs.page.view_markdown"]
+msg = "عرض بصيغة Markdown"
+
+["docs.page.external_label"]
+msg = "رابط خارجي"
+
+["docs.page.copy_code"]
+msg = "نسخ الشيفرة"
+
+["docs.page.copied"]
+msg = "تم النسخ"
+
+["docs.home.hero_title"]
+msg = "وثائق {$brand}"
+
+["docs.home.hero_subtitle"]
+msg = "وثائق تعمل دون اتصال لاكتشاف وكلاء الذكاء الاصطناعي وأوضاع التطبيق والإيصالات الموقعة."
+
+["docs.home.start_cta"]
+msg = "ابدأ الآن"
+
+["docs.home.concepts_cta"]
+msg = "الأوضاع والأحكام"
+
+["docs.home.section_heading"]
+msg = "أقسام الوثائق"
+
+["docs.home.getting_started_title"]
+msg = "البدء"
+
+["docs.home.getting_started_desc"]
+msg = "نظرة عامة على أوضاع التطبيق وفحوصات مساحة العمل وأوامر الحالة."
+
+["docs.home.concepts_title"]
+msg = "المفاهيم الأساسية"
+
+["docs.home.concepts_desc"]
+msg = "الأحكام ومستويات الضمان والتحقق من الإيصالات دون اتصال."
+
+["docs.home.llms_label"]
+msg = "فهرس النصوص للنماذج اللغوية (llms.txt)"

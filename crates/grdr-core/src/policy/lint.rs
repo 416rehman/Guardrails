@@ -89,6 +89,7 @@ pub fn lint_cedar_source_extended(
             });
         }
         check_like_patterns(rule_id, &printed)?;
+        check_canonical_agent_entities(rule_id, &printed)?;
         for ann_key in ["message", "steer"] {
             if let Some(val) = policy.annotation(ann_key) {
                 if val.len() > 1024 {
@@ -341,6 +342,29 @@ fn check_like_patterns(rule_id: &str, canonical: &str) -> Result<(), PolicyError
             }
         }
         raw_search = idx.saturating_add(6);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_canonical_agent_entities(
+    rule_id: &str,
+    cedar_source: &str,
+) -> Result<(), PolicyError> {
+    for rest in cedar_source.split("Grdr::Agent::\"").skip(1) {
+        let Some((literal, _)) = rest.split_once('"') else {
+            continue;
+        };
+        let base = literal.strip_suffix(":child").unwrap_or(literal);
+        if let Some(canon) = grdr_fastpath::canonical_agent_id(base)
+            && canon != base
+        {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: rule_id.into(),
+                detail: format!(
+                    "non-canonical agent entity `Grdr::Agent::\"{literal}\"`; use `{canon}`"
+                ),
+            });
+        }
     }
     Ok(())
 }

@@ -583,11 +583,11 @@ mod tests {
         ));
 
         let scoped_headers = [
-            "forbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+            "forbid (principal == Grdr::Agent::\"claude-code\", action == Grdr::Action::\"file.read\", resource);",
             "forbid (principal is Grdr::Agent, action == Grdr::Action::\"file.read\", resource);",
             "forbid (principal, action == Grdr::Action::\"file.read\", resource == Grdr::Path::\"/vault/x\");",
             "forbid (principal, action == Grdr::Action::\"file.read\", resource in [Grdr::Path::\"/vault\"]);",
-            "forbid ( /* ) */ principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource );",
+            "forbid ( /* ) */ principal == Grdr::Agent::\"claude-code\", action == Grdr::Action::\"file.read\", resource );",
         ];
         for (idx, header) in scoped_headers.iter().enumerate() {
             let rule_id = format!("custom.scoped.{idx}");
