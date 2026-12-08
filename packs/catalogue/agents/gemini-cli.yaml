@@ -1,10 +1,15 @@
 schema: grdr.catalogue/v1alpha1
 id: gemini-cli
-aliases: [gemini]
+aliases: [gemini, google-gemini]
 name: Gemini CLI
 vendor: Google
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier2
+icon:
+  simple_icon: googlegemini
+  lucide: terminal
+  tone: accent
 surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -37,7 +42,6 @@ routes:
   autonomy_flags: [--yolo, --approval-mode yolo]
 hook:
   supported: true
-  dialect: gemini
   config_rel: .gemini/settings.json
   config_format: json
   root_key: hooks
@@ -45,6 +49,11 @@ hook:
   entry_name: guardrails-adr
   events: [BeforeTool]
   all_events: [BeforeTool, AfterTool, SessionStart, SessionEnd]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  modify_field: overwrite
+  default_event: BeforeTool
+  event_hints: [BeforeTool, BeforeAgent, BeforeModel, AfterTool]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:
