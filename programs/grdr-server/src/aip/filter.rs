@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_proto::enum_table::EnumValueTable;
 use jiff::Timestamp;
 
 pub const MAX_FILTER_TERMS: usize = 16;
@@ -11,6 +12,7 @@ pub enum FilterFieldType {
     Bool,
     U64,
     Timestamp,
+    Enum(&'static EnumValueTable),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +27,7 @@ pub enum FilterValue {
     Bool(bool),
     U64(u64),
     Timestamp(Timestamp),
+    Enum(i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +61,11 @@ pub enum FilterError {
     TypeMismatch {
         field: String,
         expected: &'static str,
+    },
+    InvalidEnumValue {
+        field: String,
+        value: String,
+        accepted: String,
     },
     BareLiteralDisallowed(String),
 }
@@ -99,6 +107,14 @@ impl std::fmt::Display for FilterError {
             Self::TypeMismatch { field, expected } => {
                 write!(f, "field '{field}' expects {expected} value")
             }
+            Self::InvalidEnumValue {
+                field,
+                value,
+                accepted,
+            } => write!(
+                f,
+                "invalid filter value '{value}' for field '{field}'; accepted values: {accepted}"
+            ),
             Self::BareLiteralDisallowed(lit) => {
                 write!(
                     f,
@@ -295,6 +311,11 @@ fn compare_values(actual: &FilterValue, op: CompareOp, expected: &FilterValue) -
             CompareOp::Gt => a > b,
             CompareOp::Ge => a >= b,
         },
+        (FilterValue::Enum(a), FilterValue::Enum(b)) => match op {
+            CompareOp::Eq | CompareOp::Has => a == b,
+            CompareOp::Ne => a != b,
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -338,6 +359,22 @@ fn parse_typed_value(
                 field: field.into(),
                 expected: "RFC 3339 timestamp",
             }),
+        FilterFieldType::Enum(table) => {
+            if !matches!(op, CompareOp::Eq | CompareOp::Ne | CompareOp::Has) {
+                return Err(FilterError::TypeMismatch {
+                    field: field.into(),
+                    expected: "enum equality",
+                });
+            }
+            table
+                .resolve_filter_value(raw)
+                .map(|entry| FilterValue::Enum(entry.number))
+                .ok_or_else(|| FilterError::InvalidEnumValue {
+                    field: field.into(),
+                    value: raw.into(),
+                    accepted: table.accepted_values_display(),
+                })
+        }
     }
 }
 

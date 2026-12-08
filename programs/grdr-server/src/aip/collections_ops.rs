@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::{
-    ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingClass,
-    FindingLifecycle, FindingSeverity, Incident,
+use grdr_model::proto_conv::{
+    action_class_to_proto, approval_grade_to_proto, finding_class_to_proto,
+    finding_lifecycle_to_proto, finding_severity_to_proto,
+};
+use grdr_model::{ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingSeverity, Incident};
+use grdr_proto::common::{
+    ACTION_CLASS_VALUES, APPROVAL_GRADE_VALUES, APPROVAL_STATUS_VALUES, ApprovalStatus,
+    FINDING_CLASS_VALUES, FINDING_LIFECYCLE_VALUES, FINDING_SEVERITY_VALUES,
 };
 
 use super::filter::{FilterFieldSpec, FilterFieldType, FilterRecord, FilterValue};
@@ -32,7 +37,7 @@ pub const APPROVAL_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "action_class",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&ACTION_CLASS_VALUES),
     },
     FilterFieldSpec {
         name: "rule_id",
@@ -40,11 +45,11 @@ pub const APPROVAL_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "required_grade",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&APPROVAL_GRADE_VALUES),
     },
     FilterFieldSpec {
         name: "status",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&APPROVAL_STATUS_VALUES),
     },
     FilterFieldSpec {
         name: "requested_at",
@@ -80,15 +85,15 @@ pub const FINDING_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "finding_class",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&FINDING_CLASS_VALUES),
     },
     FilterFieldSpec {
         name: "severity",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&FINDING_SEVERITY_VALUES),
     },
     FilterFieldSpec {
         name: "lifecycle",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&FINDING_LIFECYCLE_VALUES),
     },
     FilterFieldSpec {
         name: "rule_id",
@@ -128,11 +133,11 @@ pub const INCIDENT_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "severity",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&FINDING_SEVERITY_VALUES),
     },
     FilterFieldSpec {
         name: "lifecycle",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&FINDING_LIFECYCLE_VALUES),
     },
     FilterFieldSpec {
         name: "first_seen",
@@ -192,12 +197,12 @@ impl FilterRecord for ApprovalRequest {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "action_class" => Some(FilterValue::Text(
-                action_class_str(self.action_class).into(),
-            )),
+            "action_class" => Some(FilterValue::Enum(action_class_to_proto(self.action_class))),
             "rule_id" => Some(FilterValue::Text(self.rule_id.clone())),
-            "required_grade" => Some(FilterValue::Text(grade_str(self.required_grade).into())),
-            "status" => Some(FilterValue::Text(approval_status_str(&self.state).into())),
+            "required_grade" => Some(FilterValue::Enum(approval_grade_to_proto(
+                self.required_grade,
+            ))),
+            "status" => Some(FilterValue::Enum(approval_status_num(&self.state))),
             "requested_at" => Some(FilterValue::Timestamp(self.requested_at)),
             _ => None,
         }
@@ -212,7 +217,12 @@ impl KeysetItem for ApprovalRequest {
     fn sort_key(&self, field: &str) -> SortKeyValue {
         match field {
             "requested_at" => SortKeyValue::TimestampNanos(self.requested_at.as_nanosecond()),
-            "status" => SortKeyValue::Text(approval_status_str(&self.state).into()),
+            "status" => SortKeyValue::Text(
+                APPROVAL_STATUS_VALUES
+                    .to_wire_name(approval_status_num(&self.state))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             _ => SortKeyValue::Text(self.id.clone()),
         }
     }
@@ -226,9 +236,11 @@ impl FilterRecord for Finding {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "finding_class" => Some(FilterValue::Text(finding_class_str(self.class).into())),
-            "severity" => Some(FilterValue::Text(severity_str(self.severity).into())),
-            "lifecycle" => Some(FilterValue::Text(lifecycle_str(self.lifecycle).into())),
+            "finding_class" => Some(FilterValue::Enum(finding_class_to_proto(self.class))),
+            "severity" => Some(FilterValue::Enum(finding_severity_to_proto(self.severity))),
+            "lifecycle" => Some(FilterValue::Enum(finding_lifecycle_to_proto(
+                self.lifecycle,
+            ))),
             "rule_id" => self.rule_id.clone().map(FilterValue::Text),
             "detected_at" => Some(FilterValue::Timestamp(self.detected_at)),
             _ => None,
@@ -244,7 +256,12 @@ impl KeysetItem for Finding {
     fn sort_key(&self, field: &str) -> SortKeyValue {
         match field {
             "severity" => SortKeyValue::U64(severity_rank(self.severity)),
-            "lifecycle" => SortKeyValue::Text(lifecycle_str(self.lifecycle).into()),
+            "lifecycle" => SortKeyValue::Text(
+                FINDING_LIFECYCLE_VALUES
+                    .to_wire_name(finding_lifecycle_to_proto(self.lifecycle))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             "detected_at" => SortKeyValue::TimestampNanos(self.detected_at.as_nanosecond()),
             _ => SortKeyValue::Text(self.id.clone()),
         }
@@ -259,8 +276,10 @@ impl FilterRecord for Incident {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "severity" => Some(FilterValue::Text(severity_str(self.severity).into())),
-            "lifecycle" => Some(FilterValue::Text(lifecycle_str(self.lifecycle).into())),
+            "severity" => Some(FilterValue::Enum(finding_severity_to_proto(self.severity))),
+            "lifecycle" => Some(FilterValue::Enum(finding_lifecycle_to_proto(
+                self.lifecycle,
+            ))),
             "first_seen" => Some(FilterValue::Timestamp(self.first_seen)),
             "last_seen" => Some(FilterValue::Timestamp(self.last_seen)),
             _ => None,
@@ -276,7 +295,12 @@ impl KeysetItem for Incident {
     fn sort_key(&self, field: &str) -> SortKeyValue {
         match field {
             "severity" => SortKeyValue::U64(severity_rank(self.severity)),
-            "lifecycle" => SortKeyValue::Text(lifecycle_str(self.lifecycle).into()),
+            "lifecycle" => SortKeyValue::Text(
+                FINDING_LIFECYCLE_VALUES
+                    .to_wire_name(finding_lifecycle_to_proto(self.lifecycle))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             "finding_count" => {
                 SortKeyValue::U64(u64::try_from(self.finding_count).unwrap_or(u64::MAX))
             }
@@ -313,61 +337,12 @@ impl KeysetItem for AuditEntry {
     }
 }
 
-fn action_class_str(ac: ActionClass) -> &'static str {
-    match ac {
-        ActionClass::Exec => "exec",
-        ActionClass::FileRead => "file.read",
-        ActionClass::FileWrite => "file.write",
-        ActionClass::FileDelete => "file.delete",
-        ActionClass::NetConnect => "net.connect",
-        ActionClass::NetRequest => "net.request",
-        ActionClass::LlmRequest => "llm.request",
-        ActionClass::McpConnect => "mcp.connect",
-        ActionClass::McpCall => "mcp.call",
-        ActionClass::CredUse => "cred.use",
-        ActionClass::AgentSpawn => "agent.spawn",
-        ActionClass::ConfigChange => "config.change",
-        ActionClass::Elevate => "elevate",
-        ActionClass::UiAct => "ui.act",
-        ActionClass::DataFlow => "data.flow",
-    }
-}
-
-fn grade_str(g: ApprovalGrade) -> &'static str {
-    match g {
-        ApprovalGrade::G0 => "g0",
-        ApprovalGrade::G1 => "g1",
-        ApprovalGrade::G2 => "g2",
-        ApprovalGrade::G3 => "g3",
-    }
-}
-
-fn approval_status_str(state: &ApprovalState) -> &'static str {
+fn approval_status_num(state: &ApprovalState) -> i32 {
     match state {
-        ApprovalState::Pending { .. } => "pending",
-        ApprovalState::Approved { .. } => "approved",
-        ApprovalState::Denied { .. } => "denied",
-        ApprovalState::Expired { .. } => "expired",
-    }
-}
-
-fn finding_class_str(fc: FindingClass) -> &'static str {
-    match fc {
-        FindingClass::Threat => "threat",
-        FindingClass::PolicyViolation => "policy_violation",
-        FindingClass::Overeager => "overeager",
-        FindingClass::Tamper => "tamper",
-        FindingClass::CoverageGap => "coverage_gap",
-        FindingClass::Other => "other",
-    }
-}
-
-fn severity_str(s: FindingSeverity) -> &'static str {
-    match s {
-        FindingSeverity::Low => "low",
-        FindingSeverity::Medium => "medium",
-        FindingSeverity::High => "high",
-        FindingSeverity::Critical => "critical",
+        ApprovalState::Pending { .. } => ApprovalStatus::Pending as i32,
+        ApprovalState::Approved { .. } => ApprovalStatus::Approved as i32,
+        ApprovalState::Denied { .. } => ApprovalStatus::Denied as i32,
+        ApprovalState::Expired { .. } => ApprovalStatus::Expired as i32,
     }
 }
 
@@ -377,14 +352,5 @@ fn severity_rank(s: FindingSeverity) -> u64 {
         FindingSeverity::Medium => 2,
         FindingSeverity::High => 3,
         FindingSeverity::Critical => 4,
-    }
-}
-
-fn lifecycle_str(l: FindingLifecycle) -> &'static str {
-    match l {
-        FindingLifecycle::Open => "open",
-        FindingLifecycle::Acknowledged => "acknowledged",
-        FindingLifecycle::Contained => "contained",
-        FindingLifecycle::Resolved => "resolved",
     }
 }
