@@ -11,6 +11,7 @@ use grdr_model::{
     GrantScope, KillAction, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
     UpdateFindingInput,
 };
+use grdr_proto::common::CollectionKind;
 
 use super::AppState;
 
@@ -272,31 +273,43 @@ impl AppState {
         let mut guard = self.inner.write().await;
         let handler_recorded =
             guard.audit.first().map(|entry| entry.id.as_str()) != before_audit_id;
+        let updated_entry = if handler_recorded {
+            let Some(mut next) = guard.audit.first().cloned() else {
+                return Ok(());
+            };
+            if next.actor == "console-operator" || next.actor.is_empty() {
+                next.actor = principal_id.to_owned();
+            }
+            let tag = format!("[confirm: {evidence_note}]");
+            if !next.summary.contains("[confirm:") {
+                next.summary.push(' ');
+                next.summary.push_str(&tag);
+            }
+            next
+        } else {
+            AuditEntry {
+                policy_change: None,
+                id: format!("aud_{}", Uuid::now_v7().simple()),
+                timestamp: now,
+                kind: "action.confirmed".into(),
+                actor: principal_id.to_owned(),
+                summary: format!("{method} confirmed [confirm: {evidence_note}]"),
+                target: method.to_owned(),
+            }
+        };
+        if let Some(storage) = &self.storage {
+            storage.upsert_audit_entry(&updated_entry)?;
+        }
         if handler_recorded {
-            if let Some(latest) = guard.audit.first_mut() {
-                if latest.actor == "console-operator" || latest.actor.is_empty() {
-                    latest.actor = principal_id.to_owned();
-                }
-                let tag = format!("[confirm: {evidence_note}]");
-                if !latest.summary.contains("[confirm:") {
-                    latest.summary.push(' ');
-                    latest.summary.push_str(&tag);
-                }
+            if let Some(slot) = guard.audit.first_mut() {
+                *slot = updated_entry;
             }
         } else {
-            guard.audit.insert(
-                0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "action.confirmed".into(),
-                    actor: principal_id.to_owned(),
-                    summary: format!("{method} confirmed [confirm: {evidence_note}]"),
-                    target: method.to_owned(),
-                },
-            );
+            guard.audit.insert(0, updated_entry);
+            guard.audit.truncate(super::MAX_RETAINED_EVENTS);
         }
-        self.persist_store(&guard)
+        self.observe_live_feed(&guard);
+        self.bump_revision(CollectionKind::AuditEvents);
+        Ok(())
     }
 }

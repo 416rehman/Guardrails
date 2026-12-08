@@ -59,10 +59,16 @@ use crate::store::AppState;
 use crate::store::kv::DurableKv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmGate {
+    None,
+    Nonce,
+    TypedNonce,
+    QuorumPasskey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConfirmRequirement {
-    pub requires_nonce: bool,
-    pub requires_typed_target: bool,
-    pub requires_quorum_passkey: bool,
+    pub gate: ConfirmGate,
     pub grdr_code: &'static str,
     pub reason: &'static str,
     pub fix: &'static str,
@@ -266,6 +272,24 @@ impl ConfirmRequestTarget for SetKillSwitchRequest {
     }
 }
 
+impl ConfirmRequirement {
+    pub(crate) const fn is_required(self) -> bool {
+        !matches!(self.gate, ConfirmGate::None)
+    }
+
+    pub(crate) const fn requires_nonce(self) -> bool {
+        matches!(self.gate, ConfirmGate::Nonce | ConfirmGate::TypedNonce)
+    }
+
+    pub(crate) const fn requires_typed_target(self) -> bool {
+        matches!(self.gate, ConfirmGate::TypedNonce)
+    }
+
+    pub(crate) const fn requires_quorum_passkey(self) -> bool {
+        matches!(self.gate, ConfirmGate::QuorumPasskey)
+    }
+}
+
 pub(crate) fn preview_json_response(preview: &ConfirmPreviewOut) -> axum::response::Response {
     use axum::http::{HeaderValue, StatusCode, header};
     use axum::response::IntoResponse as _;
@@ -300,24 +324,14 @@ pub(crate) fn confirm_kv_key(plane: AuthPlane, nonce: &str) -> String {
     format!("{}/{nonce}", plane_label(plane))
 }
 
-impl ConfirmRequirement {
-    pub(crate) const fn is_required(self) -> bool {
-        self.requires_nonce || self.requires_quorum_passkey
-    }
-}
-
 const fn confirm_req(
-    requires_nonce: bool,
-    requires_typed_target: bool,
-    requires_quorum_passkey: bool,
+    gate: ConfirmGate,
     grdr_code: &'static str,
     reason: &'static str,
     fix: &'static str,
 ) -> ConfirmRequirement {
     ConfirmRequirement {
-        requires_nonce,
-        requires_typed_target,
-        requires_quorum_passkey,
+        gate,
         grdr_code,
         reason,
         fix,
@@ -327,36 +341,28 @@ const fn confirm_req(
 pub(crate) fn confirm_requirement(class: ConfirmClass) -> ConfirmRequirement {
     match class {
         ConfirmClass::Unspecified | ConfirmClass::None => {
-            confirm_req(false, false, false, "", "", "")
+            confirm_req(ConfirmGate::None, "", "", "")
         }
         ConfirmClass::Consequence => confirm_req(
-            true,
-            false,
-            false,
+            ConfirmGate::Nonce,
             CODE_CONFIRM_CONSEQUENCE_REQUIRED,
             "CONFIRMATION_NONCE_REQUIRED",
             "Call preview with X-Grdr-Confirm-Preview: true and submit with X-Grdr-Confirm-Nonce.",
         ),
         ConfirmClass::Typed => confirm_req(
-            true,
-            true,
-            false,
+            ConfirmGate::TypedNonce,
             CODE_CONFIRM_TYPED_REQUIRED,
             "TYPED_CONFIRMATION_REQUIRED",
             "Call preview with X-Grdr-Confirm-Preview: true and submit with X-Grdr-Confirm-Nonce and X-Grdr-Confirm-Typed.",
         ),
         ConfirmClass::Propose => confirm_req(
-            true,
-            false,
-            false,
+            ConfirmGate::Nonce,
             CODE_CONFIRM_PROPOSE_REQUIRED,
             "PROPOSE_CONFIRMATION_REQUIRED",
             "Call preview with X-Grdr-Confirm-Preview: true and submit with X-Grdr-Confirm-Nonce.",
         ),
         ConfirmClass::Quorum => confirm_req(
-            false,
-            false,
-            true,
+            ConfirmGate::QuorumPasskey,
             CODE_CONFIRM_QUORUM_REQUIRED,
             "QUORUM_PASSKEY_REQUIRED",
             "Confirm with registered passkey or per-principal step-up proofs from distinct approvers.",

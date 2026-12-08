@@ -150,14 +150,14 @@ pub(crate) fn precheck_rpc_confirmation(
     if !req.is_required() {
         return Ok(());
     }
-    if req.requires_quorum_passkey && !auth.confirmation.is_step_up() {
+    if req.requires_quorum_passkey() && !auth.confirmation.is_step_up() {
         return Err(confirm_required_err(req, desc.method, desc.confirm));
     }
-    if req.requires_nonce && !is_preview_request(headers) {
+    if req.requires_nonce() && !is_preview_request(headers) {
         if auth.confirmation.nonce().is_none() {
             return Err(confirm_required_err(req, desc.method, desc.confirm));
         }
-        if req.requires_typed_target && auth.confirmation.typed_name().is_none() {
+        if req.requires_typed_target() && auth.confirmation.typed_name().is_none() {
             return Err(confirm_required_err(req, desc.method, desc.confirm));
         }
     }
@@ -204,7 +204,7 @@ pub(crate) fn enforce_rpc_confirmation<Req: ConfirmRequestTarget>(
     }
 
     let request_digest = encode_lower_hex(&sha256_digest(canonical_bytes));
-    if requirement.requires_quorum_passkey {
+    if requirement.requires_quorum_passkey() {
         if !auth.confirmation.is_step_up() {
             return Err(confirm_required_err(requirement, desc.method, class));
         }
@@ -295,7 +295,7 @@ pub(crate) fn issue_preview_at(
     let clean_typed = expected_typed
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    if requirement.requires_typed_target && clean_typed.is_none() {
+    if requirement.requires_typed_target() && clean_typed.is_none() {
         return Err(ApiError::new(ApiErrorInner {
             code: ConnectCode::InvalidArgument,
             grdr_code: CODE_API_BAD_REQUEST.into(),
@@ -306,7 +306,7 @@ pub(crate) fn issue_preview_at(
             metadata: BTreeMap::new(),
         }));
     }
-    if !requirement.requires_nonce {
+    if !requirement.requires_nonce() {
         return Ok(ConfirmPreviewOut {
             nonce: None,
             confirm_class: confirm_class_wire(class).to_owned(),
@@ -411,7 +411,7 @@ pub(crate) fn verify_and_consume_nonce_at(
         ));
     }
 
-    let verified_typed = if requirement.requires_typed_target {
+    let verified_typed = if requirement.requires_typed_target() {
         let expected = server_expected_typed
             .or_else(|| record.expected_typed.clone())
             .map(|s| s.trim().to_owned())
