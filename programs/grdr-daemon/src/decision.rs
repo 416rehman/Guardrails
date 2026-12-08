@@ -234,8 +234,8 @@ pub(crate) fn commit_outcome_and_queue(
     {
         return Err(reason);
     }
-    let spent_grants = origin != DecisionOrigin::ExternalSensor
-        && stage_grant_spends(guard, &out.consumed_grant_ids);
+    let spent_grants =
+        origin_may_spend_grants(origin, req) && stage_grant_spends(guard, &out.consumed_grant_ids);
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let mut queued_approval = None;
     if origin == DecisionOrigin::Interactive
@@ -369,11 +369,7 @@ fn validate_control_point_for_origin(
     {
         return Err("GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into());
     }
-    if control_point == WireControlPoint::Proxy as i32
-        && !matches!(
-            origin,
-            DecisionOrigin::SupervisedProxy | DecisionOrigin::BuiltInSensor
-        )
+    if control_point == WireControlPoint::Proxy as i32 && origin != DecisionOrigin::SupervisedProxy
     {
         return Err(
             "GRDR-DAEM-0018: proxy decisions require the daemon-supervised proxy peer".into(),
@@ -391,6 +387,37 @@ fn validate_control_point_for_origin(
         );
     }
     Ok(())
+}
+
+fn parse_mediated_proxy_attempt(req: &DecideRequestFrame) -> Option<grdr_model::ActionAttempt> {
+    if req.raw_payload.is_empty() {
+        return None;
+    }
+    let expected_cp =
+        WireControlPoint::from_wire_i32(req.control_point).and_then(WireControlPoint::to_model)?;
+    if !matches!(
+        expected_cp,
+        ControlPoint::Proxy | ControlPoint::McpBroker | ControlPoint::Gateway
+    ) {
+        return None;
+    }
+    let attempt = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload).ok()?;
+    (attempt.provenance == ProvenanceSource::Mediated
+        && attempt.control_point == expected_cp
+        && attempt.session_id == req.session_id)
+        .then_some(attempt)
+}
+
+pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
+    parse_mediated_proxy_attempt(req).is_some()
+}
+
+pub(crate) fn origin_may_spend_grants(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
+    match origin {
+        DecisionOrigin::Interactive => true,
+        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(req),
+        DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => false,
+    }
 }
 
 fn extract_trusted_proxy_attributes(
@@ -412,18 +439,12 @@ fn extract_trusted_proxy_attributes(
     let mut out = BTreeMap::new();
     if origin != DecisionOrigin::SupervisedProxy
         || req.control_point != WireControlPoint::Proxy as i32
-        || req.raw_payload.is_empty()
     {
         return out;
     }
-    let Ok(attempt) = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload) else {
+    let Some(attempt) = parse_mediated_proxy_attempt(req) else {
         return out;
     };
-    if attempt.control_point != ControlPoint::Proxy
-        || attempt.provenance != ProvenanceSource::Mediated
-    {
-        return out;
-    }
     for (k, v) in attempt.attributes {
         if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
             out.insert(k, v);
@@ -843,6 +864,14 @@ mod tests {
             "{interactive_err}"
         );
 
+        let builtin_sensor_err = state
+            .decide_sensor_request(&proxy_req)
+            .expect_err("built-in sensor must not submit WireControlPoint::Proxy");
+        assert!(
+            builtin_sensor_err.contains("GRDR-DAEM-0018"),
+            "{builtin_sensor_err}"
+        );
+
         let ext_sensor_err = state
             .decide_request_with_origin(&proxy_req, Some(&caller), DecisionOrigin::ExternalSensor)
             .expect_err("external sensor must not submit WireControlPoint::Proxy");
@@ -896,6 +925,224 @@ mod tests {
                 .owned_by("sess-proxy-origin", &caller),
             "supervised proxy traffic must not claim interactive session ownership"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn supervised_proxy_claimed_telemetry_cannot_match_or_spend_grants() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-proxy-grants-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let now = now_wall_checked().expect("wall time");
+        let expiry = now
+            .checked_add(jiff::SignedDuration::from_secs(300))
+            .expect("expiry");
+
+        let once_id = "gr-proxy-once".to_owned();
+        let fleet_id = "gr-proxy-fleet".to_owned();
+        let local_id = "gr-proxy-local".to_owned();
+        let claimed_attempt = grdr_model::ActionAttempt {
+            id: "att-otlp-claimed".into(),
+            session_id: "sess-target".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::DataFlow,
+            control_point: ControlPoint::Proxy,
+            target: "https://otlp.internal/v1/traces".into(),
+            summary: "otlp trace".into(),
+            timestamp: now,
+            provenance: ProvenanceSource::Claimed,
+            ..Default::default()
+        };
+        let claimed_req = DecideRequestFrame {
+            request_id: "req-otlp-claimed".into(),
+            session_id: "sess-target".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::DataFlow as i32,
+            target: "https://otlp.internal/v1/traces".into(),
+            summary: "otlp trace".into(),
+            raw_payload: serde_json::to_vec(&claimed_attempt).expect("claimed json"),
+            ..Default::default()
+        };
+        let mediated_attempt = grdr_model::ActionAttempt {
+            id: "att-proxy-mediated".into(),
+            provenance: ProvenanceSource::Mediated,
+            ..claimed_attempt
+        };
+        let mediated_req = DecideRequestFrame {
+            request_id: "req-proxy-mediated".into(),
+            raw_payload: serde_json::to_vec(&mediated_attempt).expect("mediated json"),
+            ..claimed_req.clone()
+        };
+
+        assert!(!origin_may_spend_grants(
+            DecisionOrigin::SupervisedProxy,
+            &claimed_req
+        ));
+        assert!(origin_may_spend_grants(
+            DecisionOrigin::SupervisedProxy,
+            &mediated_req
+        ));
+        assert!(!origin_may_spend_grants(
+            DecisionOrigin::BuiltInSensor,
+            &mediated_req
+        ));
+        assert!(!origin_may_spend_grants(
+            DecisionOrigin::ExternalSensor,
+            &mediated_req
+        ));
+
+        {
+            let mut guard = state.inner.lock().expect("lock state");
+            let device_id = guard.device_id.clone();
+            guard.grants.push(grdr_model::Grant {
+                grant_id: once_id.clone(),
+                rule_id: "proxy.test.rule".into(),
+                session_id: "sess-target".into(),
+                device_id: device_id.clone(),
+                action_class: grdr_model::ActionClass::DataFlow,
+                target_pattern: "https://otlp.internal/*".into(),
+                scope: grdr_model::GrantScope::Once,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(expiry),
+                remaining_uses: Some(1),
+                note: String::new(),
+                key_id: None,
+                signature: None,
+            });
+            guard.grants.push(grdr_model::Grant {
+                grant_id: fleet_id.clone(),
+                rule_id: "proxy.test.rule".into(),
+                session_id: "sess-target".into(),
+                device_id: device_id.clone(),
+                action_class: grdr_model::ActionClass::DataFlow,
+                target_pattern: "https://otlp.internal/*".into(),
+                scope: grdr_model::GrantScope::Session,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(expiry),
+                remaining_uses: None,
+                note: String::new(),
+                key_id: None,
+                signature: None,
+            });
+            guard.grants.push(grdr_model::Grant {
+                grant_id: local_id.clone(),
+                rule_id: "proxy.test.rule".into(),
+                session_id: "sess-target".into(),
+                device_id,
+                action_class: grdr_model::ActionClass::DataFlow,
+                target_pattern: "https://otlp.internal/*".into(),
+                scope: grdr_model::GrantScope::OneHour,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(expiry),
+                remaining_uses: None,
+                note: format!(
+                    "{}:{}",
+                    crate::approval_ops::approval_action_digest(&claimed_req),
+                    "a".repeat(64)
+                ),
+                key_id: None,
+                signature: None,
+            });
+            guard
+                .local_grant_owners
+                .insert(local_id.clone(), caller.clone());
+
+            let claimed_eligible = crate::grant_ops::eligible_grant_ids(
+                &guard,
+                &claimed_req,
+                DecisionOrigin::SupervisedProxy,
+                Some(&caller),
+                now,
+            );
+            assert!(
+                claimed_eligible.is_empty(),
+                "Claimed OTLP proxy traffic must not match Once, fleet, or local grants: {claimed_eligible:?}"
+            );
+
+            let forged_out = EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "proxy.test.rule".into(),
+                reason: "test".into(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: vec![once_id.clone(), fleet_id.clone()],
+                authored_records: Vec::new(),
+                approval: None,
+            };
+            let (_frame, spent_claimed) = commit_outcome_and_queue(
+                &mut guard,
+                "att-otlp-claimed",
+                &claimed_req,
+                forged_out,
+                now,
+                caller.clone(),
+                DecisionOrigin::SupervisedProxy,
+            )
+            .expect("commit claimed verdict");
+            assert!(!spent_claimed, "Claimed OTLP traffic must not spend grants");
+            assert!(
+                guard
+                    .grants
+                    .iter()
+                    .any(|g| g.grant_id == once_id && g.remaining_uses == Some(1)),
+                "Once grant must remain unspent after Claimed telemetry"
+            );
+            assert!(guard.revoked_grant_ids.is_empty());
+
+            let mediated_eligible = crate::grant_ops::eligible_grant_ids(
+                &guard,
+                &mediated_req,
+                DecisionOrigin::SupervisedProxy,
+                Some(&caller),
+                now,
+            );
+            assert!(mediated_eligible.contains(&once_id));
+            assert!(mediated_eligible.contains(&fleet_id));
+
+            let mediated_out = EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "proxy.test.rule".into(),
+                reason: "test".into(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: vec![once_id.clone()],
+                authored_records: Vec::new(),
+                approval: None,
+            };
+            let (_frame2, spent_mediated) = commit_outcome_and_queue(
+                &mut guard,
+                "att-proxy-mediated",
+                &mediated_req,
+                mediated_out,
+                now,
+                caller,
+                DecisionOrigin::SupervisedProxy,
+            )
+            .expect("commit mediated verdict");
+            assert!(spent_mediated);
+            assert!(guard.grants.iter().all(|g| g.grant_id != once_id));
+            assert!(guard.revoked_grant_ids.iter().any(|id| id == &once_id));
+        }
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

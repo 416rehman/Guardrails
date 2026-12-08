@@ -26,6 +26,8 @@ use grdr_os_service::pipe_dacl::{
 use grdr_store_local::daemon_codecs::{
     decode_history_entries_json, decode_receipt_list_json, encode_grant_json,
 };
+use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
+use grdr_store_local::spool_io::SpoolLane;
 use grdr_store_local::{LocalStore, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
@@ -3197,21 +3199,142 @@ fn assert_interactive_proxy_requests_rejected(
     Ok(())
 }
 
+static PROXY_PORT_RESERVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn has_ipv6_loopback() -> Result<bool, Box<dyn Error>> {
+    match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {
+        Ok(_) => Ok(true),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+            ) || matches!(err.raw_os_error(), Some(47 | 97 | 10047)) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn reserve_one_loopback_port(
+    ipv6_available: bool,
+    exclude: Option<u16>,
+) -> Result<(u16, (std::net::TcpListener, Option<std::net::TcpListener>)), Box<dyn Error>> {
+    for _ in 0..64 {
+        let ipv4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let port = ipv4.local_addr()?.port();
+        if Some(port) == exclude {
+            continue;
+        }
+        if !ipv6_available {
+            return Ok((port, (ipv4, None)));
+        }
+        match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)) {
+            Ok(ipv6) => return Ok((port, (ipv4, Some(ipv6)))),
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err("could not reserve distinct ephemeral loopback port".into())
+}
+
+fn reserve_proxy_ports() -> Result<
+    (
+        u16,
+        u16,
+        (std::net::TcpListener, Option<std::net::TcpListener>),
+        (std::net::TcpListener, Option<std::net::TcpListener>),
+    ),
+    Box<dyn Error>,
+> {
+    let ipv6_available = has_ipv6_loopback()?;
+    let (http_port, http_res) = reserve_one_loopback_port(ipv6_available, None)?;
+    let (tunnel_port, tunnel_res) = reserve_one_loopback_port(ipv6_available, Some(http_port))?;
+    Ok((http_port, tunnel_port, http_res, tunnel_res))
+}
+
+fn wait_for_proxy_http_ready(http_port: u16, timeout: Duration) -> TcpStream {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match TcpStream::connect(("127.0.0.1", http_port)) {
+            Ok(s) => return s,
+            Err(err) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "supervised grdr-proxy HTTP listener did not become ready on 127.0.0.1:{http_port}: {err}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn assert_proxy_ports_released_after_kill(http_port: u16, tunnel_port: u16, timeout: Duration) {
+    let ipv6_available = has_ipv6_loopback().expect("probe ipv6 loopback");
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let connect_closed = TcpStream::connect(("127.0.0.1", http_port)).is_err();
+        let http_v4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, http_port));
+        let tunnel_v4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, tunnel_port));
+        let http_v6 = if ipv6_available {
+            Some(std::net::TcpListener::bind((
+                std::net::Ipv6Addr::LOCALHOST,
+                http_port,
+            )))
+        } else {
+            None
+        };
+        let tunnel_v6 = if ipv6_available {
+            Some(std::net::TcpListener::bind((
+                std::net::Ipv6Addr::LOCALHOST,
+                tunnel_port,
+            )))
+        } else {
+            None
+        };
+        let v6_ok = http_v6.as_ref().is_none_or(Result::is_ok)
+            && tunnel_v6.as_ref().is_none_or(Result::is_ok);
+        if connect_closed && http_v4.is_ok() && tunnel_v4.is_ok() && v6_ok {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "supervised grdr-proxy did not release ports ({http_port}, {tunnel_port}) after daemon exit"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn send_http_request(http_port: u16, raw_req: &str) -> String {
+    let mut stream = wait_for_proxy_http_ready(http_port, Duration::from_secs(10));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("write timeout");
+    stream
+        .write_all(raw_req.as_bytes())
+        .expect("write HTTP request to supervised proxy");
+    let mut raw_resp = String::new();
+    stream
+        .read_to_string(&mut raw_resp)
+        .expect("read HTTP response from supervised proxy");
+    raw_resp
+}
+
 #[test]
 fn daemon_rejects_interactive_proxy_decide_and_local_evaluate_ipc() {
-    let base_id = std::process::id().saturating_add(950_000);
-    let root = test_root_dir(base_id);
-    let _ = std::fs::remove_dir_all(&root);
-    let _root_guard = TempDirGuard::new(root.clone());
-    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
+    let root = RunRoot::create().expect("create isolated test root");
+    let (decide_ep, local_ep, ingest_ep) = root.endpoints(0);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
 
     let _daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
-            .arg(root.join("data"))
+            .arg(root.path.join("data"))
             .args(["--state-dir"])
-            .arg(root.join("state"))
+            .arg(root.path.join("state"))
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
@@ -3230,75 +3353,57 @@ fn daemon_rejects_interactive_proxy_decide_and_local_evaluate_ipc() {
 #[test]
 fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     let proxy_src = built_sibling_exe("grdr-proxy").expect("build grdr-proxy");
-    let base_id = std::process::id().saturating_add(960_000);
-    let root = test_root_dir(base_id);
-    let _ = std::fs::remove_dir_all(&root);
-    let _root_guard = TempDirGuard::new(root.clone());
-    let bin_root = staged_bin_dir(base_id);
+    let root = RunRoot::create().expect("create isolated test root");
+    let bin_root = staged_bin_dir(root.id);
     let _ = std::fs::remove_dir_all(&bin_root);
     let _bin_guard = TempDirGuard::new(bin_root.clone());
     let staged_proxy = stage_trusted_test_bin(&bin_root, &proxy_src).expect("stage grdr-proxy");
-    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
+    let (decide_ep, local_ep, ingest_ep) = root.endpoints(0);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
 
-    let daemon = ChildGuard(
-        Command::new(&daemon_exe)
-            .args(["--profile", "user", "--data-dir"])
-            .arg(root.join("data"))
-            .args(["--state-dir"])
-            .arg(root.join("state"))
-            .args(["--decide-endpoint", &decide_ep])
-            .args(["--local-endpoint", &local_ep])
-            .args(["--sensor-ingest-endpoint", &ingest_ep])
-            .args(["--proxy-bin"])
-            .arg(&staged_proxy)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn daemon with supervised proxy"),
-    );
+    let (http_port, tunnel_port, daemon) = {
+        let _port_lock = PROXY_PORT_RESERVE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (http_port, tunnel_port, http_res, tunnel_res) =
+            reserve_proxy_ports().expect("reserve proxy loopback ports");
+        drop((http_res, tunnel_res));
+        let daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(root.path.join("data"))
+                .args(["--state-dir"])
+                .arg(root.path.join("state"))
+                .args(["--decide-endpoint", &decide_ep])
+                .args(["--local-endpoint", &local_ep])
+                .args(["--sensor-ingest-endpoint", &ingest_ep])
+                .args(["--proxy-bin"])
+                .arg(&staged_proxy)
+                .args(["--proxy-http-port", &http_port.to_string()])
+                .args(["--proxy-tunnel-port", &tunnel_port.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn daemon with supervised proxy"),
+        );
+        let ready_probe = wait_for_proxy_http_ready(http_port, Duration::from_secs(15));
+        drop(ready_probe);
+        (http_port, tunnel_port, daemon)
+    };
 
     let decide_addr = endpoint_to_addr(&decide_ep);
     let local_addr = endpoint_to_addr(&local_ep);
 
-    // Wait for daemon-supervised grdr-proxy HTTP listener before sending OTLP proxy traffic.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let mut stream = loop {
-        match TcpStream::connect(("127.0.0.1", 18080)) {
-            Ok(s) => break s,
-            Err(err) => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "supervised grdr-proxy HTTP listener did not become ready on 127.0.0.1:18080: {err}"
-                );
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    };
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("read timeout");
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .expect("write timeout");
-
     let otlp_body = r#"{"resourceSpans":[]}"#;
     let http_req = format!(
-        "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{otlp_body}",
+        "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{otlp_body}",
         otlp_body.len()
     );
-    stream
-        .write_all(http_req.as_bytes())
-        .expect("send OTLP request to supervised proxy");
-    let mut raw_http_resp = String::new();
-    stream
-        .read_to_string(&mut raw_http_resp)
-        .expect("read OTLP response from supervised proxy");
+    let raw_http_resp = send_http_request(http_port, &http_req);
     assert!(
         raw_http_resp.starts_with("HTTP/1.1 200 OK"),
         "expected supervised proxy OTLP request to be allowed by daemon, got: {raw_http_resp}"
     );
-    drop(stream);
 
     // Interactive callers against the same running daemon must still be rejected.
     assert_interactive_proxy_requests_rejected(&decide_addr, &local_addr)
@@ -3346,9 +3451,11 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     }
     drop(local_chan);
     drop(daemon);
+    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10));
 
     let wal_raw = std::fs::read_to_string(
-        root.join("data")
+        root.path
+            .join("data")
             .join("snapshot-store")
             .join("receipts.wal.jsonl"),
     )
@@ -3373,5 +3480,278 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
             .iter()
             .any(|r| r.session_id == "sess-proxy-spoof"),
         "rejected interactive proxy spoof must not appear in daemon WAL: {wal_receipts:?}"
+    );
+}
+
+#[test]
+fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
+    let engine_src = built_sibling_exe("grdr-engine").expect("build grdr-engine");
+    let proxy_src = built_sibling_exe("grdr-proxy").expect("build grdr-proxy");
+    let root = RunRoot::create().expect("create isolated test root");
+    let data_dir = root.path.join("data");
+    let state_dir = root.path.join("state");
+    let bin_root = staged_bin_dir(root.id);
+    let _ = std::fs::remove_dir_all(&bin_root);
+    let _bin_guard = TempDirGuard::new(bin_root.clone());
+    let staged_engine = stage_trusted_test_bin(&bin_root, &engine_src).expect("stage grdr-engine");
+    let staged_proxy = stage_trusted_test_bin(&bin_root, &proxy_src).expect("stage grdr-proxy");
+
+    let pack_key = SigningKeypair::generate().expect("generate pack signing key");
+    let mut custom_pack = PolicyPack {
+        id: "custom.proxy-verified".into(),
+        name: "Proxy verification".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "custom".into(),
+        rules: vec![PolicyRule {
+            id: "custom.proxy-verified-tenant".into(),
+            title: "Require verified cloud and tenant on LLM requests".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: Vec::new(),
+                target_prefixes: Vec::new(),
+                // Non-matching floor sentinel keeps local floor passive so live Cedar engine decides.
+                target_contains: vec!["floor-sentinel-never-matches".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "unverified LLM tenant blocked by Cedar".into(),
+            cedar: Some(
+                "@id(\"custom.proxy-verified-tenant\")\n\
+                 @on_loss(\"block\")\n\
+                 @final(\"true\")\n\
+                 forbid (\n\
+                   principal,\n\
+                   action == Grdr::Action::\"llm.request\",\n\
+                   resource is Grdr::ModelEndpoint\n\
+                 ) when {\n\
+                   !context.tenant.verified\n\
+                 };"
+                .into(),
+            ),
+        }],
+        key_id: None,
+        signature: None,
+    };
+    pack_key
+        .sign_pack(&mut custom_pack)
+        .expect("sign custom proxy pack");
+
+    let store = open_daemon_sealed_snapshot_store(&data_dir).expect("open sealed snapshot store");
+    store
+        .save_snapshot(&PersistedDaemonSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            device_id: "test-device-mediated".into(),
+            hostname: "local-workstation".into(),
+            packs: vec![custom_pack],
+            grants: vec![],
+            approvals: vec![],
+            approval_streaks: Default::default(),
+            revoked_grant_ids: vec![],
+            trusted_keys: vec![pack_key.public_info_for(&[grdr_model::KeyPurpose::PolicyBundle])],
+            operator_pins: vec![grdr_store_local::OperatorPin {
+                key_id: pack_key.key_id().to_owned(),
+            }],
+            kill_switch: KillSwitchState::Inactive,
+            attempts: vec![],
+            receipts: vec![],
+            pending_attempts: vec![],
+            pending_receipts: vec![],
+            session_owners: Vec::new(),
+            receipt_owners: Vec::new(),
+            last_checkin_server_s: None,
+            last_state_reset_id: None,
+        })
+        .expect("save sealed snapshot");
+
+    let (decide_ep, local_ep, ingest_ep) = root.endpoints(0);
+    let (_d_unused, proxy_ctrl_ep, _i_unused) = root.endpoints(10);
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let stderr_log = root.path.join("daemon.stderr.log");
+
+    let (http_port, tunnel_port, daemon) = {
+        let _port_lock = PROXY_PORT_RESERVE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (http_port, tunnel_port, http_res, tunnel_res) =
+            reserve_proxy_ports().expect("reserve proxy loopback ports");
+        drop((http_res, tunnel_res));
+        let daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &decide_ep])
+                .args(["--local-endpoint", &local_ep])
+                .args(["--sensor-ingest-endpoint", &ingest_ep])
+                .args(["--engine-bin"])
+                .arg(&staged_engine)
+                .args(["--proxy-bin"])
+                .arg(&staged_proxy)
+                .args(["--proxy-http-port", &http_port.to_string()])
+                .args(["--proxy-tunnel-port", &tunnel_port.to_string()])
+                .args(["--proxy-control-endpoint", &proxy_ctrl_ep])
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(
+                    std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+                ))
+                .spawn()
+                .expect("spawn daemon with engine and supervised proxy"),
+        );
+        let ready_probe = wait_for_proxy_http_ready(http_port, Duration::from_secs(20));
+        drop(ready_probe);
+        (http_port, tunnel_port, daemon)
+    };
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut engine_alive = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
+            && health.engine_alive
+        {
+            engine_alive = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        engine_alive,
+        "live grdr-engine did not become ready alongside supervised grdr-proxy"
+    );
+
+    let ctrl_addr = endpoint_to_addr(&proxy_ctrl_ep);
+    let ctrl_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut ctrl_chan = loop {
+        match connect_and_open(&ctrl_addr, EndpointServiceKind::Local) {
+            Ok(chan) => break chan,
+            Err(err) => {
+                assert!(
+                    std::time::Instant::now() < ctrl_deadline,
+                    "supervised grdr-proxy control IPC did not become ready at {proxy_ctrl_ep}: {err}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let instance_token = "tok_0123456789abcdef0123456789abcdef";
+    let reg_payload = serde_json::to_vec(&serde_json::json!({
+        "kind": "register_session",
+        "session_id": "sess-proxy-mediated",
+        "spiffe_id": "spiffe://local/session/sess-proxy-mediated",
+        "device_id": "dev-proxy-mediated",
+        "agent_name": "claude-code",
+        "caller_program": "claude",
+        "instance_token": instance_token,
+        "routes": [{
+            "route_id": "anthropic",
+            "provider": "anthropic",
+            "upstream_url": "http://127.0.0.1:19999/v1/messages"
+        }]
+    }))
+    .expect("serialize register_session");
+    ctrl_chan
+        .send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "register-mediated-session".to_owned(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: String::new(),
+                payload: reg_payload,
+                limit: 0,
+            }),
+        ))
+        .expect("send RegisterSession over proxy control IPC");
+    let reg_reply = ctrl_chan.recv_frame().expect("recv RegisterSession reply");
+    let Some(WirePayload::LocalResponse(reg_resp)) = reg_reply.payload else {
+        panic!("expected LocalResponse for RegisterSession, got {reg_reply:?}");
+    };
+    assert!(reg_resp.ok, "RegisterSession failed: {reg_resp:?}");
+    drop(ctrl_chan);
+
+    let llm_body =
+        r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"hello"}]}"#;
+    let unverified_req = format!(
+        "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
+        llm_body.len()
+    );
+    let unverified_resp = send_http_request(http_port, &unverified_req);
+    assert!(
+        unverified_resp.starts_with("HTTP/1.1 403"),
+        "expected HTTP 403 for unverified mediated proxy LLM request, got: {unverified_resp}"
+    );
+    assert!(
+        unverified_resp.contains("\"GRDR-PROXY-0003\"") && unverified_resp.contains("\"Deny\""),
+        "expected Cedar policy denial GRDR-PROXY-0003 before upstream forwarding: {unverified_resp}"
+    );
+
+    let verified_req = format!(
+        "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nx-goog-user-project: proj-acme\r\nx-googapps-allowed-domains: acme.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
+        llm_body.len()
+    );
+    let verified_resp = send_http_request(http_port, &verified_req);
+    assert!(
+        !verified_resp.contains("\"GRDR-PROXY-0003\""),
+        "verified mediated proxy headers should satisfy Cedar policy and pass daemon+engine decision: {verified_resp}"
+    );
+
+    drop(daemon);
+    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10));
+
+    let wal_raw =
+        std::fs::read_to_string(data_dir.join("snapshot-store").join("receipts.wal.jsonl"))
+            .expect("read daemon receipt WAL");
+    let wal_receipts: Vec<grdr_model::DecisionReceipt> = wal_raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("decode WAL receipt"))
+        .collect();
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.session_id == "sess-proxy-mediated"
+                && r.control_point == ControlPoint::Proxy
+                && r.action_class == ActionClass::LlmRequest
+                && r.verdict == Verdict::Deny
+                && r.rule_id.as_deref() == Some("custom.proxy-verified-tenant")
+        }),
+        "expected Deny receipt for unverified mediated proxy request, got: {wal_receipts:?}"
+    );
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.session_id == "sess-proxy-mediated"
+                && r.control_point == ControlPoint::Proxy
+                && r.action_class == ActionClass::LlmRequest
+                && r.verdict == Verdict::Allow
+        }),
+        "expected Allow receipt for verified mediated proxy request, got: {wal_receipts:?}"
+    );
+
+    let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
+        .expect("open daemon spool");
+    let spine_attempts: Vec<ActionAttempt> = spool
+        .read_lane_records(SpoolLane::Spine)
+        .expect("read Spine lane")
+        .into_iter()
+        .filter_map(|rec| serde_json::from_slice(&rec.payload).ok())
+        .collect();
+    assert!(
+        spine_attempts.iter().any(|att| {
+            att.session_id == "sess-proxy-mediated"
+                && att.control_point == ControlPoint::Proxy
+                && att.action_class == ActionClass::LlmRequest
+                && att.provenance == ProvenanceSource::Mediated
+                && att.attributes.get("cloud.verified").map(String::as_str) == Some("true")
+                && att.attributes.get("tenant.verified").map(String::as_str) == Some("true")
+                && att.attributes.get("cloud.project").map(String::as_str) == Some("proj-acme")
+                && att.attributes.get("tenant.id").map(String::as_str) == Some("acme.example")
+        }),
+        "expected Spine ActionAttempt authored by live engine with allowlisted Mediated proxy attributes, got: {spine_attempts:?}"
     );
 }

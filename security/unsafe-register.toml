@@ -3154,6 +3154,24 @@ owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_parent_death.rs"
+symbol = "install_parent_death_signal"
+lines = "12-33"
+invariant = "Captures parent PID pre-fork and registers a pre_exec hook invoking only async-signal-safe apply_linux_parent_death_signal."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_parent_death.rs"
+symbol = "apply_linux_parent_death_signal"
+lines = "35-58"
+invariant = "Calls only async-signal-safe libc::prctl(PR_SET_PDEATHSIG, SIGKILL) and libc::getppid() with scalar arguments inside forked child."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_acl_sys.rs"
 symbol = "remove_session_deny_ace"

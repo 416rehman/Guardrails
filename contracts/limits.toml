@@ -69,6 +69,9 @@ child_credit_skip_max = 16
 bundle_resend_initial_backoff_ms = 1000
 bundle_resend_max_backoff_ms = 30000
 bundle_resend_max_attempts = 6
+# Bounded delay (seconds) before daemon supervision restarts grdr-proxy after exit or spawn error.
+proxy_restart_exit_backoff_s = 2
+proxy_restart_spawn_backoff_s = 5
 
 [endpoint.enrolment]
 record_max_bytes = 65536

@@ -146,6 +146,12 @@ struct Args {
     #[arg(long)]
     proxy_bin: Option<PathBuf>,
     #[arg(long)]
+    proxy_http_port: Option<u16>,
+    #[arg(long)]
+    proxy_tunnel_port: Option<u16>,
+    #[arg(long)]
+    proxy_control_endpoint: Option<String>,
+    #[arg(long)]
     infer_bin: Option<PathBuf>,
     #[arg(long)]
     server: Option<String>,
@@ -263,6 +269,9 @@ fn has_protected_override(args: &Args) -> bool {
         || args.uplink_bin.is_some()
         || args.updater_bin.is_some()
         || args.proxy_bin.is_some()
+        || args.proxy_http_port.is_some()
+        || args.proxy_tunnel_port.is_some()
+        || args.proxy_control_endpoint.is_some()
         || args.infer_bin.is_some()
         || args.server.is_some()
         || args.deployment_id.is_some()
@@ -417,6 +426,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             protected_profile: is_protected,
             decide_endpoint: args.decide_endpoint.clone(),
             local_endpoint: args.local_endpoint.clone(),
+            control_endpoint: args.proxy_control_endpoint.clone(),
+            http_port: args.proxy_http_port,
+            tunnel_port: args.proxy_tunnel_port,
             state_dir: state_dir.clone(),
         });
     }

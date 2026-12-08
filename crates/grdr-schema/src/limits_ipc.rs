@@ -22,6 +22,8 @@ pub(crate) const IPC_KEYS: &[&str] = &[
     "bundle_resend_initial_backoff_ms",
     "bundle_resend_max_backoff_ms",
     "bundle_resend_max_attempts",
+    "proxy_restart_exit_backoff_s",
+    "proxy_restart_spawn_backoff_s",
 ];
 pub(crate) const IPC_ALLOWED_SECTION: (&str, &[&str]) = (IPC_SECTION, IPC_KEYS);
 
@@ -41,6 +43,8 @@ pub struct EndpointIpcLimits {
     pub bundle_resend_initial_backoff_ms: u64,
     pub bundle_resend_max_backoff_ms: u64,
     pub bundle_resend_max_attempts: u32,
+    pub proxy_restart_exit_backoff_s: u64,
+    pub proxy_restart_spawn_backoff_s: u64,
 }
 
 pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, LimitsError> {
@@ -64,6 +68,16 @@ pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, 
             "bundle_resend_max_backoff_ms",
         )?,
         bundle_resend_max_attempts: req_u32(sections, IPC_SECTION, "bundle_resend_max_attempts")?,
+        proxy_restart_exit_backoff_s: req_u64(
+            sections,
+            IPC_SECTION,
+            "proxy_restart_exit_backoff_s",
+        )?,
+        proxy_restart_spawn_backoff_s: req_u64(
+            sections,
+            IPC_SECTION,
+            "proxy_restart_spawn_backoff_s",
+        )?,
     })
 }
 
@@ -102,6 +116,14 @@ pub(crate) fn validate_ipc(ipc: &EndpointIpcLimits) -> Result<(), LimitsError> {
             "endpoint.ipc.bundle_resend_max_attempts",
             u64::from(ipc.bundle_resend_max_attempts),
         ),
+        (
+            "endpoint.ipc.proxy_restart_exit_backoff_s",
+            ipc.proxy_restart_exit_backoff_s,
+        ),
+        (
+            "endpoint.ipc.proxy_restart_spawn_backoff_s",
+            ipc.proxy_restart_spawn_backoff_s,
+        ),
     ] {
         ensure_positive_u64(k, v)?;
     }
@@ -137,6 +159,8 @@ mod tests {
             bundle_resend_initial_backoff_ms: 1_000,
             bundle_resend_max_backoff_ms: 30_000,
             bundle_resend_max_attempts: 6,
+            proxy_restart_exit_backoff_s: 2,
+            proxy_restart_spawn_backoff_s: 5,
         };
         assert!(validate_ipc(&good).is_ok());
         for bad in [
@@ -154,6 +178,14 @@ mod tests {
             },
             EndpointIpcLimits {
                 bundle_resend_max_attempts: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                proxy_restart_exit_backoff_s: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                proxy_restart_spawn_backoff_s: 0,
                 ..good.clone()
             },
             EndpointIpcLimits {

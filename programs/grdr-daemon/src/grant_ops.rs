@@ -463,8 +463,14 @@ fn grant_applies_to_caller(
                 crate::approvals::matches_grant(guard, &grant.grant_id, req, caller, origin)
             });
     }
-    if origin == DecisionOrigin::ExternalSensor
-        && (grant.scope == GrantScope::Once || grant.remaining_uses.is_some())
+    if origin == DecisionOrigin::SupervisedProxy && !crate::decision::proxy_payload_is_mediated(req)
+    {
+        return false;
+    }
+    if !matches!(
+        origin,
+        DecisionOrigin::Interactive | DecisionOrigin::SupervisedProxy
+    ) && (grant.scope == GrantScope::Once || grant.remaining_uses.is_some())
     {
         return false;
     }
@@ -473,7 +479,6 @@ fn grant_applies_to_caller(
             caller.is_some_and(|caller| caller.may_use_grants_of(owner))
                 && grant_action_digest(grant).is_ok_and(|bound| bound == digest)
         }
-        // A fleet Grant names a session: interactively, only the session's owner may use it.
         None => {
             origin != DecisionOrigin::Interactive
                 || caller.is_some_and(|c| guard.session_owners.owned_by(&grant.session_id, c))

@@ -19,7 +19,7 @@ use url::Url;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::peer_auth::Profile;
 
-use grdr_proxy::control_ipc_server::{bind_local_control_endpoint, run_local_control_ipc_server};
+use grdr_proxy::control_ipc_server::{bind_local_control_endpoint, serve_local_control_once};
 use grdr_proxy::egress::EgressGuardConfig;
 use grdr_proxy::local_control::poll_daemon_local_once;
 use grdr_proxy::otlp::{OtlpCollectorConfig, OtlpUpstreamShipper};
@@ -27,7 +27,9 @@ use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
 use grdr_proxy::tls_ca::TlsInterceptionMode;
 use grdr_proxy::tunnel::{UpstreamProxyConfig, run_tunnel_listener};
 use grdr_proxy::web_bot_auth::WebBotAuthSigner;
-use grdr_proxy::{CODE_PROXY_TRANSPORT, DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient};
+use grdr_proxy::{
+    CODE_PROXY_TRANSPORT, DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient, ProxyError,
+};
 
 const LOOPBACK_ADDRESSES: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -52,6 +54,7 @@ enum LoopbackMode {
     name = "grdr-proxy",
     about = "Guardrails explicit base-URL HTTP gateway, OTLP receiver, and CONNECT/SOCKS5 proxy"
 )]
+// grdr:allow-s4 independent CLI boolean flags parsed by clap
 struct Cli {
     /// Loopback port for the HTTP + OTLP + McpRelay gateway listener.
     #[arg(long, default_value_t = 18080)]
@@ -98,6 +101,9 @@ struct Cli {
     /// Optional env var holding a shared bearer secret for stateless cloud gateway adapters.
     #[arg(long)]
     gateway_secret_env: Option<String>,
+    /// Exit cleanly when stdin closes (used when supervised by grdr-daemon).
+    #[arg(long, default_value_t = false)]
+    exit_with_parent: bool,
 }
 
 struct LoopbackListeners {
@@ -188,22 +194,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    if cli.exit_with_parent {
+        spawn_stdin_eof_watcher(shutdown_tx)?;
+    }
+
     if let Some(ctrl_ep) = cli.control_endpoint {
         let bound = bind_local_control_endpoint(profile, Some(&ctrl_ep))?;
         let ctrl_state = Arc::clone(&state);
+        let mut ctrl_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
-            run_local_control_ipc_server(bound, ctrl_state).await;
+            while !*ctrl_shutdown.borrow() {
+                tokio::select! {
+                    _ = ctrl_shutdown.changed() => break,
+                    res = serve_local_control_once(&bound, Arc::clone(&ctrl_state), 500) => {
+                        match res {
+                            Ok(_) => {}
+                            Err(ProxyError::Transport(ref msg)) if msg.contains("timed out") => {}
+                            Err(err) => {
+                                tracing::debug!(error = %err, "control IPC cycle warning");
+                            }
+                        }
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
         });
     }
 
     let poll_state = Arc::clone(&state);
     let poll_interval = Duration::from_millis(cli.control_poll_ms.clamp(500, 60_000));
+    let mut poll_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(poll_interval);
         loop {
-            ticker.tick().await;
-            if let Err(err) = poll_daemon_local_once(&poll_client, &poll_state).await {
-                tracing::debug!(error = %err, "daemon local control poll skipped");
+            tokio::select! {
+                _ = poll_shutdown.changed() => break,
+                _ = ticker.tick() => {
+                    if let Err(err) = poll_daemon_local_once(&poll_client, &poll_state).await {
+                        tracing::debug!(error = %err, "daemon local control poll skipped");
+                    }
+                }
             }
         }
     });
@@ -228,10 +259,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    while let Some(result) = listener_tasks.join_next().await {
-        result?;
+    let mut main_shutdown = shutdown_rx;
+    loop {
+        if *main_shutdown.borrow() {
+            listener_tasks.abort_all();
+            while listener_tasks.join_next().await.is_some() {}
+            break;
+        }
+        tokio::select! {
+            _ = main_shutdown.changed() => {
+                listener_tasks.abort_all();
+                while listener_tasks.join_next().await.is_some() {}
+                break;
+            }
+            next = listener_tasks.join_next() => {
+                let Some(result) = next else {
+                    break;
+                };
+                result?;
+            }
+        }
     }
     Ok(())
+}
+
+fn spawn_stdin_eof_watcher(shutdown_tx: tokio::sync::watch::Sender<bool>) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("grdr-proxy-parent-watch".to_owned())
+        .spawn(move || {
+            use std::io::Read;
+            let mut stdin = std::io::stdin().lock();
+            let mut buf = [0u8; 64];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let _ = shutdown_tx.send(true);
+        })
+        .map(|_| ())
 }
 
 async fn bind_loopback_listeners(
