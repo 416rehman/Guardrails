@@ -151,6 +151,17 @@ pub fn ensure_ancestors_safe(path: &Path) -> Result<(), String> {
 }
 
 pub fn ensure_private_dir_all(dir: &Path) -> Result<(), String> {
+    ensure_dir_all_with_policy(dir, true)
+}
+
+/// Ensures `dir` exists as a safe, non-symlink directory whose existing permissions do not expose
+/// group/world read or write bits. Unlike [`ensure_private_dir_all`], this preserves owner-private
+/// traverse-only modes such as `0o711` when `dir` holds a shared-traversal subdirectory.
+pub fn ensure_verified_parent_dir(dir: &Path) -> Result<(), String> {
+    ensure_dir_all_with_policy(dir, false)
+}
+
+fn ensure_dir_all_with_policy(dir: &Path, tighten_to_0700: bool) -> Result<(), String> {
     reject_traversal(dir)?;
     let mut acc = PathBuf::new();
     let mut comps = dir.components().peekable();
@@ -178,7 +189,7 @@ pub fn ensure_private_dir_all(dir: &Path) -> Result<(), String> {
                     return Err(format!("expected directory at {}", redact_path_label(&acc)));
                 }
                 if is_target {
-                    enforce_private_dir_perms(&acc, &meta)?;
+                    enforce_private_dir_perms(&acc, &meta, tighten_to_0700)?;
                 } else {
                     enforce_intermediate_dir_safety(&acc, &meta)?;
                 }
@@ -187,7 +198,7 @@ pub fn ensure_private_dir_all(dir: &Path) -> Result<(), String> {
                 create_private_dir(&acc)?;
                 let meta = fs::symlink_metadata(&acc)
                     .map_err(|e| format!("stat created dir {}: {e}", redact_path_label(&acc)))?;
-                enforce_private_dir_perms(&acc, &meta)?;
+                enforce_private_dir_perms(&acc, &meta, true)?;
             }
             Err(err) => {
                 return Err(format!(
@@ -241,9 +252,18 @@ fn enforce_intermediate_dir_safety(_dir: &Path, _meta: &fs::Metadata) -> Result<
 }
 
 #[cfg(unix)]
-fn enforce_private_dir_perms(dir: &Path, meta: &fs::Metadata) -> Result<(), String> {
+fn enforce_private_dir_perms(
+    dir: &Path,
+    meta: &fs::Metadata,
+    tighten_to_0700: bool,
+) -> Result<(), String> {
     let mode = meta.mode();
-    if (mode & 0o022) != 0 || (mode & 0o777) != 0o700 {
+    let must_tighten = if tighten_to_0700 {
+        (mode & 0o022) != 0 || (mode & 0o777) != 0o700
+    } else {
+        (mode & 0o066) != 0 || (mode & 0o700) != 0o700
+    };
+    if must_tighten {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("chmod 0700 {}: {e}", redact_path_label(dir)))?;
         let recheck = fs::symlink_metadata(dir)
@@ -259,7 +279,11 @@ fn enforce_private_dir_perms(dir: &Path, meta: &fs::Metadata) -> Result<(), Stri
 }
 
 #[cfg(not(unix))]
-fn enforce_private_dir_perms(_dir: &Path, _meta: &fs::Metadata) -> Result<(), String> {
+fn enforce_private_dir_perms(
+    _dir: &Path,
+    _meta: &fs::Metadata,
+    _tighten_to_0700: bool,
+) -> Result<(), String> {
     Ok(())
 }
 

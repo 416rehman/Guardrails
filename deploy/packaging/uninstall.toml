@@ -33,6 +33,8 @@ package_ids = ["com.guardrailshq.grdr.core", "com.guardrailshq.grdr.desktop"]
 
 [windows]
 services = ["grdr-daemon", "grdr-proxy"]
+service_stop_timeout_ms = 30000
+service_stop_poll_ms = 250
 home_roots = ['C:\Users']
 # The installer writes its product code here; `msiexec /x` removes the package.
 product_code_key = 'HKLM\SOFTWARE\GuardrailsADR'
