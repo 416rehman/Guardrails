@@ -743,9 +743,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
             use grdr_ipc_os::windows_pipe_server::{
                 WindowsNamedPipeAcceptor, WindowsServerPipeStream,
             };
-            let pipe_name = format!(r"\\.\pipe\grdr-user-hkipc-{}-{idx}", std::process::id());
             let owner_sid = grdr_peer_os::win_peer::current_process_sid()?;
             let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
+            let pipe_name = format!(r"\\.\pipe\grdr-user-hkipc-{}-{idx}", std::process::id());
             let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl)?;
             let handle = std::thread::spawn(move || -> Result<(), String> {
                 let link = acceptor

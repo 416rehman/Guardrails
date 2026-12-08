@@ -62,6 +62,7 @@ windows_etw_session_guid = "67726472-5730-4554-4752-44525f455457"
 linux_systemd_unit_prefix = "grdr"
 linux_service_user = "grdr"
 linux_engine_user = "grdr-engine"
+linux_uplink_user = "grdr-uplink"
 unix_uid = 65532
 unix_gid = 65532
 

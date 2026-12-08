@@ -258,8 +258,10 @@ mod win_impl {
         if BROAD_SIDS.contains(&sid) || !sid.starts_with("S-1-") {
             return 0;
         }
-        if matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") || sid.starts_with("S-1-5-80-") {
+        if grdr_wire::windows_identity::is_declared_windows_service_sid(sid) {
             SYSTEM_INTEGRITY_RID
+        } else if grdr_wire::windows_identity::DeclaredWindowsIdentities::is_windows_service_account_class(sid) {
+            0
         } else {
             HIGH_INTEGRITY_RID
         }
@@ -488,6 +490,33 @@ mod win_impl {
         FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{SYSTEM_INTEGRITY_RID, service_account_integrity_rid};
+
+        #[test]
+        fn service_account_integrity_rid_accepts_only_declared_guardrails_identities() {
+            assert_eq!(
+                service_account_integrity_rid("S-1-5-18"),
+                SYSTEM_INTEGRITY_RID
+            );
+            for svc in ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-proxy"] {
+                let sid = grdr_wire::windows_identity::derive_windows_service_sid(svc)
+                    .expect("service sid");
+                assert_eq!(
+                    service_account_integrity_rid(&sid),
+                    SYSTEM_INTEGRITY_RID,
+                    "{svc}"
+                );
+            }
+            let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler")
+                .expect("spooler sid");
+            for denied in [spooler.as_str(), "S-1-5-19", "S-1-5-20", "S-1-1-0"] {
+                assert_eq!(service_account_integrity_rid(denied), 0, "{denied}");
+            }
         }
     }
 }

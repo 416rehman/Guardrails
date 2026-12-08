@@ -485,6 +485,63 @@ fn os_local_fs_enforces_bounds_atomic_writes_and_symlink_guards() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn foreign_service_local_service_and_network_service_pipe_owners_are_refused() {
+    use grdr_wire::peer_auth::{
+        ClientIdentityPolicy, OsPeerClaims, Profile, ScmServiceState, WindowsPeerClaims,
+    };
+    use grdr_wire::peer_policy::verify_server_peer;
+    use grdr_wire::windows_identity::{derive_windows_service_sid, protected_daemon_expected_sids};
+
+    let expected_windows_sids = protected_daemon_expected_sids().expect("declared daemon sids");
+    let spooler = derive_windows_service_sid("Spooler").expect("spooler sid");
+    let daemon_service_sid =
+        derive_windows_service_sid("grdr-daemon").expect("declared daemon service sid");
+
+    assert_eq!(expected_windows_sids, vec!["S-1-5-18".to_owned()]);
+
+    let policy = ClientIdentityPolicy {
+        profile: Profile::Protected,
+        allowed_server_uids: Vec::new(),
+        expected_windows_sids,
+        minimum_integrity_rid: 0x3000,
+        require_kernel_peer_token: true,
+        require_start_time_before_connect: false,
+    };
+
+    let valid = WindowsPeerClaims {
+        pid: 4200,
+        peer_sid: "S-1-5-18".to_owned(),
+        integrity_rid: 0x4000,
+        is_app_container: false,
+        logon_session: None,
+        thread_token_open_as_self: false,
+        peer_started_at_100ns: None,
+        server_pid_from_pipe: Some(4200),
+        pipe_owner_sid: Some("S-1-5-18".to_owned()),
+        scm_pre_pids: vec![4200],
+        scm_post_pids: vec![4200],
+        scm_state: ScmServiceState::Running,
+        scm_expected_sid: None,
+    };
+    assert!(verify_server_peer(&OsPeerClaims::Windows(valid.clone()), 10_000, &policy).is_ok());
+
+    for foreign in [
+        spooler.as_str(),
+        "S-1-5-19",
+        "S-1-5-20",
+        daemon_service_sid.as_str(),
+    ] {
+        let mut spoofed = valid.clone();
+        spoofed.peer_sid = foreign.to_owned();
+        spoofed.pipe_owner_sid = Some(foreign.to_owned());
+        assert!(
+            verify_server_peer(&OsPeerClaims::Windows(spoofed), 10_000, &policy).is_err(),
+            "undeclared pipe owner `{foreign}` must be refused"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_local_fs_missing_component_stops_check_and_refuses_symlinks() {

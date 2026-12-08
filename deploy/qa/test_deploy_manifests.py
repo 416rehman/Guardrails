@@ -245,16 +245,27 @@ class DeployManifestTests(unittest.TestCase):
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
-        service_name = brand["os_identity"]["windows_daemon_service"]
+        os_id = brand["os_identity"]
         self.assertEqual(win_svc["pipes"]["decide"], r"\\.\pipe\grdr-protected-decide")
         self.assertEqual(win_svc["pipes"]["local"], r"\\.\pipe\grdr-protected-local")
-        daemon_entry = next(s for s in win_svc["services"] if s["name"] == service_name)
-        self.assertEqual(daemon_entry["args"], ["--service", "--profile", "protected"])
-        self.assertEqual(daemon_entry["account"], rf"NT SERVICE\{service_name}")
-        self.assertEqual(daemon_entry["sid_type"], "restricted")
-        for worker in win_svc["child_workers"]:
-            self.assertNotIn("--sandboxed", worker["args"])
-            self.assertEqual(worker["sid_type"], "restricted")
+        self.assertNotIn("child_workers", win_svc)
+        by_role = {s["role"]: s for s in win_svc["services"]}
+        self.assertEqual(set(by_role), {"daemon", "engine", "uplink", "proxy"})
+        self.assertEqual(by_role["daemon"]["brand_key"], "windows_daemon_service")
+        self.assertEqual(by_role["daemon"]["args"], ["--service", "--profile", "protected"])
+        self.assertEqual(by_role["daemon"]["account_kind"], "local_system")
+        self.assertEqual(by_role["daemon"]["start_type"], "auto")
+        self.assertEqual(by_role["daemon"]["sid_type"], "unrestricted")
+        self.assertFalse(by_role["daemon"]["outbound_network"])
+        for role, expected_outbound in (("engine", False), ("uplink", True), ("proxy", True)):
+            entry = by_role[role]
+            self.assertEqual(entry["brand_key"], f"windows_{role}_service")
+            self.assertIn(entry["brand_key"], os_id)
+            self.assertNotIn("--sandboxed", entry["args"])
+            self.assertEqual(entry["account_kind"], "virtual_service")
+            self.assertEqual(entry["start_type"], "demand")
+            self.assertEqual(entry["sid_type"], "restricted")
+            self.assertEqual(entry["outbound_network"], expected_outbound)
 
     def test_every_daemon_launch_definition_leaves_enrolment_to_the_record(self) -> None:
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
@@ -281,15 +292,22 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
-        self.assertEqual([s["name"] for s in win_svc["services"]], ["grdr-daemon"])
+        os_id = brand["os_identity"]
+        expected_roles = ["daemon", "engine", "uplink", "proxy"]
+        self.assertEqual([s["role"] for s in win_svc["services"]], expected_roles)
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
-        self.assertNotIn(
-            "grdr-uplink",
-            [el.attrib["Name"] for el in wxs_tree.findall(".//w:ServiceInstall", ns)],
-        )
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
-        self.assertNotIn(r"NT SERVICE\grdr-uplink", wxs_text)
+        for svc_key in ("windows_daemon_service", "windows_engine_service", "windows_uplink_service", "windows_proxy_service"):
+            svc_literal = os_id[svc_key]
+            self.assertIsNone(
+                re.search(rf'(?:Name|Account|User|ServiceSid)\s*=\s*"[^"]*{re.escape(svc_literal)}', wxs_text),
+                f"Package.wxs must not hardcode {svc_literal}",
+            )
+        for literal in ("LocalSystem", "NT SERVICE\\", '"unrestricted"', '"restricted"'):
+            self.assertNotIn(literal, wxs_text, f"Package.wxs must not hardcode {literal}")
+
+        self.assertIn("grdr-services.wxi", wxs_text)
         self.assertIn("grdr-uplink.exe", wxs_text)
 
         data_dir = wxs_tree.find(".//w:Directory[@Id='DataDir']", ns)
@@ -340,44 +358,123 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("_grdr-server", macos_post)
 
     def test_wix_and_nfpm_harden_binaries_acls_and_scripts(self) -> None:
+        import subprocess
+        import tempfile
+
+        brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
+        os_id = brand["os_identity"]
+        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
-        self.assertNotIn("LocalSystem", wxs_text)
         self.assertIn("ServerRdsh", wxs_text)
         self.assertIn('Id="StateDir"', wxs_text)
+        for inc in (
+            "grdr-services.wxi",
+            "core-datadir-aces.wxi",
+            "core-statedir-aces.wxi",
+            "proxy-datadir-aces.wxi",
+            "daemon-service-aces.wxi",
+            "worker-service-aces.wxi",
+        ):
+            self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
 
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
-        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        ns = {
+            "w": "http://wixtoolset.org/schemas/v4/wxs",
+            "util": "http://wixtoolset.org/schemas/v4/wxs/util",
+        }
         svc_installs = wxs_tree.findall(".//w:ServiceInstall", ns)
         self.assertEqual(
             [el.attrib["Name"] for el in svc_installs],
-            ["$(var.DaemonServiceName)", "grdr-engine", "grdr-proxy"],
+            [f"$(var.{s['var_prefix']}ServiceName)" for s in win_svc["services"]],
         )
-        daemon = svc_installs[0]
-        self.assertEqual(daemon.attrib["Arguments"], '--service --profile protected --data-dir "[DataDir]."')
-        self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
+        for svc, install in zip(win_svc["services"], svc_installs):
+            prefix = svc["var_prefix"]
+            self.assertEqual(install.attrib["Start"], f"$(var.{prefix}StartType)")
+            self.assertEqual(install.attrib["Account"], f"$(var.{prefix}Account)")
+            self.assertEqual(install.attrib["Arguments"], f"$(var.{prefix}MsiArgs)")
+            sid_cfg = install.find("w:ServiceConfig", ns)
+            self.assertIsNotNone(sid_cfg, f"{install.attrib['Id']} missing ServiceConfig ServiceSid")
+            self.assertEqual(sid_cfg.attrib["ServiceSid"], f"$(var.{prefix}SidType)")
+            self.assertEqual(sid_cfg.attrib["OnInstall"], "yes")
+            self.assertEqual(sid_cfg.attrib["OnReinstall"], "yes")
+
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
-        self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])
+        self.assertEqual(control.attrib["Name"], "$(var.DaemonServiceName)")
         uninstall_seq = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrUninstall']", ns)
         self.assertIsNotNone(uninstall_seq)
         self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
         self.assertNotIn("Before", uninstall_seq.attrib)
         uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
         win_cfg = uninstall_manifest["windows"]
-        self.assertEqual(win_cfg["services"], ["grdr-daemon", "grdr-proxy"])
+        self.assertEqual(
+            win_cfg["services"],
+            [os_id[s["brand_key"]] for s in win_svc["services"]],
+        )
         self.assertGreater(win_cfg["service_stop_timeout_ms"], 0)
         self.assertGreater(win_cfg["service_stop_poll_ms"], 0)
         self.assertLessEqual(win_cfg["service_stop_poll_ms"], win_cfg["service_stop_timeout_ms"])
-        ns["util"] = "http://wixtoolset.org/schemas/v4/wxs/util"
-        recovery = daemon.find("util:ServiceConfig", ns)
+        recovery = svc_installs[0].find("util:ServiceConfig", ns)
         self.assertEqual(
             [recovery.attrib[f"{attempt}FailureActionType"] for attempt in ("First", "Second", "Third")],
             ["restart", "restart", "none"],
         )
+
+        path_env = wxs_tree.find(".//w:Environment[@Id='GrdrMachinePath']", ns)
+        self.assertIsNotNone(path_env)
+        self.assertEqual(path_env.attrib["Name"], "PATH")
+        self.assertEqual(path_env.attrib["Value"], "[BinDir]")
+        self.assertEqual(path_env.attrib["System"], "yes")
+        self.assertEqual(path_env.attrib["Part"], "last")
+        self.assertEqual(path_env.attrib["Permanent"], "no")
+        self.assertEqual(path_env.attrib["Action"], "set")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            subprocess.run(
+                [
+                    "node",
+                    str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--out-dir",
+                    tmpdir,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            wxi_text = (pathlib.Path(tmpdir) / "grdr-services.wxi").read_text("utf-8")
+            flat_defines = {
+                k: (v1 or v2)
+                for k, v1, v2 in re.findall(
+                    r'<\?define\s+(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')\s*\?>', wxi_text
+                )
+            }
+            self.assertEqual(flat_defines["WindowsDataDir"], os_id["windows_data_dir"])
+            for svc in win_svc["services"]:
+                p = svc["var_prefix"]
+                svc_name = os_id[svc["brand_key"]]
+                self.assertEqual(flat_defines[f"{p}ServiceName"], svc_name)
+                expected_account = "LocalSystem" if svc["account_kind"] == "local_system" else rf"NT SERVICE\{svc_name}"
+                self.assertEqual(flat_defines[f"{p}Account"], expected_account)
+                self.assertEqual(flat_defines[f"{p}StartType"], svc["start_type"])
+                self.assertEqual(flat_defines[f"{p}SidType"], svc["sid_type"])
+
+            data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                {el.attrib["User"] for el in data_aces},
+                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
+            )
+            state_aces = ET.parse(pathlib.Path(tmpdir) / "core-statedir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                {el.attrib["User"] for el in state_aces},
+                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
+            )
+            proxy_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
+
         folder_permissions = wxs_tree.findall(".//w:CreateFolder/w:Permission", ns)
         for permission in folder_permissions:
             self.assertNotEqual(permission.get("Domain"), "NT SERVICE")
             self.assertFalse(permission.attrib["User"].startswith("NT SERVICE\\"))
-        self.assertTrue(wxs_tree.findall(".//w:CreateFolder/util:PermissionEx[@Domain='NT SERVICE']", ns))
 
         wxs_sources = {el.attrib["Source"] for el in wxs_tree.findall(".//w:File", ns)}
         for exe in (
@@ -415,6 +512,7 @@ class DeployManifestTests(unittest.TestCase):
         sys_grdr = (ROOT / "deploy/packaging/systemd/sysusers.d/grdr.conf").read_text("utf-8")
         self.assertIn("u grdr 65532", sys_grdr)
         self.assertIn("u grdr-engine", sys_grdr)
+        self.assertIn("u grdr-uplink", sys_grdr)
         self.assertNotIn("grdr-server", sys_grdr)
 
         sys_srv = (ROOT / "deploy/packaging/systemd/sysusers.d/grdr-server.conf").read_text("utf-8")

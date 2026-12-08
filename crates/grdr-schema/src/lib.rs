@@ -38,6 +38,7 @@ mod limits_validate_outbox;
 mod limits_validate_windows;
 pub mod registry;
 pub mod special_actions;
+pub mod windows_services;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -55,6 +56,10 @@ pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml}
 pub use brand_windows::{
     BrandWindowsIdentity, WfpRuleNames, WindowsDisplayStrings, load_embedded_brand_windows,
     parse_brand_windows_toml,
+};
+pub use windows_services::{
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
+    WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";

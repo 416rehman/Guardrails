@@ -1265,7 +1265,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:0607f6683702d065561c02ad045d312ef5b2f5af5f5ea0276cceee7020f2b795 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:464a4f3ae7f3f3ed2ac4cb492a463015b03d371e7176090777bd285301ae3620 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1287,7 +1287,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (668 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1452,6 +1452,7 @@ Generated automatically from `contracts/codes/registry.toml` (667 registered cod
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
+| `GRDR-DAEM-0018` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |

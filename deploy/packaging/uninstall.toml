@@ -9,8 +9,8 @@ schema = "grdr.uninstall.v1alpha1"
 # Stopped and disabled, in this order.
 units = ["grdr-daemon.service", "grdr-decide.socket", "grdr-local.socket"]
 state_dirs = ["/etc/grdr", "/var/lib/grdr", "/var/lib/grdr-engine", "/run/guardrails"]
-users = ["grdr", "grdr-engine"]
-groups = ["grdr", "grdr-engine"]
+users = ["grdr", "grdr-engine", "grdr-uplink"]
+groups = ["grdr", "grdr-engine", "grdr-uplink"]
 home_roots = ["/home"]
 # The first manager whose `query` succeeds removes the package. `purge` also drops its settings.
 [[linux.package]]
@@ -32,7 +32,7 @@ home_roots = ["/Users"]
 package_ids = ["com.guardrailshq.grdr.core", "com.guardrailshq.grdr.desktop"]
 
 [windows]
-services = ["grdr-daemon", "grdr-proxy"]
+services = ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-proxy"]
 service_stop_timeout_ms = 30000
 service_stop_poll_ms = 250
 home_roots = ['C:\Users']

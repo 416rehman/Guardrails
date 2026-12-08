@@ -101,13 +101,18 @@ pub fn default_data_dir() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        if detect_install_profile() != InstallProfile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join("Guardrails").join("data");
+        let active = if detect_install_profile() == InstallProfile::Protected {
+            grdr_wire::peer_auth::Profile::Protected
+        } else {
+            grdr_wire::peer_auth::Profile::User
+        };
+        if let Some(dirs) = grdr_wire::data_dirs::data_dirs(active) {
+            return dirs.data_dir;
         }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
+        let fallback_name = crate::brand::brand_paths()
+            .map(|p| p.windows_data_dir)
+            .unwrap_or("grdr");
+        PathBuf::from(r"C:\ProgramData").join(fallback_name)
     }
     #[cfg(not(windows))]
     {

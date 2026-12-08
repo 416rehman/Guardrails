@@ -86,11 +86,15 @@ pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     }
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
-            .into_iter()
-            .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
-        {
+        let scm_hit = grdr_wire::windows_identity::declared_scm_probe_names().is_ok_and(|names| {
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            grdr_peer_os::win_peer::probe_scm_services(&refs)
+                .into_iter()
+                .any(|p| p.is_some())
+        });
+        let data_hit = grdr_wire::data_dirs::data_dirs(Profile::Protected)
+            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
+        if scm_hit || data_hit {
             return Profile::Protected;
         }
     }
@@ -190,7 +194,12 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let scm_names =
+        grdr_wire::windows_identity::declared_scm_probe_names().map_err(TrayError::DaemonIpc)?;
+    #[cfg(windows)]
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| TrayError::DaemonIpc(format!("daemon offline: {e}")))?;
@@ -212,7 +221,7 @@ pub fn send_local_command(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| TrayError::DaemonIpc(format!("read Windows peer claims: {e}")))?;
@@ -369,11 +378,8 @@ fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, TrayError>
 fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, TrayError> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()
+            .map_err(TrayError::DaemonIpc)?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()

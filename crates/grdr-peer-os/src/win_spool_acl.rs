@@ -104,7 +104,8 @@ pub(crate) fn collect_service_sids(extra: &[String]) -> BTreeSet<String> {
         set.insert(svc_sid);
     }
     for sid in extra {
-        if sid.starts_with("S-1-5-80-") && is_valid_sddl_sid(sid) {
+        if sid.starts_with("S-1-5-80-") && is_valid_sddl_sid(sid) && is_privileged_windows_sid(sid)
+        {
             set.insert(sid.clone());
         }
     }
@@ -284,7 +285,10 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl(
         if !matches!(ace_type, "A" | "OA" | "XA" | "ZA") {
             continue;
         }
-        if trustee.starts_with("S-1-5-80-") && is_valid_sddl_sid(trustee) {
+        if trustee.starts_with("S-1-5-80-")
+            && is_valid_sddl_sid(trustee)
+            && is_privileged_windows_sid(trustee)
+        {
             service_sids.insert(trustee.to_owned());
         }
         if !ace_grants_write(rights) {
@@ -402,7 +406,13 @@ mod tests {
     #[test]
     fn dropbox_claim_dacl_accepts_owner_privileged_and_service_sid() {
         let owner = "S-1-5-21-100-200-300-1001";
-        let svc = "S-1-5-80-12345-67890";
+        let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+            .expect("embedded windows identities");
+        let svc = identities
+            .daemon()
+            .expect("declared daemon service")
+            .service_sid
+            .as_str();
         let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{svc})(A;;FA;;;{owner})");
         assert!(validate_dropbox_claim_dacl_sddl(&sddl, owner, None).is_ok());
         assert!(
@@ -412,6 +422,12 @@ mod tests {
                 None,
             )
             .is_ok()
+        );
+        let foreign_svc_sddl =
+            format!("D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-80-12345-67890)(A;;FA;;;{owner})");
+        assert_eq!(
+            validate_dropbox_claim_dacl_sddl(&foreign_svc_sddl, owner, None),
+            Err(PeerError::PathForeign)
         );
     }
 
@@ -439,12 +455,19 @@ mod tests {
 
     #[test]
     fn dropbox_dir_dacl_allows_non_inheritable_au_create_and_rejects_inheritable_au() {
+        let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+            .expect("embedded windows identities");
+        let daemon_svc_sid = identities
+            .daemon()
+            .expect("declared daemon service")
+            .service_sid
+            .clone();
         let mut svcs = BTreeSet::new();
-        svcs.insert("S-1-5-80-111-222".to_string());
+        svcs.insert(daemon_svc_sid.clone());
         let sddl = build_dropbox_dir_sddl(Some("S-1-5-18"), &svcs).expect("build dropbox sddl");
         let parsed = validate_dropbox_dir_dacl_sddl(&sddl, "S-1-5-18", Some("S-1-5-18"))
             .expect("validate generated dropbox sddl");
-        assert_eq!(parsed, vec!["S-1-5-80-111-222".to_string()]);
+        assert_eq!(parsed, vec![daemon_svc_sid]);
 
         let symbolic_ok = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;DCLCWPLOCR;;;AU)";
         assert!(validate_dropbox_dir_dacl_sddl(symbolic_ok, "S-1-5-18", None).is_ok());
