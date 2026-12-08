@@ -2556,7 +2556,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    drop(_daemon);
+    drop(daemon);
 
     // 5. Verify overload floor fallback AND SetKillSwitch precedence under overload when engine is absent.
     let (ov_decide, ov_local, ov_ingest) =
