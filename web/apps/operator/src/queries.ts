@@ -22,20 +22,32 @@ export const operatorQueryKeys = {
   all: [OPERATOR_SCOPE] as const,
 };
 
-export interface OperatorSnapshot {
-  signIn: "browser" | "bearer";
-  session: BffSessionInfo | null;
-  passkeys: WebAuthnCredentialInfo[];
+export interface OperatorDeploymentData {
   health: Awaited<ReturnType<typeof api.getDeploymentHealth>>;
   keys: TrustedKeyInfo[];
   operatorState: OperatorStateResponse;
 }
 
+export interface OperatorSnapshot extends OperatorDeploymentData {
+  signIn: "browser" | "bearer";
+  session: BffSessionInfo | null;
+  passkeys: WebAuthnCredentialInfo[];
+}
+
+export interface OperatorSessionSnapshot {
+  signIn: "browser" | "bearer";
+  session: BffSessionInfo | null;
+  passkeys: WebAuthnCredentialInfo[];
+  deployment: OperatorDeploymentData | null;
+}
+
 export type OperatorLoadPhase =
   | { kind: "loading" }
   | { kind: "unauthenticated"; authMethods: BffAuthMethods | null; statusSentence: string }
-  | { kind: "ready"; data: OperatorSnapshot }
-  | { kind: "error"; message: string; staleData?: OperatorSnapshot };
+  | { kind: "ready"; data: OperatorSessionSnapshot }
+  | { kind: "error"; message: string; staleData?: OperatorSessionSnapshot };
+
+const READ_SCOPES = ["operator:read", "operator:*"];
 
 export function createOperatorQueryClient(): QueryClient {
   return new QueryClient({
@@ -49,20 +61,24 @@ export function createOperatorQueryClient(): QueryClient {
   });
 }
 
-function isAuthError(err: unknown): boolean {
+function isUnauthenticatedError(err: unknown): boolean {
   if (err instanceof ConnectApiError) {
-    return (
-      err.code === "http_401" ||
-      err.code === "http_403" ||
-      err.code === "unauthenticated" ||
-      err.code === "permission_denied"
-    );
+    return err.code === "http_401" || err.code === "unauthenticated";
   }
   if (err instanceof Error) {
     const lower = err.message.toLowerCase();
     return lower.includes("401") || lower.includes("unauthorized") || lower.includes("unauthenticated");
   }
   return false;
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  return err instanceof ConnectApiError && (err.code === "http_403" || err.code === "permission_denied");
+}
+
+function hasDeploymentReadScope(session: BffSessionInfo | null): boolean {
+  if (!session) return true;
+  return session.account.scopes.some((scope) => READ_SCOPES.includes(scope));
 }
 
 function buildStatusSentence(methods: BffAuthMethods | null): string {
@@ -72,17 +88,23 @@ function buildStatusSentence(methods: BffAuthMethods | null): string {
   return "Operator plane is running. Sign in to administer this deployment.";
 }
 
-async function loadProtectedData(): Promise<{
-  health: Awaited<ReturnType<typeof api.getDeploymentHealth>>;
-  keys: TrustedKeyInfo[];
-  operatorState: OperatorStateResponse;
-}> {
-  const [health, keys, operatorState] = await Promise.all([
-    api.getDeploymentHealth(),
-    api.listDeploymentKeys(),
-    api.getOperatorState(),
-  ]);
-  return { health, keys, operatorState };
+async function loadProtectedData(session: BffSessionInfo | null): Promise<OperatorDeploymentData | null> {
+  if (!hasDeploymentReadScope(session)) {
+    return null;
+  }
+  try {
+    const [health, keys, operatorState] = await Promise.all([
+      api.getDeploymentHealth(),
+      api.listDeploymentKeys(),
+      api.getOperatorState(),
+    ]);
+    return { health, keys, operatorState };
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 export function useOperatorSnapshotQueries(): {
@@ -90,40 +112,55 @@ export function useOperatorSnapshotQueries(): {
   invalidateAll: () => Promise<void>;
 } {
   const queryClient = useQueryClient();
-  const lastReadyRef = useRef<OperatorSnapshot | undefined>(undefined);
+  const lastReadyRef = useRef<OperatorSessionSnapshot | undefined>(undefined);
+
+  async function resolveSessionPhase(
+    signIn: "browser" | "bearer",
+    session: BffSessionInfo | null,
+    loadAuthMethods: (() => Promise<BffAuthMethods | null>) | null,
+    unauthenticatedSentence: string,
+  ): Promise<OperatorLoadPhase> {
+    try {
+      const [deployment, passkeys] = await Promise.all([
+        loadProtectedData(session),
+        signIn === "browser" ? listPasskeys().catch(() => [] as WebAuthnCredentialInfo[]) : Promise.resolve([]),
+      ]);
+      const data: OperatorSessionSnapshot = {
+        signIn,
+        session,
+        passkeys,
+        deployment,
+      };
+      lastReadyRef.current = data;
+      return { kind: "ready", data };
+    } catch (err) {
+      if (isUnauthenticatedError(err)) {
+        const authMethods = loadAuthMethods ? await loadAuthMethods() : null;
+        return {
+          kind: "unauthenticated",
+          authMethods,
+          statusSentence: authMethods ? buildStatusSentence(authMethods) : unauthenticatedSentence,
+        };
+      }
+      return {
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to load operator state",
+        staleData: lastReadyRef.current,
+      };
+    }
+  }
 
   const query = useQuery<OperatorLoadPhase>({
     queryKey: operatorQueryKeys.all,
     queryFn: async ({ signal }): Promise<OperatorLoadPhase> => {
       const bearer = getApiToken();
       if (bearer) {
-        try {
-          const { health, keys, operatorState } = await loadProtectedData();
-          const data: OperatorSnapshot = {
-            signIn: "bearer",
-            session: null,
-            passkeys: [],
-            health,
-            keys,
-            operatorState,
-          };
-          lastReadyRef.current = data;
-          return { kind: "ready", data };
-        } catch (err) {
-          if (isAuthError(err)) {
-            const authMethods = await fetchBffAuthMethods(signal);
-            return {
-              kind: "unauthenticated",
-              authMethods,
-              statusSentence: "Dedicated operator token was rejected. Sign in or provide a valid token.",
-            };
-          }
-          return {
-            kind: "error",
-            message: err instanceof Error ? err.message : "Failed to load operator state",
-            staleData: lastReadyRef.current,
-          };
-        }
+        return resolveSessionPhase(
+          "bearer",
+          null,
+          () => fetchBffAuthMethods(signal),
+          "Dedicated operator token was rejected. Sign in or provide a valid token.",
+        );
       }
 
       const probe = await fetchBffSession(signal);
@@ -137,60 +174,15 @@ export function useOperatorSnapshotQueries(): {
       }
 
       if (probe.status === "authenticated") {
-        try {
-          const [protectedData, passkeys] = await Promise.all([
-            loadProtectedData(),
-            listPasskeys().catch(() => [] as WebAuthnCredentialInfo[]),
-          ]);
-          const data: OperatorSnapshot = {
-            signIn: "browser",
-            session: probe.session,
-            passkeys,
-            ...protectedData,
-          };
-          lastReadyRef.current = data;
-          return { kind: "ready", data };
-        } catch (err) {
-          if (isAuthError(err)) {
-            const authMethods = await fetchBffAuthMethods(signal);
-            return {
-              kind: "unauthenticated",
-              authMethods,
-              statusSentence: buildStatusSentence(authMethods),
-            };
-          }
-          return {
-            kind: "error",
-            message: err instanceof Error ? err.message : "Failed to load operator state",
-            staleData: lastReadyRef.current,
-          };
-        }
+        return resolveSessionPhase("browser", probe.session, () => fetchBffAuthMethods(signal), "");
       }
 
-      try {
-        const protectedData = await loadProtectedData();
-        const data: OperatorSnapshot = {
-          signIn: "bearer",
-          session: null,
-          passkeys: [],
-          ...protectedData,
-        };
-        lastReadyRef.current = data;
-        return { kind: "ready", data };
-      } catch (err) {
-        if (isAuthError(err)) {
-          return {
-            kind: "unauthenticated",
-            authMethods: null,
-            statusSentence: "Operator plane requires a dedicated operator token.",
-          };
-        }
-        return {
-          kind: "error",
-          message: err instanceof Error ? err.message : "Failed to load operator state",
-          staleData: lastReadyRef.current,
-        };
-      }
+      return resolveSessionPhase(
+        "bearer",
+        null,
+        null,
+        "Operator plane requires a dedicated operator token.",
+      );
     },
   });
 
