@@ -58,4 +58,10 @@ namespace Grdr::Console {
     resource: [Device, Organisation],
     context: ConsoleContext,
   };
+
+  action "support.approve" appliesTo {
+    principal: [User, ServiceAccount, AgentSession],
+    resource: [Organisation],
+    context: ConsoleContext,
+  };
 }

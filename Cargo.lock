@@ -2406,6 +2406,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-cabi-testkit"
+version = "0.1.0"
+
+[[package]]
 name = "grdr-compat"
 version = "0.1.0"
 dependencies = [
@@ -2611,6 +2615,7 @@ version = "0.1.0"
 name = "grdr-fastpath-ffi"
 version = "0.1.0"
 dependencies = [
+ "grdr-cabi-testkit",
  "grdr-fastpath",
 ]
 
@@ -2618,6 +2623,7 @@ dependencies = [
 name = "grdr-ffi"
 version = "0.1.0"
 dependencies = [
+ "grdr-cabi-testkit",
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
@@ -3219,6 +3225,7 @@ dependencies = [
 name = "grdr-sensor-macos"
 version = "0.1.0"
 dependencies = [
+ "grdr-cabi-testkit",
  "grdr-fastpath",
  "grdr-model",
  "grdr-ports",
