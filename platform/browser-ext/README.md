@@ -53,7 +53,7 @@ pnpm --dir web --filter @grdr/browser-ext run test:load
 pnpm --dir web --filter @grdr/browser-ext run lint:firefox
 ```
 
-The build writes one folder per browser (`chrome`, `edge`, `firefox`) and the device management templates (`mdm`) under `platform/browser-ext/dist/`. It reads the WebAssembly module from `CARGO_TARGET_DIR` when that is set. `test:load` needs Playwright's Chromium (`pnpm --dir web --filter @grdr/browser-ext exec playwright install chromium`).
+The build writes one folder per browser (`chrome`, `edge`, `firefox`) and the device management reference templates (`mdm`) under `platform/browser-ext/dist/`. It reads the WebAssembly module from `CARGO_TARGET_DIR` when that is set. `test:load` needs Playwright's Chromium (`pnpm --dir web --filter @grdr/browser-ext exec playwright install chromium`).
 
 The extension version is the `version` of `package.json`; the build writes it into each manifest and the update and install links of the templates.
 
@@ -61,7 +61,7 @@ The `browser-ext` workflow runs all of these on every pull request that changes 
 
 ## Limits
 
-It needs the `grdr-hook` program installed with its native messaging manifest to reach a decision; the manifests are in `mdm/`.
+It needs the `grdr-hook` program installed with its native messaging manifest to reach a decision. See [MDM deployment](mdm/) to generate that manifest and configure organisation policy. Without an organisation ID and server origin in browser policy, the popup and options show that the installation is unmanaged.
 
 ## Related
 

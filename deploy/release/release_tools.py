@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -22,6 +22,24 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from archive_tools import (
+    check_release_bundle_completeness,
+    pack_release_assets,
+    stage_release_dist,
+    verify_rebuilder_pairs,
+)
+from component_tools import (
+    bundle_tag_for_version,
+    classify_artefact_name,
+    confine_repo_path as _confine_repo_path,
+    list_archive_sbom_targets,
+    list_packages_for,
+    list_standalone_entries,
+    load_components_config,
+    release_uri_for_asset,
+    sha256_file,
+    validate_components_config,
+)
 from sbom_tools import (
     check_fuzz_targets_parity,
     check_grype_report,
@@ -139,18 +157,6 @@ def _verify_ed25519_signature(pub_bytes: bytes, message: bytes, sig_bytes: bytes
         return False
 
 
-def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _confine_repo_path(root: Path, rel_path: str) -> Path:
-    resolved_root = root.resolve()
-    candidate = (resolved_root / rel_path).resolve()
-    if not candidate.is_relative_to(resolved_root):
-        raise ValueError(f"path escapes repository root: {rel_path}")
-    return candidate
-
-
 def _parse_prerelease_token(tok: str) -> tuple[int, int | str]:
     return (0, int(tok)) if tok.isdigit() else (1, tok)
 
@@ -200,8 +206,132 @@ def parse_utc_timestamp(value: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def load_lifecycle_contract(root: Path = ROOT) -> dict[str, Any]:
+    return tomllib.loads((root / "lifecycle.toml").read_text("utf-8"))
+
+
 def load_support_contract(root: Path = ROOT) -> dict[str, Any]:
     return tomllib.loads((root / "contracts" / "support.toml").read_text("utf-8"))
+
+
+def _cargo_lock_package_version(root: Path, pkg_name: str) -> str:
+    lock_path = root / "Cargo.lock"
+    if not lock_path.is_file():
+        raise FileNotFoundError(f"missing Cargo.lock at {lock_path}")
+    in_pkg = False
+    cur_name: str | None = None
+    cur_ver: str | None = None
+    for raw in lock_path.read_text("utf-8").splitlines():
+        line = raw.strip()
+        if line == "[[package]]":
+            if in_pkg and cur_name == pkg_name and cur_ver:
+                return cur_ver
+            in_pkg = True
+            cur_name = None
+            cur_ver = None
+            continue
+        if not in_pkg:
+            continue
+        if line.startswith("name = "):
+            cur_name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("version = "):
+            cur_ver = line.split("=", 1)[1].strip().strip('"')
+    if in_pkg and cur_name == pkg_name and cur_ver:
+        return cur_ver
+    raise ValueError(f"package `{pkg_name}` not found in Cargo.lock")
+
+
+def check_lifecycle_and_support_drift(root: Path = ROOT) -> None:
+    version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
+    lifecycle = load_lifecycle_contract(root)
+    support = load_support_contract(root)
+    dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+
+    if support.get("lifecycle_contract") != "lifecycle.toml":
+        raise ValueError("contracts/support.toml lifecycle_contract must equal 'lifecycle.toml'")
+    if lifecycle.get("support_contract") != "contracts/support.toml":
+        raise ValueError("lifecycle.toml support_contract must equal 'contracts/support.toml'")
+    if lifecycle.get("upgrade_path_contract") != "contracts/upgrade-path.json":
+        raise ValueError("lifecycle.toml upgrade_path_contract must equal 'contracts/upgrade-path.json'")
+    if "release_policy" in support:
+        raise ValueError("contracts/support.toml must not define [release_policy] (moved to lifecycle.toml)")
+
+    lc_cur = lifecycle["current"]
+    sup_cm = support["compatibility_matrix"]
+    if "sensor_skew_behind" in sup_cm or "sensor_skew_ahead" in sup_cm:
+        raise ValueError("contracts/support.toml must not define sensor_skew_* (moved to lifecycle.toml)")
+    if lc_cur["version"] != version_file:
+        raise ValueError(f"lifecycle.toml [current].version ({lc_cur['version']}) != VERSION ({version_file})")
+    if int(lc_cur["wire_major"]) != int(sup_cm["wire_major"]):
+        raise ValueError("lifecycle.toml wire_major diverges from contracts/support.toml")
+    if int(lc_cur["schema_rev"]) != int(sup_cm["schema_rev"]):
+        raise ValueError("lifecycle.toml schema_rev diverges from contracts/support.toml")
+
+    channels = lifecycle["channels"]
+    allowed_channels = list(channels["allowed"])
+    default_channel = str(channels["default"])
+    if default_channel not in allowed_channels:
+        raise ValueError(f"lifecycle.toml default channel {default_channel!r} not in allowed {allowed_channels}")
+    if dist.get("channel_default") != default_channel:
+        raise ValueError(f"deploy/release/dist.toml channel_default ({dist.get('channel_default')!r}) != lifecycle.toml ({default_channel!r})")
+
+    links = dist.get("links", {})
+    if links.get("compatibility_matrix") != "contracts/support.toml":
+        raise ValueError("deploy/release/dist.toml [links].compatibility_matrix must be 'contracts/support.toml'")
+    manifest_schema_rel = str(links.get("release_manifest_schema", ""))
+    if support.get("manifest_schema") != manifest_schema_rel:
+        raise ValueError(
+            f"contracts/support.toml manifest_schema ({support.get('manifest_schema')!r}) != dist.toml ({manifest_schema_rel!r})"
+        )
+
+    schema_doc = json.loads(_confine_repo_path(root, manifest_schema_rel).read_text("utf-8"))
+    schema_channels = schema_doc.get("properties", {}).get("channel", {}).get("enum", [])
+    if list(schema_channels) != allowed_channels:
+        raise ValueError(
+            f"release-manifest.schema.json channel enum {schema_channels} != lifecycle.toml {allowed_channels}"
+        )
+
+    rusqlite_ver = _cargo_lock_package_version(root, "rusqlite")
+    expected_sqlite = f"rusqlite-{rusqlite_ver}"
+    actual_sqlite = str(support["platform"]["databases"].get("sqlite_embedded_via", ""))
+    if actual_sqlite != expected_sqlite:
+        raise ValueError(
+            f"contracts/support.toml sqlite_embedded_via ({actual_sqlite!r}) != Cargo.lock ({expected_sqlite!r})"
+        )
+
+    if (root / "upgrade-path.json").exists():
+        raise ValueError("root upgrade-path.json must not exist; single source is contracts/upgrade-path.json")
+    up_path = root / "contracts" / "upgrade-path.json"
+    if not up_path.is_file():
+        raise ValueError("missing contracts/upgrade-path.json")
+    up_doc = json.loads(up_path.read_text("utf-8"))
+    lc_pol = lifecycle["policy"]
+    lc_skew = lifecycle["sensor_skew"]
+    if (
+        up_doc.get("schema") != "grdr.upgrade-path.v1"
+        or up_doc.get("generated_from") != "lifecycle.toml"
+        or up_doc.get("current_version") != lc_cur["version"]
+        or up_doc.get("current_line") != lc_cur["release_line"]
+        or int(up_doc.get("max_upgrade_minor_hop", -1)) != int(lc_pol["max_upgrade_minor_hop"])
+        or int(up_doc.get("rollback_window_minors", -1)) != int(lc_pol["rollback_window_minors"])
+        or int(up_doc.get("lts_interval_minors", -1)) != int(lc_pol["lts_interval_minors"])
+        or up_doc.get("default_channel") != default_channel
+        or up_doc.get("channels") != allowed_channels
+        or up_doc.get("sensor_skew") != {"behind_minors": int(lc_skew["behind_minors"]), "ahead_minors": int(lc_skew["ahead_minors"])}
+    ):
+        raise ValueError("contracts/upgrade-path.json diverges from lifecycle.toml")
+
+    op_fmt = root / "web" / "apps" / "operator" / "src" / "operatorFormat.ts"
+    if op_fmt.is_file():
+        text = op_fmt.read_text("utf-8")
+        m = re.search(r"export const RELEASE_CHANNEL_OPTIONS[^=]*=\s*\[(.*?)\];", text, re.S)
+        if not m:
+            raise ValueError("missing RELEASE_CHANNEL_OPTIONS in web/apps/operator/src/operatorFormat.ts")
+        ui_channels = re.findall(r'value:\s*"([a-z0-9_-]+)"', m.group(1))
+        if ui_channels != allowed_channels:
+            raise ValueError(
+                f"Operator UI RELEASE_CHANNEL_OPTIONS {ui_channels} != lifecycle.toml {allowed_channels}"
+            )
 
 
 def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
@@ -298,7 +428,19 @@ def compute_upgrade_hops(
     return hops
 
 
-def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) -> None:
+def max_root_expires_days(root: Path = ROOT) -> int:
+    limits = tomllib.loads((root / "contracts" / "limits.toml").read_text("utf-8"))
+    value = limits.get("airgap", {}).get("max_root_expires_days")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError("contracts/limits.toml: airgap.max_root_expires_days must be a positive integer")
+    return value
+
+
+def validate_tuf_root_doc(
+    tuf_doc: dict[str, Any],
+    now: datetime | None = None,
+    max_expires_days: int | None = None,
+) -> None:
     if "signed" not in tuf_doc or "signatures" not in tuf_doc:
         raise ValueError("TUF root must contain 'signed' and 'signatures'")
     signed = tuf_doc["signed"]
@@ -307,12 +449,18 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
     if int(signed.get("version", 0)) < 1:
         raise ValueError("TUF root version must be >= 1")
     expires_raw = signed.get("expires")
-    if not expires_raw:
+    if not isinstance(expires_raw, str) or not expires_raw.strip():
         raise ValueError("TUF root missing 'expires'")
-    expires = parse_utc_timestamp(str(expires_raw))
+    expires = parse_utc_timestamp(expires_raw)
     ref_now = now or datetime.now(timezone.utc)
     if expires <= ref_now:
         raise ValueError(f"TUF root expired at {expires_raw}")
+    cap_days = max_expires_days if max_expires_days is not None else max_root_expires_days()
+    if isinstance(cap_days, bool) or not isinstance(cap_days, int) or cap_days < 1:
+        raise ValueError("TUF root max_expires_days must be a positive integer")
+    max_expires = ref_now + timedelta(days=cap_days)
+    if expires > max_expires:
+        raise ValueError(f"TUF root expiry {expires_raw} exceeds max lifetime {cap_days} days from {ref_now.isoformat()}")
 
     keys = signed.get("keys", {})
     roles = signed.get("roles", {})
@@ -478,7 +626,10 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     _extract_dist_oidc(dist, root=root)
     tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
     sigstore_path = _confine_repo_path(root, dist["trust"]["trusted_root_path"])
-    validate_tuf_root_doc(json.loads(tuf_path.read_text("utf-8")))
+    validate_tuf_root_doc(
+        json.loads(tuf_path.read_text("utf-8")),
+        max_expires_days=max_root_expires_days(root),
+    )
     validate_sigstore_trusted_root(json.loads(sigstore_path.read_text("utf-8")))
 
     checklist = tomllib.loads((root / "deploy" / "release" / "checklist.toml").read_text("utf-8"))
@@ -491,9 +642,13 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     if fips["platforms"]["macos"]["cmvp_certificate"]:
         raise ValueError("security/fips-policy.toml must not specify macOS CMVP certificate")
 
+    check_lifecycle_and_support_drift(root)
+    comp_summary = validate_components_config(root=root)
+
     return {
         "bundle_version": version_file,
         "package_count": len(packages),
+        "component_count": comp_summary["component_count"],
         "tuf_root_sha256": sha256_file(tuf_path),
         "sigstore_trusted_root_sha256": sha256_file(sigstore_path),
     }
@@ -506,10 +661,12 @@ def build_release_manifest(
     artefacts: list[dict[str, Any]],
     root: Path = ROOT,
 ) -> dict[str, Any]:
+    lifecycle = load_lifecycle_contract(root)
+    allowed_channels = lifecycle["channels"]["allowed"]
     if not COMMIT_SHA_RE.match(commit_sha):
         raise ValueError(f"commit must be 40-char lowercase hex: {commit_sha}")
-    if channel not in ("nightly", "canary", "beta", "broad", "lts"):
-        raise ValueError(f"invalid release channel: {channel}")
+    if channel not in allowed_channels:
+        raise ValueError(f"invalid release channel {channel!r}; expected one of {allowed_channels}")
     if not artefacts:
         raise ValueError("release manifest requires at least one artefact")
 
@@ -547,8 +704,9 @@ def build_release_manifest(
         else None
     )
 
+    max_hop = int(lifecycle["policy"]["max_upgrade_minor_hop"])
     t_maj, t_min, _ = parse_semver(bundle_version)
-    min_upgrade_from = f"{t_maj}.{max(0, t_min - 2)}.0"
+    min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
     oidc = _extract_dist_oidc(dist)
 
     return {
@@ -601,6 +759,7 @@ def collect_release_artefacts(
     bundle_version: str,
     repo: str,
     out_file: Path | None = None,
+    root: Path = ROOT,
 ) -> list[dict[str, Any]]:
     parse_semver(bundle_version)
     if not REPO_SLUG_RE.match(repo):
@@ -608,28 +767,16 @@ def collect_release_artefacts(
     if not dist_dir.is_dir():
         raise FileNotFoundError(f"release artefact directory missing: {dist_dir}")
 
+    cfg = load_components_config(root)
     items: list[dict[str, Any]] = []
     for path in sorted(dist_dir.iterdir()):
         name = path.name
-        if not path.is_file() or name.endswith(".sigstore.json"):
+        if not path.is_file():
             continue
-        if name.endswith(".tar.gz"):
-            kind = "binary-tarball"
-        elif name.endswith(".cdx.json"):
-            kind = "sbom"
-        elif name.endswith(".tgz"):
-            kind = "helm-chart"
-        elif name.endswith(".bins.sha256") or name.endswith(".o.sha256"):
-            kind = "checksums"
-        elif name.endswith(".o"):
-            kind = "kernel-object"
-        elif name.endswith(".o.manifest.json") or name.endswith(".o.manifest.sig"):
-            kind = "kernel-object-manifest"
-        else:
+        classified = classify_artefact_name(name, bundle_version, root=root, components_cfg=cfg)
+        if classified is None:
             continue
-
-        os_kind = "linux" if "linux" in name else ("macos" if "darwin" in name else ("windows" if "windows" in name else "any"))
-        arch_kind = "aarch64" if "aarch64" in name else ("x86_64" if "x86_64" in name else "noarch")
+        kind, os_kind, arch_kind = classified
         digest = sha256_file(path)
         sig_path = path.with_name(f"{name}.sigstore.json")
         entry: dict[str, Any] = {
@@ -637,7 +784,7 @@ def collect_release_artefacts(
             "kind": kind,
             "os": os_kind,
             "arch": arch_kind,
-            "uri": f"https://github.com/{repo}/releases/download/grdr-v{bundle_version}/{name}",
+            "uri": release_uri_for_asset(name, bundle_version, repo, root=root, components_cfg=cfg),
             "sha256": digest,
             "size_bytes": max(1, path.stat().st_size),
             "platform_signature_present": False,
@@ -661,6 +808,8 @@ def _ensure_rust_target(target_triple: str, root: Path = ROOT) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")
     parser = argparse.ArgumentParser(description="Guardrails ADR release pipeline utilities")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check-config")
@@ -677,7 +826,7 @@ def main(argv: list[str] | None = None) -> int:
     rm = sub.add_parser("build-manifest")
     rm.add_argument("--version", required=True)
     rm.add_argument("--commit", required=True)
-    rm.add_argument("--channel", default="broad")
+    rm.add_argument("--channel", default="stable")
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
@@ -702,12 +851,58 @@ def main(argv: list[str] | None = None) -> int:
     gs.add_argument("--target", required=True)
     gs.add_argument("--fips", action="store_true")
     gs.add_argument("--package", action="append", default=[])
+    gs.add_argument("--manifest-path", type=Path, action="append", default=[])
 
     cs = sub.add_parser("cross-check-sbom")
     cs.add_argument("--sbom", type=Path, required=True)
     cs.add_argument("--target", required=True)
     cs.add_argument("--fips", action="store_true")
     cs.add_argument("--package", action="append", default=[])
+    cs.add_argument("--manifest-path", type=Path, action="append", default=[])
+
+    bt = sub.add_parser("bundle-tag")
+    bt.add_argument("--version", required=True)
+
+    lp = sub.add_parser("list-packages")
+    lp.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    lp.add_argument("--archive")
+    lp.add_argument("--scope", choices=["workspace", "standalone", "fips-test", "all"], default="all")
+
+    lm = sub.add_parser("list-manifests")
+    lm.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    lm.add_argument("--archive")
+
+    ls = sub.add_parser("list-archive-sboms")
+    ls.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    ls.add_argument("--target", required=True)
+    ls.add_argument("--version", required=True)
+    ls.add_argument("--fips", action="store_true")
+
+    pa = sub.add_parser("pack-release-assets")
+    pa.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    pa.add_argument("--target", required=True)
+    pa.add_argument("--version", required=True)
+    pa.add_argument("--source-date-epoch", type=int, required=True)
+    pa.add_argument("--out-dir", type=Path, required=True)
+    pa.add_argument("--fips", action="store_true")
+
+    vr = sub.add_parser("verify-rebuilder")
+    vr.add_argument("--version", required=True)
+    vr.add_argument("--pair", action="append", required=True)
+    vr.add_argument("--out", type=Path, required=True)
+
+    sr = sub.add_parser("stage-release-dist")
+    sr.add_argument("--in-dir", type=Path, required=True)
+    sr.add_argument("--dist-dir", type=Path, required=True)
+    sr.add_argument("--version", required=True)
+    sr.add_argument("--attestation", type=Path)
+
+    cb = sub.add_parser("check-release-bundle")
+    cb.add_argument("--manifest", type=Path, required=True)
+    cb.add_argument("--dist-dir", type=Path, required=True)
+    cb.add_argument("--bundle-dir", type=Path, required=True)
+    cb.add_argument("--no-require-signatures", action="store_true")
+    cb.add_argument("--print-upload-files", action="store_true")
 
     vc = sub.add_parser("verify-containerfile")
     vc.add_argument("--path", type=Path, action="append", required=True)
@@ -789,6 +984,7 @@ def main(argv: list[str] | None = None) -> int:
             target_triple=args.target,
             fips_enabled=args.fips,
             packages=args.package or None,
+            manifest_paths=args.manifest_path or None,
         )
         print(f"workspace-sbom PASS ({len(doc['components'])} components -> {args.out})")
         return 0
@@ -798,8 +994,75 @@ def main(argv: list[str] | None = None) -> int:
             target_triple=args.target,
             fips_enabled=args.fips,
             packages=args.package or None,
+            manifest_paths=args.manifest_path or None,
         )
         print(f"cross-check-sbom PASS ({count} dependencies verified)")
+        return 0
+    if args.cmd == "bundle-tag":
+        print(bundle_tag_for_version(args.version))
+        return 0
+    if args.cmd == "list-packages":
+        cfg = load_components_config()
+        if args.scope == "standalone":
+            for entry in list_standalone_entries(cfg, args.os, archive=args.archive):
+                fips_flag = "true" if entry.get("fips_capable") else "false"
+                print(f"{entry['manifest_path']}\t{entry['package']}\t{fips_flag}")
+            return 0
+        scope_arg = None if args.scope == "all" else args.scope
+        for pkg in list_packages_for(cfg, args.os, archive=args.archive, scope=scope_arg):
+            print(pkg)
+        return 0
+    if args.cmd == "list-manifests":
+        cfg = load_components_config()
+        seen: set[str] = set()
+        for entry in list_standalone_entries(cfg, args.os, archive=args.archive):
+            mpath = str(entry["manifest_path"])
+            if mpath not in seen:
+                seen.add(mpath)
+                print(mpath)
+        return 0
+    if args.cmd == "list-archive-sboms":
+        for arc_name, sbom_name in list_archive_sbom_targets(args.os, args.target, args.version, args.fips):
+            print(f"{arc_name}\t{sbom_name}")
+        return 0
+    if args.cmd == "pack-release-assets":
+        written = pack_release_assets(
+            args.os,
+            args.target,
+            args.version,
+            args.fips,
+            args.source_date_epoch,
+            args.out_dir,
+            verify_arch_fn=verify_binary_architecture,
+        )
+        print(f"pack-release-assets PASS ({args.target}, {len(written)} files written)")
+        return 0
+    if args.cmd == "verify-rebuilder":
+        parsed_pairs: list[tuple[str, bool, Path]] = []
+        for raw in args.pair:
+            parts = raw.split(":", 2)
+            if len(parts) != 3 or parts[1] not in ("true", "false"):
+                raise ValueError(f"invalid --pair {raw!r}; expected <triple>:<true|false>:<dir>")
+            parsed_pairs.append((parts[0], parts[1] == "true", Path(parts[2])))
+        verify_rebuilder_pairs(args.version, parsed_pairs, out_file=args.out)
+        print(f"verify-rebuilder PASS ({len(parsed_pairs)} targets -> {args.out})")
+        return 0
+    if args.cmd == "stage-release-dist":
+        staged = stage_release_dist(args.in_dir, args.dist_dir, args.version, attestation_path=args.attestation)
+        print(f"stage-release-dist PASS ({len(staged)} assets)")
+        return 0
+    if args.cmd == "check-release-bundle":
+        uploads = check_release_bundle_completeness(
+            args.manifest,
+            args.dist_dir,
+            args.bundle_dir,
+            require_signatures=not args.no_require_signatures,
+        )
+        if args.print_upload_files:
+            for p in uploads:
+                print(p)
+        else:
+            print(f"check-release-bundle PASS ({len(uploads)} verified upload paths)")
         return 0
     if args.cmd == "verify-containerfile":
         for p in args.path:

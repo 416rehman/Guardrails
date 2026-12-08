@@ -22,6 +22,7 @@ pub enum PostgresStatementId {
     ListFindings,
     UpsertPolicyPack,
     DeletePolicyPack,
+    DeletePolicyPackById,
     GetPolicyPack,
     ListPolicyPacks,
     UpsertUser,
@@ -73,6 +74,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
         PostgresStatementId::DeletePolicyPack,
+        PostgresStatementId::DeletePolicyPackById,
         PostgresStatementId::GetPolicyPack,
         PostgresStatementId::ListPolicyPacks,
         PostgresStatementId::UpsertUser,
@@ -185,6 +187,9 @@ impl PostgresSqlRegistry {
             }
             PostgresStatementId::ListFindings => {
                 "SELECT payload_json::text FROM finding WHERE organisation_id = ANY($1::text[]) ORDER BY detected_at DESC, finding_id ASC"
+            }
+            PostgresStatementId::DeletePolicyPackById => {
+                "DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2"
             }
             PostgresStatementId::UpsertPolicyPack => {
                 "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
@@ -473,6 +478,10 @@ mod tests {
         let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutOperatorKvIfUnchanged);
         assert!(sql.contains("AND value_json = $4::jsonb"));
         assert!(!sql.contains("value_json::text = $4"));
+        let del_sql =
+            PostgresSqlRegistry::sql_for(PostgresStatementId::DeleteOperatorKvIfUnchanged);
+        assert!(del_sql.contains("AND value_json = $3::jsonb"));
+        assert!(!del_sql.contains("value_json::text = $3"));
     }
 
     #[test]

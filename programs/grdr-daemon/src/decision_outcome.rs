@@ -14,6 +14,7 @@ use crate::decision::{ApprovalRequirement, DecisionFreeze};
 use crate::grant_ops::verify_matching_active_grant;
 use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
+use crate::state_health::ENGINE_BINARY_MISSING_REASON;
 use crate::types::DecisionOrigin;
 
 pub(crate) struct EngineOutcome {
@@ -164,13 +165,18 @@ pub(crate) fn resolve_outcome(
                 FastVerdict::Deny => WireVerdict::Block,
             };
             if !guard.lifecycle.is_recovery() {
-                guard.degraded_reason = "overload".to_string();
+                if guard.degraded_reason != ENGINE_BINARY_MISSING_REASON {
+                    guard.degraded_reason = "overload".to_string();
+                }
                 guard.lifecycle = DaemonLifecycle::Degraded;
             }
-            let outcome_degraded = guard
-                .lifecycle
-                .recovery_reason_string()
-                .unwrap_or_else(|| "overload".to_string());
+            let outcome_degraded = guard.lifecycle.recovery_reason_string().unwrap_or_else(|| {
+                if guard.degraded_reason == ENGINE_BINARY_MISSING_REASON {
+                    ENGINE_BINARY_MISSING_REASON.to_owned()
+                } else {
+                    "overload".to_string()
+                }
+            });
             EngineOutcome {
                 verdict,
                 rule_id,

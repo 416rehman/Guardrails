@@ -5,6 +5,8 @@
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
+mod hook_spool_claim;
+pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
@@ -19,6 +21,14 @@ mod scm_probe;
 pub mod tcp_peer;
 #[cfg(target_os = "linux")]
 mod unix_adopt;
+#[cfg(unix)]
+mod unix_at_sys;
+#[cfg(unix)]
+pub mod unix_dir_tree;
+#[cfg(unix)]
+mod unix_dir_walk;
+#[cfg(unix)]
+pub mod unix_local_fs;
 pub mod unix_path;
 pub mod unix_peer;
 mod unix_peer_hold;
@@ -35,6 +45,8 @@ mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
+#[cfg(windows)]
+mod win_spool_acl;
 #[cfg(windows)]
 mod win_tcb;
 #[cfg(windows)]

@@ -74,6 +74,9 @@ pub struct DurableKv {
     backend: KvBackend,
     realm: KvRealm,
     gate: Arc<tokio::sync::Mutex<()>>,
+    /// Makes writes in a namespace fail, to test what callers do when the store refuses a write.
+    #[cfg(test)]
+    failing: Arc<Mutex<Option<String>>>,
 }
 
 impl DurableKv {
@@ -105,6 +108,8 @@ impl DurableKv {
             backend,
             realm,
             gate: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            failing: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -120,6 +125,27 @@ impl DurableKv {
                 CODE_POLICY_DENIED,
                 format!("Namespace `{namespace}` belongs to the operator realm."),
                 "Read and write operator state through the operator plane.",
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_writes_in(&self, namespace: Option<&str>) {
+        if let Ok(mut failing) = self.failing.lock() {
+            *failing = namespace.map(str::to_owned);
+        }
+    }
+
+    #[cfg(test)]
+    fn reject_failing_write(&self, namespace: &str) -> Result<(), KvError> {
+        if self
+            .failing
+            .lock()
+            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
+        {
+            return Err(io_err(format!(
+                "test store refuses writes to `{namespace}`"
             )));
         }
         Ok(())
@@ -342,6 +368,8 @@ impl DurableKv {
         value: &T,
     ) -> Result<(), KvError> {
         self.admit(namespace)?;
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         let raw = serde_json::to_string(&Versioned { version: 1, value })
             .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
         let inserted = match (&self.backend, self.realm) {
@@ -372,6 +400,8 @@ impl DurableKv {
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         self.admit(namespace)?;
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         match (&self.backend, self.realm) {
             (KvBackend::Relational(store), KvRealm::Tenant) => {
                 store.kv_delete(namespace, key).map_err(KvError::Storage)
@@ -394,29 +424,15 @@ impl DurableKv {
         key: &str,
         version: u64,
     ) -> Result<bool, KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         let Some(raw) = self.get_raw(namespace, key)? else {
             return Ok(false);
         };
         if decode_version(namespace, key, &raw)? != version {
             return Ok(false);
         }
-        match (&self.backend, self.realm) {
-            (KvBackend::Relational(_), KvRealm::Tenant) => Err(io_err(format!(
-                "conditional delete of `{namespace}/{key}` is not offered in the tenant realm"
-            ))),
-            (KvBackend::Relational(store), KvRealm::Operator) => store
-                .operator_kv_delete_if_unchanged(namespace, key, &raw)
-                .map_err(KvError::Storage),
-            (KvBackend::Process { map, .. }, _) => {
-                let mut guard = lock_process(map)?;
-                let slot = (namespace.to_owned(), key.to_owned());
-                if guard.get(&slot) != Some(&raw) {
-                    return Ok(false);
-                }
-                guard.remove(&slot);
-                Ok(true)
-            }
-        }
+        self.delete_raw_if(namespace, key, &raw)
     }
 
     pub(crate) fn replace_if_unchanged<T: Serialize + DeserializeOwned + PartialEq>(
@@ -463,6 +479,8 @@ impl DurableKv {
         raw: &str,
     ) -> Result<bool, KvError> {
         self.admit(namespace)?;
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         match (&self.backend, self.realm) {
             (KvBackend::Relational(store), KvRealm::Tenant) => store
                 .kv_put_if_unchanged(namespace, key, expected, raw)
@@ -477,6 +495,26 @@ impl DurableKv {
                     return Ok(false);
                 }
                 guard.insert(slot, raw.to_owned());
+                Ok(true)
+            }
+        }
+    }
+
+    fn delete_raw_if(&self, namespace: &str, key: &str, expected: &str) -> Result<bool, KvError> {
+        match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Operator) => store
+                .operator_kv_delete_if_unchanged(namespace, key, expected)
+                .map_err(KvError::Storage),
+            (KvBackend::Relational(_), KvRealm::Tenant) => Err(io_err(format!(
+                "conditional delete of `{namespace}/{key}` is not offered in the tenant realm"
+            ))),
+            KvBackend::Process { map, .. } => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                if guard.get(&slot).map(String::as_str) != Some(expected) {
+                    return Ok(false);
+                }
+                guard.remove(&slot);
                 Ok(true)
             }
         }

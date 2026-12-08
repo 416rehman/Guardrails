@@ -1,5 +1,17 @@
 # grdr-server
 
+## Policy rule history
+
+Open **Rule history** on a rule in Protect to see its changes and the signed-in
+principal who made them. Changes show the previous and resulting rule, including
+the matcher and Mode. Entries include the signed pack revision digest and, when
+applicable, the approver and source reference. The digest identifies the
+canonical policy content covered by the pack signature.
+
+Use `ListAuditEvents` with `target = "RULE_ID"` to look up a rule by ID, including
+after deletion. Add a `kind` filter to narrow the result. The audit JSONL and OCSF
+exports include the same change details.
+
 The Guardrails server. It serves the web Console for your organisation and a separate Operator interface for whoever runs the deployment, and stores the events, findings, policies and users behind them.
 
 ## Who uses it
@@ -138,6 +150,16 @@ Devices that pin the server certificate accept only the keys they know. A renewa
 Follow the progress on the Operator listener with `GetServerCertificateRotation`: it shows the serving and staged key hashes, the pinning, confirmed, unreported and required device counts, and a paged list of the devices still waited for with when each last reported. To switch without waiting for devices that are offline, call `ApproveServerCertificateSwitch` with the staged key hash from an Operator credential with step-up verification; the approval is audited before it takes effect. After the switch, each device that receives a signed reply stops accepting the old key. A device that missed the switch reconnects after it is enrolled again with a record that pins the new key, or, in the user profile, after you add the new hash with `grdr-daemon --spki-pin`.
 
 Review device enrollment, credential changes, and refused reports in the organisation's Console audit log. Use the Console API origin to list or export those records.
+
+## Support access
+
+The Operator Plane never reaches an organisation's data on its own. When operator staff need to look into an organisation, they ask for support access in the Operator app (**Support access**) or with `RequestSupportAccess`, giving the organisation id, a ticket reference and a reason. An owner of that organisation sees the request on the Console's **Settings & privacy** page and approves it there after confirming with their passkey; an API token cannot approve. Access then lasts 24 hours by default, or the duration the request named (at most 72), shows a banner to everyone who uses the Console while it is on, and can be ended early from the same page. A request nobody answers lapses after 72 hours, each operator can have at most 5 requests waiting at once, and each can ask at most 10 times in any 24 hours.
+
+Under an active grant, the operator who asked can read the organisation's overview (`GetOrganisationOverview`) and audit log (`ListOrganisationAuditEvents`) and nothing else: no session content, no exports, and no Console API methods on the Operator listener. In the Operator app, **View organisation** on the grant opens both. Every request and decision, and the first read of each kind, is written to the organisation's audit log and to the operator audit log, naming the staff member and the grant id; later reads raise the read count shown on the grant. The organisation's copy names who did what to which grant, never the ticket or reason. The operator audit log is the Operator Plane's signed hash chain, kept apart from every organisation's records; if it fails verification, the server refuses every operator change until it is restored. The organisation keeps support records, and the grant list keeps ended grants, for 396 days; newer records never push older ones out. The operator audit log keeps its usual 500 most recent entries.
+
+When no owner can answer, an operator can ask for emergency access (`break_glass`). A second operator, signed in to the Operator app with their own account (not the first-start bootstrap account) and confirming with their passkey, opens it with `ApproveBreakGlass`; a token never opens it. It lasts 4 hours, and the organisation is told at once through a critical Finding, which reaches its notification sinks, its audit log and the banner. The approver or anyone on security on-call ends it early with `RevokeBreakGlass`. An owner can turn emergency access off on the same Console page, which also ends any emergency access that is open.
+
+Support access is always tied to a person signed in to the Operator app: no API token, the shared `--operator-token` included, can ask for it or read under it, and none can approve break-glass. Once the first Operator passkey is enrolled or anyone signs in to the Operator app, the shared token stops working altogether. Give each staff member their own Operator sign-in through your identity provider with the `operator:support` scope, and `operator:break_glass` for those on your security on-call rota; an on-call token in `--principals-file` can still end break-glass. Durations, request caps and record retention are set in `contracts/limits.toml` under `[server.operator]`.
 
 ## Limits
 

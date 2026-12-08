@@ -44,7 +44,7 @@
     },
     "channel": {
       "type": "string",
-      "enum": ["nightly", "canary", "beta", "broad", "lts"]
+      "enum": ["nightly", "canary", "beta", "stable", "lts", "airgap"]
     },
     "avoid": {
       "type": "boolean"
@@ -168,6 +168,8 @@
             "type": "string",
             "enum": [
               "binary-tarball",
+              "user-archive",
+              "server-binary",
               "deb",
               "rpm",
               "macos-pkg",

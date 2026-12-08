@@ -8,6 +8,7 @@ use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
+use crate::limits_types_ops::validate_support_access;
 use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
 use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
@@ -420,7 +421,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.operator.ceiling_refresh_interval_ms.saturating_mul(2),
         s.operator.ceiling_stale_after_ms,
     )?;
-    Ok(())
+    validate_support_access(&s.operator)
 }
 
 pub(crate) fn bound_err(key: &str, reason: &str) -> LimitsError {
@@ -430,7 +431,7 @@ pub(crate) fn bound_err(key: &str, reason: &str) -> LimitsError {
     }
 }
 
-fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsError> {
+pub(crate) fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsError> {
     if !(min..=max).contains(&value) {
         return Err(bound_err(key, &format!("must be in {min}..={max}")));
     }

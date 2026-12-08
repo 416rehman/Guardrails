@@ -2404,6 +2404,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-cabi-testkit"
+version = "0.1.0"
+
+[[package]]
 name = "grdr-compat"
 version = "0.1.0"
 dependencies = [
@@ -2508,9 +2512,8 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-sandbox-engine",
+ "grdr-sensor-host",
  "grdr-sensor-linux",
- "grdr-sensor-macos",
- "grdr-sensor-windows",
  "grdr-store-local",
  "grdr-wire",
  "jiff 1.1.0",
@@ -2597,6 +2600,7 @@ version = "0.1.0"
 name = "grdr-fastpath-ffi"
 version = "0.1.0"
 dependencies = [
+ "grdr-cabi-testkit",
  "grdr-fastpath",
 ]
 
@@ -2604,6 +2608,7 @@ dependencies = [
 name = "grdr-ffi"
 version = "0.1.0"
 dependencies = [
+ "grdr-cabi-testkit",
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
@@ -3161,6 +3166,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-sensor-host"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "grdr-sensor-linux",
+ "grdr-sensor-macos",
+ "grdr-sensor-windows",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "grdr-sensor-linux"
 version = "0.1.0"
 dependencies = [
@@ -3187,6 +3209,7 @@ dependencies = [
 name = "grdr-sensor-macos"
 version = "0.1.0"
 dependencies = [
+ "grdr-cabi-testkit",
  "grdr-fastpath",
  "grdr-model",
  "grdr-ports",
@@ -3203,6 +3226,7 @@ dependencies = [
 name = "grdr-sensor-windows"
 version = "0.1.0"
 dependencies = [
+ "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
  "grdr-os-service",

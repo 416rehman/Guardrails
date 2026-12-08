@@ -40,6 +40,7 @@ use super::surfaces_types::OperatorGovernanceState;
 
 pub(crate) use history::AuditHistory;
 pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
+pub(crate) use ledger_ops::CODE_OPERATOR_AUDIT_TAMPERED;
 
 pub(super) const KEY_OPERATOR_STATE: &str = "state";
 const MAX_CAS_ATTEMPTS: usize = 4;

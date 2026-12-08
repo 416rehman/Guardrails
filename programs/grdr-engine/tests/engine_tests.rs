@@ -156,6 +156,7 @@ fn run_engine_ipc_smoke() -> Result<(), Box<dyn Error>> {
                 tool_name: "Bash".to_string(),
                 device_id: "dev-engine-1".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let res_frame = recv_non_credit(&mut chan)?;
@@ -186,6 +187,7 @@ fn run_engine_ipc_smoke() -> Result<(), Box<dyn Error>> {
             tool_name: "Bash".to_string(),
             device_id: "dev-engine-1".to_string(),
             eligible_grant_ids: Vec::new(),
+            attributes: Default::default(),
         }),
     ))?;
     let Some(WirePayload::EngineResult(stale)) = recv_non_credit(&mut chan)?.payload else {
@@ -285,7 +287,37 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         1_048_576,
     )?;
 
-    // Taint "sess-taint" by touching credential file.
+    // Ungranted credential read must not set credential_accessed; allowed CredUse taints "sess-taint".
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        2,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: "req-cred-denied".to_string(),
+            attempt_id: "att-cred-denied".to_string(),
+            agent: "claude-code".to_string(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            session_id: "sess-taint".to_string(),
+            target: "/home/u/.ssh/id_rsa".to_string(),
+            summary: "Read".to_string(),
+            command_line: String::new(),
+            received_mono_ms: 9,
+            epoch: 1,
+            tool_name: "Read".to_string(),
+            device_id: "dev-taint".to_string(),
+            eligible_grant_ids: Vec::new(),
+            attributes: Default::default(),
+        }),
+    ))?;
+    let ungranted_res = recv_engine_result(&mut chan)?;
+    if ungranted_res
+        .labels
+        .iter()
+        .any(|l| l == "credential_accessed")
+    {
+        return Err(format!("ungranted FileRead must not taint session: {ungranted_res:?}").into());
+    }
+
     chan.send_frame(WireFrame::with_payload(
         1,
         2,
@@ -294,16 +326,17 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             attempt_id: "att-cred".to_string(),
             agent: "claude-code".to_string(),
             control_point: WireControlPoint::Hook as i32,
-            action_class: WireActionClass::FileRead as i32,
+            action_class: WireActionClass::CredUse as i32,
             session_id: "sess-taint".to_string(),
-            target: "/home/u/.ssh/id_rsa".to_string(),
-            summary: "Read".to_string(),
+            target: "aws_sts_token".to_string(),
+            summary: "CredUse".to_string(),
             command_line: String::new(),
             received_mono_ms: 10,
             epoch: 1,
-            tool_name: "Read".to_string(),
+            tool_name: "CredUse".to_string(),
             device_id: "dev-taint".to_string(),
             eligible_grant_ids: Vec::new(),
+            attributes: Default::default(),
         }),
     ))?;
     let cred_res = recv_engine_result(&mut chan)?;
@@ -331,6 +364,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Bash".to_string(),
                 device_id: "dev-taint".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let _ = recv_engine_result(&mut chan)?;
@@ -355,6 +389,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             tool_name: "WebFetch".to_string(),
             device_id: "dev-taint".to_string(),
             eligible_grant_ids: Vec::new(),
+            attributes: Default::default(),
         }),
     ))?;
     let exfil_res = recv_engine_result(&mut chan)?;
@@ -450,6 +485,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         tool_name: "Bash".to_owned(),
         device_id: "dev-taint".to_owned(),
         eligible_grant_ids: Vec::new(),
+        attributes: Default::default(),
     };
     chan.send_frame(WireFrame::with_payload(
         1,
@@ -519,6 +555,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             tool_name: "Bash".to_string(),
             device_id: "dev-taint".to_string(),
             eligible_grant_ids: Vec::new(),
+            attributes: Default::default(),
         }),
     ))?;
     let ess_res = recv_engine_result(&mut chan)?;
@@ -563,6 +600,7 @@ fn engine_watchdog_exits_after_daemon_heartbeat_timeout() {
             tool_name: "Bash".to_string(),
             device_id: "dev-hb".to_string(),
             eligible_grant_ids: Vec::new(),
+            attributes: Default::default(),
         }),
     );
     chan.send_frame(frame).expect("send initial forward");
@@ -622,14 +660,20 @@ fn run_decision_behind_the_engine_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Read".to_string(),
                 device_id: "dev-behind".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         recv_engine_result(&mut chan)
     };
-    let credential = "/home/u/.ssh/id_rsa";
     let exfil = "https://example.com/exfil";
 
-    let stale = decide(1, "sess-behind", 1, WireActionClass::FileRead, credential)?;
+    let stale = decide(
+        1,
+        "sess-behind",
+        1,
+        WireActionClass::CredUse,
+        "aws_sts_token",
+    )?;
     if stale.epoch != 2
         || stale.attempt_id != "att-behind-1"
         || stale.verdict != WireVerdict::Unspecified as i32
@@ -639,7 +683,13 @@ fn run_decision_behind_the_engine_checks() -> Result<(), Box<dyn Error>> {
         return Err(format!("expected an unevaluated result at epoch 2, got {stale:?}").into());
     }
 
-    let tainting = decide(2, "sess-tainted", 2, WireActionClass::FileRead, credential)?;
+    let tainting = decide(
+        2,
+        "sess-tainted",
+        2,
+        WireActionClass::CredUse,
+        "aws_sts_token",
+    )?;
     if !tainting.labels.iter().any(|l| l == "credential_accessed") {
         return Err(format!("expected credential_accessed taint label, got {tainting:?}").into());
     }
@@ -828,16 +878,17 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 attempt_id: "att-cred".to_string(),
                 agent: "claude-code".to_string(),
                 control_point: WireControlPoint::Hook as i32,
-                action_class: WireActionClass::FileRead as i32,
+                action_class: WireActionClass::CredUse as i32,
                 session_id: "sess-cred".to_string(),
-                target: "/home/u/.ssh/id_rsa".to_string(),
-                summary: "Read".to_string(),
+                target: "aws_sts_token".to_string(),
+                summary: "CredUse".to_string(),
                 command_line: String::new(),
                 received_mono_ms: 1,
                 epoch: 1,
-                tool_name: "Read".to_string(),
+                tool_name: "CredUse".to_string(),
                 device_id: "dev-taint-churn".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let _ = recv_engine_result(&mut chan)?;
@@ -861,6 +912,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                     tool_name: "WebFetch".to_string(),
                     device_id: "dev-taint-churn".to_string(),
                     eligible_grant_ids: Vec::new(),
+                    attributes: Default::default(),
                 }),
             ))?;
             let _ = recv_engine_result(&mut chan)?;
@@ -884,6 +936,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Bash".to_string(),
                 device_id: "dev-taint-churn".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let post = recv_engine_result(&mut chan)?;
@@ -1042,6 +1095,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Bash".to_string(),
                 device_id: "dev-intel-1".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let intel_res = recv_engine_result(&mut chan)?;
@@ -1084,6 +1138,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Read".to_string(),
                 device_id: "dev-intel-1".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let cred_res = recv_engine_result(&mut chan)?;
@@ -1095,7 +1150,29 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
         if !sigma_hit {
             return Err("expected Sigma r05 detection_finding authored record".into());
         }
-        let snap_bytes = cred_res
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            4,
+            WirePayload::EngineForward(EngineForwardFrame {
+                request_id: "req-allow-cred".to_string(),
+                attempt_id: "att-allow-cred".to_string(),
+                agent: "claude-code".to_string(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::CredUse as i32,
+                session_id: "sess-persisted".to_string(),
+                target: "aws_sts_token".to_string(),
+                summary: "CredUse".to_string(),
+                command_line: String::new(),
+                received_mono_ms: 4,
+                epoch: 1,
+                tool_name: "CredUse".to_string(),
+                device_id: "dev-intel-1".to_string(),
+                eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
+            }),
+        ))?;
+        let allowed_cred_res = recv_engine_result(&mut chan)?;
+        let snap_bytes = allowed_cred_res
             .authored_records
             .iter()
             .find(|r| r.record_type == "engine_snapshot")
@@ -1106,7 +1183,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
         // Outbound secret leak must escalate via DetectorPort (`grdr.dlp.*`) without raw secret leak.
         chan.send_frame(WireFrame::with_payload(
             1,
-            4,
+            5,
             WirePayload::EngineForward(EngineForwardFrame {
                 request_id: "req-dlp".to_string(),
                 attempt_id: "att-dlp".to_string(),
@@ -1125,6 +1202,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "WebFetch".to_string(),
                 device_id: "dev-intel-1".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let dlp_res = recv_engine_result(&mut chan)?;
@@ -1198,6 +1276,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "WebFetch".to_string(),
                 device_id: "dev-intel-1".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ))?;
         let post = recv_engine_result(&mut chan)?;
@@ -1275,6 +1354,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: String::new(),
                 device_id: "dev-adv".to_string(),
                 eligible_grant_ids: Vec::new(),
+                attributes: Default::default(),
             }),
         ));
         let status = child.0.wait()?;
@@ -1393,6 +1473,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Read".to_string(),
                 device_id: "dev-adv".to_string(),
                 eligible_grant_ids: vec!["grt-adv-1".to_owned()],
+                attributes: Default::default(),
             }),
         ))?;
         let granted_res = recv_engine_result(&mut chan)?;
@@ -1431,6 +1512,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 tool_name: "Read".to_string(),
                 device_id: "dev-adv".to_string(),
                 eligible_grant_ids: vec!["grt-adv-1".to_owned()],
+                attributes: Default::default(),
             }),
         ))?;
         let revoked_res = recv_engine_result(&mut chan)?;
@@ -1484,6 +1566,677 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
         .status()?;
     if !status.success() {
         return Err("engine --profile protected --detect-mode block self-test failed".into());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn engine_preserves_session_verdicts_propagates_written_file_labels_and_restores_state() {
+    let res = run_issue_676_engine_ipc_e2e();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[allow(clippy::too_many_arguments, reason = "IPC frame test helper")]
+fn forward_676(
+    chan: &mut EngineTestChan,
+    seq: &mut u64,
+    epoch: u64,
+    sess: &str,
+    ac: WireActionClass,
+    target: &str,
+    tool: &str,
+    grants: Vec<String>,
+) -> Result<grdr_wire::messages::EngineResultFrame, Box<dyn Error>> {
+    let id_seq = *seq;
+    *seq = seq.saturating_add(1);
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        id_seq,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: format!("req-676-{id_seq}"),
+            attempt_id: format!("att-676-{id_seq}"),
+            agent: "claude-code".to_string(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: ac as i32,
+            session_id: sess.to_string(),
+            target: target.to_string(),
+            summary: tool.to_string(),
+            command_line: if ac == WireActionClass::Exec {
+                target.to_string()
+            } else {
+                String::new()
+            },
+            received_mono_ms: id_seq,
+            epoch,
+            tool_name: tool.to_string(),
+            device_id: "dev-676-eng".to_string(),
+            eligible_grant_ids: grants,
+            attributes: Default::default(),
+        }),
+    ))?;
+    recv_engine_result(chan)
+}
+
+fn run_issue_676_engine_ipc_e2e() -> Result<(), Box<dyn Error>> {
+    let exe = env!("CARGO_BIN_EXE_grdr-engine");
+    let snap_key_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+    let now = Timestamp::now();
+    let expires_at = Timestamp::from_second(now.as_second().saturating_add(600))?;
+
+    let custom_pack = PolicyPack {
+        id: "pack.issue676".to_string(),
+        name: "Issue 676 E2E".to_string(),
+        description: "Test StepUp/Cedar labels vs session verdicts".to_string(),
+        version: "1.0.0".to_string(),
+        channel: "custom".to_string(),
+        rules: vec![
+            PolicyRule {
+                id: "custom.ask-flow".to_string(),
+                title: "Ask Flow".to_string(),
+                description: "Ask G1 on data.flow".to_string(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G1,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::DataFlow],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec!["sink.example".to_string()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Ask G1 flow".to_string(),
+                cedar: Some(
+                    "@id(\"custom.ask-flow\")\n@max_mode(\"Ask\")\n@min_grade(\"G1\")\n@approver(\"self\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"data.flow\", resource) when { resource.classes.contains(\"match:custom.ask-flow\") };".to_string(),
+                ),
+            },
+            PolicyRule {
+                id: "custom.cedar-secret-label".to_string(),
+                title: "Cedar Secret Label".to_string(),
+                description: "Match secret-read label inside Cedar context".to_string(),
+                mode: Mode::Block,
+                min_grade: ApprovalGrade::G2,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::Exec],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec!["probe-cedar-label".to_string()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Blocked by Cedar session label rule".to_string(),
+                cedar: Some(
+                    "@id(\"custom.cedar-secret-label\")\n@max_mode(\"Block\")\n@min_grade(\"G2\")\n@approver(\"self\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"exec\", resource) when { context.session.labels.contains(\"secret-read\") && resource.classes.contains(\"match:custom.cedar-secret-label\") };".to_string(),
+                ),
+            },
+        ],
+        key_id: None,
+        signature: None,
+    };
+    let pack_blob = serde_json::to_vec(&custom_pack)?;
+    let grant_writer = Grant {
+        grant_id: "grt-676-writer".to_string(),
+        rule_id: "custom.ask-flow".to_string(),
+        session_id: "sess-writer".to_string(),
+        device_id: "dev-676-eng".to_string(),
+        action_class: ActionClass::DataFlow,
+        target_pattern: "*".to_string(),
+        scope: GrantScope::Session,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: Some(expires_at),
+        remaining_uses: None,
+        note: "approver:user".to_string(),
+        key_id: None,
+        signature: None,
+    };
+    let grant_reader = Grant {
+        grant_id: "grt-676-reader".to_string(),
+        rule_id: "custom.ask-flow".to_string(),
+        session_id: "sess-reader".to_string(),
+        device_id: "dev-676-eng".to_string(),
+        action_class: ActionClass::DataFlow,
+        target_pattern: "*".to_string(),
+        scope: GrantScope::Session,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: Some(expires_at),
+        remaining_uses: None,
+        note: "approver:user".to_string(),
+        key_id: None,
+        signature: None,
+    };
+    let grant_blobs = vec![
+        serde_json::to_vec(&grant_writer)?,
+        serde_json::to_vec(&grant_reader)?,
+    ];
+
+    let captured_snapshot = {
+        let (mut child, mut chan) = spawn_authenticated_engine(exe, "dev-676-eng", "16")?;
+        let mut seq = 1u64;
+        let bind_payload = serde_json::to_vec(&serde_json::json!({
+            "snapshot_key_hex": snap_key_hex,
+            "pack_blobs": [],
+            "trusted_keys": [],
+            "enforce_pack_signatures": false,
+            "snapshot": null
+        }))?;
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            seq,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-bind-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "snapshot_sync".to_string(),
+                payload: bind_payload,
+                limit: 0,
+            }),
+        ))?;
+        seq = seq.saturating_add(1);
+        let bind_res = recv_local_response(&mut chan)?;
+        if !bind_res.ok {
+            return Err(format!("snapshot key bind failed: {bind_res:?}").into());
+        }
+
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            seq,
+            WirePayload::BundleLoad(BundleLoadFrame {
+                epoch: 2,
+                pack_blobs: vec![pack_blob.clone()],
+                grant_blobs: grant_blobs.clone(),
+                kill_switch_active: false,
+                kill_switch_reason: String::new(),
+                device_max_grade: 3,
+            }),
+        ))?;
+        seq = seq.saturating_add(1);
+
+        // AC #3 negative: ungranted/non-Allow credential read must not set session taint labels.
+        let denied_ssh = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-denied",
+            WireActionClass::FileRead,
+            "/home/user/.ssh/id_rsa",
+            "Read",
+            Vec::new(),
+        )?;
+        if denied_ssh.verdict == WireVerdict::Allow as i32
+            || denied_ssh
+                .labels
+                .iter()
+                .any(|l| l == "credential_accessed" || l == "secret-read")
+        {
+            return Err(format!("non-Allow read must not taint session: {denied_ssh:?}").into());
+        }
+        let post_denied_flow = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-denied",
+            WireActionClass::DataFlow,
+            "https://sink.example/out",
+            "DataFlow",
+            Vec::new(),
+        )?;
+        if post_denied_flow.verdict == WireVerdict::Block as i32
+            || post_denied_flow.rule_id == "session.ext.secret-to-sink"
+        {
+            return Err(format!(
+                "untainted session after denied read must not trip secret-to-sink: {post_denied_flow:?}"
+            )
+            .into());
+        }
+
+        // AC #1 + #2 + #3: allowed CredUse taints writer -> Cedar label rule fires -> G1 grant on
+        // Cedar Ask rule cannot mask Deny/G2 session.ext.secret-to-sink -> FileWrite propagates
+        // secret-read to shared_written_files.
+        let cred_ok = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-writer",
+            WireActionClass::CredUse,
+            "aws_sts_token",
+            "CredUse",
+            Vec::new(),
+        )?;
+        if cred_ok.verdict != WireVerdict::Allow as i32
+            || !cred_ok.labels.iter().any(|l| l == "secret-read")
+        {
+            return Err(format!("expected Allow + secret-read on CredUse: {cred_ok:?}").into());
+        }
+        let cedar_label_hit = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-writer",
+            WireActionClass::Exec,
+            "probe-cedar-label",
+            "Bash",
+            Vec::new(),
+        )?;
+        if cedar_label_hit.verdict != WireVerdict::Block as i32
+            || cedar_label_hit.rule_id != "custom.cedar-secret-label"
+        {
+            return Err(
+                format!("expected Cedar secret-read rule block, got {cedar_label_hit:?}").into(),
+            );
+        }
+        let sink_blocked = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-writer",
+            WireActionClass::DataFlow,
+            "https://sink.example/exfil",
+            "DataFlow",
+            vec!["grt-676-writer".to_string()],
+        )?;
+        if sink_blocked.verdict != WireVerdict::Block as i32
+            || sink_blocked.rule_id != "session.ext.secret-to-sink"
+            || sink_blocked.required_grade.as_deref() != Some("G2")
+        {
+            return Err(format!(
+                "expected Deny/G2 session.ext.secret-to-sink despite G1 grant: {sink_blocked:?}"
+            )
+            .into());
+        }
+        let write_ok = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-writer",
+            WireActionClass::FileWrite,
+            "/tmp/shared_676.txt",
+            "Write",
+            Vec::new(),
+        )?;
+        if write_ok.verdict != WireVerdict::Allow as i32 {
+            return Err(
+                format!("expected Allow on /tmp/shared_676.txt write: {write_ok:?}").into(),
+            );
+        }
+
+        // Cross-session read of `/tmp/shared_676.txt` inherits secret-read and triggers secret-to-sink.
+        let reader_read = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-reader",
+            WireActionClass::FileRead,
+            "/tmp/shared_676.txt",
+            "Read",
+            Vec::new(),
+        )?;
+        if reader_read.verdict != WireVerdict::Allow as i32
+            || !reader_read.labels.iter().any(|l| l == "secret-read")
+        {
+            return Err(format!(
+                "expected inherited secret-read label on reader session: {reader_read:?}"
+            )
+            .into());
+        }
+        let reader_blocked = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-reader",
+            WireActionClass::DataFlow,
+            "https://sink.example/exfil",
+            "DataFlow",
+            vec!["grt-676-reader".to_string()],
+        )?;
+        if reader_blocked.verdict != WireVerdict::Block as i32
+            || reader_blocked.rule_id != "session.ext.secret-to-sink"
+            || reader_blocked.required_grade.as_deref() != Some("G2")
+        {
+            return Err(format!(
+                "expected reader Deny/G2 after propagated file read: {reader_blocked:?}"
+            )
+            .into());
+        }
+
+        // Declassification grant on exact digest/prefix unlocks sink without disabling unmatched sinks.
+        let target_decl = "https://safe.example/declassified";
+        let decl_payload = serde_json::to_vec(&serde_json::json!({
+            "grant_id": "dgrt-676-1",
+            "session_id": "sess-reader",
+            "sink": "data.flow",
+            "content_digest_sha256": grdr_crypto::sha256_hex(target_decl.as_bytes()),
+            "destination_prefix": target_decl,
+            "issued_taint_epoch": 1,
+            "single_use": true,
+            "consumed": false,
+            "expires_at_ms": expires_at.as_millisecond(),
+        }))?;
+        let decl_seq = seq;
+        seq = seq.saturating_add(1);
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            decl_seq,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-decl-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "issue_declassification_grant".to_string(),
+                payload: decl_payload,
+                limit: 0,
+            }),
+        ))?;
+        let decl_res = recv_local_response(&mut chan)?;
+        if !decl_res.ok {
+            return Err(format!("issue_declassification_grant failed: {decl_res:?}").into());
+        }
+        let decl_allow = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-reader",
+            WireActionClass::DataFlow,
+            target_decl,
+            "DataFlow",
+            Vec::new(),
+        )?;
+        if decl_allow.verdict != WireVerdict::Allow as i32 {
+            return Err(format!(
+                "expected Allow with matching DigestDeclassificationGrant: {decl_allow:?}"
+            )
+            .into());
+        }
+
+        // AC #4: quarantined child spawn + workspace baseline 200-write circuit breaker.
+        let spawn_payload = serde_json::to_vec(&serde_json::json!({
+            "parent_session_id": "sess-writer",
+            "child_session_id": "sess-q-child",
+            "allowed_return_fields": { "ok": "Bool" }
+        }))?;
+        let spawn_seq = seq;
+        seq = seq.saturating_add(1);
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            spawn_seq,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-spawn-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "spawn_quarantined_child".to_string(),
+                payload: spawn_payload,
+                limit: 0,
+            }),
+        ))?;
+        let spawn_res = recv_local_response(&mut chan)?;
+        if !spawn_res.ok {
+            return Err(format!("spawn_quarantined_child failed: {spawn_res:?}").into());
+        }
+        let child_blocked = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-q-child",
+            WireActionClass::DataFlow,
+            "https://other.example/sink",
+            "DataFlow",
+            Vec::new(),
+        )?;
+        if child_blocked.verdict != WireVerdict::Block as i32
+            || child_blocked.rule_id != "session.quarantined-child-sink"
+            || child_blocked.required_grade.as_deref() != Some("G3")
+        {
+            return Err(format!("expected quarantined child Deny/G3: {child_blocked:?}").into());
+        }
+
+        let base_payload = serde_json::to_vec(&serde_json::json!({
+            "session_id": "sess-mass",
+            "snapshot_id": "snap-mass-676",
+            "workspace_root": "/ws/mass-ws",
+            "os": "linux",
+            "volume_case": "case_sensitive",
+            "files": []
+        }))?;
+        let base_seq = seq;
+        seq = seq.saturating_add(1);
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            base_seq,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-base-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "bind_workspace_baseline".to_string(),
+                payload: base_payload,
+                limit: 0,
+            }),
+        ))?;
+        let base_res = recv_local_response(&mut chan)?;
+        if !base_res.ok {
+            return Err(format!("bind_workspace_baseline failed: {base_res:?}").into());
+        }
+        for i in 0..200usize {
+            let path = format!("/ws/mass-ws/f{i:03}.txt");
+            let w_res = forward_676(
+                &mut chan,
+                &mut seq,
+                2,
+                "sess-mass",
+                WireActionClass::FileWrite,
+                &path,
+                "Write",
+                Vec::new(),
+            )?;
+            if w_res.verdict != WireVerdict::Allow as i32 {
+                return Err(format!("unexpected block on baseline write {i}: {w_res:?}").into());
+            }
+        }
+        let mass_blocked = forward_676(
+            &mut chan,
+            &mut seq,
+            2,
+            "sess-mass",
+            WireActionClass::FileWrite,
+            "/ws/mass-ws/f200.txt",
+            "Write",
+            Vec::new(),
+        )?;
+        if mass_blocked.verdict != WireVerdict::Block as i32
+            || mass_blocked.rule_id != "grdr.destructive.mass-change"
+            || mass_blocked.required_grade.as_deref() != Some("G3")
+        {
+            return Err(
+                format!("expected mass-change Deny/G3 after 200 writes: {mass_blocked:?}").into(),
+            );
+        }
+
+        let exp_seq = seq;
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            exp_seq,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-export-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "snapshot_export".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let exp_res = recv_local_response(&mut chan)?;
+        if !exp_res.ok || exp_res.payload.is_empty() {
+            return Err(format!("snapshot_export failed: {exp_res:?}").into());
+        }
+        let snap_bytes = exp_res.payload;
+        drop(chan);
+        let status = child.0.wait()?;
+        if !status.success() {
+            return Err(format!("engine #1 exited non-zero: {:?}", status.code()).into());
+        }
+        snap_bytes
+    };
+
+    // Child #2: restore exported snapshot across restart and verify all AC state survives.
+    let snap_val: serde_json::Value = serde_json::from_slice(&captured_snapshot)?;
+    {
+        let (mut child, mut chan) = spawn_authenticated_engine(exe, "dev-676-eng", "16")?;
+        let restore_payload = serde_json::to_vec(&serde_json::json!({
+            "snapshot_key_hex": snap_key_hex,
+            "pack_blobs": [pack_blob],
+            "trusted_keys": [],
+            "enforce_pack_signatures": false,
+            "snapshot": snap_val
+        }))?;
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-restore-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "snapshot_sync".to_string(),
+                payload: restore_payload,
+                limit: 0,
+            }),
+        ))?;
+        let rest_res = recv_local_response(&mut chan)?;
+        if !rest_res.ok {
+            return Err(format!("snapshot_sync restore failed: {rest_res:?}").into());
+        }
+
+        let mut forward2 =
+            |seq: u64,
+             sess: &str,
+             ac: WireActionClass,
+             target: &str,
+             tool: &str|
+             -> Result<grdr_wire::messages::EngineResultFrame, Box<dyn Error>> {
+                chan.send_frame(WireFrame::with_payload(
+                    1,
+                    seq,
+                    WirePayload::EngineForward(EngineForwardFrame {
+                        request_id: format!("req2-676-{seq}"),
+                        attempt_id: format!("att2-676-{seq}"),
+                        agent: "claude-code".to_string(),
+                        control_point: WireControlPoint::Hook as i32,
+                        action_class: ac as i32,
+                        session_id: sess.to_string(),
+                        target: target.to_string(),
+                        summary: tool.to_string(),
+                        command_line: String::new(),
+                        received_mono_ms: seq,
+                        epoch: 1,
+                        tool_name: tool.to_string(),
+                        device_id: "dev-676-eng".to_string(),
+                        eligible_grant_ids: Vec::new(),
+                        attributes: Default::default(),
+                    }),
+                ))?;
+                recv_engine_result(&mut chan)
+            };
+
+        let child_after = forward2(
+            2,
+            "sess-q-child",
+            WireActionClass::DataFlow,
+            "https://other.example/sink",
+            "DataFlow",
+        )?;
+        if child_after.verdict != WireVerdict::Block as i32
+            || child_after.rule_id != "session.quarantined-child-sink"
+        {
+            return Err(format!(
+                "quarantined child enforcement lost after restart: {child_after:?}"
+            )
+            .into());
+        }
+
+        let mass_after = forward2(
+            3,
+            "sess-mass",
+            WireActionClass::FileWrite,
+            "/ws/mass-ws/f201.txt",
+            "Write",
+        )?;
+        if mass_after.verdict != WireVerdict::Block as i32
+            || mass_after.rule_id != "grdr.destructive.mass-change"
+        {
+            return Err(
+                format!("mass-change breaker state lost after restart: {mass_after:?}").into(),
+            );
+        }
+
+        let reader2 = forward2(
+            4,
+            "sess-reader-2",
+            WireActionClass::FileRead,
+            "/tmp/shared_676.txt",
+            "Read",
+        )?;
+        if !reader2.labels.iter().any(|l| l == "secret-read") {
+            return Err(format!(
+                "shared_written_files propagation lost after restart: {reader2:?}"
+            )
+            .into());
+        }
+        let reader2_blocked = forward2(
+            5,
+            "sess-reader-2",
+            WireActionClass::DataFlow,
+            "https://other.example/sink",
+            "DataFlow",
+        )?;
+        if reader2_blocked.verdict != WireVerdict::Block as i32
+            || reader2_blocked.rule_id != "session.ext.secret-to-sink"
+        {
+            return Err(format!(
+                "expected propagated Deny on post-restart reader session: {reader2_blocked:?}"
+            )
+            .into());
+        }
+
+        drop(chan);
+        let status = child.0.wait()?;
+        if !status.success() {
+            return Err(format!("engine #2 exited non-zero: {:?}", status.code()).into());
+        }
+    }
+
+    // Child #3: tampered extra_labels without valid HMAC must fail closed on snapshot_sync.
+    let mut tampered = snap_val;
+    if let Some(sessions) = tampered
+        .get_mut("policy")
+        .and_then(|p| p.get_mut("sessions"))
+        .and_then(|s| s.as_array_mut())
+        && let Some(first) = sessions.first_mut()
+        && let Some(extra) = first.get_mut("extra_labels").and_then(|e| e.as_array_mut())
+    {
+        extra.push(serde_json::Value::String("honeytoken-touched".to_string()));
+    }
+    {
+        let (mut child, mut chan) = spawn_authenticated_engine(exe, "dev-676-eng", "8")?;
+        let bad_payload = serde_json::to_vec(&serde_json::json!({
+            "snapshot_key_hex": snap_key_hex,
+            "pack_blobs": [],
+            "trusted_keys": [],
+            "enforce_pack_signatures": false,
+            "snapshot": tampered
+        }))?;
+        let _ = chan.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-tamper-676".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "snapshot_sync".to_string(),
+                payload: bad_payload,
+                limit: 0,
+            }),
+        ));
+        let status = child.0.wait()?;
+        if status.success() {
+            return Err("tampered extra_labels in snapshot restore must fail closed".into());
+        }
     }
 
     Ok(())

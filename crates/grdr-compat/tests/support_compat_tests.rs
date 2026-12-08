@@ -6,11 +6,14 @@ use std::path::PathBuf;
 
 use grdr_compat::{
     CODE_COMPAT_FORBIDDEN_JUMP, CODE_COMPAT_INVALID_CONTRACT, CODE_COMPAT_INVALID_RANGE,
-    CODE_COMPAT_UNSUPPORTED_VERSION, CompatMatrix, EMBEDDED_SUPPORT_TOML, ManifestCompatGraph,
-    ManifestComponentState, ManifestContractRange, NegotiationOutcome, NegotiationRequest,
-    ProtocolCapability, SemVer, VersionRange, diff_component_digests, evaluate_manifest_compat,
-    generate_upgrade_path_doc, load_embedded_support_contract, negotiate_compatibility,
-    parse_support_toml, validate_direct_transition, validate_hop_sequence,
+    CODE_COMPAT_UNSUPPORTED_VERSION, CompatMatrix, EMBEDDED_LIFECYCLE_TOML, EMBEDDED_SUPPORT_TOML,
+    ManifestCompatGraph, ManifestComponentState, ManifestContractRange, NegotiationOutcome,
+    NegotiationRequest, ProtocolCapability, SemVer, VersionRange, diff_component_digests,
+    evaluate_manifest_compat, evaluate_upgrade_preflight, generate_upgrade_path_doc,
+    generate_upgrade_path_doc_for_series, load_embedded_lifecycle_contract,
+    load_embedded_support_contract, load_embedded_upgrade_path_doc, negotiate_compatibility,
+    parse_lifecycle_toml, parse_support_toml, stepped_path_for, validate_direct_transition,
+    validate_hop_sequence,
 };
 
 const SERIES_MAJOR: u32 = 1;
@@ -36,8 +39,23 @@ fn semver_parse_and_range_matching_work() {
 #[test]
 fn support_toml_drives_compat_matrix_and_negotiation() {
     let support = load_embedded_support_contract().expect("parse embedded support.toml");
-    assert_eq!(support.release_policy.max_upgrade_minor_hop, 2);
-    assert_eq!(support.release_policy.lts_interval_minors, 12);
+    let lifecycle = load_embedded_lifecycle_contract().expect("parse embedded lifecycle.toml");
+    assert_eq!(support.lifecycle_contract, "lifecycle.toml");
+    assert_eq!(
+        lifecycle.upgrade_path_contract,
+        "contracts/upgrade-path.json"
+    );
+    assert_eq!(lifecycle.policy.max_upgrade_minor_hop, 2);
+    assert_eq!(lifecycle.policy.rollback_window_minors, 1);
+    assert_eq!(lifecycle.policy.lts_interval_minors, 12);
+    assert_eq!(lifecycle.sensor_skew.behind_minors, 2);
+    assert_eq!(lifecycle.sensor_skew.ahead_minors, 1);
+    assert_eq!(lifecycle.channels.default, "stable");
+    for ch in ["nightly", "canary", "beta", "stable", "lts", "airgap"] {
+        assert_eq!(lifecycle.resolve_channel(ch), Some(ch));
+    }
+    assert!(lifecycle.resolve_channel("broad").is_none());
+    assert!(lifecycle.resolve_channel("edge").is_none());
     assert_eq!(support.compatibility_matrix.wire_major, 1);
     assert_eq!(support.compatibility_matrix.schema_rev, 1);
     assert_eq!(
@@ -118,8 +136,8 @@ fn support_toml_drives_compat_matrix_and_negotiation() {
 
 #[test]
 fn upgrade_path_generator_matches_contract_and_refuses_all_forbidden_jumps() {
-    let support = load_embedded_support_contract().expect("parse embedded support.toml");
-    let doc = generate_upgrade_path_doc(&support, SERIES_MAJOR, SERIES_MAX_MINOR)
+    let lifecycle = load_embedded_lifecycle_contract().expect("parse embedded lifecycle.toml");
+    let doc = generate_upgrade_path_doc_for_series(&lifecycle, SERIES_MAJOR, 0, SERIES_MAX_MINOR)
         .expect("generate upgrade path doc");
     assert_eq!(doc.lts_minors, vec![12]);
     assert!(!doc.forbidden_jumps.is_empty());
@@ -163,6 +181,28 @@ fn upgrade_path_generator_matches_contract_and_refuses_all_forbidden_jumps() {
         CODE_COMPAT_FORBIDDEN_JUMP
     );
 
+    let active_doc = generate_upgrade_path_doc(&lifecycle).expect("generate active series doc");
+    assert!(active_doc.lts_minors.is_empty());
+    assert!(
+        validate_direct_transition(&active_doc, SemVer::new(0, 1, 0), SemVer::new(0, 3, 0)).is_ok()
+    );
+    assert_eq!(
+        validate_direct_transition(&active_doc, SemVer::new(0, 1, 0), SemVer::new(0, 4, 0))
+            .expect_err("0.1.0 -> 0.4.0 jump exceeds max hop 2")
+            .code(),
+        CODE_COMPAT_FORBIDDEN_JUMP
+    );
+    assert_eq!(
+        validate_direct_transition(&active_doc, SemVer::new(0, 1, 0), SemVer::new(0, 0, 1))
+            .expect_err("rollback below earliest declared line 0.1 must fail")
+            .code(),
+        CODE_COMPAT_FORBIDDEN_JUMP
+    );
+    assert!(
+        stepped_path_for(&active_doc, SemVer::new(0, 1, 0), SemVer::new(0, 4, 0))
+            .is_some_and(|p| p.hops == vec!["0.1.0", "0.3.0", "0.4.0"])
+    );
+
     let contract_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -173,14 +213,46 @@ fn upgrade_path_generator_matches_contract_and_refuses_all_forbidden_jumps() {
     let parsed: grdr_compat::UpgradePathDocument =
         serde_json::from_str(&raw).expect("valid contracts/upgrade-path.json");
     assert_eq!(
-        parsed, doc,
-        "contracts/upgrade-path.json must stay in sync with support.toml"
+        parsed, active_doc,
+        "contracts/upgrade-path.json must stay in sync with lifecycle.toml"
     );
+    assert_eq!(
+        load_embedded_upgrade_path_doc().expect("embedded upgrade-path.json parses"),
+        active_doc
+    );
+
+    let eval_ok = evaluate_upgrade_preflight(None, SemVer::new(0, 3, 0), None, true)
+        .expect("0.3.0 evaluation");
+    assert!(eval_ok.overall_compatible);
+    let eval_jump = evaluate_upgrade_preflight(None, SemVer::new(0, 4, 0), None, true)
+        .expect("0.4.0 direct evaluation");
+    assert!(!eval_jump.overall_compatible);
+    assert_eq!(
+        eval_jump.recommended_hops,
+        Some(vec![
+            SemVer::new(0, 1, 0),
+            SemVer::new(0, 3, 0),
+            SemVer::new(0, 4, 0),
+        ])
+    );
+    let eval_stepped = evaluate_upgrade_preflight(
+        None,
+        SemVer::new(0, 4, 0),
+        Some(&[
+            SemVer::new(0, 1, 0),
+            SemVer::new(0, 3, 0),
+            SemVer::new(0, 4, 0),
+        ]),
+        true,
+    )
+    .expect("stepped 0.4.0 evaluation");
+    assert!(eval_stepped.overall_compatible);
 }
 
 #[test]
 fn manifest_compat_graph_and_patch_digest_diff_enforce_contract_bounds() {
     let support = load_embedded_support_contract().expect("parse embedded support.toml");
+    let lifecycle = load_embedded_lifecycle_contract().expect("parse embedded lifecycle.toml");
     let mut contracts = BTreeMap::new();
     for c in &support.compatibility_matrix.contracts {
         contracts.insert(
@@ -204,12 +276,18 @@ fn manifest_compat_graph_and_patch_digest_diff_enforce_contract_bounds() {
         kubernetes_min: "1.35.0".into(),
         helm_min: SemVer::new(3, 19, 0),
     };
-    evaluate_manifest_compat(&support, &valid).expect("valid manifest compat passes");
+    evaluate_manifest_compat(&support, &lifecycle, &valid).expect("valid manifest compat passes");
+
+    let mut prerelease_valid = valid.clone();
+    prerelease_valid.min_upgrade_from = SemVer::new(0, 1, 0);
+    prerelease_valid.required_stops = Vec::new();
+    evaluate_manifest_compat(&support, &lifecycle, &prerelease_valid)
+        .expect("0.1 prerelease manifest compat passes");
 
     let mut bad_pack = valid.clone();
     bad_pack.pack_format = SemVer::new(2, 0, 0);
     assert_eq!(
-        evaluate_manifest_compat(&support, &bad_pack)
+        evaluate_manifest_compat(&support, &lifecycle, &bad_pack)
             .expect_err("unsupported pack_format")
             .code(),
         CODE_COMPAT_UNSUPPORTED_VERSION
@@ -218,7 +296,7 @@ fn manifest_compat_graph_and_patch_digest_diff_enforce_contract_bounds() {
     let mut bad_driver = valid.clone();
     bad_driver.driver_interface = SemVer::new(0, 9, 0);
     assert_eq!(
-        evaluate_manifest_compat(&support, &bad_driver)
+        evaluate_manifest_compat(&support, &lifecycle, &bad_driver)
             .expect_err("unsupported driver_interface")
             .code(),
         CODE_COMPAT_UNSUPPORTED_VERSION
@@ -227,7 +305,7 @@ fn manifest_compat_graph_and_patch_digest_diff_enforce_contract_bounds() {
     let mut bad_k8s = valid.clone();
     bad_k8s.kubernetes_min = "1.34.0".into();
     assert_eq!(
-        evaluate_manifest_compat(&support, &bad_k8s)
+        evaluate_manifest_compat(&support, &lifecycle, &bad_k8s)
             .expect_err("EOL k8s rejected")
             .code(),
         CODE_COMPAT_UNSUPPORTED_VERSION
@@ -272,6 +350,35 @@ fn manifest_compat_graph_and_patch_digest_diff_enforce_contract_bounds() {
 #[test]
 fn strict_support_toml_and_manifest_validation_fail_closed() {
     let support = load_embedded_support_contract().expect("parse embedded support.toml");
+    let lifecycle = load_embedded_lifecycle_contract().expect("parse embedded lifecycle.toml");
+
+    // Strict lifecycle.toml parser refuses unknown section, unknown key, duplicate key, invalid channel.
+    let bad_lc_section = format!("{EMBEDDED_LIFECYCLE_TOML}\n[evil_section]\nfoo = \"bar\"\n");
+    assert_eq!(
+        parse_lifecycle_toml(&bad_lc_section)
+            .expect_err("unknown lifecycle section rejected")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+    let bad_lc_key = EMBEDDED_LIFECYCLE_TOML.replacen(
+        "cadence = \"monthly\"",
+        "cadence = \"monthly\"\nextra = \"x\"",
+        1,
+    );
+    assert_eq!(
+        parse_lifecycle_toml(&bad_lc_key)
+            .expect_err("unknown lifecycle key rejected")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+    let bad_lc_channel =
+        EMBEDDED_LIFECYCLE_TOML.replacen("default = \"stable\"", "default = \"broad\"", 1);
+    assert_eq!(
+        parse_lifecycle_toml(&bad_lc_channel)
+            .expect_err("non-canonical default channel rejected")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
 
     // Strict support.toml parser refuses unknown section, unknown key, dup key, dup component, unescaped quote.
     let bad_section = format!("{EMBEDDED_SUPPORT_TOML}\n[evil_section]\nfoo = \"bar\"\n");
@@ -281,9 +388,10 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
             .code(),
         CODE_COMPAT_INVALID_CONTRACT
     );
-    let bad_key = EMBEDDED_SUPPORT_TOML.replace(
-        "cadence = \"monthly\"",
-        "cadence = \"monthly\"\nextra = \"x\"",
+    let bad_key = EMBEDDED_SUPPORT_TOML.replacen(
+        "min_kernel = \"5.10\"",
+        "min_kernel = \"5.10\"\nextra = \"x\"",
+        1,
     );
     assert_eq!(
         parse_support_toml(&bad_key)
@@ -291,9 +399,10 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
             .code(),
         CODE_COMPAT_INVALID_CONTRACT
     );
-    let dup_key = EMBEDDED_SUPPORT_TOML.replace(
-        "cadence = \"monthly\"",
-        "cadence = \"monthly\"\ncadence = \"weekly\"",
+    let dup_key = EMBEDDED_SUPPORT_TOML.replacen(
+        "min_kernel = \"5.10\"",
+        "min_kernel = \"5.10\"\nmin_kernel = \"6.1\"",
+        1,
     );
     assert_eq!(
         parse_support_toml(&dup_key)
@@ -321,7 +430,7 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
         CODE_COMPAT_INVALID_CONTRACT
     );
     let unescaped =
-        EMBEDDED_SUPPORT_TOML.replace("cadence = \"monthly\"", "cadence = \"mon\"thly\"");
+        EMBEDDED_SUPPORT_TOML.replacen("min_kernel = \"5.10\"", "min_kernel = \"5.\"10\"", 1);
     assert_eq!(
         parse_support_toml(&unescaped)
             .expect_err("unescaped interior quote rejected")
@@ -331,7 +440,7 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
 
     // Multiline arrays, trailing comma, escaped quotes/backslashes, and embedded commas parse cleanly.
     let multiline = EMBEDDED_SUPPORT_TOML
-        .replace("cadence = \"monthly\"", "cadence = \"month\\\"ly\\\\1\"")
+        .replacen("min_kernel = \"5.10\"", "min_kernel = \"5.\\\"10\\\\1\"", 1)
         .replace(
             "supported_versions = [\"1.35\", \"1.36\", \"1.37\"]",
             "supported_versions = [\n  \"1.35\",\n  \"1.36\",\n  \"1.37\",\n]",
@@ -374,7 +483,7 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
         },
     );
     assert_eq!(
-        evaluate_manifest_compat(&support, &widened_frozen)
+        evaluate_manifest_compat(&support, &lifecycle, &widened_frozen)
             .expect_err("widening frozen contract must fail")
             .code(),
         CODE_COMPAT_UNSUPPORTED_VERSION
@@ -389,7 +498,7 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
         },
     );
     assert_eq!(
-        evaluate_manifest_compat(&support, &inverted_contract)
+        evaluate_manifest_compat(&support, &lifecycle, &inverted_contract)
             .expect_err("inverted range must fail")
             .code(),
         CODE_COMPAT_INVALID_RANGE
@@ -397,18 +506,20 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
 
     let mut bad_from = valid.clone();
     bad_from.min_upgrade_from = SemVer::new(0, 9, 0);
-    assert!(evaluate_manifest_compat(&support, &bad_from).is_err());
+    assert!(evaluate_manifest_compat(&support, &lifecycle, &bad_from).is_err());
 
     let mut bad_stop = valid.clone();
     bad_stop.required_stops = vec![SemVer::new(1, 13, 0)];
-    assert!(evaluate_manifest_compat(&support, &bad_stop).is_err());
+    assert!(evaluate_manifest_compat(&support, &lifecycle, &bad_stop).is_err());
 
     let mut bad_k8s = valid;
     bad_k8s.kubernetes_min = "v1.35.foo".into();
-    assert!(evaluate_manifest_compat(&support, &bad_k8s).is_err());
+    assert!(evaluate_manifest_compat(&support, &lifecycle, &bad_k8s).is_err());
 
     // validate_direct_transition rejects bad doc schema, zero hop/interval, and explicit forbidden_jumps.
-    let mut doc = generate_upgrade_path_doc(&support, SERIES_MAJOR, SERIES_MAX_MINOR).unwrap();
+    let mut doc =
+        generate_upgrade_path_doc_for_series(&lifecycle, SERIES_MAJOR, 0, SERIES_MAX_MINOR)
+            .unwrap();
     let mut bad_schema = doc.clone();
     bad_schema.schema = "grdr.upgrade-path.v99".into();
     assert_eq!(
