@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::*;
-use crate::dir_guard::private_ephemeral_base_dir;
+use crate::dir_guard::{ensure_dir_secure, private_ephemeral_base_dir};
 use crate::enrolment_record::fixtures::{enrolled, record_json};
 use grdr_model::enrolment::FleetTrust;
 use jiff::Timestamp;

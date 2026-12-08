@@ -1265,7 +1265,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:25dc85d41867256e255be0e5591517d94b78f4b7604a5fa56a2aaee81b801886 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:76c9c32f4660349e1497f0d3fe7d33f3b27d305b535fe9d9247fe1ccd08c3fd5 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1287,7 +1287,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (669 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (670 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1733,6 +1733,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
+| `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -1961,7 +1962,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:79ae72751abbbefd0b35017e12832878dc6106657d6c3d076643d6ff5f0b5b4b -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:b84429400fec0f69967ccdf1cdabe26b6e45cd5877a3bacc938a4b4acc9d3a65 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1981,7 +1982,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (70 registered crates).
+Generated automatically from `contracts/architecture.toml` (71 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2052,6 +2053,7 @@ Generated automatically from `contracts/architecture.toml` (70 registered crates
 | `4` | `grdr-uplink` |
 | `4` | `grdr-wsl-guest` |
 | `4` | `grdr-wsl-plugin` |
+| `tool` | `grdr-cabi-testkit` |
 | `tool` | `grdr-conformance` |
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |

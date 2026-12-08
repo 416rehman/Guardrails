@@ -661,3 +661,143 @@ async fn siem_sink_reaches_an_internal_range_only_once_the_organisation_allows_i
         .expect("allowed range delivers");
     assert!(matches!(delivered, DeliveryOutcome::Delivered { .. }));
 }
+
+fn read_pb_varint(input: &mut &[u8]) -> Option<u64> {
+    let mut value = 0_u64;
+    let mut shift = 0_u32;
+    loop {
+        let (&byte, rest) = input.split_first()?;
+        *input = rest;
+        let low = u64::from(byte & 0x7F);
+        value |= low.checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift = shift.checked_add(7)?;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+fn decode_pb_fields<'a>(mut input: &'a [u8]) -> Vec<(u64, u64, &'a [u8])> {
+    let mut out: Vec<(u64, u64, &'a [u8])> = Vec::new();
+    while !input.is_empty() {
+        let tag = read_pb_varint(&mut input).expect("valid protobuf tag");
+        let field_num = tag >> 3;
+        let wire_type = tag & 0x07;
+        match wire_type {
+            0 => {
+                read_pb_varint(&mut input).expect("valid varint");
+                out.push((field_num, wire_type, &[]));
+            }
+            1 => {
+                let (slice, rest) = input.split_at_checked(8).expect("valid fixed64");
+                input = rest;
+                out.push((field_num, wire_type, slice));
+            }
+            2 => {
+                let raw_len = read_pb_varint(&mut input).expect("valid length");
+                let len = usize::try_from(raw_len).expect("length fits usize");
+                let (slice, rest) = input.split_at_checked(len).expect("valid payload slice");
+                input = rest;
+                out.push((field_num, wire_type, slice));
+            }
+            other => panic!("unexpected protobuf wire type {other}"),
+        }
+    }
+    out
+}
+
+fn decode_pb_kv(kv_bytes: &[u8]) -> (String, String) {
+    let mut key = String::new();
+    let mut val = String::new();
+    for (field_num, wire_type, payload) in decode_pb_fields(kv_bytes) {
+        assert_eq!(wire_type, 2, "KeyValue fields must be length-delimited");
+        if field_num == 1 {
+            key = String::from_utf8(payload.to_vec()).expect("utf8 key");
+        } else if field_num == 2 {
+            for (val_field, val_wire, val_payload) in decode_pb_fields(payload) {
+                if val_field == 1 {
+                    assert_eq!(val_wire, 2);
+                    val = String::from_utf8(val_payload.to_vec()).expect("utf8 value");
+                }
+            }
+        }
+    }
+    (key, val)
+}
+
+#[test]
+fn otlp_protobuf_uses_resource_field_one_and_log_record_field_six_for_attributes() {
+    let manifest = find_mapping_manifest("ocsf", Some("1.9")).expect("ocsf manifest");
+    let env = build_stream_envelope(
+        "finding",
+        "fnd-pb-1",
+        7,
+        "org_default",
+        false,
+        manifest.schema_ref(),
+        json!({"time": 1_700_000_000_000_i64, "severity_id": 4}),
+        "2026-12-02T00:00:00Z",
+    );
+
+    let bytes = encode_otlp_logs_protobuf(&[env]);
+    let req_fields = decode_pb_fields(&bytes);
+    let [(_, _, res_logs)] = req_fields.as_slice() else {
+        panic!("expected one ResourceLogs message");
+    };
+
+    let mut resource_attrs = Vec::new();
+    let mut resource_unexpected_field_6 = false;
+    let mut scope_name = None;
+    let mut log_attrs = Vec::new();
+
+    for (rl_field, _, rl_bytes) in decode_pb_fields(res_logs) {
+        if rl_field == 1 {
+            for (res_field, _, kv_bytes) in decode_pb_fields(rl_bytes) {
+                if res_field == 1 {
+                    resource_attrs.push(decode_pb_kv(kv_bytes));
+                } else if res_field == 6 {
+                    resource_unexpected_field_6 = true;
+                }
+            }
+        } else if rl_field == 2 {
+            for (sl_field, _, sl_bytes) in decode_pb_fields(rl_bytes) {
+                if sl_field == 1 {
+                    for (sc_field, _, sc_bytes) in decode_pb_fields(sl_bytes) {
+                        if sc_field == 1 {
+                            scope_name = Some(String::from_utf8(sc_bytes.to_vec()).expect("utf8"));
+                        }
+                    }
+                } else if sl_field == 2 {
+                    for (lr_field, wire, lr_bytes) in decode_pb_fields(sl_bytes) {
+                        if lr_field == 6 {
+                            assert_eq!(wire, 2);
+                            log_attrs.push(decode_pb_kv(lr_bytes));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(!resource_unexpected_field_6);
+    assert_eq!(
+        resource_attrs,
+        vec![(
+            "service.name".to_owned(),
+            crate::redaction::embedded_brand_identity()
+                .product_uid
+                .clone(),
+        )]
+    );
+    assert_eq!(scope_name.as_deref(), Some("grdr.export"));
+    assert_eq!(
+        log_attrs,
+        vec![
+            ("grdr.dedup_key".to_owned(), "finding:fnd-pb-1:7".to_owned()),
+            ("grdr.stream".to_owned(), "finding".to_owned()),
+        ]
+    );
+}

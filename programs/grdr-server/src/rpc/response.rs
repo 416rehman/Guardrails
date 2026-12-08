@@ -283,6 +283,7 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
         request,
         |state, auth, req: ListAuditEventsRequest| async move {
             require_tenant_console(&auth)?;
+            state.prune_support_retention().await;
             let entries = {
                 let data = state.inner.read().await;
                 state.audit_snapshot(&data)?

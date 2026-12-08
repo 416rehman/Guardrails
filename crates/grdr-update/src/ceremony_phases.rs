@@ -14,12 +14,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
+use crate::ceremony_verify::{check_root_lifetime, verify_sign_request};
 use crate::project_root_layout::{check_project_root_separation, project_roles};
 use crate::tuf_types::{
     RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
     TufRootKind, TufSignature, canonical_json, canonical_sha256, decode_ed25519_pubkey,
     sign_metadata, verify_role_signatures,
 };
+use crate::updater_limits::ceremony_limits;
+
+pub(crate) const SECONDS_PER_DAY: i64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CeremonyContribution {
@@ -45,6 +49,36 @@ pub struct DraftSignature {
     pub ceremony_id: String,
     pub root_sha256: String,
     pub signature: TufSignature,
+}
+
+#[derive(Clone, Copy)]
+pub struct SignDraftRequest<'a> {
+    pub draft: &'a RootDraft,
+    pub expected: &'a RootDraft,
+    pub role: &'a str,
+    pub environment: &'a str,
+    pub keypair: &'a SigningKeypair,
+    pub now: Timestamp,
+    pub expires_days: u32,
+    pub env_contribution_digests: &'a BTreeMap<String, String>,
+}
+
+impl CeremonyContribution {
+    pub(crate) fn normalized(&self) -> Self {
+        Self {
+            ceremony_id: self.ceremony_id.trim().to_owned(),
+            root_kind: self.root_kind,
+            role: self.role.trim().to_owned(),
+            environment: self.environment.trim().to_owned(),
+            key_id: self.key_id.trim().to_owned(),
+            public_key_b64: self.public_key_b64.trim().to_owned(),
+            algorithm: self.algorithm,
+        }
+    }
+
+    pub fn sha256(&self) -> Result<String, UpdateError> {
+        Ok(canonical_sha256(&canonical_json(&self.normalized())?))
+    }
 }
 
 impl RootDraft {
@@ -169,60 +203,26 @@ pub fn draft_deployment_root(
     )
 }
 
-/// Signs `draft` as the custodian `role` in `environment`. The signer re-derives the draft it
-/// agreed to (`expected`, from its own ceremony id, kind, threshold and expiry over the draft's
-/// contributions) and signs only if the two are identical, so the job that assembled the draft
-/// cannot slip in another layout, threshold or expiry. Only a root key in its own contribution
-/// signs.
-pub fn sign_draft(
-    draft: &RootDraft,
-    expected: &RootDraft,
-    role: &str,
-    environment: &str,
-    keypair: &SigningKeypair,
-) -> Result<DraftSignature, UpdateError> {
-    if draft != expected {
-        return Err(UpdateError::MixAndMatchDetected(
-            "draft root differs from the root this ceremony's terms produce from its contributions"
-                .into(),
-        ));
-    }
-    let own = draft
-        .contributions
-        .iter()
-        .find(|c| c.role == role.trim())
-        .ok_or_else(|| {
-            UpdateError::UnauthorizedRoot(format!("draft root has no `{role}` contribution"))
-        })?;
-    if normalize_env(&own.environment) != normalize_env(environment) {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "`{role}` contributed from `{}`, not `{environment}`",
-            own.environment
-        )));
-    }
-    if own.key_id != keypair.key_id() || own.public_key_b64 != keypair.public_key_b64() {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "the key held for `{role}` is not the key `{role}` contributed"
-        )));
-    }
-    let signs_root = draft
-        .root
-        .roles
-        .get(&TufRole::Root)
-        .is_some_and(|r| r.key_ids.iter().any(|k| k == keypair.key_id()));
-    if !signs_root {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "`{role}` holds no root key of this draft"
-        )));
-    }
-    let mut signed = sign_metadata(draft.root.clone(), &[keypair])?;
+/// Signs `req.draft` as the custodian `req.role` in `req.environment`. The signer checks the
+/// draft's clock skew, lifetime, identity against `req.expected`, and every contribution of its
+/// own environment against verified digests before signing.
+pub fn sign_draft(req: &SignDraftRequest<'_>) -> Result<DraftSignature, UpdateError> {
+    let own_contribution = contribute(
+        &req.expected.ceremony_id,
+        req.expected.root.root_kind,
+        req.role,
+        req.environment,
+        req.keypair,
+    )?;
+    verify_sign_request(req, &own_contribution)?;
+    let mut signed = sign_metadata(req.draft.root.clone(), &[req.keypair])?;
     let signature = signed
         .signatures
         .pop()
         .ok_or_else(|| UpdateError::InvalidSignature("signing produced no signature".into()))?;
     Ok(DraftSignature {
-        ceremony_id: draft.ceremony_id.clone(),
-        root_sha256: draft.root_sha256()?,
+        ceremony_id: req.draft.ceremony_id.clone(),
+        root_sha256: req.draft.root_sha256()?,
         signature,
     })
 }
@@ -331,12 +331,8 @@ fn check_draft_inputs(
             "ceremony_id cannot be empty".into(),
         ));
     }
-    if expires <= now {
-        return Err(UpdateError::MetadataExpired {
-            role: "root".into(),
-            expired_at: expires.to_string(),
-        });
-    }
+    let max_days = ceremony_limits()?.max_root_expires_days;
+    check_root_lifetime(expires, now, max_days)?;
     let mut seen_key_ids: BTreeSet<&str> = BTreeSet::new();
     let mut seen_pubkeys: BTreeSet<[u8; 32]> = BTreeSet::new();
     for c in contributions {
@@ -388,15 +384,7 @@ fn finish_draft(
 ) -> Result<RootDraft, UpdateError> {
     let normalized: Vec<CeremonyContribution> = contributions
         .iter()
-        .map(|c| CeremonyContribution {
-            ceremony_id: c.ceremony_id.trim().to_owned(),
-            root_kind: c.root_kind,
-            role: c.role.trim().to_owned(),
-            environment: c.environment.trim().to_owned(),
-            key_id: c.key_id.clone(),
-            public_key_b64: c.public_key_b64.trim().to_owned(),
-            algorithm: c.algorithm,
-        })
+        .map(CeremonyContribution::normalized)
         .collect();
     let keys = normalized
         .iter()

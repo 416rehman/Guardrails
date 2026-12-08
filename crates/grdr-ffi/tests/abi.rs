@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The exported engine C ABI against `contracts/abi/grdr.*`. The description writer is shared
-//! with `grdr-fastpath-ffi`, so both crates produce the same artifact shape.
+//! The exported engine C ABI against `contracts/abi/grdr.*`. Generated and verified with
+//! `grdr-cabi-testkit`, so every C-ABI crate produces the same artifact shape.
 
 #![cfg(target_pointer_width = "64")]
 
-#[macro_use]
-#[path = "../../grdr-fastpath-ffi/tests/abi_support/mod.rs"]
-mod abi_support;
-
 use std::ffi::c_char;
+use std::path::Path;
 
-use abi_support::{Abi, ConstDesc};
+use grdr_cabi_testkit::{Abi, ConstDesc, abi_fn};
 use grdr_ffi::{
     MAX_FFI_JSON_BYTES, grdr_ffi_essentials_pack_json, grdr_ffi_eval_json, grdr_ffi_free_string,
 };
@@ -39,7 +36,8 @@ fn declared_abi() -> Abi {
 
 #[test]
 fn the_checked_in_abi_files_match_the_exported_surface() {
-    declared_abi().check_files("grdr").unwrap();
+    let abi_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/abi");
+    declared_abi().check_files(&abi_dir, "grdr").unwrap();
 }
 
 /// An export added to the crate without a declaration in `declared_abi` would never reach the

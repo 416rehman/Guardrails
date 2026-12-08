@@ -22,7 +22,7 @@ mod content_rules;
 pub mod decode;
 mod decode_pipe;
 pub use grdr_model::deflate;
-mod exec_tokenize;
+pub(crate) mod exec_tokenize;
 mod limits_schema;
 pub mod mcp_diff;
 mod mcp_schema;
