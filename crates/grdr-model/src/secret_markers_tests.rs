@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use grdr_core::analyze::content::FindingDetectorKind;
-use grdr_core::analyze::pack_lists::{ContentRecogniserCatalog, default_content_recognisers};
-
+use crate::content_recognisers::{
+    ContentRecogniserCatalog, FindingDetectorKind, default_content_recognisers,
+};
 use crate::redaction::redact_with_loaded_markers;
 use crate::*;
 
@@ -16,7 +16,7 @@ fn catalogue() -> ContentRecogniserCatalog {
     default_content_recognisers().expect("recognisers").clone()
 }
 
-fn pack_from(markers_yaml: &str) -> Result<SecretMarkerPack, ExportError> {
+fn pack_from(markers_yaml: &str) -> Result<SecretMarkerPack, SecretMarkerError> {
     SecretMarkerPack::from_marker_list(markers_yaml, catalogue())
 }
 
@@ -282,7 +282,7 @@ fn empty_quoted_literals_nested_json_and_already_scrubbed_values_are_preserved()
 
 #[test]
 fn an_unavailable_marker_list_sends_no_field_content() {
-    let failed = Err(ExportError::SecretMarkers("unreadable".to_owned()));
+    let failed = Err(SecretMarkerError("unreadable".to_owned()));
     let out = redact_with_loaded_markers(
         "Bearer opaque-token-123 and other text",
         RedactionPolicy::StrictP8,
@@ -290,9 +290,9 @@ fn an_unavailable_marker_list_sends_no_field_content() {
     );
     assert_eq!(out, "[redacted len=38]");
     assert!(
-        ExportError::SecretMarkers("x".to_owned())
+        SecretMarkerError("x".to_owned())
             .to_string()
-            .starts_with("GRDR-EXP-0006")
+            .starts_with("GRDR-MODEL-0002")
     );
 }
 
@@ -346,9 +346,9 @@ fn malformed_marker_lists_are_rejected() {
         );
         let detail = pack_from(&yaml).expect_err(expected).to_string();
         let has_expected = detail.contains(expected);
-        let has_code = detail.starts_with("GRDR-EXP-0006");
+        let has_code = detail.starts_with("GRDR-MODEL-0002");
         assert!(has_expected, "missing expected detail `{expected}`");
-        assert!(has_code, "missing GRDR-EXP-0006 for `{expected}`");
+        assert!(has_code, "missing GRDR-MODEL-0002 for `{expected}`");
     }
 }
 
@@ -357,4 +357,101 @@ fn a_catalogue_without_secret_recognisers_is_rejected() {
     let pii_only = "format: grdr.content-recognisers.v1\npack_id: t\nrecognisers:\n  - id: us_ssn\n    detector_kind: pii\n    rule_kind: us_ssn\n    regex: '\\b\\d{3}-\\d{2}-\\d{4}\\b'\n";
     let catalogue = ContentRecogniserCatalog::from_yaml(pii_only).expect("catalogue");
     assert!(SecretMarkerPack::from_marker_list(MARKERS_YAML, catalogue).is_err());
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn gzip_stored(payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x03];
+    let len = u16::try_from(payload.len()).expect("test gzip payload fits u16");
+    let nlen = !len;
+    out.push(0x01); // BFINAL=1, BTYPE=00 stored block
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&nlen.to_le_bytes());
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&crc32_ieee(payload).to_le_bytes());
+    let isize_val = u32::try_from(payload.len()).expect("test isize");
+    out.extend_from_slice(&isize_val.to_le_bytes());
+    out
+}
+
+#[test]
+fn encoded_secrets_across_base64_hex_percent_and_gzip_return_unlocated_and_redact() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let pack = pack_from(MARKERS_YAML).expect("pack");
+    let secret = format!("sk-proj-{}", "A1b2C3d4".repeat(4));
+    let b64 = STANDARD.encode(secret.as_bytes());
+    let hex_str: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+    let pct_recogniser = secret.replace('-', "%2D");
+    let pct_bearer = format!("Bearer%20{}", "AbCdEf01".repeat(3));
+    let gz = gzip_stored(secret.as_bytes());
+    let b64_gz = STANDARD.encode(&gz);
+    let pct_gz: String = gz.iter().map(|b| format!("%{b:02x}")).collect();
+
+    for (label, encoded) in [
+        ("base64", b64),
+        ("hex", hex_str),
+        ("url_percent_recogniser", pct_recogniser),
+        ("url_percent_auth_scheme", pct_bearer),
+        ("base64_gzip", b64_gz),
+        ("url_percent_gzip", pct_gz),
+    ] {
+        assert_eq!(
+            pack.find_secret_spans(&encoded),
+            SecretSpans::Unlocated,
+            "{label} should resolve as SecretSpans::Unlocated"
+        );
+        assert_eq!(
+            pack.scrub(&encoded),
+            pack.replacement,
+            "{label} scrub must fail closed"
+        );
+        assert_eq!(
+            redact_untrusted_text(&encoded, RedactionPolicy::StrictP8),
+            pack.replacement,
+            "{label} redact_untrusted_text must not leak encoded secret"
+        );
+    }
+
+    let max_scan = crate::content_recognisers::content_max_scan_bytes();
+    let oversized = "x".repeat(max_scan.saturating_add(1));
+    assert_eq!(pack.find_secret_spans(&oversized), SecretSpans::Unlocated);
+    assert_eq!(
+        redact_untrusted_text(&oversized, RedactionPolicy::StrictP8),
+        pack.replacement
+    );
+
+    // Base64-wrapped empty-block gzip bomb fits under scan bound but exceeds deflate budget -> Unlocated.
+    let mut gz_bomb = vec![0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0xFF];
+    for _ in 0..300 {
+        gz_bomb.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+    }
+    gz_bomb.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
+    gz_bomb.extend_from_slice(&crc32_ieee(b"").to_le_bytes());
+    gz_bomb.extend_from_slice(&0_u32.to_le_bytes());
+    let b64_gz_bomb = STANDARD.encode(&gz_bomb);
+    assert!(b64_gz_bomb.len() < max_scan);
+    assert_eq!(pack.find_secret_spans(&b64_gz_bomb), SecretSpans::Unlocated);
+    assert_eq!(
+        redact_untrusted_text(&b64_gz_bomb, RedactionPolicy::StrictP8),
+        pack.replacement
+    );
+
+    let safe_pct = "https://example.com/search?q=hello%20world";
+    assert_eq!(pack.find_secret_spans(safe_pct), SecretSpans::None);
 }

@@ -10,7 +10,7 @@ use grdr_proto::descriptor::{
 };
 
 use crate::descriptor_env::lint_err;
-use crate::schema_compare::FieldSnapshot;
+use crate::schema_compare::{FieldSnapshot, MapEntrySnapshot};
 use crate::{LintError, LintFinding};
 
 pub(crate) type ForeignLeaf = (String, i32, i32, String, String);
@@ -142,6 +142,7 @@ pub(crate) fn check_field_rules(
         ));
     }
 
+    let mut map_entry = None;
     if field.label == FieldLabel::Repeated
         && field.kind == FieldType::Message
         && let Some(entry_desc) = map_entries.get(&field.type_name)
@@ -164,7 +165,8 @@ pub(crate) fn check_field_rules(
                 "SL01: native payload map must be tagged DATA_CLASS_CONTENT",
             ));
         }
-        if let Some(key_field) = entry_desc.fields.iter().find(|f| f.number == 1)
+        let key_field = entry_desc.fields.iter().find(|f| f.number == 1);
+        if let Some(key_field) = key_field
             && !matches!(
                 key_field.kind,
                 FieldType::Int32
@@ -187,7 +189,8 @@ pub(crate) fn check_field_rules(
                 "SL05: invalid map key type (must be integral, bool, or string)",
             ));
         }
-        if let Some(val_field) = entry_desc.fields.iter().find(|f| f.number == 2) {
+        let val_field = entry_desc.fields.iter().find(|f| f.number == 2);
+        if let Some(val_field) = val_field {
             if FORBIDDEN_ANY_STRUCT_TYPES.contains(&val_field.type_name.as_str()) {
                 findings.push(lint_err(
                     "GRDR-LINT-0002",
@@ -202,6 +205,16 @@ pub(crate) fn check_field_rules(
                     "SL03: map<K, float/double> cannot carry (policy_readable)",
                 ));
             }
+        }
+        if let (Some(kf), Some(vf)) = (key_field, val_field) {
+            let value_type_name = matches!(vf.kind, FieldType::Message | FieldType::Enum)
+                .then(|| vf.type_name.trim_start_matches('.').to_owned())
+                .filter(|s| !s.is_empty());
+            map_entry = Some(MapEntrySnapshot {
+                key_type: field_type_slug(kf.kind).to_owned(),
+                value_type: field_type_slug(vf.kind).to_owned(),
+                value_type_name,
+            });
         }
     }
 
@@ -302,6 +315,7 @@ pub(crate) fn check_field_rules(
         } else {
             field.oneof_index
         },
+        map_entry,
     });
     if let Some(leaves) = foreign_leaves.get(&field.type_name) {
         for (leaf_name, leaf_num, leaf_wt, leaf_label, leaf_type) in leaves {
@@ -320,6 +334,7 @@ pub(crate) fn check_field_rules(
                 label: leaf_label.clone(),
                 type_name: leaf_type.clone(),
                 oneof_index: None,
+                map_entry: None,
             });
         }
     }
@@ -410,5 +425,29 @@ pub(crate) fn map_wire_type(kind: FieldType) -> i32 {
         FieldType::Sint32 => 17,
         FieldType::Sint64 => 18,
         FieldType::Unknown(other) => other,
+    }
+}
+
+fn field_type_slug(kind: FieldType) -> &'static str {
+    match kind {
+        FieldType::Double => "double",
+        FieldType::Float => "float",
+        FieldType::Int64 => "int64",
+        FieldType::Uint64 => "uint64",
+        FieldType::Int32 => "int32",
+        FieldType::Fixed64 => "fixed64",
+        FieldType::Fixed32 => "fixed32",
+        FieldType::Bool => "bool",
+        FieldType::String => "string",
+        FieldType::Group => "group",
+        FieldType::Message => "message",
+        FieldType::Bytes => "bytes",
+        FieldType::Uint32 => "uint32",
+        FieldType::Enum => "enum",
+        FieldType::Sfixed32 => "sfixed32",
+        FieldType::Sfixed64 => "sfixed64",
+        FieldType::Sint32 => "sint32",
+        FieldType::Sint64 => "sint64",
+        FieldType::Unknown(_) => "unknown",
     }
 }

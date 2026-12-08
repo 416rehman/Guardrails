@@ -2577,7 +2577,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "grdr-core",
  "grdr-crypto",
  "grdr-egress",
  "grdr-model",
@@ -2888,13 +2887,16 @@ dependencies = [
 name = "grdr-model"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grdr-crypto",
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.0",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
  "uuid",
 ]
 

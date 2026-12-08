@@ -13,7 +13,8 @@ Everyone who writes Rust in this repository, and anyone embedding the decision e
 - API shapes for devices, sessions, findings, rules and approvals, and a conversion layer to the wire messages in [`grdr-proto`](../grdr-proto/).
 - A small query model for hunting through events (`query_ir`, `query_catalog`).
 - Signing helpers for Receipts and a coded error type (`CodedError`).
-- Helpers that keep untrusted text out of logs (`log_safe`).
+- Bounded multi-layer payload decoding (`decode`, `decode_layers`, `deflate`), deterministic secret detection (`secret_markers`), and untrusted-text redaction (`redaction`, `log_safe`).
+- Schema-driven two-stage capture filtering (`capture_filter`) enforcing field dispositions (`withheld`, `redacted`, `digest_only`, `pseudonymous`, `full`) and emitting `Redaction` metadata.
 
 ## Use it
 

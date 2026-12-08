@@ -88,6 +88,7 @@ pub enum QueryCellKind {
 #[serde(rename_all = "camelCase", default)]
 pub struct QueryCellValue {
     #[prost(oneof = "QueryCellKind", tags = "1, 2, 3, 4")]
+    #[serde(flatten)]
     pub kind: Option<QueryCellKind>,
 }
 

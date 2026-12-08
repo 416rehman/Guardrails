@@ -26,7 +26,6 @@ pub mod sigma;
 mod sigma_fields;
 pub mod types;
 pub mod yaml;
-pub mod yaml_scalar;
 
 use std::collections::BTreeMap;
 

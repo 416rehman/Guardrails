@@ -3,7 +3,8 @@
 
 //! Independent 5-way privacy class commitment verification (`04-15`).
 
-use grdr_model::{CommitmentClass, FiveWayCommitments, capture_schema};
+pub use grdr_model::withheld_classes_for_capture_level;
+use grdr_model::{CommitmentClass, FiveWayCommitments};
 
 use super::sha256::{constant_time_eq, sha256_framed};
 use super::types::{AuditVerifyError, normalize_prefixed_digest};
@@ -12,16 +13,6 @@ const COMMITMENT_DOMAIN: &[u8] = b"grdr.audit.commit.v1\0";
 const COMMITMENT_ROOT_DOMAIN: &[u8] = b"grdr.audit.commitments.v1\0";
 pub const MIN_COMMITMENT_SALT_BYTES: usize = 16;
 pub const MAX_COMMITMENT_SALT_BYTES: usize = 64;
-
-#[must_use]
-pub fn withheld_classes_for_capture_level(level: &str) -> Option<Vec<CommitmentClass>> {
-    let spec = capture_schema::find_capture_level(level)?;
-    let list = CommitmentClass::ALL
-        .into_iter()
-        .filter(|&cls| spec.for_class(cls) == capture_schema::CaptureDisposition::Withheld)
-        .collect();
-    Some(list)
-}
 
 fn commit_err(
     line: usize,

@@ -8,8 +8,6 @@ pub mod containers;
 pub mod mapping;
 pub mod redaction;
 pub mod replay;
-pub mod secret_markers;
-mod secret_spans;
 pub mod signatures;
 pub mod sinks;
 pub mod syslog;
@@ -17,8 +15,6 @@ pub mod webhook_sink;
 
 #[cfg(test)]
 mod export_tests;
-#[cfg(test)]
-mod secret_markers_tests;
 
 use std::sync::Mutex;
 
@@ -41,6 +37,8 @@ pub use containers::{
     format_security_lake_object_key, generate_splunk_cim_knowledge_objects,
     write_ocsf13_parquet_object,
 };
+pub use grdr_model::secret_markers;
+pub use grdr_model::{SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers};
 pub use mapping::{
     ExportMappingManifest, MappingSchemaRef, downconvert_ocsf19_to_13, embedded_mapping_manifests,
     find_mapping_manifest, map_receipt_with_manifest, receipt_to_ocsf19_with_identity,
@@ -53,7 +51,6 @@ pub use replay::{
     LakeReplayBatch, LakeReplayPlan, deliver_syslog_rfc5425, format_syslog_message,
     replay_lake_records,
 };
-pub use secret_markers::{SecretMarkerPack, SecretSpans, default_secret_markers};
 pub use signatures::{
     AwsSigV4Credentials, DEFAULT_WEBHOOK_TOLERANCE_SECS, StandardWebhookHeaders,
     WebhookSigningScheme, sign_aws_sigv4_put, sign_standard_webhook_ed25519,
@@ -86,6 +83,12 @@ pub enum ExportError {
     Transient(String),
     #[error("GRDR-EXP-0006: secret marker list rejected: {0}")]
     SecretMarkers(String),
+}
+
+impl From<SecretMarkerError> for ExportError {
+    fn from(err: SecretMarkerError) -> Self {
+        Self::SecretMarkers(err.0)
+    }
 }
 
 impl From<EgressError> for ExportError {
