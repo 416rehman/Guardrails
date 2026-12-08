@@ -98,6 +98,7 @@ struct Execution {
     state: AppState,
     parts: Parts,
     enc: WireEncoding,
+    replay: Replay,
     canonical_bytes: Vec<u8>,
 }
 
