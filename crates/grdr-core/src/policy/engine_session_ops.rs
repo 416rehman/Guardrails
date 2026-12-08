@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Engine session slot allocation, quarantined child spawning, baseline binding, cache insertion,
+//! and grant consumption handlers (`D-28`, `D-54`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use grdr_model::eval::{CacheScope, ObligationKind, add_seconds};
+use grdr_model::{ActionAttempt, GrantScope, Mode, TimelockAllowance, Verdict};
+use jiff::Timestamp;
+
+use super::PolicyError;
+use super::caps::{Obligation, control_point_caps_without_hold};
+use super::engine::{CachedVerdictEntry, Engine, MAX_TRACKED_SESSIONS};
+use super::engine_snapshot::build_receipt;
+use super::engine_types::EngineOutput;
+use super::matrix::degrade_verdict;
+use crate::session::SessionRuleState;
+use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};
+use crate::session::file_labels::{
+    apply_labels_to_session, collect_enforcing_labels_from_parts,
+    extract_file_candidates_from_attempt,
+};
+use crate::session::taint::{DigestDeclassificationGrant, ReturnFieldSchema, TwoAxisTaintState};
+
+const CACHE_TTL_SECONDS: i64 = 60;
+const MAX_CACHE_ENTRIES: usize = 1024;
+
+impl Engine {
+    pub fn session_state(&self, session_id: &str) -> Option<&SessionRuleState> {
+        self.sessions.get(session_id)
+    }
+
+    pub fn shared_written_files(&self) -> &crate::session::file_labels::WrittenFileLabels {
+        &self.shared_written_files
+    }
+
+    pub(crate) fn allocate_session_slot(&mut self, session_id: &str, now: Timestamp) -> bool {
+        if !self.sessions.contains_key(session_id) && self.sessions.len() >= MAX_TRACKED_SESSIONS {
+            let evict_id = self
+                .session_lru_seq
+                .iter()
+                .filter(|(sid, _)| !self.frozen_sessions.contains(*sid))
+                .min_by_key(|(_, seq)| **seq)
+                .map(|(sid, _)| sid.clone())
+                .or_else(|| {
+                    self.sessions
+                        .keys()
+                        .find(|sid| !self.frozen_sessions.contains(*sid))
+                        .cloned()
+                });
+            let Some(oldest) = evict_id else {
+                let _ = now;
+                return false;
+            };
+            self.sessions.remove(&oldest);
+            self.session_lru_seq.remove(&oldest);
+            self.session_label_epochs.remove(&oldest);
+            self.session_last_taint_at.remove(&oldest);
+            self.approval_streaks.remove(&oldest);
+            self.grants.retain(|g| {
+                !(g.session_id == oldest
+                    && matches!(g.scope, GrantScope::Once | GrantScope::Session))
+            });
+            let live_gids: BTreeSet<&str> =
+                self.grants.iter().map(|g| g.grant_id.as_str()).collect();
+            self.grant_label_epochs
+                .retain(|gid, _| live_gids.contains(gid.as_str()));
+        }
+        self.lru_counter = self.lru_counter.saturating_add(1);
+        self.session_lru_seq
+            .insert(session_id.to_owned(), self.lru_counter);
+        true
+    }
+
+    pub(crate) fn step_spawn_quarantined_child(
+        &mut self,
+        parent_session_id: String,
+        child_session_id: String,
+        allowed_return_fields: BTreeMap<String, ReturnFieldSchema>,
+        now: Timestamp,
+    ) -> Result<EngineOutput, PolicyError> {
+        if !self.allocate_session_slot(&parent_session_id, now) {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: "session.quarantined-child-sink".into(),
+                detail: "session table saturated before spawning quarantined child".into(),
+            });
+        }
+        let parent_exists = self.sessions.contains_key(&parent_session_id);
+        let child_new = !self.sessions.contains_key(&child_session_id);
+        if parent_exists && child_new && self.sessions.len() >= MAX_TRACKED_SESSIONS {
+            let _ = self.allocate_session_slot(&child_session_id, now);
+        }
+        let sub = {
+            let parent = self
+                .sessions
+                .entry(parent_session_id.clone())
+                .or_insert_with(|| SessionRuleState::new(parent_session_id.clone()));
+            parent
+                .taint
+                .spawn_quarantined_child(
+                    &parent_session_id,
+                    &child_session_id,
+                    allowed_return_fields,
+                )
+                .map_err(|detail| PolicyError::ValidationFailed {
+                    rule_id: "session.quarantined-child-sink".into(),
+                    detail: detail.into(),
+                })?
+        };
+        if !self.allocate_session_slot(&child_session_id, now) {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: "session.quarantined-child-sink".into(),
+                detail: "session table saturated before registering child session".into(),
+            });
+        }
+        let child_state = self
+            .sessions
+            .entry(child_session_id.clone())
+            .or_insert_with(|| SessionRuleState::new(child_session_id.clone()));
+        child_state
+            .taint
+            .quarantined_children
+            .insert(child_session_id.clone(), sub.clone());
+        let child_labels = collect_enforcing_labels_from_parts(
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &TwoAxisTaintState {
+                taint_epoch: sub.inherited_taint_epoch,
+                integrity: sub.inherited_integrity.clone(),
+                confidentiality: sub.inherited_confidentiality.clone(),
+                quarantined_children: BTreeMap::new(),
+                declassification_grants: Default::default(),
+                consumed_grant_ids: BTreeSet::new(),
+                consumed_grant_order: Default::default(),
+            },
+            MassChangeBreakerState::Normal,
+        );
+        apply_labels_to_session(
+            &child_labels,
+            &mut child_state.labels,
+            &mut child_state.extra_labels,
+            &mut child_state.taint,
+        );
+        self.bump_session_epoch(&child_session_id, now);
+        self.verdict_cache.clear();
+        self.session_state_seq = self.session_state_seq.saturating_add(1);
+        Ok(EngineOutput::QuarantinedChildSpawned {
+            child: Box::new(sub),
+            session_state_seq: self.session_state_seq,
+        })
+    }
+
+    pub(crate) fn step_bind_workspace_baseline(
+        &mut self,
+        session_id: String,
+        tracker: WorkspaceBaselineTracker,
+        now: Timestamp,
+    ) -> Result<EngineOutput, PolicyError> {
+        if !self.allocate_session_slot(&session_id, now) {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: "grdr.destructive.mass-change".into(),
+                detail: "session table saturated before binding baseline".into(),
+            });
+        }
+        let entry = self
+            .sessions
+            .entry(session_id.clone())
+            .or_insert_with(|| SessionRuleState::new(session_id.clone()));
+        entry.bind_workspace_baseline(tracker);
+        if entry.breaker_state == MassChangeBreakerState::TrippedPausedForRestore {
+            self.bump_session_epoch(&session_id, now);
+        }
+        self.verdict_cache.clear();
+        self.session_state_seq = self.session_state_seq.saturating_add(1);
+        Ok(EngineOutput::StateAdvanced {
+            session_state_seq: self.session_state_seq,
+        })
+    }
+
+    pub(crate) fn step_issue_declassification_grant(
+        &mut self,
+        grant: DigestDeclassificationGrant,
+        now: Timestamp,
+    ) -> Result<EngineOutput, PolicyError> {
+        let sid = grant.session_id.trim().to_owned();
+        if sid.is_empty() || !self.allocate_session_slot(&sid, now) {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: "session.ext.secret-to-sink".into(),
+                detail: "invalid session or capacity exhausted for declassification grant".into(),
+            });
+        }
+        let entry = self
+            .sessions
+            .entry(sid.clone())
+            .or_insert_with(|| SessionRuleState::new(sid));
+        entry
+            .taint
+            .issue_declassification_grant(grant)
+            .map_err(|detail| PolicyError::ValidationFailed {
+                rule_id: "session.ext.secret-to-sink".into(),
+                detail: detail.into(),
+            })?;
+        self.verdict_cache.clear();
+        self.session_state_seq = self.session_state_seq.saturating_add(1);
+        Ok(EngineOutput::StateAdvanced {
+            session_state_seq: self.session_state_seq,
+        })
+    }
+
+    pub(crate) fn bump_session_epoch(&mut self, session_id: &str, now: Timestamp) {
+        let next_epoch = self
+            .session_label_epochs
+            .get(session_id)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.session_label_epochs
+            .insert(session_id.to_owned(), next_epoch);
+        self.session_last_taint_at
+            .entry(session_id.to_owned())
+            .and_modify(|prev| *prev = (*prev).max(now))
+            .or_insert(now);
+    }
+
+    pub(crate) fn prepare_session_cache_and_labels(
+        &self,
+        attempt: &ActionAttempt,
+        options: &mut super::request::RequestBuildOptions,
+    ) -> bool {
+        if !self.shared_written_files.paths.is_empty()
+            || !self.shared_written_files.digests.is_empty()
+        {
+            let analysis = crate::analyze::classify_target(attempt.action_class, &attempt.target);
+            let baseline_ref = self
+                .sessions
+                .get(&attempt.session_id)
+                .and_then(|s| s.baseline.as_ref());
+            let candidates = extract_file_candidates_from_attempt(attempt, &analysis, baseline_ref);
+            let shared_labels = self
+                .shared_written_files
+                .lookup_for_candidates(&candidates, options.content_sha256.as_deref());
+            options.extra_session_labels.extend(shared_labels);
+        }
+        self.sessions.get(&attempt.session_id).is_some_and(|s| {
+            !s.labels.is_empty()
+                || !s.extra_labels.is_empty()
+                || !s.taint.integrity.is_empty()
+                || !s.taint.confidentiality.is_empty()
+                || s.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
+                || s.baseline.as_ref().is_some_and(|b| {
+                    b.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
+                })
+                || s.taint
+                    .quarantined_children
+                    .contains_key(&attempt.session_id)
+                || !s.taint.declassification_grants.is_empty()
+        }) || !options.extra_session_labels.is_empty()
+            || matches!(
+                attempt.action_class,
+                grdr_model::ActionClass::FileWrite
+                    | grdr_model::ActionClass::FileDelete
+                    | grdr_model::ActionClass::CredUse
+                    | grdr_model::ActionClass::NetRequest
+                    | grdr_model::ActionClass::NetConnect
+                    | grdr_model::ActionClass::McpCall
+                    | grdr_model::ActionClass::DataFlow
+                    | grdr_model::ActionClass::LlmRequest
+            )
+    }
+
+    pub(crate) fn consume_evaluated_grants(
+        &mut self,
+        consumed_grant_ids: &[String],
+        session_id: &str,
+        now: Timestamp,
+    ) -> Result<(), PolicyError> {
+        self.spent_once_grants.retain(|_, exp| *exp > now);
+        let pending_once_spends = consumed_grant_ids
+            .iter()
+            .filter(|gid| {
+                self.grants.iter().any(|g| {
+                    g.grant_id == **gid
+                        && g.scope == GrantScope::Once
+                        && g.remaining_uses.is_none_or(|n| n <= 1)
+                }) && !self.spent_once_grants.contains_key(*gid)
+            })
+            .count();
+        if self
+            .spent_once_grants
+            .len()
+            .saturating_add(pending_once_spends)
+            > super::engine::MAX_SPENT_TOMBSTONES
+        {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: "policy.tombstone-capacity".into(),
+                detail: "Spent once-grant tombstone capacity saturated (fail-closed).".into(),
+            });
+        }
+        for used_gid in consumed_grant_ids {
+            if let Some(idx) = self.grants.iter().position(|g| g.grant_id == *used_gid)
+                && let Some(grant) = self.grants.get_mut(idx)
+            {
+                grant.consume_use();
+                let exhausted_once =
+                    grant.scope == GrantScope::Once && grant.remaining_uses == Some(0);
+                if exhausted_once {
+                    let spent = self.grants.remove(idx);
+                    self.grant_label_epochs.remove(&spent.grant_id);
+                    let exp = spent
+                        .expires_at
+                        .unwrap_or_else(|| add_seconds(now, 86_400 * 365 * 10));
+                    self.spent_once_grants.insert(spent.grant_id, exp);
+                }
+            }
+        }
+        let _ = session_id;
+        Ok(())
+    }
+
+    pub(crate) fn insert_cache_entry(
+        &mut self,
+        cache_key: String,
+        receipt: &grdr_model::DecisionReceipt,
+        executed_verb: grdr_model::ExecutedVerb,
+        now: Timestamp,
+    ) {
+        if self.verdict_cache.len() >= MAX_CACHE_ENTRIES {
+            self.verdict_cache.retain(|_, v| v.expires_at > now);
+            if self.verdict_cache.len() >= MAX_CACHE_ENTRIES
+                && let Some(lru_key) = self
+                    .verdict_cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used_seq)
+                    .map(|(k, _)| k.clone())
+            {
+                self.verdict_cache.remove(&lru_key);
+            }
+        }
+        self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
+        let expires_at = add_seconds(now, CACHE_TTL_SECONDS);
+        self.verdict_cache.insert(
+            cache_key,
+            CachedVerdictEntry {
+                scope: CacheScope::Session,
+                expires_at,
+                last_used_seq: self.cache_lru_counter,
+                verdict: receipt.verdict,
+                would_be: receipt.would_be,
+                rule_id: receipt.rule_id.clone(),
+                pack_id: receipt.pack_id.clone(),
+                mode_applied: receipt.mode_applied,
+                reason: receipt.reason.clone(),
+                next_step: receipt.next_step.clone(),
+                executed_verb,
+            },
+        );
+    }
+
+    pub(crate) fn finish_fail_closed(
+        &mut self,
+        attempt: ActionAttempt,
+        rule_id: &str,
+        pack_id: &str,
+        reason: &str,
+        next_step: &str,
+        now: Timestamp,
+    ) -> EngineOutput {
+        let label_epoch = self
+            .session_label_epochs
+            .get(&attempt.session_id)
+            .copied()
+            .unwrap_or(0);
+        self.record_session_outcome(&attempt, None, Verdict::Deny, label_epoch, now);
+        let caps = control_point_caps_without_hold(attempt.control_point);
+        let executed_verb =
+            degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
+        let receipt = build_receipt(
+            &attempt,
+            Verdict::Deny,
+            None,
+            Some(rule_id.into()),
+            Some(pack_id.into()),
+            Some(Mode::Block),
+            None,
+            reason.into(),
+            next_step.into(),
+            now,
+        );
+        EngineOutput::Evaluated {
+            receipt: Box::new(receipt),
+            consumed_grant_ids: Vec::new(),
+            executed_verb,
+            obligations: vec![Obligation {
+                kind: ObligationKind::Receipt,
+                rule_id: Some(rule_id.into()),
+                detail: "Record fail-closed DecisionReceipt.".into(),
+            }],
+            retry_token: None,
+            required_grade: None,
+            local_click_eligible: false,
+            modified_attempt: None,
+            cache_hit: false,
+            session_state_seq: self.session_state_seq,
+        }
+    }
+}

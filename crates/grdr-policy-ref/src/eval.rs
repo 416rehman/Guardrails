@@ -9,13 +9,16 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, CommandParseStatus, Grant, KillSwitchState, Mode,
-    PolicyPack, PolicyRule, SessionLabel, Verdict,
+    ActionAttempt, ActionClass, CommandParseStatus, Grant, KillSwitchState, Mode, PolicyPack,
+    PolicyRule, SessionLabel, Verdict,
 };
 
 use crate::cedar_stub::{
     grant_satisfies_rule_ref, rule_approver, rule_effective_min_grade, rule_effective_mode,
     rule_is_final, validate_inline_cedar_stub,
+};
+use crate::eval_match::{
+    consume_matching_grants, evaluate_synthetic_step_up_ref, rule_matches_attempt,
 };
 use crate::normalize::{TargetSignals, analyze_attempt_signals, normalize_target_for_match};
 
@@ -69,8 +72,8 @@ impl RefSessionState {
 
         if self.labels.contains(&SessionLabel::CredentialAccessed) && is_outbound {
             return Some((
-                "session.tainted-exfil-escalation",
-                "Outbound network or data flow attempted after sensitive credential access in this session.",
+                "session.ext.cred-net-escalation",
+                "Outbound network connection attempted after sensitive credential access in this session.",
             ));
         }
         if self.labels.contains(&SessionLabel::UntrustedWebFetched)
@@ -107,7 +110,9 @@ impl RefSessionState {
     ) {
         self.event_seq = self.event_seq.saturating_add(1);
 
-        if attempt.action_class == ActionClass::CredUse || signals.sensitive_credential {
+        if verdict == Verdict::Allow
+            && (attempt.action_class == ActionClass::CredUse || signals.sensitive_credential)
+        {
             self.labels.insert(SessionLabel::CredentialAccessed);
         }
 
@@ -120,10 +125,12 @@ impl RefSessionState {
             if self.labels.contains(&SessionLabel::CredentialAccessed) {
                 self.labels.insert(SessionLabel::TaintedExfilRisk);
             }
-            if matches!(
-                attempt.action_class,
-                ActionClass::NetRequest | ActionClass::NetConnect
-            ) {
+            if verdict == Verdict::Allow
+                && matches!(
+                    attempt.action_class,
+                    ActionClass::NetRequest | ActionClass::NetConnect
+                )
+            {
                 self.labels.insert(SessionLabel::UntrustedWebFetched);
             }
         }
@@ -413,88 +420,4 @@ pub fn evaluate_ref_with_session(
 
     session_state.record_outcome(attempt, &signals, decision.verdict);
     decision
-}
-
-fn consume_matching_grants(consumed_ids: &[String], grants: &mut [Grant]) {
-    for gid in consumed_ids {
-        if let Some(grant) = grants.iter_mut().find(|g| &g.grant_id == gid) {
-            grant.consume_use();
-        }
-    }
-}
-
-fn evaluate_synthetic_step_up_ref(
-    attempt: &ActionAttempt,
-    grants: &mut [Grant],
-    rule_id: &str,
-    reason: &str,
-    now: Timestamp,
-) -> ReferenceDecision {
-    if let Some(grant) = grants
-        .iter_mut()
-        .find(|g| g.rule_id == rule_id && g.grade >= ApprovalGrade::G1 && g.matches(attempt, now))
-    {
-        let grant_id = grant.grant_id.clone();
-        grant.consume_use();
-        return ReferenceDecision {
-            verdict: Verdict::Allow,
-            would_be: Some(Verdict::StepUp),
-            rule_id: Some(rule_id.into()),
-            pack_id: Some("session".into()),
-            mode_applied: Some(Mode::Ask),
-            grant_id: Some(grant_id.clone()),
-            reason: format!("Allowed by active approval grant {grant_id}."),
-        };
-    }
-
-    ReferenceDecision {
-        verdict: Verdict::StepUp,
-        would_be: None,
-        rule_id: Some(rule_id.into()),
-        pack_id: Some("session".into()),
-        mode_applied: Some(Mode::Ask),
-        grant_id: None,
-        reason: reason.into(),
-    }
-}
-
-fn rule_matches_attempt(rule: &PolicyRule, attempt: &ActionAttempt) -> bool {
-    if !rule.matcher.action_classes.is_empty()
-        && !rule.matcher.action_classes.contains(&attempt.action_class)
-    {
-        return false;
-    }
-    if !rule.matcher.agents.is_empty() {
-        let agent_norm = attempt.agent_name.trim().to_ascii_lowercase();
-        let agent_hit = rule
-            .matcher
-            .agents
-            .iter()
-            .any(|a| a.trim().to_ascii_lowercase() == agent_norm);
-        if !agent_hit {
-            return false;
-        }
-    }
-
-    let raw_lower = attempt.target.replace('\\', "/").to_ascii_lowercase();
-    let (norm_target, _) = normalize_target_for_match(attempt.action_class, &attempt.target);
-    let norm_lower = norm_target.to_ascii_lowercase();
-
-    if rule.id == "essentials.privilege-elevation" && attempt.action_class == ActionClass::Elevate {
-        return true;
-    }
-
-    if rule.matcher.target_prefixes.is_empty() && rule.matcher.target_contains.is_empty() {
-        return true;
-    }
-
-    let prefix_hit = rule.matcher.target_prefixes.iter().any(|prefix| {
-        let p = prefix.replace('\\', "/").to_ascii_lowercase();
-        !p.is_empty() && (raw_lower.starts_with(&p) || norm_lower.starts_with(&p))
-    });
-    let contains_hit = rule.matcher.target_contains.iter().any(|needle| {
-        let n = needle.replace('\\', "/").to_ascii_lowercase();
-        !n.is_empty() && (raw_lower.contains(&n) || norm_lower.contains(&n))
-    });
-    prefix_hit || contains_hit
 }

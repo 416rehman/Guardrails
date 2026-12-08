@@ -5,15 +5,19 @@
 
 pub mod baseline;
 mod baseline_guard;
+pub mod enforcing_labels;
+pub mod file_labels;
 pub mod graph;
 pub mod hops;
 pub mod join;
 pub mod k_join;
 pub mod lifecycle;
+mod outcome;
 pub mod outward;
 pub mod reconcile;
 pub mod replay;
 pub mod rules;
+mod rules_parse;
 pub mod taint;
 mod taint_validate;
 
@@ -59,17 +63,18 @@ pub use reconcile::{
 pub use replay::{attach_session_labels, replay_session_states, replay_session_states_checked};
 
 use crate::analyze::TargetAnalysis;
-use crate::session::baseline::{
-    MASS_CHANGE_THRESHOLD_DEFAULT, MassChangeBreakerState, WorkspaceBaselineTracker,
+use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};
+use crate::session::file_labels::{
+    WrittenFileLabels, collect_enforcing_labels_from_parts, extract_file_candidates_from_attempt,
+};
+use crate::session::outcome::{
+    advance_action_clock_and_history, apply_executed_file_mutation,
+    apply_executed_read_and_tag_labels,
 };
 use crate::session::rules::{DynamicSessionEscalation, SessionRuleSet};
-use crate::session::taint::{ConfidentialityAxis, IntegrityTaintAxis, TwoAxisTaintState};
+use crate::session::taint::{IntegrityTaintAxis, TwoAxisTaintState};
 
 const REPEATED_DENIALS_THRESHOLD: u32 = 2;
-const MAX_ACTION_HISTORY_PER_CLASS: usize = 2_048;
-const MAX_ACTION_HISTORY_SECS: i64 = 3_600;
-const MASS_CHANGE_WINDOW_SECS: i64 = 60;
-const MAX_OVERWRITES_IN_WINDOW: usize = 2_000;
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct SessionRuleState {
@@ -83,6 +88,7 @@ pub struct SessionRuleState {
     pub pending_future_ts: Option<i64>,
     pub baseline: Option<WorkspaceBaselineTracker>,
     pub breaker_state: MassChangeBreakerState,
+    pub written_files: WrittenFileLabels,
     pub replay_coverage_gaps: Vec<String>,
     pub denial_count: u32,
     pub step_up_count: u32,
@@ -135,6 +141,64 @@ impl SessionRuleState {
         self.baseline = Some(tracker);
     }
 
+    /// Returns all active deterministic enforcing labels visible to Cedar and session rules.
+    #[must_use]
+    pub fn enforcing_cedar_labels(&self) -> BTreeSet<String> {
+        collect_enforcing_labels_from_parts(
+            &self.labels,
+            &self.extra_labels,
+            &self.taint,
+            self.effective_breaker_state(),
+        )
+    }
+
+    /// Returns enforcing labels plus labels attached to written files referenced by `attempt`.
+    #[must_use]
+    pub fn enforcing_cedar_labels_for_attempt(
+        &self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+    ) -> BTreeSet<String> {
+        let mut labels = self.enforcing_cedar_labels();
+        let file_labels =
+            self.file_labels_for_attempt(attempt, analysis, external_files, content_sha256);
+        labels.extend(file_labels);
+        labels
+    }
+
+    fn effective_breaker_state(&self) -> MassChangeBreakerState {
+        if self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
+            || self
+                .baseline
+                .as_ref()
+                .is_some_and(|b| b.breaker_state == MassChangeBreakerState::TrippedPausedForRestore)
+        {
+            MassChangeBreakerState::TrippedPausedForRestore
+        } else {
+            MassChangeBreakerState::Normal
+        }
+    }
+
+    fn file_labels_for_attempt(
+        &self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+    ) -> BTreeSet<String> {
+        let candidates =
+            extract_file_candidates_from_attempt(attempt, analysis, self.baseline.as_ref());
+        let mut out = self
+            .written_files
+            .lookup_for_candidates(&candidates, content_sha256);
+        if let Some(ext) = external_files {
+            out.extend(ext.lookup_for_candidates(&candidates, content_sha256));
+        }
+        out
+    }
+
     /// Evaluates dynamic rules loaded from `packs/essentials/session-rules.yaml` + extended rules.
     pub fn evaluate_dynamic(
         &self,
@@ -142,9 +206,10 @@ impl SessionRuleState {
         attempt: &ActionAttempt,
         analysis: &TargetAnalysis,
     ) -> Option<DynamicSessionEscalation> {
+        let enforcing = self.enforcing_cedar_labels();
         rules.evaluate_with_history(
             &self.labels,
-            &self.extra_labels,
+            &enforcing,
             attempt,
             analysis,
             &self.action_history,
@@ -158,12 +223,19 @@ impl SessionRuleState {
         attempt: &ActionAttempt,
         analysis: &TargetAnalysis,
     ) -> Option<DynamicSessionEscalation> {
-        if self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
-            || self
-                .baseline
-                .as_ref()
-                .is_some_and(|b| b.breaker_state == MassChangeBreakerState::TrippedPausedForRestore)
-        {
+        self.pre_evaluate_verdict_escalation_with_files(attempt, analysis, None, None)
+    }
+
+    /// Evaluates session verdict escalation including labels inherited from session-written files.
+    #[must_use]
+    pub fn pre_evaluate_verdict_escalation_with_files(
+        &self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+    ) -> Option<DynamicSessionEscalation> {
+        if self.effective_breaker_state() == MassChangeBreakerState::TrippedPausedForRestore {
             return Some(DynamicSessionEscalation {
                 rule_id: "grdr.destructive.mass-change".into(),
                 verdict: Verdict::Deny,
@@ -190,7 +262,19 @@ impl SessionRuleState {
             });
         }
         let default_rules = SessionRuleSet::load_default_dynamic();
-        self.evaluate_dynamic(&default_rules, attempt, analysis)
+        let enforcing = self.enforcing_cedar_labels_for_attempt(
+            attempt,
+            analysis,
+            external_files,
+            content_sha256,
+        );
+        default_rules.evaluate_with_history(
+            &self.labels,
+            &enforcing,
+            attempt,
+            analysis,
+            &self.action_history,
+        )
     }
 
     pub fn pre_evaluate_escalation(
@@ -264,115 +348,36 @@ impl SessionRuleState {
         analysis: &TargetAnalysis,
         verdict: Verdict,
     ) {
-        let had_prior_events = self.event_seq > 0;
-        self.event_seq = self.event_seq.saturating_add(1);
-        let raw_sec = attempt.timestamp.as_second();
-        let prev_latest = self.latest_ts_sec;
-        // Guard active rolling windows against backward clock regression, single spikes, and alternating jumps.
-        let mut is_future_outlier =
-            had_prior_events && raw_sec.saturating_sub(prev_latest) > MAX_ACTION_HISTORY_SECS;
-        if is_future_outlier {
-            if let Some(pending) = self.pending_future_ts
-                && raw_sec >= pending.saturating_sub(MASS_CHANGE_WINDOW_SECS)
-                && raw_sec.saturating_sub(pending) <= MAX_ACTION_HISTORY_SECS
-            {
-                self.latest_ts_sec = prev_latest.max(pending.max(raw_sec));
-                self.pending_future_ts = None;
-                is_future_outlier = false;
-            } else {
-                self.pending_future_ts = Some(raw_sec);
-            }
-        } else {
-            self.latest_ts_sec = if had_prior_events {
-                prev_latest.max(raw_sec)
-            } else {
-                raw_sec
-            };
-            self.pending_future_ts = None;
-        }
-        let anchor_sec = if is_future_outlier {
-            prev_latest
-        } else {
-            self.latest_ts_sec
-        };
+        let _ = self.record_outcome_with_context(attempt, analysis, verdict, None, None, false);
+    }
 
-        let recorded_ts = if !had_prior_events {
-            raw_sec
-        } else if is_future_outlier {
-            prev_latest
-        } else {
-            raw_sec.max(prev_latest)
-        };
-        let hist = self
-            .action_history
-            .entry(attempt.action_class.as_str().to_owned())
-            .or_default();
-        hist.push_back(recorded_ts);
-        if !is_future_outlier {
-            let cutoff = anchor_sec.saturating_sub(MAX_ACTION_HISTORY_SECS);
-            hist.retain(|&ts| ts >= cutoff);
-        }
-        while hist.len() > MAX_ACTION_HISTORY_PER_CLASS {
-            hist.pop_front();
-        }
+    /// Records an attempt outcome with optional external written-file index, digest, and observed flag.
+    ///
+    /// Allow-dependent read/write labels apply only on `Verdict::Allow` or explicit `observed` replay.
+    /// Returns any newly labelled written file entry `(normalized_path, digest, labels)`.
+    pub fn record_outcome_with_context(
+        &mut self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        verdict: Verdict,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+        observed: bool,
+    ) -> Option<(String, Option<String>, BTreeSet<String>)> {
+        let (recorded_ts, anchor_sec, is_future_outlier) =
+            advance_action_clock_and_history(self, attempt);
 
-        if attempt.action_class == ActionClass::CredUse
-            || analysis.risk_tags.iter().any(|t| {
-                matches!(
-                    t.as_str(),
-                    "sensitive-credential" | "content.secret" | "secret.present" | "dlp.secret"
-                )
-            })
-        {
-            self.labels.insert(SessionLabel::CredentialAccessed);
-            self.extra_labels.insert("secret-read".into());
-            self.taint
-                .record_confidentiality(ConfidentialityAxis::SecretRead);
-        }
+        let effect_executed = observed || verdict == Verdict::Allow;
+        let mut newly_written_file = None;
 
-        for tag in &analysis.risk_tags {
-            match tag.as_str() {
-                "sensitive:confidential" | "sensitive-confidential" => {
-                    self.extra_labels.insert("sensitive-confidential".into());
-                    self.taint
-                        .record_confidentiality(ConfidentialityAxis::SensitiveConfidential);
-                }
-                "sensitive:secret" | "sensitive-secret" | "content.secret" | "secret.present"
-                | "dlp.secret" => {
-                    self.extra_labels.insert("sensitive-secret".into());
-                    self.taint
-                        .record_confidentiality(ConfidentialityAxis::SensitiveSecret);
-                }
-                "sensitive:regulated" | "sensitive-regulated" => {
-                    self.extra_labels.insert("sensitive-regulated".into());
-                    self.taint
-                        .record_confidentiality(ConfidentialityAxis::SensitiveRegulated);
-                }
-                "honeytoken-touched" | "honeytoken" => {
-                    self.extra_labels.insert("honeytoken-touched".into());
-                    self.taint
-                        .record_confidentiality(ConfidentialityAxis::HoneytokenTouched);
-                }
-                "untrusted-mcp" => {
-                    self.extra_labels.insert("untrusted-mcp".into());
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
-                }
-                "untrusted-repo" => {
-                    self.extra_labels.insert("untrusted-repo".into());
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedRepo);
-                }
-                "untrusted-paste" => {
-                    self.extra_labels.insert("untrusted-paste".into());
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedPaste);
-                }
-                _ => {}
-            }
+        if effect_executed {
+            apply_executed_read_and_tag_labels(
+                self,
+                attempt,
+                analysis,
+                external_files,
+                content_sha256,
+            );
         }
 
         let is_outbound = matches!(
@@ -390,95 +395,39 @@ impl SessionRuleState {
             {
                 self.labels.insert(SessionLabel::TaintedExfilRisk);
             }
-            if matches!(
-                attempt.action_class,
-                ActionClass::NetRequest | ActionClass::NetConnect
-            ) {
-                self.labels.insert(SessionLabel::UntrustedWebFetched);
-                self.extra_labels.insert("untrusted-input".into());
-                self.taint
-                    .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
-            } else if attempt.action_class == ActionClass::McpCall {
-                self.extra_labels.insert("untrusted-mcp".into());
-                self.extra_labels.insert("untrusted-input".into());
-                self.taint
-                    .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
+            if effect_executed {
+                if matches!(
+                    attempt.action_class,
+                    ActionClass::NetRequest | ActionClass::NetConnect
+                ) {
+                    self.labels.insert(SessionLabel::UntrustedWebFetched);
+                    self.extra_labels.insert("untrusted-input".into());
+                    self.taint
+                        .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
+                } else if attempt.action_class == ActionClass::McpCall {
+                    self.extra_labels.insert("untrusted-mcp".into());
+                    self.extra_labels.insert("untrusted-input".into());
+                    self.taint
+                        .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
+                }
             }
         }
 
-        if matches!(
-            attempt.action_class,
-            ActionClass::FileWrite | ActionClass::FileDelete
-        ) {
-            let norm_target = if let Some(tracker) = &self.baseline {
-                baseline_guard::canonicalize_within_workspace(
-                    &tracker.workspace_root,
-                    tracker.os,
-                    tracker.volume_case,
-                    &attempt.target,
-                    false,
-                )
-                .unwrap_or_else(|_| {
-                    let norm = analysis.normalized_target.as_str();
-                    if tracker.os == crate::analyze::path::OsKind::Windows {
-                        crate::analyze::path::split_ntfs_ads(norm).0.to_owned()
-                    } else {
-                        norm.to_owned()
-                    }
-                })
-            } else {
-                let raw_or_norm = if analysis.normalized_target.is_empty() {
-                    attempt.target.as_str()
-                } else {
-                    analysis.normalized_target.as_str()
-                };
-                let trimmed = raw_or_norm.trim();
-                let b = trimmed.as_bytes();
-                let windows_like = attempt.target.contains('\\')
-                    || trimmed.starts_with("//?/")
-                    || trimmed.starts_with("//./")
-                    || (b.len() >= 3
-                        && b.first().is_some_and(u8::is_ascii_alphabetic)
-                        && b.get(1) == Some(&b':')
-                        && matches!(b.get(2), Some(b'/' | b'\\')));
-                if windows_like {
-                    crate::analyze::path::split_ntfs_ads(trimmed).0.to_owned()
-                } else {
-                    trimmed.to_owned()
-                }
-            };
-            self.bulk_mutations.push_back((recorded_ts, norm_target));
-            if !is_future_outlier {
-                let mut_cutoff = anchor_sec.saturating_sub(MASS_CHANGE_WINDOW_SECS);
-                self.bulk_mutations.retain(|(ts, _)| *ts >= mut_cutoff);
-            }
-            while self.bulk_mutations.len() > MAX_ACTION_HISTORY_PER_CLASS {
-                self.bulk_mutations.pop_front();
-            }
-            let eval_end = anchor_sec;
-            let eval_start = eval_end.saturating_sub(MASS_CHANGE_WINDOW_SECS);
-            let mut distinct_targets = BTreeSet::new();
-            let mut total_in_win: usize = 0;
-            for (ts, tgt) in &self.bulk_mutations {
-                if *ts >= eval_start && *ts <= eval_end {
-                    distinct_targets.insert(tgt.as_str());
-                    total_in_win = total_in_win.saturating_add(1);
-                }
-            }
-            if distinct_targets.len() >= MASS_CHANGE_THRESHOLD_DEFAULT
-                || total_in_win >= MAX_OVERWRITES_IN_WINDOW
-            {
-                self.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
-                self.extra_labels.insert("mass-change".into());
-            }
-            if let Some(tracker) = self.baseline.as_mut() {
-                let ts_ms = attempt.timestamp.as_millisecond();
-                let bstate = tracker.record_mutation(&attempt.target, None, ts_ms);
-                if bstate == MassChangeBreakerState::TrippedPausedForRestore {
-                    self.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
-                    self.extra_labels.insert("mass-change".into());
-                }
-            }
+        if effect_executed
+            && matches!(
+                attempt.action_class,
+                ActionClass::FileWrite | ActionClass::FileDelete
+            )
+        {
+            newly_written_file = apply_executed_file_mutation(
+                self,
+                attempt,
+                analysis,
+                content_sha256,
+                recorded_ts,
+                anchor_sec,
+                is_future_outlier,
+            );
         }
 
         if verdict == Verdict::Deny {
@@ -489,6 +438,7 @@ impl SessionRuleState {
         } else if verdict == Verdict::StepUp {
             self.step_up_count = self.step_up_count.saturating_add(1);
         }
+        newly_written_file
     }
 }
 
@@ -531,7 +481,11 @@ mod tests {
                 .pre_evaluate_escalation(&cred_read, &cred_analysis)
                 .is_none()
         );
+        state.record_outcome(&cred_read, &cred_analysis, Verdict::Deny);
+        assert!(!state.labels.contains(&SessionLabel::CredentialAccessed));
         state.record_outcome(&cred_read, &cred_analysis, Verdict::StepUp);
+        assert!(!state.labels.contains(&SessionLabel::CredentialAccessed));
+        state.record_outcome(&cred_read, &cred_analysis, Verdict::Allow);
         assert!(state.labels.contains(&SessionLabel::CredentialAccessed));
 
         let egress = sample_attempt(
