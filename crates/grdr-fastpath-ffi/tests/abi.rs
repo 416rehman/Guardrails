@@ -5,10 +5,9 @@
 
 #![cfg(target_pointer_width = "64")]
 
-#[macro_use]
-mod abi_support;
+use std::path::Path;
 
-use abi_support::{Abi, ConstDesc};
+use grdr_cabi_testkit::{Abi, ConstDesc, abi_enum, abi_fn, abi_struct};
 use grdr_fastpath_ffi::{
     GrdrFastRuleC, GrdrFastStatus, GrdrFastVerdict, GrdrFpHostProfileC, GrdrFpInterestC,
     MAX_FASTPATH_RULES, MAX_FASTPATH_STR_BYTES, grdr_fastpath_assess_host_profile,
@@ -125,7 +124,10 @@ fn declared_abi() -> Abi {
 
 #[test]
 fn the_checked_in_abi_files_match_the_exported_surface() {
-    declared_abi().check_files("grdr_fastpath").unwrap();
+    let abi_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/abi");
+    declared_abi()
+        .check_files(&abi_dir, "grdr_fastpath")
+        .unwrap();
 }
 
 /// An export added to the crate without a declaration in `declared_abi` would never reach the
