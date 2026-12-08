@@ -88,4 +88,4 @@ jobs:
     uses: $/.github/workflows/release.yml
     with:
       releases_json: ${{ needs.release.outputs.releases }}
-      channel: broad
+      channel: stable

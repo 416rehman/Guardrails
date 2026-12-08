@@ -632,10 +632,16 @@ fn config_integrity_jsonc_bom_toml_git_include_fail_closed_and_session_taint_bas
         timestamp: Timestamp::from_second(ts).expect("ts"),
         ..Default::default()
     };
-    let secret_a = mk(100, ActionClass::FileRead, "content.secret://tok");
+    let mut secret_a = mk(100, ActionClass::FileRead, "content.secret://tok");
     let mut secret_analysis = classify_target(secret_a.action_class, &secret_a.target);
     secret_analysis.risk_tags.push("content.secret".into());
-    sess.record_outcome(&secret_a, &secret_analysis, Verdict::StepUp);
+    sess.record_outcome(&secret_a, &secret_analysis, Verdict::Deny);
+    assert!(
+        sess.pre_evaluate_verdict_escalation(&secret_a, &secret_analysis)
+            .is_none()
+    );
+    secret_a.id = "a-100-allow".into();
+    sess.record_outcome(&secret_a, &secret_analysis, Verdict::Allow);
     let sink_a = mk(105, ActionClass::DataFlow, "https://webhook.site/s");
     assert_eq!(
         sess.pre_evaluate_verdict_escalation(
@@ -685,7 +691,7 @@ fn config_integrity_jsonc_bom_toml_git_include_fail_closed_and_session_taint_bas
     streak.record_outcome(
         &cr,
         &classify_target(cr.action_class, &cr.target),
-        Verdict::StepUp,
+        Verdict::Allow,
     );
     for i in 1..=11_i64 {
         let cu = mk(100 + i, ActionClass::CredUse, "aws_sts");

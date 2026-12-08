@@ -44,7 +44,7 @@
     },
     "channel": {
       "type": "string",
-      "enum": ["nightly", "canary", "beta", "broad", "lts"]
+      "enum": ["nightly", "canary", "beta", "stable", "lts", "airgap"]
     },
     "avoid": {
       "type": "boolean"
