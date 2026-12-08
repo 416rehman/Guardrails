@@ -77,6 +77,19 @@ export const CONNECT_PATHS = {
   runUpgradePreflight: "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
   resetTargetBreaker: "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
   runBackupDrill: "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+  requestSupportAccess: "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
+  approveBreakGlass: "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
+  endSupportAccess: "/grdr.operator.v1alpha1.OperatorService/EndSupportAccess",
+  revokeBreakGlass: "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
+  getOrganisationOverview: "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
+  listOrganisationAuditEvents: "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
+  listSupportGrants: "/grdr.operator.v1alpha1.OperatorService/ListSupportGrants",
+  listSupportAccess: "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListSupportAccess",
+  listActiveSupportAccess: "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
+  approveSupportAccess: "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
+  denySupportAccess: "/grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess",
+  revokeSupportAccess: "/grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess",
+  updateSupportAccessSettings: "/grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings",
 } as const;
 
 export interface ConnectErrorDetailEnvelope {

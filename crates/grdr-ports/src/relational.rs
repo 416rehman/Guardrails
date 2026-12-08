@@ -152,6 +152,14 @@ pub trait OperatorKvRepo {
     fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError>;
     fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError>;
     fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError>;
+    /// Deletes `(namespace, key)` only when the stored value equals `expected`, returning `false`
+    /// if absent or changed by a concurrent writer.
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError>;
 }
 
 pub trait RelationalStorePort:

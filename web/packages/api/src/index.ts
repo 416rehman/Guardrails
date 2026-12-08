@@ -7,3 +7,4 @@ export * from "./types-surfaces";
 export * from "./connect";
 export * from "./bff";
 export * from "./client";
+export type * from "./client-support";

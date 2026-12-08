@@ -58,6 +58,14 @@ impl RpcContract {
         }
     }
 
+    /// Operator RPC contract storing idempotency records in the separated operator KV realm.
+    pub fn new_operator(state: &AppState) -> Self {
+        Self {
+            quota: RpcQuota::new(),
+            idempotency: IdempotencyCache::new(state.operator_kv.clone(), state.limits.clone()),
+        }
+    }
+
     /// Takes one call from the principal's and the organisation's quota for the method's rate
     /// class. `Ok(None)` is a class that is never throttled; `Err` is a refusal.
     pub(crate) async fn admit(

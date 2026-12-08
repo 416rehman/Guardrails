@@ -68,6 +68,8 @@ export const consoleQueryKeys = {
     [CONSOLE_SCOPE, "providerWorkspace", { orgSet }] as const,
   whyExplanation: (reference: string) =>
     [CONSOLE_SCOPE, "whyExplanation", { reference }] as const,
+  supportAccess: () => [CONSOLE_SCOPE, "supportAccess", {}] as const,
+  activeSupportAccess: () => [CONSOLE_SCOPE, "supportAccess", { active: true }] as const,
 };
 
 export interface ConsoleSnapshotResult {
