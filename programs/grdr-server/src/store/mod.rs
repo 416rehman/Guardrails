@@ -38,6 +38,14 @@ mod response_ops;
 mod session_evidence;
 mod session_ops;
 mod state_types;
+pub(crate) mod support_access;
+pub(crate) mod support_access_audit;
+pub(crate) mod support_access_notice;
+pub(crate) mod support_access_ops;
+pub(crate) mod support_access_owner;
+pub(crate) mod support_access_reads;
+pub(crate) mod support_access_store;
+pub(crate) mod support_policy;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 mod surfaces_comply_seed;
@@ -152,7 +160,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-pub(crate) use operator_realm::OperatorAuditRecord;
+pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
@@ -206,7 +214,17 @@ pub struct AppState {
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises support access request quota checks and reservations inside one process.
+    pub(crate) support_request_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises pending support audit flushes inside one process.
+    pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    /// Makes store snapshots fail, to test what callers do when the store refuses a write.
+    #[cfg(test)]
+    pub(crate) fail_persist: Arc<std::sync::atomic::AtomicBool>,
+    /// Makes organisation support audit appends fail, to test narrowing resilience and rollbacks.
+    #[cfg(test)]
+    pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
     pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
@@ -366,7 +384,13 @@ impl AppState {
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            #[cfg(test)]
+            fail_persist: Arc::default(),
+            #[cfg(test)]
+            fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
             write_gate,
             inner: Arc::new(RwLock::new(data)),
@@ -430,6 +454,14 @@ impl AppState {
     }
 
     pub(super) fn persist_store_snapshot(&self, data: &StoreData) -> Result<(), CodedError> {
+        #[cfg(test)]
+        if self.fail_persist.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "The test store refuses snapshots.",
+                "Clear fail_persist.",
+            ));
+        }
         if let Some(store) = &self.storage {
             store.persist_store_data(data)?;
         }

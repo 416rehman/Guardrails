@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::proto_enum_codec;
+use crate::proto_enum_codec_from_table;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -14,15 +15,11 @@ pub enum FindingClass {
     CoverageGap = 5,
     Other = 99,
 }
-proto_enum_codec!(FindingClass, finding_class_serde, [
-    FindingClass::Unspecified => "FINDING_CLASS_UNSPECIFIED",
-    FindingClass::Threat => "FINDING_CLASS_THREAT" | "threat",
-    FindingClass::PolicyViolation => "FINDING_CLASS_POLICY_VIOLATION" | "policy_violation",
-    FindingClass::Overeager => "FINDING_CLASS_OVEREAGER" | "overeager",
-    FindingClass::Tamper => "FINDING_CLASS_TAMPER" | "tamper",
-    FindingClass::CoverageGap => "FINDING_CLASS_COVERAGE_GAP" | "coverage_gap",
-    FindingClass::Other => "FINDING_CLASS_OTHER" | "other",
-]);
+proto_enum_codec_from_table!(
+    FindingClass,
+    finding_class_serde,
+    super::enum_tables::FINDING_CLASS_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -33,13 +30,11 @@ pub enum FindingSeverity {
     High = 3,
     Critical = 4,
 }
-proto_enum_codec!(FindingSeverity, finding_severity_serde, [
-    FindingSeverity::Unspecified => "FINDING_SEVERITY_UNSPECIFIED",
-    FindingSeverity::Low => "FINDING_SEVERITY_LOW" | "low",
-    FindingSeverity::Medium => "FINDING_SEVERITY_MEDIUM" | "medium",
-    FindingSeverity::High => "FINDING_SEVERITY_HIGH" | "high",
-    FindingSeverity::Critical => "FINDING_SEVERITY_CRITICAL" | "critical",
-]);
+proto_enum_codec_from_table!(
+    FindingSeverity,
+    finding_severity_serde,
+    super::enum_tables::FINDING_SEVERITY_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -50,13 +45,11 @@ pub enum FindingLifecycle {
     Contained = 3,
     Resolved = 4,
 }
-proto_enum_codec!(FindingLifecycle, finding_lifecycle_serde, [
-    FindingLifecycle::Unspecified => "FINDING_LIFECYCLE_UNSPECIFIED",
-    FindingLifecycle::Open => "FINDING_LIFECYCLE_OPEN" | "open",
-    FindingLifecycle::Acknowledged => "FINDING_LIFECYCLE_ACKNOWLEDGED" | "acknowledged",
-    FindingLifecycle::Contained => "FINDING_LIFECYCLE_CONTAINED" | "contained",
-    FindingLifecycle::Resolved => "FINDING_LIFECYCLE_RESOLVED" | "resolved",
-]);
+proto_enum_codec_from_table!(
+    FindingLifecycle,
+    finding_lifecycle_serde,
+    super::enum_tables::FINDING_LIFECYCLE_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -146,15 +139,11 @@ pub enum ArtifactKind {
     Subagent = 5,
     Other = 99,
 }
-proto_enum_codec!(ArtifactKind, artifact_kind_serde, [
-    ArtifactKind::Unspecified => "ARTIFACT_KIND_UNSPECIFIED",
-    ArtifactKind::Skill => "ARTIFACT_KIND_SKILL" | "skill",
-    ArtifactKind::Rule => "ARTIFACT_KIND_RULE" | "rule",
-    ArtifactKind::Plugin => "ARTIFACT_KIND_PLUGIN" | "plugin",
-    ArtifactKind::Command => "ARTIFACT_KIND_COMMAND" | "command",
-    ArtifactKind::Subagent => "ARTIFACT_KIND_SUBAGENT" | "subagent",
-    ArtifactKind::Other => "ARTIFACT_KIND_OTHER" | "other",
-]);
+proto_enum_codec_from_table!(
+    ArtifactKind,
+    artifact_kind_serde,
+    super::enum_tables::ARTIFACT_KIND_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -164,12 +153,11 @@ pub enum ArtifactScope {
     Workspace = 2,
     Managed = 3,
 }
-proto_enum_codec!(ArtifactScope, artifact_scope_serde, [
-    ArtifactScope::Unspecified => "ARTIFACT_SCOPE_UNSPECIFIED",
-    ArtifactScope::User => "ARTIFACT_SCOPE_USER" | "user",
-    ArtifactScope::Workspace => "ARTIFACT_SCOPE_WORKSPACE" | "workspace",
-    ArtifactScope::Managed => "ARTIFACT_SCOPE_MANAGED" | "managed",
-]);
+proto_enum_codec_from_table!(
+    ArtifactScope,
+    artifact_scope_serde,
+    super::enum_tables::ARTIFACT_SCOPE_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -180,13 +168,17 @@ pub enum ArtifactRiskFlag {
     BidiObfuscation = 3,
     UnpinnedDigest = 4,
 }
-proto_enum_codec!(ArtifactRiskFlag, artifact_risk_flag_serde, [
-    ArtifactRiskFlag::Unspecified => "ARTIFACT_RISK_FLAG_UNSPECIFIED",
-    ArtifactRiskFlag::HasScripts => "ARTIFACT_RISK_FLAG_HAS_SCRIPTS" | "has-scripts" | "has_scripts",
-    ArtifactRiskFlag::RequestsBroadTools => "ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS" | "requests-broad-tools" | "requests_broad_tools",
-    ArtifactRiskFlag::BidiObfuscation => "ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION" | "bidi-obfuscation" | "bidi_obfuscation",
-    ArtifactRiskFlag::UnpinnedDigest => "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST" | "unpinned-digest" | "unpinned_digest",
-]);
+proto_enum_codec_from_table!(
+    ArtifactRiskFlag,
+    artifact_risk_flag_serde,
+    super::enum_tables::ARTIFACT_RISK_FLAG_VALUES,
+    aliases: [
+        "has-scripts" => ArtifactRiskFlag::HasScripts,
+        "requests-broad-tools" => ArtifactRiskFlag::RequestsBroadTools,
+        "bidi-obfuscation" => ArtifactRiskFlag::BidiObfuscation,
+        "unpinned-digest" => ArtifactRiskFlag::UnpinnedDigest,
+    ]
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -210,13 +202,11 @@ pub enum RiskTier {
     High = 3,
     Critical = 4,
 }
-proto_enum_codec!(RiskTier, risk_tier_serde, [
-    RiskTier::Unspecified => "RISK_TIER_UNSPECIFIED",
-    RiskTier::Low => "RISK_TIER_LOW" | "low",
-    RiskTier::Elevated => "RISK_TIER_ELEVATED" | "elevated",
-    RiskTier::High => "RISK_TIER_HIGH" | "high",
-    RiskTier::Critical => "RISK_TIER_CRITICAL" | "critical",
-]);
+proto_enum_codec_from_table!(
+    RiskTier,
+    risk_tier_serde,
+    super::enum_tables::RISK_TIER_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]

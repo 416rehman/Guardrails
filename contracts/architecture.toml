@@ -70,7 +70,7 @@ schema = "grdr.architecture.v1"
   "grdr-wsl-guest",
   "grdr-wsl-plugin",
 ]
-tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
+tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
