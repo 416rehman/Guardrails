@@ -73,15 +73,15 @@ pub(crate) enum ExpectedPath<'a> {
 }
 
 #[repr(C)]
-struct ByHandleFileInformation {
-    dw_file_attributes: u32,
+pub(crate) struct ByHandleFileInformation {
+    pub(crate) dw_file_attributes: u32,
     ft_creation_time: FILETIME,
     ft_last_access_time: FILETIME,
     ft_last_write_time: FILETIME,
     dw_volume_serial_number: u32,
     n_file_size_high: u32,
     n_file_size_low: u32,
-    n_number_of_links: u32,
+    pub(crate) n_number_of_links: u32,
     n_file_index_high: u32,
     n_file_index_low: u32,
 }
@@ -150,7 +150,7 @@ struct WvtStateGuard {
 )]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetFileInformationByHandle(
+    pub(crate) fn GetFileInformationByHandle(
         h_file: HANDLE,
         lp_file_information: *mut ByHandleFileInformation,
     ) -> i32;
@@ -201,6 +201,27 @@ unsafe extern "system" {
         dw_flags: u32,
     ) -> i32;
     fn CryptCATAdminReleaseContext(h_cat_admin: isize, dw_flags: u32) -> i32;
+}
+
+impl ByHandleFileInformation {
+    pub(crate) const fn zeroed() -> Self {
+        let zero_ft = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        Self {
+            dw_file_attributes: 0,
+            ft_creation_time: zero_ft,
+            ft_last_access_time: zero_ft,
+            ft_last_write_time: zero_ft,
+            dw_volume_serial_number: 0,
+            n_file_size_high: 0,
+            n_file_size_low: 0,
+            n_number_of_links: 0,
+            n_file_index_high: 0,
+            n_file_index_low: 0,
+        }
+    }
 }
 
 impl Drop for CatAdminGuard {
