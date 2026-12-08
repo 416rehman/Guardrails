@@ -3,6 +3,7 @@
 
 use jiff::Timestamp;
 
+use grdr_compat::load_embedded_lifecycle_contract;
 use grdr_comply::{PrivacyCeilingProfile, resolve_deployment_retention_default};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
@@ -155,19 +156,22 @@ impl AppState {
             }
         };
         let preset = parse_op_preset(&req.retention_preset)?;
-        let channel = match req.release_channel.trim().to_ascii_lowercase().as_str() {
-            "stable" => "stable".to_owned(),
-            "canary" => "canary".to_owned(),
-            "airgap" => "airgap".to_owned(),
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Unsupported release channel `{}`.", req.release_channel),
-                    "Use stable, canary, or airgap.",
-                )
-                .into());
-            }
+        let lifecycle = load_embedded_lifecycle_contract().map_err(|err| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                err.to_string(),
+                "Restore a valid lifecycle.toml release contract.",
+            )
+        })?;
+        let Some(channel) = lifecycle.resolve_channel(&req.release_channel) else {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Unsupported release channel `{}`.", req.release_channel),
+                format!("Use one of: {}.", lifecycle.channels.allowed.join(", ")),
+            )
+            .into());
         };
+        let channel = channel.to_owned();
 
         let policy = resolve_deployment_retention_default(&[preset], profile).map_err(|e| {
             CodedError::new(

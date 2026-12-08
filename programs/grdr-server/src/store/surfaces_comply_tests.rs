@@ -91,6 +91,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             secondary_actions: vec![],
             skill_used: None,
             compaction: false,
+            ..Default::default()
         });
     }
     let lagged = state.get_compliance_workspace("org-default").await;
@@ -290,6 +291,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             secondary_actions: vec![],
             skill_used: None,
             compaction: false,
+            ..Default::default()
         });
         g.receipts.push(DecisionReceipt {
             receipt_id: "rcp-eva-1".into(),
@@ -915,6 +917,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             secondary_actions: vec![],
             skill_used: None,
             compaction: false,
+            ..Default::default()
         });
     }
     let proposed = state

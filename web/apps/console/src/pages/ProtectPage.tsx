@@ -12,7 +12,7 @@ import {
   type PolicyRule,
   type ReplaySummary,
 } from "@grdr/api";
-import { CONSOLE_ROUTES, pluralize, routeTitle, type ConsoleRouteId } from "@grdr/i18n";
+import { CONSOLE_ROUTES, pluralize, routeTitle, t, type ConsoleRouteId } from "@grdr/i18n";
 import { type EntityTarget, ModeControl, Quoted } from "@grdr/kit";
 import {
   Badge,
@@ -27,6 +27,7 @@ import {
 } from "@grdr/ui";
 import type { ConsoleSearchParams } from "../searchSchema";
 import { BrowserPoliciesSection } from "./BrowserPoliciesSection";
+import { RuleHistoryDialog } from "./RuleHistoryDialog";
 import { CedarProjectionPanel, ReplayImpactCard, RuleEditorCard } from "./ProtectRuleViews";
 import { ProtectDeleteDialog } from "./ProtectDeleteDialog";
 
@@ -80,6 +81,7 @@ export function ProtectPage({
 }) {
   const focusedRuleId =
     urlSearch?.ruleId ?? (focusedEntity?.kind === "rule" ? focusedEntity.id : null);
+  const [historyRule, setHistoryRule] = useState<PolicyRule | null>(null);
   const [replay, setReplay] = useState<ReplayState>({ kind: "idle" });
   const [feedback, setFeedback] = useState<ProtectFeedback>({ kind: "none" });
   const [fallbackEditorMode, setFallbackEditorMode] = useState<EditorViewMode>("simple");
@@ -401,6 +403,13 @@ export function ProtectPage({
                           onChange={(next) => void handleModeChange(rule.id, rule.mode, next)}
                         />
 
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label={t("console.policy.history_open")}
+                          onClick={() => setHistoryRule(rule)}
+                        />
+
                         {rule.locked ? (
                           <div style={{ minWidth: 164, display: "flex", justifyContent: "flex-end" }}>
                             <Text color="secondary" size="sm">
@@ -455,6 +464,9 @@ export function ProtectPage({
         onClose={() => setDialog({ kind: "idle" })}
         onConfirm={(id, typedText) => void handleDeleteRule(id, typedText)}
       />
+      {historyRule && (
+        <RuleHistoryDialog key={historyRule.id} rule={historyRule} onClose={() => setHistoryRule(null)} />
+      )}
     </VStack>
   );
 }

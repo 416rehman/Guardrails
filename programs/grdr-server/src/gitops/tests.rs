@@ -196,7 +196,7 @@ pub(super) async fn send_req_with(
 #[tokio::test]
 async fn policy_change_narrowing_autostarts_while_widening_and_agent_require_human_approval() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_console_router_with_security(state, None, test_security());
+    let app = routes::build_console_router_with_security(state.clone(), None, test_security());
 
     // 1. Human narrowing change (new Watch rule) checks, simulates via SQLite jobs, and auto-rolls out.
     let (st, created) = send_req(
@@ -361,6 +361,27 @@ async fn policy_change_narrowing_autostarts_while_widening_and_agent_require_hum
     .await;
     assert_eq!(st_ok, StatusCode::OK);
     assert_eq!(approved["change"]["state"], "APPLIED");
+    let data = state.inner.read().await;
+    let entry = data
+        .audit
+        .iter()
+        .find(|entry| entry.target == "essentials.credential-stores")
+        .unwrap();
+    let change = entry.policy_change.as_ref().unwrap();
+    assert_eq!(entry.actor, "alice");
+    assert_eq!(change.approver.as_deref(), Some("carol"));
+    assert_eq!(change.change_id, widen_id);
+    assert_ne!(change.before.as_ref().unwrap().mode, grdr_model::Mode::Off);
+    assert_eq!(change.after.as_ref().unwrap().mode, grdr_model::Mode::Off);
+    let pack = data
+        .packs
+        .iter()
+        .find(|pack| pack.id == change.pack_id)
+        .unwrap();
+    assert_eq!(
+        change.revision_digest.as_deref(),
+        Some(grdr_model::pack_revision_digest(pack).unwrap().as_str())
+    );
 }
 
 #[tokio::test]

@@ -3,10 +3,13 @@
 
 //! Scalar and array values of the support contract's TOML subset.
 
-use super::parse_err;
 use crate::codes::CompatError;
 
-pub(super) fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn parse_err(line_no: usize, detail: &str) -> CompatError {
+    CompatError::InvalidSupportContract(format!("line {line_no}: {detail}"))
+}
+
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
@@ -26,7 +29,7 @@ pub(super) fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-pub(super) fn array_brackets_balanced(val: &str) -> bool {
+pub(crate) fn array_brackets_balanced(val: &str) -> bool {
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
@@ -48,7 +51,7 @@ pub(super) fn array_brackets_balanced(val: &str) -> bool {
     !in_double && !in_single && depth == 0
 }
 
-pub(super) fn parse_str(raw: &str, line_no: usize) -> Result<String, CompatError> {
+pub(crate) fn parse_str(raw: &str, line_no: usize) -> Result<String, CompatError> {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         let mut out = String::with_capacity(inner.len());
@@ -85,7 +88,7 @@ pub(super) fn parse_str(raw: &str, line_no: usize) -> Result<String, CompatError
     Err(parse_err(line_no, "expected quoted string"))
 }
 
-pub(super) fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CompatError> {
+pub(crate) fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CompatError> {
     let t = raw.trim();
     if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
         return Err(parse_err(line_no, "expected unsigned u32 integer"));
@@ -94,7 +97,7 @@ pub(super) fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CompatError> {
         .map_err(|_| parse_err(line_no, "integer out of range"))
 }
 
-pub(super) fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CompatError> {
+pub(crate) fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CompatError> {
     match raw.trim() {
         "true" => Ok(true),
         "false" => Ok(false),
@@ -102,7 +105,7 @@ pub(super) fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CompatError>
     }
 }
 
-pub(super) fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, CompatError> {
+pub(crate) fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, CompatError> {
     let trimmed = raw.trim();
     let Some(inner) = trimmed
         .strip_prefix('[')

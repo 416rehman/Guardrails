@@ -521,6 +521,7 @@ wfp_sublayer_weight = 28672
 wfp_weight_block_all = 100
 wfp_weight_allow_proxy = 200
 wfp_weight_block_console_loopback = 300
+wfp_bfe_lag_rearm_max_attempts = 3
 wsl_enroll_token_ttl_s = 60
 wsl_max_pending_tokens = 64
 wsl_guest_io_timeout_ms = 2000
@@ -609,6 +610,8 @@ max_artefact_bytes = 268435456
 max_meta_json_bytes = 8388608
 default_bundle_expires_days = 365
 default_root_expires_days = 365
+max_root_expires_days = 730
+max_ceremony_draft_skew_s = 300
 default_freshness_vouch_hours = 720
 max_freshness_vouch_hours = 720
 

@@ -204,21 +204,24 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     endpoint.enrol(&app, &state, "store-test").await;
     assert!(checkin(&app, &endpoint).await.packs.is_empty());
     let rule = state
-        .create_rule(CreateRuleInput {
-            pack_id: None,
-            title: "Observe Git".into(),
-            description: "Observe Git commands".into(),
-            mode: Mode::Watch,
-            min_grade: None,
-            matcher: RuleMatch {
-                action_classes: vec![ActionClass::Exec],
-                target_prefixes: vec!["git".into()],
-                target_contains: Vec::new(),
-                agents: Vec::new(),
+        .create_rule(
+            super::policy_ops::PolicyWriter::for_test("store-test"),
+            CreateRuleInput {
+                pack_id: None,
+                title: "Observe Git".into(),
+                description: "Observe Git commands".into(),
+                mode: Mode::Watch,
+                min_grade: None,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::Exec],
+                    target_prefixes: vec!["git".into()],
+                    target_contains: Vec::new(),
+                    agents: Vec::new(),
+                },
+                reason_template: "Git command observed".into(),
+                cedar: None,
             },
-            reason_template: "Git command observed".into(),
-            cedar: None,
-        })
+        )
         .await
         .unwrap();
     let published = checkin(&app, &endpoint).await.packs;

@@ -295,11 +295,24 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             }
         };
 
-        let ech_policy = state.swg_manifest.ech_policy_for_profile(state.profile);
         let caller_class = state.swg_manifest.classify_caller_program(caller_program);
+        let ech_policy = state
+            .swg_manifest
+            .effective_ech_policy(state.profile, caller_class);
+        let session_container = if state
+            .registry
+            .lock()
+            .await
+            .session(session_id)
+            .is_some_and(|reg| reg.has_session_container)
+        {
+            SessionContainer::Present
+        } else {
+            SessionContainer::Absent
+        };
 
         if n == 0 || peek_buf.first().copied() != Some(0x16) {
-            if connect_port == 443 || connect_port == 8443 {
+            if !state.swg_manifest.allows_non_tls_port(connect_port) {
                 shutdown_pair_best_effort(client, upstream).await;
                 return Err(ProxyError::Sr39Rejected(format!(
                     "GRDR-PROXY-0008: unencrypted non-TLS traffic forbidden on port {connect_port}"
@@ -314,7 +327,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
                     pinning_health: PinningHealth::Healthy,
                     ech_policy,
                     swg_override: SwgOverrideMode::RespectStandDown,
-                    session_container: SessionContainer::Present,
+                    session_container,
                     swg,
                     client_hello: None,
                 },
@@ -365,17 +378,6 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             } else {
                 PinningHealth::Healthy
             };
-        let session_container = if state
-            .registry
-            .lock()
-            .await
-            .session(session_id)
-            .is_some_and(|reg| reg.has_session_container)
-        {
-            SessionContainer::Present
-        } else {
-            SessionContainer::Absent
-        };
         let decision = evaluate_selective_mitm_policy(
             &SelectiveMitmInput {
                 connect_host: connect_host.to_owned(),

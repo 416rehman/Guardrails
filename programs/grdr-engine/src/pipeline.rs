@@ -8,9 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use grdr_agents::detect_hostname;
+use grdr_core::analyze::path::{OsKind, VolumeCase};
 use grdr_core::policy::{
-    CryptoEntropy, Engine, EngineInput, EngineSnapshot, VerifiedBundle, essentials_pack,
+    CryptoEntropy, Engine, EngineInput, EngineOutput, EngineSnapshot, VerifiedBundle,
+    essentials_pack,
 };
+use grdr_core::session::taint::{DigestDeclassificationGrant, QuarantinedSubSession};
 use grdr_crypto::fill_random;
 use grdr_model::{ApprovalGrade, InstallProfile, KillScope, KillSwitchState, Mode, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
@@ -19,13 +22,14 @@ use jiff::Timestamp;
 
 use crate::codec::{
     build_compiled_down_payload, build_verified_bundle, decode_and_verify_grants,
-    decode_and_verify_packs, decode_hex_32, grants_require_scrub, resolve_bundle_detect_mode,
+    decode_and_verify_packs, decode_hex_32, grants_require_scrub, resolve_bundle_detect_modes,
     scrub_grants_bundle,
 };
 use crate::detections::DetectorBridge;
 use crate::types::{
-    CompiledDownPayload, EngineError, IntelPackSource, IntelPacksSyncReport,
-    SnapshotRestoreEnvelope, TrustKeysSyncEnvelope,
+    BindWorkspaceBaselineEnvelope, CompiledDownPayload, EngineError, IntelPackSource,
+    IntelPacksSyncReport, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
+    TrustKeysSyncEnvelope,
 };
 
 #[path = "pipeline_eval.rs"]
@@ -298,9 +302,9 @@ impl StatelessEngine {
                 .map_err(|err| EngineError::InvalidBundle(format!("issue grant `{gid}`: {err}")))?;
         }
 
-        let detect_mode =
-            resolve_bundle_detect_mode(self.detector.default_mode(), self.bundle.packs());
-        self.detector.reload_mode(detect_mode)?;
+        let (detect_mode, detect_overrides) =
+            resolve_bundle_detect_modes(self.detector.default_mode(), self.bundle.packs());
+        self.detector.reload_modes(detect_mode, detect_overrides)?;
 
         self.epoch = bundle.epoch;
         self.latest_snapshot = self.policy.snapshot();
@@ -320,6 +324,89 @@ impl StatelessEngine {
         self.last_snapshot_seq = snap.session_state_seq;
         self.latest_snapshot = snap;
         Ok(bytes)
+    }
+
+    pub(crate) fn spawn_quarantined_child(
+        &mut self,
+        env: SpawnQuarantinedChildEnvelope,
+        now_wall: Timestamp,
+    ) -> Result<QuarantinedSubSession, EngineError> {
+        let mut entropy = CryptoEntropy;
+        let out = self
+            .policy
+            .step(
+                EngineInput::SpawnQuarantinedChild {
+                    parent_session_id: env.parent_session_id,
+                    child_session_id: env.child_session_id,
+                    allowed_return_fields: env.allowed_return_fields,
+                },
+                &mut entropy,
+                now_wall,
+            )
+            .map_err(|err| EngineError::ProtocolError(format!("spawn child failed: {err}")))?;
+        self.latest_snapshot = self.policy.snapshot();
+        match out {
+            EngineOutput::QuarantinedChildSpawned { child, .. } => Ok(*child),
+            other => Err(EngineError::ProtocolError(format!(
+                "unexpected output for spawn_quarantined_child: {other:?}"
+            ))),
+        }
+    }
+
+    pub(crate) fn bind_workspace_baseline(
+        &mut self,
+        env: BindWorkspaceBaselineEnvelope,
+        now_wall: Timestamp,
+    ) -> Result<String, EngineError> {
+        let mut entropy = CryptoEntropy;
+        let os = env.os.unwrap_or(if cfg!(windows) {
+            OsKind::Windows
+        } else if cfg!(target_os = "macos") {
+            OsKind::MacOs
+        } else {
+            OsKind::Linux
+        });
+        let volume_case = env.volume_case.unwrap_or(match os {
+            OsKind::Windows | OsKind::MacOs => VolumeCase::CaseInsensitive,
+            OsKind::Linux => VolumeCase::CaseSensitive,
+        });
+        let sid = env.session_id.clone();
+        self.policy
+            .step(
+                EngineInput::BindWorkspaceBaseline {
+                    session_id: env.session_id,
+                    snapshot_id: env.snapshot_id,
+                    workspace_root: env.workspace_root,
+                    os,
+                    volume_case,
+                    files: env.files,
+                },
+                &mut entropy,
+                now_wall,
+            )
+            .map_err(|err| EngineError::InvalidBundle(format!("bind baseline failed: {err}")))?;
+        self.latest_snapshot = self.policy.snapshot();
+        Ok(format!("Bound workspace baseline for session `{sid}`."))
+    }
+
+    pub(crate) fn issue_declassification_grant(
+        &mut self,
+        grant: DigestDeclassificationGrant,
+        now_wall: Timestamp,
+    ) -> Result<String, EngineError> {
+        let mut entropy = CryptoEntropy;
+        let gid = grant.grant_id.clone();
+        self.policy
+            .step(
+                EngineInput::IssueDeclassificationGrant { grant },
+                &mut entropy,
+                now_wall,
+            )
+            .map_err(|err| {
+                EngineError::InvalidBundle(format!("issue declassification grant failed: {err}"))
+            })?;
+        self.latest_snapshot = self.policy.snapshot();
+        Ok(format!("Recorded declassification grant `{gid}`."))
     }
 
     fn refresh_compiled_down(&mut self, now_wall: Timestamp) -> Result<(), EngineError> {
