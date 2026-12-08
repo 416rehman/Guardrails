@@ -28,6 +28,7 @@ mod limits_rest;
 mod limits_rpc;
 mod limits_sections;
 mod limits_sections_server;
+mod limits_server;
 mod limits_tls;
 mod limits_types;
 mod limits_types_ops;

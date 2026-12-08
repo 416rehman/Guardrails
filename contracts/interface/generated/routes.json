@@ -2318,6 +2318,23 @@
     ]
   },
   {
+    "id": "op.support",
+    "realm": "operator",
+    "kind": "area",
+    "path": "/support",
+    "title_token": "operator.route.support",
+    "purpose_token": "operator.route.support.purpose",
+    "icon_key": "nav.operator_support",
+    "scopes": [
+      "operator"
+    ],
+    "requires": "operator-api",
+    "permission": "operator.support.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
     "id": "op.settings.runtime",
     "realm": "operator",
     "kind": "settings-page",

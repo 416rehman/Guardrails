@@ -257,6 +257,17 @@ impl EmbeddedStorage {
         self.relational.delete_operator_kv(namespace, key)
     }
 
+    pub(crate) fn operator_kv_delete_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
+        self.relational
+            .delete_operator_kv_if_unchanged(namespace, key, expected)
+    }
+
     pub(crate) fn operator_kv_list(
         &self,
         namespace: &str,

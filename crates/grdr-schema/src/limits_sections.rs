@@ -7,7 +7,6 @@ use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
-use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
@@ -238,7 +237,6 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (MODEL_SECTION, MODEL_KEYS),
-    (RPC_SECTION, RPC_KEYS),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {
@@ -247,4 +245,28 @@ pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'stat
         .chain(SERVER_SECTIONS.iter())
         .find(|(sec, _)| *sec == section)
         .map(|(_, keys)| *keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALLOWED_SECTIONS, allowed_keys_for_section};
+    use crate::limits_sections_server::SERVER_SECTIONS;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn allowed_sections_partition_has_no_duplicates_and_keeps_server_operator() {
+        let mut seen = BTreeSet::new();
+        for (section, keys) in ALLOWED_SECTIONS.iter().chain(SERVER_SECTIONS.iter()) {
+            assert!(
+                seen.insert(*section),
+                "duplicate section in allowlist: {section}"
+            );
+            assert!(
+                !keys.is_empty(),
+                "section should declare allowed keys: {section}"
+            );
+        }
+        let op_keys = allowed_keys_for_section("server.operator");
+        assert!(op_keys.is_some_and(|keys| keys.contains(&"support_record_retention_days")));
+    }
 }

@@ -1,6 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useMemo, useState } from "react";
 import {
   api,
+  enumProtoValue,
+  FINDING_LIFECYCLE_VALUES,
+  FINDING_SEVERITY_VALUES,
   type Device,
   type Finding,
   type FindingLifecycle,
@@ -71,8 +77,14 @@ export function FindingsSection({
 
   const aipFilter = useMemo(() => {
     const clauses: string[] = [];
-    if (severityFilter !== "all") clauses.push(`severity = ${aipQuote(severityFilter)}`);
-    if (lifecycleFilter !== "all") clauses.push(`lifecycle = ${aipQuote(lifecycleFilter)}`);
+    if (severityFilter !== "all") {
+      clauses.push(`severity = ${aipQuote(enumProtoValue(FINDING_SEVERITY_VALUES, severityFilter))}`);
+    }
+    if (lifecycleFilter !== "all") {
+      clauses.push(
+        `lifecycle = ${aipQuote(enumProtoValue(FINDING_LIFECYCLE_VALUES, lifecycleFilter))}`,
+      );
+    }
     return clauses.join(" AND ");
   }, [severityFilter, lifecycleFilter]);
 

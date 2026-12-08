@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+//! Server section key allowlists partitioned from `limits_sections.rs`.
+
 use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
+use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
 
 pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
     (
@@ -121,6 +124,17 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "max_backup_drills",
             "max_operator_note_chars",
             "max_audit_entries",
+            "support_grant_default_hours",
+            "support_grant_max_hours",
+            "break_glass_hours",
+            "support_text_max_chars",
+            "support_requests_per_requester_day",
+            "support_pending_hours",
+            "support_pending_per_requester",
+            "support_decision_attempts",
+            "support_quota_release_attempts",
+            "support_request_window_hours",
+            "support_record_retention_days",
         ],
     ),
     (
@@ -167,6 +181,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "audit_ring_total_entries",
         ],
     ),
+    (RPC_SECTION, RPC_KEYS),
     (
         "server.mcp",
         &[

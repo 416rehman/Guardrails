@@ -145,6 +145,7 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
         request,
         |state, auth, _req: ExportAuditJsonlRequest| async move {
             require_tenant_console(&auth)?;
+            state.prune_support_retention().await;
             let tenant = tenant_ctx(&auth)?;
             let payload = state.org_audit_jsonl(&tenant, &auth.tenant_id).await?;
             Ok((

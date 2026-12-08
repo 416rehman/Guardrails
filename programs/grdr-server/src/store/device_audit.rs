@@ -89,20 +89,27 @@ pub(crate) fn keep_within_budgets(audit: &mut Vec<AuditEntry>) {
 pub(super) fn keep_within_budgets_capped(audit: &mut Vec<AuditEntry>, total_cap: usize) {
     let mut kept: BTreeMap<(String, Budget), usize> = BTreeMap::new();
     audit.retain(|entry| {
+        if is_support_record(&entry.kind) {
+            return true;
+        }
         let key = (org_bucket(entry).to_owned(), Budget::of(entry));
         let count = kept.entry(key).or_default();
         *count = count.saturating_add(1);
         *count <= Budget::of(entry).max()
     });
-    if audit.len() <= total_cap {
+    let non_support_count = audit
+        .iter()
+        .filter(|entry| !is_support_record(&entry.kind))
+        .count();
+    if non_support_count <= total_cap {
         return;
     }
     let mut per_org: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in audit.iter() {
+    for entry in audit.iter().filter(|e| !is_support_record(&e.kind)) {
         let count = per_org.entry(org_bucket(entry).to_owned()).or_default();
         *count = count.saturating_add(1);
     }
-    let mut excess = audit.len().saturating_sub(total_cap);
+    let mut excess = non_support_count.saturating_sub(total_cap);
     while excess > 0 {
         let Some(max_count) = per_org.values().copied().max() else {
             break;
@@ -138,6 +145,9 @@ pub(super) fn keep_within_budgets_capped(audit: &mut Vec<AuditEntry>, total_cap:
     }
     let mut budget_quotas = allocate_org_budget_quotas(audit, &per_org);
     audit.retain(|entry| {
+        if is_support_record(&entry.kind) {
+            return true;
+        }
         let key = (org_bucket(entry).to_owned(), Budget::of(entry));
         match budget_quotas.get_mut(&key) {
             Some(rem) if *rem > 0 => {
@@ -154,7 +164,7 @@ fn allocate_org_budget_quotas(
     per_org: &BTreeMap<String, usize>,
 ) -> BTreeMap<(String, Budget), usize> {
     let mut available: BTreeMap<(String, Budget), usize> = BTreeMap::new();
-    for entry in audit {
+    for entry in audit.iter().filter(|e| !is_support_record(&e.kind)) {
         let key = (org_bucket(entry).to_owned(), Budget::of(entry));
         let count = available.entry(key).or_default();
         *count = count.saturating_add(1);
@@ -175,6 +185,17 @@ fn allocate_org_budget_quotas(
         }
     }
     quotas
+}
+
+/// Support access records stay out of the shared count cap, so no burst of records, support
+/// records included, can push the record of operator access out of the organisation's log; they
+/// leave it by age only (`AppState::append_support_audit`).
+pub(crate) fn is_support_record(kind: &str) -> bool {
+    kind.starts_with("support.")
+}
+
+fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp) {
+    audit.retain(|entry| !is_support_record(&entry.kind) || entry.timestamp >= cutoff);
 }
 
 fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
@@ -228,10 +249,21 @@ impl EmbeddedStorage {
         &self,
         entries: &[AuditEntry],
     ) -> Result<Vec<AuditEntry>, CodedError> {
+        self.merge_audit_trimmed(entries, |_| {})
+    }
+
+    /// Merges `entries`, then lets `trim` drop records from the merged log, in one conditional
+    /// write.
+    pub(super) fn merge_audit_trimmed(
+        &self,
+        entries: &[AuditEntry],
+        trim: impl Fn(&mut Vec<AuditEntry>),
+    ) -> Result<Vec<AuditEntry>, CodedError> {
         loop {
             let previous = self.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?;
             let mut audit = decode_audit(previous.as_deref())?;
             add_entries(&mut audit, entries);
+            trim(&mut audit);
             let encoded = serde_json::to_string(&audit).map_err(|_| audit_error())?;
             if previous.as_deref() == Some(encoded.as_str()) {
                 return Ok(audit);
@@ -249,12 +281,72 @@ impl EmbeddedStorage {
 }
 
 impl AppState {
+    pub(crate) fn support_audit_cutoff(&self, now: Timestamp) -> Result<Timestamp, CodedError> {
+        let retention_hours =
+            i64::from(self.limits.server.operator.support_record_retention_days).saturating_mul(24);
+        now.checked_sub(jiff::SignedDuration::from_hours(retention_hours))
+            .map_err(|_| audit_error())
+    }
+
     fn raw_audit_snapshot(&self, data: &StoreData) -> Result<Vec<AuditEntry>, CodedError> {
-        match &self.storage {
+        let mut audit = match &self.storage {
             Some(storage) => {
-                decode_audit(storage.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?.as_deref())
+                decode_audit(storage.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?.as_deref())?
             }
-            None => Ok(data.audit.clone()),
+            None => data.audit.clone(),
+        };
+        if let Ok(cutoff) = self.support_audit_cutoff(Timestamp::now()) {
+            trim_support_records(&mut audit, cutoff);
+        }
+        Ok(audit)
+    }
+
+    /// Trims support records past retention in durable and in-memory logs when any are present.
+    pub(crate) async fn prune_expired_support_audit(&self) {
+        let Ok(cutoff) = self.support_audit_cutoff(Timestamp::now()) else {
+            return;
+        };
+        let needs_trim = {
+            let guard = self.inner.read().await;
+            let stored = match &self.storage {
+                Some(storage) => storage
+                    .kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| decode_audit(Some(&raw)).ok())
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            guard
+                .audit
+                .iter()
+                .chain(stored.iter())
+                .any(|entry| is_support_record(&entry.kind) && entry.timestamp < cutoff)
+        };
+        if !needs_trim {
+            return;
+        }
+        let trim = |audit: &mut Vec<AuditEntry>| trim_support_records(audit, cutoff);
+        let mut data = self.inner.write().await;
+        let mut changed = false;
+        if let Some(storage) = &self.storage {
+            match storage.merge_audit_trimmed(&[], trim) {
+                Ok(merged) => {
+                    add_entries(&mut data.audit, &merged);
+                    changed = true;
+                }
+                Err(err) => {
+                    tracing::warn!(code = %err.code, "support audit retention prune failed");
+                }
+            }
+        } else {
+            let before = data.audit.len();
+            trim(&mut data.audit);
+            changed = data.audit.len() < before;
+        }
+        if changed {
+            trim(&mut data.audit);
+            self.bump_revision(CollectionKind::AuditEvents);
         }
     }
 
@@ -307,16 +399,56 @@ impl AppState {
     }
 
     async fn record_endpoint_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
+        let cutoff = self.support_audit_cutoff(entry.timestamp).ok();
         let entry = [entry];
+        let trim = |audit: &mut Vec<AuditEntry>| {
+            if let Some(cutoff) = cutoff {
+                trim_support_records(audit, cutoff);
+            }
+        };
         if let Some(storage) = &self.storage {
-            let merged = storage.merge_audit(&entry)?;
+            let merged = storage.merge_audit_trimmed(&entry, trim)?;
             let mut data = self.inner.write().await;
             add_entries(&mut data.audit, &merged);
+            trim(&mut data.audit);
         } else {
             let mut data = self.inner.write().await;
             add_entries(&mut data.audit, &entry);
+            trim(&mut data.audit);
         }
         self.bump_revision(CollectionKind::AuditEvents);
+        Ok(())
+    }
+
+    /// Writes one support access record to the organisation's log, in the same write dropping
+    /// support records older than the retention window. Their number stays bounded because each
+    /// operator asks for few grants a day (`support_requests_per_requester_day`). The audit feed
+    /// then routes it to the organisation's sinks.
+    pub(crate) async fn append_support_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
+        #[cfg(test)]
+        if self
+            .fail_support_audit
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "The test store refuses support audit writes.",
+                "Clear fail_support_audit.",
+            ));
+        }
+        let cutoff = self.support_audit_cutoff(entry.timestamp)?;
+        let trim = |audit: &mut Vec<AuditEntry>| trim_support_records(audit, cutoff);
+        let entries = [entry];
+        let mut data = self.inner.write().await;
+        if let Some(storage) = &self.storage {
+            let merged = storage.merge_audit_trimmed(&entries, trim)?;
+            add_entries(&mut data.audit, &merged);
+        } else {
+            add_entries(&mut data.audit, &entries);
+        }
+        trim(&mut data.audit);
+        self.bump_revision(CollectionKind::AuditEvents);
+        self.observe_live_feed(&data);
         Ok(())
     }
 
@@ -328,12 +460,19 @@ impl AppState {
         if entries.is_empty() {
             return Ok(());
         }
+        let cutoff = self.support_audit_cutoff(Timestamp::now()).ok();
+        let trim = |audit: &mut Vec<AuditEntry>| {
+            if let Some(cutoff) = cutoff {
+                trim_support_records(audit, cutoff);
+            }
+        };
         if let Some(storage) = &self.storage {
-            let merged = storage.merge_audit(entries)?;
+            let merged = storage.merge_audit_trimmed(entries, trim)?;
             add_entries(&mut data.audit, &merged);
         } else {
             add_entries(&mut data.audit, entries);
         }
+        trim(&mut data.audit);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())
     }

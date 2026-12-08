@@ -1906,7 +1906,7 @@ async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
 
     let stored = state
         .storage

@@ -16,6 +16,7 @@ macro_rules! ext_rpc {
             path: $path,
             idempotency: $idem,
             scope: $scope,
+            alt_scope: None,
             audit: $audit,
             rate_class: $rate,
             confirm: $confirm,

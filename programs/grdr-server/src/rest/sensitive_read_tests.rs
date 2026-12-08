@@ -32,6 +32,7 @@ const BETA_PRINCIPAL: &str = "admin@beta.example";
 const NARROW_TOK: &str = "rest-narrow-reader";
 const OPERATOR_TOK: &str = "rest-operator-token";
 const SESSION_ID: &str = "sess-rest-audit-1";
+const OTHER_SESSION_ID: &str = "sess-rest-audit-other";
 const USER_ID: &str = "usr_rest_audit";
 
 struct RestReply {
@@ -507,4 +508,128 @@ async fn rest_sensitive_reads_work_on_standby_and_never_evict_admin_audit() {
     drop(app);
     drop(state);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_params() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed_user_and_session(&state).await;
+    {
+        let now = Timestamp::now();
+        let attempt = ActionAttempt {
+            id: "att-rest-audit-other".into(),
+            session_id: OTHER_SESSION_ID.into(),
+            device_id: "dev-rest-audit-1".into(),
+            device_name: "laptop-rest".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "git diff".into(),
+            summary: "Inspect diff".into(),
+            timestamp: now,
+            user_id: Some(USER_ID.into()),
+            user_display: Some("Rest Audit User".into()),
+            turn_index: 1,
+            ..Default::default()
+        };
+        let receipt = policy::evaluate(
+            &attempt,
+            &[policy::essentials_pack()],
+            &[],
+            &KillSwitchState::Inactive,
+            now,
+        );
+        let mut guard = state.inner.write().await;
+        guard.user_directory.push(DirectoryUserRecord {
+            id: "usr_rest_audit_2".into(),
+            display_name: "Rest Audit User Two".into(),
+            email: "rest-audit-2@alpha.example".into(),
+            department: "Platform".into(),
+            idp_source: "scim".into(),
+            pseudonym_id: "prn_rest_audit_2".into(),
+        });
+        guard.attempts.push(attempt);
+        guard.receipts.push(receipt);
+    }
+    let app = console_app(state.clone());
+
+    let cases = [
+        format!("/v1/sessions/{SESSION_ID}?id={OTHER_SESSION_ID}"),
+        format!("/v1/sessions/{SESSION_ID}?session_id={OTHER_SESSION_ID}"),
+        format!("/v1/sessions/{SESSION_ID}?sessionId={OTHER_SESSION_ID}"),
+        format!("/v1/sessions/{SESSION_ID}?id={OTHER_SESSION_ID}&page_size=25"),
+        format!("/v1/sessions/{SESSION_ID}?%69%64={OTHER_SESSION_ID}&page_size=25"),
+    ];
+
+    for (idx, uri) in cases.iter().enumerate() {
+        let req_id = format!("req_path_precedence_{idx}");
+        let reply = rest_get(&app, Some(ALPHA_TOK), uri, &[("grdr-request-id", &req_id)]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        assert_eq!(reply.body["session"]["id"], SESSION_ID);
+        let records = access_records(&state, ALPHA_TENANT);
+        assert_eq!(records.len(), idx + 1, "{uri}");
+        assert_eq!(records[0].method, "SessionService/GetSession");
+        assert_eq!(records[0].target, SESSION_ID, "{uri}");
+        assert_ne!(records[0].target, OTHER_SESSION_ID, "{uri}");
+        assert_eq!(records[0].channel, AccessChannel::Api);
+        assert_eq!(records[0].principal, ALPHA_PRINCIPAL);
+        assert_eq!(records[0].organisation, ALPHA_TENANT);
+        assert_eq!(records[0].request_id.as_deref(), Some(req_id.as_str()));
+    }
+
+    let connect_detail = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        json!({ "id": SESSION_ID }),
+    )
+    .await;
+    assert_eq!(
+        connect_detail.status,
+        StatusCode::OK,
+        "{}",
+        connect_detail.body
+    );
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), cases.len() + 1);
+    assert_eq!(records[0].method, records[1].method);
+    assert_eq!(records[0].target, records[1].target);
+    assert_eq!(records[0].rows, records[1].rows);
+    assert_eq!(records[0].channel, records[1].channel);
+
+    let absent = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        &format!("/v1/sessions/sess_absent?id={SESSION_ID}"),
+        &[],
+    )
+    .await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND);
+    assert_eq!(access_records(&state, ALPHA_TENANT).len(), cases.len() + 1);
+
+    let endpoint =
+        super::endpoints::find_endpoint(&Method::GET, &format!("/v1/sessions/{SESSION_ID}"))
+            .unwrap();
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/sessions/{SESSION_ID}?id={OTHER_SESSION_ID}&page_size=25"
+        ))
+        .body(Body::empty())
+        .unwrap();
+    let built = super::access_audit::build_audit_request(endpoint, &req);
+    assert_eq!(built["id"], SESSION_ID);
+    assert_eq!(built["page_size"], "25");
+
+    let users_p1 = rest_get(&app, Some(ALPHA_TOK), "/v1/users?page_size=1", &[]).await;
+    assert_eq!(users_p1.status, StatusCode::OK, "{}", users_p1.body);
+    let users_p2 = rest_get(&app, Some(ALPHA_TOK), "/v1/users?page_size=2", &[]).await;
+    assert_eq!(users_p2.status, StatusCode::OK, "{}", users_p2.body);
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), cases.len() + 3);
+    assert_eq!(records[1].rows, 1);
+    assert_eq!(records[0].rows, 2);
+    assert!(records[1].target.starts_with("sha256:"));
+    assert!(records[0].target.starts_with("sha256:"));
+    assert_ne!(records[0].target, records[1].target);
 }
