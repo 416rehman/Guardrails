@@ -9,13 +9,18 @@ use std::fmt;
 
 use grdr_proto::canonical::common_types::Redaction;
 use grdr_schema::CommitmentClass;
-use grdr_schema::capture::{CaptureDisposition, CaptureLevelSpec};
+use grdr_schema::capture::{
+    CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold, RECLASSIFICATION_HOLDS,
+};
+use grdr_schema::registry::REGISTERED_FIELDS;
 use serde_json::Value;
 
-use crate::capture_filter_index::{inject_redaction_containers, registry_index, unclassified};
+use crate::capture_filter_index::{
+    effective_class_disposition, effective_disposition_with_holds, inject_redaction_containers,
+    registry_index, unclassified,
+};
 use crate::capture_filter_walk::{Stage1Ctx, Stage2Ctx, run_stage1_message, run_stage2_message};
 use crate::error::{CodedError, ErrorKind};
-use crate::redaction::withheld_classes_for_capture_level;
 use crate::secret_markers::{
     CODE_SECRET_MARKERS, SecretMarkerError, SecretMarkerPack, default_secret_markers,
 };
@@ -113,6 +118,12 @@ impl ErrorKind {
     }
 }
 
+struct LevelHoldRequirements {
+    needs_pseudo: bool,
+    needs_digest: bool,
+    uses_redaction: bool,
+}
+
 /// Applies the two-stage capture filter to the ProtoJSON `value` of a registered message:
 /// first Stage 1 (pseudonymisation, digesting, and secret-marker redaction), then Stage 2
 /// (withholding excluded classes and recording `Redaction` metadata on any redaction container).
@@ -122,12 +133,14 @@ pub fn apply_capture(
     level: &CaptureLevelSpec,
     keys: &CaptureKeys,
 ) -> Result<CaptureOutcome, CaptureError> {
-    let markers = if level_uses_redaction(level) {
-        Some(default_secret_markers()?)
-    } else {
-        None
-    };
-    apply_capture_with_markers(message_name, value, level, keys, markers)
+    apply_capture_with_holds(
+        message_name,
+        value,
+        level,
+        keys,
+        None,
+        RECLASSIFICATION_HOLDS,
+    )
 }
 
 /// Variant of [`apply_capture`] taking an explicit [`SecretMarkerPack`] for `Redacted` fields.
@@ -138,17 +151,31 @@ pub fn apply_capture_with_pack(
     keys: &CaptureKeys,
     markers: &SecretMarkerPack,
 ) -> Result<CaptureOutcome, CaptureError> {
-    apply_capture_with_markers(message_name, value, level, keys, Some(markers))
+    apply_capture_with_holds(
+        message_name,
+        value,
+        level,
+        keys,
+        Some(markers),
+        RECLASSIFICATION_HOLDS,
+    )
 }
 
-fn apply_capture_with_markers(
+pub(crate) fn apply_capture_with_holds(
     message_name: &str,
     value: &Value,
     level: &CaptureLevelSpec,
     keys: &CaptureKeys,
-    markers: Option<&SecretMarkerPack>,
+    explicit_markers: Option<&SecretMarkerPack>,
+    holds: &[PendingReclassificationHold],
 ) -> Result<CaptureOutcome, CaptureError> {
-    validate_keys_for_level(level, keys)?;
+    let reqs = level_hold_requirements(level, holds);
+    let markers = match explicit_markers {
+        Some(pack) => Some(pack),
+        None if reqs.uses_redaction => Some(default_secret_markers()?),
+        None => None,
+    };
+    validate_keys_for_requirements(level, keys, &reqs)?;
     let index = registry_index()?;
     if !index.messages.contains_key(message_name) {
         return Err(unclassified(
@@ -169,21 +196,25 @@ fn apply_capture_with_markers(
         level,
         keys,
         markers,
+        holds,
         redaction_count: 0,
     };
-    run_stage1_message(message_name, &mut work, &mut stage1)?;
+    run_stage1_message(message_name, &mut work, &mut stage1, false)?;
 
     let mut stage2 = Stage2Ctx {
         index,
         level,
+        holds,
         withheld_fields: BTreeSet::new(),
         withheld_classes: BTreeSet::new(),
     };
     run_stage2_message(message_name, &mut work, &mut stage2)?;
 
-    let mut withheld_classes = withheld_classes_for_capture_level(level.name)
-        .unwrap_or_default()
+    let mut withheld_classes = CommitmentClass::ALL
         .into_iter()
+        .filter(|&cls| {
+            effective_class_disposition(level, cls, holds) == CaptureDisposition::Withheld
+        })
         .collect::<BTreeSet<_>>();
     withheld_classes.extend(stage2.withheld_classes);
 
@@ -200,15 +231,43 @@ fn apply_capture_with_markers(
         } else {
             REASON_CAPTURE_LEVEL.to_owned()
         };
-        let redaction_val = serde_json::to_value(Redaction {
+        let mut redaction_val = serde_json::to_value(Redaction {
             withheld_classes: withheld_class_names.clone(),
             withheld_fields: withheld_fields.clone(),
             reason,
             capture_level: level.name.to_owned(),
         })
         .map_err(|e| unclassified(redaction_msg, &format!("failed serializing redaction: {e}")))?;
+
+        let mut redaction_stage1 = Stage1Ctx {
+            index,
+            level,
+            keys,
+            markers,
+            holds,
+            redaction_count: stage1.redaction_count,
+        };
+        run_stage1_message(
+            redaction_msg,
+            &mut redaction_val,
+            &mut redaction_stage1,
+            false,
+        )?;
+        stage1.redaction_count = redaction_stage1.redaction_count;
+
+        let mut redaction_stage2 = Stage2Ctx {
+            index,
+            level,
+            holds,
+            withheld_fields: BTreeSet::new(),
+            withheld_classes: BTreeSet::new(),
+        };
+        run_stage2_message(redaction_msg, &mut redaction_val, &mut redaction_stage2)?;
+
         inject_redaction_containers(
             index,
+            level,
+            holds,
             redaction_msg,
             message_name,
             &mut work,
@@ -225,33 +284,51 @@ fn apply_capture_with_markers(
     })
 }
 
-fn validate_keys_for_level(
+fn level_hold_requirements(
+    level: &CaptureLevelSpec,
+    holds: &[PendingReclassificationHold],
+) -> LevelHoldRequirements {
+    let mut reqs = LevelHoldRequirements {
+        needs_pseudo: false,
+        needs_digest: false,
+        uses_redaction: false,
+    };
+    let record = |disp: CaptureDisposition, reqs: &mut LevelHoldRequirements| match disp {
+        CaptureDisposition::Pseudonymous => reqs.needs_pseudo = true,
+        CaptureDisposition::DigestOnly => reqs.needs_digest = true,
+        CaptureDisposition::Redacted => reqs.uses_redaction = true,
+        CaptureDisposition::Full | CaptureDisposition::Withheld => {}
+    };
+    for cls in CommitmentClass::ALL {
+        record(effective_class_disposition(level, cls, holds), &mut reqs);
+    }
+    if !holds.is_empty() {
+        for spec in REGISTERED_FIELDS {
+            record(
+                effective_disposition_with_holds(level, spec, holds),
+                &mut reqs,
+            );
+        }
+    }
+    reqs
+}
+
+fn validate_keys_for_requirements(
     level: &CaptureLevelSpec,
     keys: &CaptureKeys,
+    reqs: &LevelHoldRequirements,
 ) -> Result<(), CaptureError> {
-    let needs_pseudo = CommitmentClass::ALL
-        .iter()
-        .any(|&cls| level.for_class(cls) == CaptureDisposition::Pseudonymous);
-    if needs_pseudo && keys.pseudonym_key.is_empty() {
+    if reqs.needs_pseudo && keys.pseudonym_key.is_empty() {
         return Err(CaptureError::MissingKey {
             key_kind: "pseudonym_key",
             level: level.name.to_owned(),
         });
     }
-    let needs_digest = CommitmentClass::ALL
-        .iter()
-        .any(|&cls| level.for_class(cls) == CaptureDisposition::DigestOnly);
-    if needs_digest && keys.digest_key.is_empty() {
+    if reqs.needs_digest && keys.digest_key.is_empty() {
         return Err(CaptureError::MissingKey {
             key_kind: "digest_key",
             level: level.name.to_owned(),
         });
     }
     Ok(())
-}
-
-fn level_uses_redaction(level: &CaptureLevelSpec) -> bool {
-    CommitmentClass::ALL
-        .iter()
-        .any(|&cls| level.for_class(cls) == CaptureDisposition::Redacted)
 }

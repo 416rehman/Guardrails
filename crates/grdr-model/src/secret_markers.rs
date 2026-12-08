@@ -11,6 +11,8 @@ use crate::content_recognisers::{
     ContentRecogniserCatalog, FindingDetectorKind, content_max_scan_bytes,
     default_content_recognisers, scan_layer_recogniser_matches,
 };
+use crate::decode::DecodeStatus;
+use crate::decode_layers::decode_payload_layers_checked;
 use crate::secret_spans::{
     append_auth_scheme_spans, append_key_separator_spans, merge_spans, url_userinfo_spans,
 };
@@ -55,7 +57,7 @@ pub struct SecretMarkerPack {
 }
 
 /// Where secret material sits in a text. `Unlocated` means a secret was found that has no span
-/// in the original text (or past the scan bound), so the whole text goes.
+/// in the original text (inside an encoded layer or past the scan/decode bound), so the whole text goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretSpans {
     None,
@@ -119,10 +121,11 @@ impl SecretMarkerPack {
     }
 
     /// Finds every secret in `text`: recogniser matches, credentials after an auth scheme, values
-    /// after a key separator, and the user information in a URL.
+    /// after a key separator, and the user information in a URL across layer 0 and decoded layers.
     #[must_use]
     pub fn find_secret_spans(&self, text: &str) -> SecretSpans {
-        if text.len() > content_max_scan_bytes() {
+        let max_scan = content_max_scan_bytes();
+        if text.len() > max_scan {
             return SecretSpans::Unlocated;
         }
         let mut spans = Vec::new();
@@ -132,23 +135,55 @@ impl SecretMarkerPack {
         {
             spans.push((m.start, m.end));
         }
+        self.append_text_marker_spans(text, &mut spans);
+
+        let (_layers, decoded_variants, decode_err) =
+            decode_payload_layers_checked(text.as_bytes());
+        if decode_err == Some(DecodeStatus::LimitExceeded) {
+            return SecretSpans::Unlocated;
+        }
+        for variant in &decoded_variants {
+            if variant.len() > max_scan {
+                return SecretSpans::Unlocated;
+            }
+            if self.decoded_layer_has_secret(variant) {
+                return SecretSpans::Unlocated;
+            }
+        }
+
+        if spans.is_empty() {
+            SecretSpans::None
+        } else {
+            SecretSpans::Located(merge_spans(spans))
+        }
+    }
+
+    fn decoded_layer_has_secret(&self, bytes: &[u8]) -> bool {
+        if scan_layer_recogniser_matches(bytes, 0, &self.recognisers)
+            .into_iter()
+            .any(|m| m.detector_kind == FindingDetectorKind::Secret)
+        {
+            return true;
+        }
+        let text = String::from_utf8_lossy(bytes);
+        let mut spans = Vec::new();
+        self.append_text_marker_spans(&text, &mut spans);
+        !spans.is_empty()
+    }
+
+    fn append_text_marker_spans(&self, text: &str, spans: &mut Vec<(usize, usize)>) {
         let lower = text.to_ascii_lowercase();
         append_auth_scheme_spans(
             text,
             &lower,
             &self.auth_schemes,
             self.min_credential_chars,
-            &mut spans,
+            spans,
         );
         for sep in &self.key_separators {
-            append_key_separator_spans(text, &lower, sep, &self.replacement, &mut spans);
+            append_key_separator_spans(text, &lower, sep, &self.replacement, spans);
         }
         spans.extend(url_userinfo_spans(text));
-        if spans.is_empty() {
-            SecretSpans::None
-        } else {
-            SecretSpans::Located(merge_spans(spans))
-        }
     }
 
     /// Replaces every secret in `text` with the pack's replacement, keeping the rest.

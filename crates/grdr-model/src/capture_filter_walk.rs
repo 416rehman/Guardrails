@@ -7,14 +7,14 @@ use std::collections::BTreeSet;
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256};
 use grdr_schema::CommitmentClass;
-use grdr_schema::capture::{CaptureDisposition, CaptureLevelSpec};
-use grdr_schema::registry::RegistryFieldSpec;
+use grdr_schema::capture::{CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold};
+use grdr_schema::registry::{RegistryFieldSpec, RegistryMapSpec};
 use serde_json::Value;
 
 use crate::capture_filter::{CaptureError, CaptureKeys};
 use crate::capture_filter_index::{
-    FieldRoute, RegistryIndex, effective_disposition, has_valid_classification, is_json_primitive,
-    is_populated_json, resolve_route, unclassified,
+    FieldRoute, RegistryIndex, effective_disposition_with_holds, has_valid_classification,
+    is_json_primitive, is_populated_json, resolve_route, unclassified,
 };
 use crate::secret_markers::{SecretMarkerPack, SecretSpans};
 use crate::secret_spans::merge_spans;
@@ -26,12 +26,14 @@ pub(crate) struct Stage1Ctx<'a> {
     pub(crate) level: &'a CaptureLevelSpec,
     pub(crate) keys: &'a CaptureKeys,
     pub(crate) markers: Option<&'a SecretMarkerPack>,
+    pub(crate) holds: &'a [PendingReclassificationHold],
     pub(crate) redaction_count: usize,
 }
 
 pub(crate) struct Stage2Ctx<'a> {
     pub(crate) index: &'a RegistryIndex,
     pub(crate) level: &'a CaptureLevelSpec,
+    pub(crate) holds: &'a [PendingReclassificationHold],
     pub(crate) withheld_fields: BTreeSet<String>,
     pub(crate) withheld_classes: BTreeSet<CommitmentClass>,
 }
@@ -40,6 +42,7 @@ pub(crate) fn run_stage1_message(
     msg_name: &str,
     val: &mut Value,
     ctx: &mut Stage1Ctx<'_>,
+    in_withheld: bool,
 ) -> Result<(), CaptureError> {
     let Some(schema) = ctx.index.messages.get(msg_name) else {
         return Err(unclassified(
@@ -66,7 +69,11 @@ pub(crate) fn run_stage1_message(
                 "field carries unspecified or inconsistent data class",
             ));
         }
-        let disp = effective_disposition(ctx.level, spec);
+        let disp = if in_withheld {
+            CaptureDisposition::Withheld
+        } else {
+            effective_disposition_with_holds(ctx.level, spec, ctx.holds)
+        };
         run_stage1_field(msg_name, spec, disp, field_val, ctx)?;
     }
     Ok(())
@@ -95,7 +102,7 @@ pub(crate) fn run_stage2_message(
                 "field has no entry in schema field registry",
             ));
         };
-        let disp = effective_disposition(ctx.level, spec);
+        let disp = effective_disposition_with_holds(ctx.level, spec, ctx.holds);
         if disp == CaptureDisposition::Withheld {
             if let Some(removed) = obj.remove(&json_key)
                 && is_populated_json(&removed)
@@ -108,14 +115,17 @@ pub(crate) fn run_stage2_message(
         if let Some(child_val) = obj.get_mut(&json_key)
             && !child_val.is_null()
         {
-            match resolve_route(msg_name, spec, ctx.index) {
+            match resolve_route(msg_name, spec, ctx.index)? {
                 FieldRoute::RegisteredMessage(sub_msg) => {
                     walk_stage2_submessage(&sub_msg, spec.repeated, child_val, ctx)?;
                 }
-                FieldRoute::ForeignFlattened(flat_msg) if child_val.is_object() => {
-                    walk_stage2_submessage(&flat_msg, spec.repeated, child_val, ctx)?;
+                FieldRoute::ForeignFlattened(flat_msg) => {
+                    walk_stage2_foreign(spec.repeated, &flat_msg, child_val, ctx)?;
                 }
-                FieldRoute::ForeignFlattened(_) | FieldRoute::MapEntry | FieldRoute::Leaf => {}
+                FieldRoute::MapEntry(map_spec) => {
+                    walk_stage2_map_value(map_spec, child_val, ctx)?;
+                }
+                FieldRoute::Leaf => {}
             }
         }
     }
@@ -132,24 +142,56 @@ fn run_stage1_field(
     if val.is_null() {
         return Ok(());
     }
-    match resolve_route(parent_msg, spec, ctx.index) {
+    let child_withheld = disp == CaptureDisposition::Withheld;
+    match resolve_route(parent_msg, spec, ctx.index)? {
         FieldRoute::RegisteredMessage(sub_msg) => {
-            walk_stage1_message_value(spec, &sub_msg, val, ctx)
+            walk_stage1_message_value(spec, &sub_msg, val, ctx, child_withheld)
         }
         FieldRoute::ForeignFlattened(flat_msg) => {
-            if val.is_object() {
-                walk_stage1_message_value(spec, &flat_msg, val, ctx)
-            } else if !spec.repeated && is_json_primitive(val) {
-                apply_stage1_scalar(disp, val, ctx)
+            walk_stage1_foreign(spec, &flat_msg, disp, val, ctx)
+        }
+        FieldRoute::MapEntry(map_spec) => walk_stage1_map_value(spec, map_spec, disp, val, ctx),
+        FieldRoute::Leaf => walk_stage1_leaf_value(spec, disp, val, ctx),
+    }
+}
+
+fn walk_stage1_foreign(
+    spec: &'static RegistryFieldSpec,
+    flat_msg: &str,
+    disp: CaptureDisposition,
+    val: &mut Value,
+    ctx: &mut Stage1Ctx<'_>,
+) -> Result<(), CaptureError> {
+    let child_withheld = disp == CaptureDisposition::Withheld;
+    if spec.repeated {
+        let Some(items) = val.as_array_mut() else {
+            return Err(unclassified(
+                spec.path,
+                "repeated foreign message field must be a JSON array",
+            ));
+        };
+        for item in items {
+            if item.is_object() {
+                run_stage1_message(flat_msg, item, ctx, child_withheld)?;
+            } else if is_json_primitive(item) {
+                apply_stage1_scalar(disp, item, ctx)?;
             } else {
-                Err(unclassified(
+                return Err(unclassified(
                     spec.path,
-                    "unexpected JSON shape for foreign message field",
-                ))
+                    "unexpected JSON shape for foreign message element",
+                ));
             }
         }
-        FieldRoute::MapEntry => walk_stage1_map_value(spec, disp, val, ctx),
-        FieldRoute::Leaf => walk_stage1_leaf_value(spec, disp, val, ctx),
+        Ok(())
+    } else if val.is_object() {
+        run_stage1_message(flat_msg, val, ctx, child_withheld)
+    } else if is_json_primitive(val) {
+        apply_stage1_scalar(disp, val, ctx)
+    } else {
+        Err(unclassified(
+            spec.path,
+            "unexpected JSON shape for foreign message field",
+        ))
     }
 }
 
@@ -158,6 +200,7 @@ fn walk_stage1_message_value(
     sub_msg: &str,
     val: &mut Value,
     ctx: &mut Stage1Ctx<'_>,
+    in_withheld: bool,
 ) -> Result<(), CaptureError> {
     if spec.repeated {
         let Some(items) = val.as_array_mut() else {
@@ -167,16 +210,17 @@ fn walk_stage1_message_value(
             ));
         };
         for item in items {
-            run_stage1_message(sub_msg, item, ctx)?;
+            run_stage1_message(sub_msg, item, ctx, in_withheld)?;
         }
         Ok(())
     } else {
-        run_stage1_message(sub_msg, val, ctx)
+        run_stage1_message(sub_msg, val, ctx, in_withheld)
     }
 }
 
 fn walk_stage1_map_value(
     spec: &'static RegistryFieldSpec,
+    map_spec: RegistryMapSpec,
     disp: CaptureDisposition,
     val: &mut Value,
     ctx: &mut Stage1Ctx<'_>,
@@ -187,32 +231,111 @@ fn walk_stage1_map_value(
             "ProtoJSON map field must serialize as a JSON object",
         ));
     };
-    for entry_val in map.values_mut() {
-        apply_stage1_arbitrary_value(disp, entry_val, ctx)?;
+    let in_withheld = disp == CaptureDisposition::Withheld;
+    for (k, entry_val) in map.iter_mut() {
+        if !is_valid_map_key(map_spec.key_type, k) {
+            return Err(unclassified(
+                spec.path,
+                "map key does not match declared key type",
+            ));
+        }
+        if map_spec.value_type == "message" {
+            let Some(sub_msg) = map_spec.value_type_name else {
+                return Err(unclassified(
+                    spec.path,
+                    "map message value is missing value_type_name",
+                ));
+            };
+            run_stage1_message(sub_msg, entry_val, ctx, in_withheld)?;
+        } else if !is_valid_map_scalar_value(map_spec.value_type, entry_val) {
+            return Err(unclassified(
+                spec.path,
+                "map value does not match declared scalar type",
+            ));
+        } else {
+            apply_stage1_scalar(disp, entry_val, ctx)?;
+        }
     }
     Ok(())
 }
 
-fn apply_stage1_arbitrary_value(
-    disp: CaptureDisposition,
+fn walk_stage2_foreign(
+    repeated: bool,
+    flat_msg: &str,
     val: &mut Value,
-    ctx: &mut Stage1Ctx<'_>,
+    ctx: &mut Stage2Ctx<'_>,
 ) -> Result<(), CaptureError> {
-    match val {
-        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
-        Value::String(_) => apply_stage1_scalar(disp, val, ctx),
-        Value::Array(items) => {
+    if repeated {
+        if let Some(items) = val.as_array_mut() {
             for item in items {
-                apply_stage1_arbitrary_value(disp, item, ctx)?;
+                if item.is_object() {
+                    run_stage2_message(flat_msg, item, ctx)?;
+                }
             }
-            Ok(())
         }
-        Value::Object(obj) => {
-            for item in obj.values_mut() {
-                apply_stage1_arbitrary_value(disp, item, ctx)?;
+        Ok(())
+    } else if val.is_object() {
+        run_stage2_message(flat_msg, val, ctx)
+    } else {
+        Ok(())
+    }
+}
+
+fn walk_stage2_map_value(
+    map_spec: RegistryMapSpec,
+    val: &mut Value,
+    ctx: &mut Stage2Ctx<'_>,
+) -> Result<(), CaptureError> {
+    let Some(sub_msg) = map_spec.value_type_name else {
+        return Ok(());
+    };
+    if map_spec.value_type != "message" {
+        return Ok(());
+    }
+    if let Some(entries) = val.as_object_mut() {
+        for entry_val in entries.values_mut() {
+            if !entry_val.is_null() {
+                run_stage2_message(sub_msg, entry_val, ctx)?;
             }
-            Ok(())
         }
+    }
+    Ok(())
+}
+
+fn is_valid_map_key(key_type: &str, key: &str) -> bool {
+    match key_type {
+        "string" => true,
+        "bool" => matches!(key, "true" | "false"),
+        "int32" | "sint32" | "sfixed32" => key.parse::<i32>().is_ok(),
+        "int64" | "sint64" | "sfixed64" => key.parse::<i64>().is_ok(),
+        "uint32" | "fixed32" => key.parse::<u32>().is_ok(),
+        "uint64" | "fixed64" => key.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+fn is_valid_map_scalar_value(value_type: &str, val: &Value) -> bool {
+    match value_type {
+        "string" | "bytes" => val.is_string(),
+        "bool" => val.is_boolean(),
+        "int32" | "sint32" | "sfixed32" => {
+            val.as_i64().and_then(|v| i32::try_from(v).ok()).is_some()
+        }
+        "uint32" | "fixed32" => val.as_u64().and_then(|v| u32::try_from(v).ok()).is_some(),
+        "int64" | "sint64" | "sfixed64" => {
+            val.is_i64() || val.as_str().is_some_and(|s| s.parse::<i64>().is_ok())
+        }
+        "uint64" | "fixed64" => {
+            val.is_u64() || val.as_str().is_some_and(|s| s.parse::<u64>().is_ok())
+        }
+        "float" | "double" => {
+            val.is_number()
+                || val
+                    .as_str()
+                    .is_some_and(|s| matches!(s, "NaN" | "Infinity" | "-Infinity"))
+        }
+        "enum" => val.is_string() || val.as_i64().and_then(|v| i32::try_from(v).ok()).is_some(),
+        _ => false,
     }
 }
 

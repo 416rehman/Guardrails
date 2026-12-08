@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
+
 use grdr_crypto::{encode_lower_hex, hmac_sha256};
+use grdr_proto::api::activity::{QueryCellKind, QueryCellValue, QueryRow, StringList};
 use grdr_proto::canonical::common_types::{
     ActionOutcome, ActionPhase, ActorKind, CaptureLevel as ProtoCaptureLevel, Lane, ProtoTimestamp,
     Redaction, ResolutionKind,
 };
 use grdr_proto::canonical::entity::Principal;
-use grdr_proto::canonical::event::{Action, Envelope, Event, LlmAction, McpAction, event_payload};
+use grdr_proto::canonical::event::{
+    Action, Attribution, DeterministicFact, Envelope, Event, LlmAction, McpAction,
+    deterministic_fact, event_payload,
+};
 use grdr_proto::canonical::telemetry_action::action;
-use grdr_schema::capture::{CaptureDisposition, CaptureLevelSpec, find_capture_level};
-use grdr_schema::registry::REGISTERED_FIELDS;
+use grdr_schema::capture::{
+    CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold, ReclassHoldKind,
+    find_capture_level,
+};
+use grdr_schema::registry::{REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec};
 use grdr_schema::{CommitmentClass, DataClass};
 use serde_json::{Map, Value, json};
 
 use crate::capture_filter::{
     CODE_CAPTURE_KEY_REQUIRED, CODE_CAPTURE_UNCLASSIFIED, CaptureKeys, apply_capture,
+    apply_capture_with_holds,
 };
+use crate::capture_filter_index::{FieldRoute, registry_index, resolve_route};
 use crate::redaction::withheld_classes_for_capture_level;
 
 const EVENT_MSG: &str = "grdr.event.v1alpha1.Event";
@@ -283,10 +294,54 @@ fn pseudonyms_are_stable_for_one_key_and_distinct_across_keys_and_digest_only() 
         out_digest.value["envelope"]["eventId"],
         pseudo_hex(&k1, "evt_0123456789abcdef")
     );
-    // DecisionRecord/envelope fields tagged Derived get HMAC-SHA256 under digest_key.
-    let mcp_digest = apply_capture(EVENT_MSG, &sample_mcp_event(), &digest_spec, &k1).expect("ok");
+    // DecisionRecord/envelope/action fields tagged Derived get HMAC-SHA256 under digest_key.
+    let mut derived_event = sample_mcp_event();
+    derived_event["action"]
+        .as_object_mut()
+        .expect("action obj")
+        .insert(
+            "facts".into(),
+            serde_json::to_value(vec![DeterministicFact {
+                key: "sha256:manifest".to_owned(),
+                origin: 1,
+                analyser: "test".to_owned(),
+                value: Some(deterministic_fact::Value::Tag("derived-tag".to_owned())),
+            }])
+            .expect("serialize facts"),
+        );
+    derived_event["envelope"]
+        .as_object_mut()
+        .expect("envelope obj")
+        .insert(
+            "attribution".into(),
+            serde_json::to_value(Attribution {
+                evidence: Vec::new(),
+                evidence_other: Some("derived-evidence".to_owned()),
+                grade: 1,
+                score: 1,
+            })
+            .expect("serialize attribution"),
+        );
+    let mcp_digest = apply_capture(EVENT_MSG, &derived_event, &digest_spec, &k1).expect("ok");
     let expected = digest_hex(&k1, "sha256:manifest");
     assert_ne!(expected, pseudo_hex(&k1, "sha256:manifest"));
+    assert_eq!(mcp_digest.value["action"]["facts"][0]["key"], expected);
+    assert_eq!(
+        mcp_digest.value["action"]["facts"][0]["tag"],
+        digest_hex(&k1, "derived-tag")
+    );
+    assert_eq!(
+        mcp_digest.value["envelope"]["attribution"]["evidenceOther"],
+        digest_hex(&k1, "derived-evidence")
+    );
+    assert_eq!(
+        mcp_digest.value["envelope"]["redaction"]["reason"],
+        digest_hex(&k1, "capture_level")
+    );
+    assert_eq!(
+        mcp_digest.withheld_classes,
+        vec!["content.argument", "content.body"]
+    );
     assert_eq!(
         withheld_classes_for_capture_level("metadata"),
         Some(vec![
@@ -303,7 +358,6 @@ fn pseudonyms_are_stable_for_one_key_and_distinct_across_keys_and_digest_only() 
         Some(vec![])
     );
     assert_eq!(withheld_classes_for_capture_level("unknown"), None);
-    let _ = mcp_digest;
 }
 
 #[test]
@@ -319,18 +373,185 @@ fn map_fields_preserve_structural_maps_and_withhold_content_maps() {
     assert_eq!(out_err.value["metadata"]["retry_after"], "5s");
     assert!(out_err.withheld_fields.is_empty());
 
-    let query_row = json!({
-        "columns": {
-            "prompt": { "text": "raw argument value" }
-        }
-    });
-    let out_row =
-        apply_capture(QUERY_ROW_MSG, &query_row, level_spec("metadata"), &keys).expect("query_row");
-    assert!(out_row.value.get("columns").is_none());
+    let mut cols = std::collections::BTreeMap::new();
+    cols.insert(
+        "prompt".to_owned(),
+        QueryCellValue {
+            kind: Some(QueryCellKind::Text(format!(
+                "sk-proj-{}",
+                "A1b2C3d4".repeat(4)
+            ))),
+        },
+    );
+    cols.insert(
+        "okFlag".to_owned(),
+        QueryCellValue {
+            kind: Some(QueryCellKind::Boolean(true)),
+        },
+    );
+    cols.insert(
+        "count".to_owned(),
+        QueryCellValue {
+            kind: Some(QueryCellKind::Number(42)),
+        },
+    );
+    cols.insert(
+        "items".to_owned(),
+        QueryCellValue {
+            kind: Some(QueryCellKind::List(StringList {
+                values: vec![format!("sk-proj-{}", "Z9y8X7w6".repeat(4))],
+            })),
+        },
+    );
+    let proto_row = QueryRow { columns: cols };
+    let serialized_row = serde_json::to_value(&proto_row).expect("serialize QueryRow");
     assert_eq!(
-        out_row.withheld_fields,
+        serialized_row["columns"]["okFlag"],
+        json!({ "boolean": true })
+    );
+    let round_tripped: QueryRow =
+        serde_json::from_value(serialized_row.clone()).expect("deserialize QueryRow");
+    assert_eq!(round_tripped, proto_row);
+
+    let out_row_meta = apply_capture(
+        QUERY_ROW_MSG,
+        &serialized_row,
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect("query_row metadata");
+    assert!(out_row_meta.value.get("columns").is_none());
+    assert_eq!(out_row_meta.redaction_count, 0);
+    assert_eq!(
+        out_row_meta.withheld_fields,
         vec!["grdr.api.activity.v1alpha1.QueryRow.columns"]
     );
+
+    let out_row_args = apply_capture(
+        QUERY_ROW_MSG,
+        &serialized_row,
+        level_spec("redacted_arguments"),
+        &keys,
+    )
+    .expect("query_row redacted_arguments");
+    assert_eq!(
+        out_row_args.value["columns"]["items"]["list"]["values"][0],
+        "[[grdr:r:0]]"
+    );
+    assert_eq!(
+        out_row_args.value["columns"]["prompt"]["text"],
+        "[[grdr:r:1]]"
+    );
+    assert_eq!(out_row_args.value["columns"]["okFlag"]["boolean"], true);
+    assert_eq!(out_row_args.value["columns"]["count"]["number"], 42);
+    assert_eq!(out_row_args.redaction_count, 2);
+
+    // Stage 2 descends into registered map-value messages when a hold withholds a child field.
+    let cell_text_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Field,
+        rfc: "0099",
+        target: "grdr.api.activity.v1alpha1.QueryCellValue.text",
+        successor: None,
+        from_disposition: "content.body",
+        to_disposition: "content.argument",
+        from_sealable: None,
+    }];
+    let out_row_held = apply_capture_with_holds(
+        QUERY_ROW_MSG,
+        &serialized_row,
+        level_spec("redacted_arguments"),
+        &keys,
+        None,
+        &cell_text_hold,
+    )
+    .expect("held QueryCellValue.text");
+    assert!(
+        out_row_held.value["columns"]["prompt"]
+            .get("text")
+            .is_none()
+    );
+    assert_eq!(out_row_held.value["columns"]["okFlag"]["boolean"], true);
+    assert!(
+        out_row_held
+            .withheld_fields
+            .contains(&"grdr.api.activity.v1alpha1.QueryCellValue.text".to_owned())
+    );
+    assert_eq!(
+        out_row_held.value["columns"]["items"]["list"]["values"][0],
+        "[[grdr:r:0]]"
+    );
+    assert_eq!(out_row_held.redaction_count, 1);
+
+    // Holding earlier column ("items") to Withheld leaves surviving column ("prompt") at [[grdr:r:0]].
+    let list_values_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Field,
+        rfc: "0099",
+        target: "grdr.api.activity.v1alpha1.StringList.values",
+        successor: None,
+        from_disposition: "content.body",
+        to_disposition: "content.argument",
+        from_sealable: None,
+    }];
+    let out_list_held = apply_capture_with_holds(
+        QUERY_ROW_MSG,
+        &serialized_row,
+        level_spec("redacted_arguments"),
+        &keys,
+        None,
+        &list_values_hold,
+    )
+    .expect("held StringList.values");
+    assert_eq!(
+        out_list_held.value["columns"]["prompt"]["text"],
+        "[[grdr:r:0]]"
+    );
+    assert_eq!(out_list_held.redaction_count, 1);
+
+    // Fail closed on malformed map values and unregistered map value keys (even when columns withheld).
+    for bad_err in [
+        json!({ "reason": "X", "metadata": { "k": { "nested": "bad" } } }),
+        json!({ "reason": "X", "metadata": { "k": ["arr"] } }),
+        json!({ "reason": "X", "metadata": { "k": 123 } }),
+        json!({ "reason": "X", "metadata": { "k": null } }),
+    ] {
+        let err = apply_capture(ERROR_INFO_MSG, &bad_err, level_spec("full_content"), &keys)
+            .expect_err("malformed ErrorInfo.metadata must fail closed");
+        assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+    }
+    for bad_row in [
+        json!({ "columns": { "col": { "bogus": "val" } } }),
+        json!({ "columns": { "col": "raw string" } }),
+        json!({ "columns": { "col": null } }),
+    ] {
+        for lvl in ["metadata", "redacted_arguments"] {
+            let err = apply_capture(QUERY_ROW_MSG, &bad_row, level_spec(lvl), &keys)
+                .expect_err("invalid QueryCellValue must fail closed");
+            assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+        }
+    }
+
+    // resolve_route fails closed on repeated field with unregistered type_name and no map_entry.
+    let index = registry_index().expect("registry index");
+    static FAKE_UNREGISTERED_REPEATED: RegistryFieldSpec = RegistryFieldSpec {
+        path: "grdr.event.v1alpha1.Event.fake_repeated",
+        package: "grdr.event.v1alpha1",
+        message: "Event",
+        field: "fake_repeated",
+        number: 99,
+        data_class: DataClass::Structural,
+        content_kind: None,
+        commitment_class: CommitmentClass::Structural,
+        policy_readable: false,
+        sealable: false,
+        type_name: Some("grdr.unknown.v1.Unregistered"),
+        repeated: true,
+        map_entry: None,
+    };
+    let route_err = resolve_route(EVENT_MSG, &FAKE_UNREGISTERED_REPEATED, index)
+        .expect_err("unregistered repeated type_name must fail closed");
+    assert_eq!(route_err.code(), CODE_CAPTURE_UNCLASSIFIED);
+    let _fake_map_type_check = |m: RegistryMapSpec| FieldRoute::MapEntry(m);
+    let _ = _fake_map_type_check;
 }
 
 #[test]
@@ -413,7 +634,7 @@ fn table_driven_property_every_registry_row_respects_level_invariants() {
         let msg_name = format!("{}.{}", spec.package, spec.message);
         let json_key = snake_to_camel_test(spec.field);
         let token = next_token(spec.field);
-        let field_val = make_sample_value(spec.type_name, spec.repeated, &token);
+        let field_val = make_sample_value(spec, &token);
         let mut msg_obj = Map::new();
         msg_obj.insert(json_key.clone(), field_val);
         let input = Value::Object(msg_obj);
@@ -450,6 +671,24 @@ fn table_driven_property_every_registry_row_respects_level_invariants() {
 
         let out_content = apply_capture(&msg_name, &input, red_content, &keys)
             .unwrap_or_else(|e| panic!("redacted_content failed for {}: {e}", spec.path));
+        assert!(
+            out_content.withheld_fields.is_empty(),
+            "redacted_content unexpectedly withheld fields for {}: {:?}",
+            spec.path,
+            out_content.withheld_fields
+        );
+        assert!(
+            out_content.value.get(&json_key).is_some(),
+            "redacted_content dropped {} completely",
+            spec.path
+        );
+        if spec.data_class == DataClass::Content && spec.type_name.is_none() {
+            assert!(
+                out_content.value[&json_key].to_string().contains(&token),
+                "non-secret content field {} was altered at redacted_content",
+                spec.path
+            );
+        }
 
         if spec.data_class == DataClass::Identifier && spec.type_name.is_none() {
             for (lvl, out) in [
@@ -466,47 +705,354 @@ fn table_driven_property_every_registry_row_respects_level_invariants() {
             }
         }
     }
+
+    // Nested messages with multiple sibling identifier/content leaves populate and filter every sibling.
+    let target_ref_spec = REGISTERED_FIELDS
+        .iter()
+        .find(|f| f.path == "grdr.event.v1alpha1.Action.target")
+        .expect("Action.target");
+    let full_action = json!({
+        "target": make_sample_value(target_ref_spec, "tok-target"),
+    });
+    let filtered_target = apply_capture(
+        "grdr.event.v1alpha1.Action",
+        &full_action,
+        red_content,
+        &keys,
+    )
+    .expect("TargetRef siblings filtered");
+    assert_eq!(
+        filtered_target.value["target"]["targetDigest"],
+        pseudo_hex(&keys, "tok-target")
+    );
+    assert_eq!(
+        filtered_target.value["target"]["classification"],
+        "tok-target"
+    );
+    assert_eq!(filtered_target.value["target"]["value"], "tok-target");
+
+    let exec_ref_spec = REGISTERED_FIELDS
+        .iter()
+        .find(|f| f.path == "grdr.event.v1alpha1.ExecAction.executable")
+        .expect("ExecAction.executable");
+    let exec_action = json!({
+        "executable": make_sample_value(exec_ref_spec, "tok-exec"),
+    });
+    let filtered_exec = apply_capture("grdr.event.v1alpha1.ExecAction", &exec_action, meta, &keys)
+        .expect("ExecutableRef siblings filtered at metadata");
+    assert!(
+        filtered_exec.value["executable"]
+            .get("executablePath")
+            .is_none()
+    );
+    for k in ["name", "identity", "signer"] {
+        assert_eq!(filtered_exec.value["executable"][k], "tok-exec");
+    }
+
+    let principal_spec = REGISTERED_FIELDS
+        .iter()
+        .find(|f| f.path == "grdr.event.v1alpha1.Envelope.principal")
+        .expect("Envelope.principal");
+    let principal_input = json!({
+        "principal": make_sample_value(principal_spec, "tok-prn"),
+    });
+    let filtered_principal = apply_capture(
+        "grdr.event.v1alpha1.Envelope",
+        &principal_input,
+        red_content,
+        &keys,
+    )
+    .expect("Principal siblings filtered");
+    for k in ["pseudonym", "displayName", "email"] {
+        assert_eq!(
+            filtered_principal.value["principal"][k],
+            pseudo_hex(&keys, "tok-prn"),
+            "Principal sibling {k} must be pseudonymised"
+        );
+    }
+    assert_eq!(filtered_principal.value["principal"]["mapping"], "tok-prn");
 }
 
-fn make_sample_value(type_name: Option<&str>, repeated: bool, token: &str) -> Value {
-    make_sample_value_depth(type_name, repeated, token, 0)
+#[test]
+fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let keys = test_keys(0x61);
+    let secret = format!("sk-proj-{}", "M1n2O3p4".repeat(4));
+    let b64_secret = STANDARD.encode(secret.as_bytes());
+    let hex_secret: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+    let pct_secret = secret.replace('-', "%2D");
+
+    for (label, encoded) in [
+        ("base64", b64_secret),
+        ("hex", hex_secret),
+        ("url_percent", pct_secret),
+    ] {
+        let mut mcp_ev = sample_mcp_event();
+        mcp_ev["action"]["mcp"]["argumentsPreview"] = Value::String(encoded);
+        let out = apply_capture(EVENT_MSG, &mcp_ev, level_spec("redacted_arguments"), &keys)
+            .expect("redacted_arguments");
+        assert_eq!(
+            out.value["action"]["mcp"]["argumentsPreview"], "[[grdr:r:0]]",
+            "{label} credential escaped capture_filter"
+        );
+        assert_eq!(out.redaction_count, 1);
+    }
+
+    // Withheld subtree containing Redacted children ("mcp" < "target") must NOT increment redaction_count or shift indices.
+    let mut subtree_ev = sample_mcp_event();
+    subtree_ev["action"]
+        .as_object_mut()
+        .expect("action obj")
+        .insert(
+            "target".into(),
+            json!({
+                "targetDigest": "td_1",
+                "classification": 1,
+                "value": "token=mcp-secret-value-123 literal [[grdr:r:7]]",
+            }),
+        );
+    let mcp_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Field,
+        rfc: "0099",
+        target: "grdr.event.v1alpha1.Action.mcp",
+        successor: None,
+        from_disposition: "content.body",
+        to_disposition: "structural",
+        from_sealable: None,
+    }];
+    let out_subtree = apply_capture_with_holds(
+        EVENT_MSG,
+        &subtree_ev,
+        level_spec("redacted_arguments"),
+        &keys,
+        None,
+        &mcp_hold,
+    )
+    .expect("withheld subtree");
+    assert!(out_subtree.value["action"].get("mcp").is_none());
+    assert_eq!(out_subtree.redaction_count, 2);
+    assert_eq!(
+        out_subtree.value["action"]["target"]["value"],
+        "token=[[grdr:r:0]] literal [[grdr:r:1]]r:7]]"
+    );
+
+    // Custom CaptureLevelSpec restricting Derived and Structural on Redaction containers.
+    let derived_withheld = CaptureLevelSpec {
+        name: "derived_withheld",
+        rank: 1,
+        structural: CaptureDisposition::Full,
+        derived: CaptureDisposition::Withheld,
+        identifier: CaptureDisposition::Pseudonymous,
+        content_argument: CaptureDisposition::Withheld,
+        content_body: CaptureDisposition::Withheld,
+    };
+    let out_dw = apply_capture(EVENT_MSG, &sample_mcp_event(), &derived_withheld, &keys)
+        .expect("derived withheld");
+    assert!(
+        out_dw.value["envelope"]["redaction"]
+            .get("reason")
+            .is_none()
+    );
+    assert!(out_dw.withheld_classes.contains(&"derived".to_owned()));
+    assert!(
+        out_dw
+            .withheld_classes
+            .contains(&"content.argument".to_owned())
+    );
+    assert!(out_dw.withheld_classes.contains(&"content.body".to_owned()));
+
+    let structural_withheld = CaptureLevelSpec {
+        name: "structural_withheld",
+        rank: 1,
+        structural: CaptureDisposition::Withheld,
+        derived: CaptureDisposition::Full,
+        identifier: CaptureDisposition::Pseudonymous,
+        content_argument: CaptureDisposition::Full,
+        content_body: CaptureDisposition::Full,
+    };
+    let out_sw = apply_capture(EVENT_MSG, &sample_mcp_event(), &structural_withheld, &keys)
+        .expect("structural withheld");
+    assert!(out_sw.value["envelope"].get("redaction").is_none());
+
+    // PendingReclassificationHold matching <level>:<class> requires pseudonym_key and enforces held disposition.
+    let level_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Level,
+        rfc: "0099",
+        target: "full_content:identifier",
+        successor: None,
+        from_disposition: "pseudonymous",
+        to_disposition: "full",
+        from_sealable: None,
+    }];
+    let empty_pseudo = CaptureKeys::new(Vec::new(), vec![0xAA; 32]);
+    let hold_key_err = apply_capture_with_holds(
+        EVENT_MSG,
+        &sample_mcp_event(),
+        level_spec("full_content"),
+        &empty_pseudo,
+        None,
+        &level_hold,
+    )
+    .expect_err("held identifier requires pseudonym_key");
+    assert_eq!(hold_key_err.code(), CODE_CAPTURE_KEY_REQUIRED);
+
+    let out_held_full = apply_capture_with_holds(
+        EVENT_MSG,
+        &sample_mcp_event(),
+        level_spec("full_content"),
+        &keys,
+        None,
+        &level_hold,
+    )
+    .expect("held identifier at full_content");
+    assert_eq!(
+        out_held_full.value["envelope"]["eventId"],
+        pseudo_hex(&keys, "evt_0123456789abcdef")
+    );
+
+    // [[field]] hold on Derived predecessor successor chain.
+    let successor_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Field,
+        rfc: "0099",
+        target: "grdr.event.v1alpha1.Envelope.legacy_id",
+        successor: Some("grdr.event.v1alpha1.Envelope.event_id"),
+        from_disposition: "content.body",
+        to_disposition: "removed",
+        from_sealable: None,
+    }];
+    let out_succ = apply_capture_with_holds(
+        EVENT_MSG,
+        &sample_mcp_event(),
+        level_spec("metadata"),
+        &keys,
+        None,
+        &successor_hold,
+    )
+    .expect("successor hold");
+    assert!(out_succ.value["envelope"].get("eventId").is_none());
+    assert!(
+        out_succ
+            .withheld_fields
+            .contains(&"grdr.event.v1alpha1.Envelope.event_id".to_owned())
+    );
 }
 
-fn make_sample_value_depth(
-    type_name: Option<&str>,
-    repeated: bool,
+fn make_sample_value(spec: &RegistryFieldSpec, token: &str) -> Value {
+    let mut visited = BTreeSet::new();
+    let parent_msg = format!("{}.{}", spec.package, spec.message);
+    make_sample_field_value(spec, &parent_msg, token, 0, &mut visited)
+}
+
+fn make_sample_field_value(
+    spec: &RegistryFieldSpec,
+    parent_msg: &str,
     token: &str,
     depth: usize,
+    visited: &mut BTreeSet<String>,
 ) -> Value {
-    let elem = match type_name {
+    if let Some(map_spec) = spec.map_entry {
+        let mut map = Map::new();
+        let entry_val = make_map_entry_sample(map_spec, token, depth, visited);
+        map.insert("sample_key".to_owned(), entry_val);
+        return Value::Object(map);
+    }
+    let elem = match spec.type_name {
         None => Value::String(token.to_owned()),
         Some(tn) => {
-            if depth < 3
-                && let Some(child_spec) = REGISTERED_FIELDS
-                    .iter()
-                    .find(|f| format!("{}.{}", f.package, f.message) == tn)
+            let flat_msg = format!("{parent_msg}.{}", spec.field);
+            let target_msg = if REGISTERED_FIELDS
+                .iter()
+                .any(|f| format!("{}.{}", f.package, f.message) == tn)
             {
+                tn.to_owned()
+            } else {
+                flat_msg
+            };
+            if depth < 3 && !visited.contains(&target_msg) {
+                visited.insert(target_msg.clone());
                 let mut child = Map::new();
-                let child_key = snake_to_camel_test(child_spec.field);
-                let inner_val = make_sample_value_depth(
-                    child_spec.type_name,
-                    child_spec.repeated,
-                    token,
-                    depth.saturating_add(1),
-                );
-                child.insert(child_key, inner_val);
+                for child_spec in REGISTERED_FIELDS
+                    .iter()
+                    .filter(|f| format!("{}.{}", f.package, f.message) == target_msg)
+                {
+                    if let Some(child_tn) = child_spec.type_name
+                        && (visited.contains(child_tn) || depth >= 2)
+                    {
+                        if child_spec.repeated && child_spec.map_entry.is_none() {
+                            child.insert(
+                                snake_to_camel_test(child_spec.field),
+                                Value::Array(vec![]),
+                            );
+                        }
+                        continue;
+                    }
+                    let child_key = snake_to_camel_test(child_spec.field);
+                    let inner_val = make_sample_field_value(
+                        child_spec,
+                        &target_msg,
+                        token,
+                        depth.saturating_add(1),
+                        visited,
+                    );
+                    child.insert(child_key, inner_val);
+                }
+                visited.remove(&target_msg);
                 Value::Object(child)
-            } else if repeated {
-                return json!({ "k": token });
+            } else if spec.repeated {
+                return Value::Array(vec![]);
             } else {
                 Value::String(token.to_owned())
             }
         }
     };
-    if repeated {
+    if spec.repeated {
         Value::Array(vec![elem])
     } else {
         elem
+    }
+}
+
+fn make_map_entry_sample(
+    map_spec: RegistryMapSpec,
+    token: &str,
+    depth: usize,
+    visited: &mut BTreeSet<String>,
+) -> Value {
+    if map_spec.value_type == "message"
+        && let Some(val_tn) = map_spec.value_type_name
+    {
+        if val_tn == "grdr.api.activity.v1alpha1.QueryCellValue" {
+            return json!({ "text": token });
+        }
+        let mut child = Map::new();
+        if depth < 3 && !visited.contains(val_tn) {
+            visited.insert(val_tn.to_owned());
+            for child_spec in REGISTERED_FIELDS
+                .iter()
+                .filter(|f| format!("{}.{}", f.package, f.message) == val_tn)
+            {
+                let child_key = snake_to_camel_test(child_spec.field);
+                let inner_val = make_sample_field_value(
+                    child_spec,
+                    val_tn,
+                    token,
+                    depth.saturating_add(1),
+                    visited,
+                );
+                child.insert(child_key, inner_val);
+            }
+            visited.remove(val_tn);
+        }
+        return Value::Object(child);
+    }
+    match map_spec.value_type {
+        "bool" => Value::Bool(true),
+        "int32" | "sint32" | "sfixed32" | "int64" | "sint64" | "sfixed64" | "uint32"
+        | "fixed32" | "uint64" | "fixed64" => json!(1),
+        "float" | "double" => json!(1.0),
+        _ => Value::String(token.to_owned()),
     }
 }
 

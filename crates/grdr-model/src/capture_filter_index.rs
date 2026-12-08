@@ -7,8 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use grdr_proto::canonical::common_types::Redaction;
-use grdr_schema::capture::{CaptureDisposition, CaptureLevelSpec, has_reclassification_hold};
-use grdr_schema::registry::{REGISTERED_FIELDS, RegistryFieldSpec};
+use grdr_schema::capture::{
+    CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold, ReclassHoldKind,
+};
+use grdr_schema::registry::{REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec};
 use grdr_schema::{CommitmentClass, ContentKind, DataClass};
 use serde_json::{Map, Value};
 
@@ -26,11 +28,12 @@ pub(crate) struct RegistryIndex {
     pub(crate) redaction_message: Option<String>,
 }
 
+#[derive(Debug)]
 pub(crate) enum FieldRoute {
     Leaf,
     RegisteredMessage(String),
     ForeignFlattened(String),
-    MapEntry,
+    MapEntry(RegistryMapSpec),
 }
 
 pub(crate) fn registry_index() -> Result<&'static RegistryIndex, CaptureError> {
@@ -85,22 +88,91 @@ fn build_registry_index() -> Result<RegistryIndex, CaptureError> {
     })
 }
 
-pub(crate) fn effective_disposition(
+pub(crate) fn effective_class_disposition(
+    level: &CaptureLevelSpec,
+    cls: CommitmentClass,
+    holds: &[PendingReclassificationHold],
+) -> CaptureDisposition {
+    let mut disp = level.for_class(cls);
+    if holds.is_empty() {
+        return disp;
+    }
+    let target = format!("{}:{}", level.name, cls.wire_name());
+    for hold in holds {
+        if hold.kind == ReclassHoldKind::Level && hold.target == target {
+            let held = parse_disposition_str(hold.from_disposition)
+                .unwrap_or(CaptureDisposition::Withheld);
+            disp = disp.min(held);
+        }
+    }
+    disp
+}
+
+pub(crate) fn effective_disposition_with_holds(
     level: &CaptureLevelSpec,
     spec: &'static RegistryFieldSpec,
+    holds: &[PendingReclassificationHold],
 ) -> CaptureDisposition {
-    let base = level.for_class(spec.commitment_class);
-    let held = has_reclassification_hold(spec.path)
-        || has_reclassification_hold(spec.commitment_class.wire_name());
-    if !held {
-        return base;
+    if holds.is_empty() {
+        return level.for_class(spec.commitment_class);
     }
-    match spec.data_class {
-        DataClass::Content => CaptureDisposition::Withheld,
-        DataClass::Identifier if base == CaptureDisposition::Full => {
-            CaptureDisposition::Pseudonymous
+    let mut disp = effective_class_disposition(level, spec.commitment_class, holds);
+    let lineage = collect_field_hold_lineage(spec.path, holds);
+    for hold in holds {
+        if hold.kind == ReclassHoldKind::Field && lineage.contains(&hold.target) {
+            let held = parse_commitment_class_str(hold.from_disposition)
+                .map(|cls| effective_class_disposition(level, cls, holds))
+                .or_else(|| parse_disposition_str(hold.from_disposition))
+                .unwrap_or(CaptureDisposition::Withheld);
+            disp = disp.min(held);
         }
-        _ => base,
+    }
+    disp
+}
+
+fn collect_field_hold_lineage<'a>(
+    path: &'a str,
+    holds: &'a [PendingReclassificationHold],
+) -> Vec<&'a str> {
+    let mut lineage = vec![path];
+    for _ in 0..holds.len() {
+        let mut added = false;
+        for hold in holds {
+            if hold.kind == ReclassHoldKind::Field
+                && let Some(succ) = hold.successor
+                && lineage.contains(&succ)
+                && !lineage.contains(&hold.target)
+            {
+                lineage.push(hold.target);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    lineage
+}
+
+fn parse_disposition_str(raw: &str) -> Option<CaptureDisposition> {
+    match raw {
+        "absent" | "withheld" => Some(CaptureDisposition::Withheld),
+        "redacted" => Some(CaptureDisposition::Redacted),
+        "digest_only" => Some(CaptureDisposition::DigestOnly),
+        "pseudonymous" => Some(CaptureDisposition::Pseudonymous),
+        "full" => Some(CaptureDisposition::Full),
+        _ => None,
+    }
+}
+
+fn parse_commitment_class_str(raw: &str) -> Option<CommitmentClass> {
+    match raw {
+        "structural" => Some(CommitmentClass::Structural),
+        "derived" => Some(CommitmentClass::Derived),
+        "identifier" => Some(CommitmentClass::Identifier),
+        "content.argument" => Some(CommitmentClass::ContentArgument),
+        "content.body" => Some(CommitmentClass::ContentBody),
+        _ => None,
     }
 }
 
@@ -125,6 +197,8 @@ pub(crate) fn has_valid_classification(spec: &RegistryFieldSpec) -> bool {
 
 pub(crate) fn inject_redaction_containers(
     index: &RegistryIndex,
+    level: &CaptureLevelSpec,
+    holds: &[PendingReclassificationHold],
     redaction_msg: &str,
     msg_name: &str,
     val: &mut Value,
@@ -143,8 +217,11 @@ pub(crate) fn inject_redaction_containers(
 
     for &spec in &schema.fields {
         if spec.type_name == Some(redaction_msg) && !spec.repeated {
-            let key = find_or_camel_key(obj, spec.field);
-            obj.insert(key, redaction_val.clone());
+            if effective_disposition_with_holds(level, spec, holds) != CaptureDisposition::Withheld
+            {
+                let key = find_or_camel_key(obj, spec.field);
+                obj.insert(key, redaction_val.clone());
+            }
             continue;
         }
         let Some(sub_msg) = spec.type_name else {
@@ -164,6 +241,8 @@ pub(crate) fn inject_redaction_containers(
                     for item in items {
                         inject_redaction_containers(
                             index,
+                            level,
+                            holds,
                             redaction_msg,
                             sub_msg,
                             item,
@@ -172,7 +251,15 @@ pub(crate) fn inject_redaction_containers(
                     }
                 }
             } else {
-                inject_redaction_containers(index, redaction_msg, sub_msg, child, redaction_val)?;
+                inject_redaction_containers(
+                    index,
+                    level,
+                    holds,
+                    redaction_msg,
+                    sub_msg,
+                    child,
+                    redaction_val,
+                )?;
             }
         }
     }
@@ -183,21 +270,44 @@ pub(crate) fn resolve_route(
     parent_msg: &str,
     spec: &'static RegistryFieldSpec,
     index: &RegistryIndex,
-) -> FieldRoute {
+) -> Result<FieldRoute, CaptureError> {
     let Some(tn) = spec.type_name else {
-        return FieldRoute::Leaf;
+        return Ok(FieldRoute::Leaf);
     };
+    if let Some(map_spec) = spec.map_entry {
+        if !spec.repeated {
+            return Err(unclassified(
+                spec.path,
+                "map_entry field must be marked repeated",
+            ));
+        }
+        if map_spec.value_type == "message" {
+            let Some(val_tn) = map_spec.value_type_name else {
+                return Err(unclassified(
+                    spec.path,
+                    "map message value is missing value_type_name",
+                ));
+            };
+            if !index.messages.contains_key(val_tn) {
+                return Err(unclassified(
+                    spec.path,
+                    "map value message is not present in schema field registry",
+                ));
+            }
+        }
+        return Ok(FieldRoute::MapEntry(map_spec));
+    }
     if index.messages.contains_key(tn) {
-        return FieldRoute::RegisteredMessage(tn.to_owned());
+        return Ok(FieldRoute::RegisteredMessage(tn.to_owned()));
     }
     let flat_name = format!("{parent_msg}.{}", spec.field);
     if index.messages.contains_key(&flat_name) {
-        return FieldRoute::ForeignFlattened(flat_name);
+        return Ok(FieldRoute::ForeignFlattened(flat_name));
     }
-    if spec.repeated {
-        return FieldRoute::MapEntry;
-    }
-    FieldRoute::Leaf
+    Err(unclassified(
+        spec.path,
+        "field references message type missing from schema field registry",
+    ))
 }
 
 pub(crate) fn is_json_primitive(val: &Value) -> bool {

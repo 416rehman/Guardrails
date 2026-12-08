@@ -3,21 +3,21 @@
 
 //! Multi-layer recursive payload peeling across base64, hex, URL-percent, UTF-16LE, and gzip (`D-10`).
 
-use crate::analyze::decode::{
+use crate::decode::{
     DecodeBudget, DecodeKind, DecodeOutcome, DecodeStatus, MIN_AUTO_B64_CHARS, MIN_HEX_RUN_BYTES,
     decode_base64_with_budget, decode_hex_with_budget, decode_strict_utf16le,
     decode_url_percent_once_bytes,
 };
-use crate::analyze::deflate::{GunzipErr, gunzip_bounded};
+use crate::deflate::{GunzipErr, gunzip_bounded};
 
+#[must_use]
 pub fn decode_payload_layers(raw: &[u8]) -> (u8, Vec<Vec<u8>>) {
     let (layers, variants, _) = decode_payload_layers_checked(raw);
     (layers, variants)
 }
 
-pub(crate) fn decode_payload_layers_checked(
-    raw: &[u8],
-) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
+#[must_use]
+pub fn decode_payload_layers_checked(raw: &[u8]) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
     let mut budget = DecodeBudget::from_schema();
     if raw.len() > budget.remaining_bytes {
         return (0, Vec::new(), Some(DecodeStatus::LimitExceeded));
@@ -66,7 +66,7 @@ pub fn decode_payload_layers_with_budget(
     Ok((layers, variants))
 }
 
-pub(super) fn bytes_to_peeled_text(
+pub fn bytes_to_peeled_text(
     bytes: &[u8],
     budget: &mut DecodeBudget,
     outcome: &mut DecodeOutcome,
@@ -88,7 +88,7 @@ pub(super) fn bytes_to_peeled_text(
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-pub(super) fn recursively_peel_payload(
+pub fn recursively_peel_payload(
     decoded: &str,
     current_layer: u8,
     budget: &mut DecodeBudget,
@@ -115,7 +115,7 @@ pub(super) fn recursively_peel_payload(
     }
 }
 
-pub(super) fn decode_base64_payload_layers(
+pub fn decode_base64_payload_layers(
     b64: &str,
     budget: &mut DecodeBudget,
 ) -> Result<(u8, Vec<DecodeKind>, Vec<String>), DecodeStatus> {

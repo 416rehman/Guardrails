@@ -15,7 +15,6 @@ use crate::yaml::{YamlValue, parse_yaml};
 const CONTENT_RECOGNISERS_FORMAT: &str = "grdr.content-recognisers.v1";
 const CONTENT_REGEX_SIZE_LIMIT: usize = 256 * 1024;
 const CONTENT_REGEX_DFA_SIZE_LIMIT: usize = 256 * 1024;
-const DEFAULT_CONTENT_MAX_SCAN_BYTES: usize = 65_536;
 const DEFAULT_MAX_PACK_BUNDLE_MB: u64 = 1;
 const MAX_YAML_LIST_FILE_CAP_BYTES: u64 = 1_048_576;
 const MAX_RECOGNISERS: usize = 256;
@@ -179,14 +178,7 @@ pub fn default_content_recognisers() -> Result<&'static ContentRecogniserCatalog
 
 #[must_use]
 pub fn content_max_scan_bytes() -> usize {
-    static CACHE: OnceLock<usize> = OnceLock::new();
-    *CACHE.get_or_init(|| {
-        load_embedded_limits()
-            .ok()
-            .and_then(|l| l.endpoint.ipc.max_frame_bytes.checked_div(2))
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_CONTENT_MAX_SCAN_BYTES)
-    })
+    crate::decode_limits::decode_limits_from_schema().content_max_scan_bytes
 }
 
 #[must_use]

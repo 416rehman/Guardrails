@@ -505,7 +505,12 @@
       "policy_readable": false,
       "sealable": true,
       "type_name": "grdr.api.activity.v1alpha1.QueryRow.ColumnsEntry",
-      "repeated": true
+      "repeated": true,
+      "map_entry": {
+        "key_type": "string",
+        "value_type": "message",
+        "value_type_name": "grdr.api.activity.v1alpha1.QueryCellValue"
+      }
     },
     {
       "path": "grdr.api.activity.v1alpha1.SampleQueryRequest.columns",
@@ -11117,7 +11122,11 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": "grdr.common.v1alpha1.ErrorDetail.MetadataEntry",
-      "repeated": true
+      "repeated": true,
+      "map_entry": {
+        "key_type": "string",
+        "value_type": "string"
+      }
     },
     {
       "path": "grdr.common.v1alpha1.ErrorDetail.reason",
@@ -11173,7 +11182,11 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": "grdr.common.v1alpha1.ErrorInfo.MetadataEntry",
-      "repeated": true
+      "repeated": true,
+      "map_entry": {
+        "key_type": "string",
+        "value_type": "string"
+      }
     },
     {
       "path": "grdr.common.v1alpha1.ErrorInfo.reason",
