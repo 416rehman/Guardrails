@@ -25,6 +25,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { consoleQueryKeys } from "../queries";
+import { SupportAccessSection } from "./SupportAccessSection";
 import { WorkloadTrustSection } from "./WorkloadTrustSection";
 
 type SettingsPhase =
@@ -421,6 +422,8 @@ export function SettingsPrivacyPage({
           </VStack>
         </Card>
       </div>
+
+      <SupportAccessSection />
 
       <WorkloadTrustSection streamVersion={streamVersion} />
 

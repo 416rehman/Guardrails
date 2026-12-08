@@ -33,12 +33,15 @@ pub(super) fn authorize_descriptor(
             "Use a device credential for device requests and a Console credential for administration.",
         ));
     }
-    if !auth.allows_scope(desc.scope) {
+    let allowed =
+        auth.allows_scope(desc.scope) || desc.alt_scope.is_some_and(|alt| auth.allows_scope(alt));
+    if !allowed {
+        let expected = match desc.alt_scope {
+            Some(alt) => format!("`{}` or `{alt}`", desc.scope),
+            None => format!("`{}`", desc.scope),
+        };
         return Err(permission_denied_err(
-            &format!(
-                "Missing required scope `{}` for {}.",
-                desc.scope, desc.method
-            ),
+            &format!("Missing required scope {expected} for {}.", desc.method),
             "Authenticate with a principal carrying the required scope.",
         ));
     }
