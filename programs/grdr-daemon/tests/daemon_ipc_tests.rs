@@ -1561,7 +1561,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
 }
 
 const FLEET_SERVER: &str = "https://fleet.guardrails.test";
-const FLEET_STATUS_POLLS: u64 = 30;
+const FLEET_STATUS_POLLS: u64 = 60;
 /// Test-only IPC deadline; the product `endpoint.ipc.read_timeout_ms` is unchanged. A daemon
 /// started in a debug build on a loaded host can exceed it before answering its first request.
 const TEST_IPC_DEADLINE: Duration = Duration::from_secs(30);
@@ -1707,11 +1707,19 @@ impl EnrolmentFixture {
 }
 
 fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
+    static BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe
         .parent()
         .ok_or("daemon binary has no directory")?;
     let bin = bin_dir.join(format!("{package_and_bin}{}", std::env::consts::EXE_SUFFIX));
+    if bin.is_file() {
+        return Ok(bin);
+    }
+    let _guard = BUILD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if bin.is_file() {
         return Ok(bin);
     }
@@ -2966,7 +2974,8 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..240 {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    while std::time::Instant::now() < deadline {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
@@ -3092,7 +3101,7 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut engine_alive = false;
     while std::time::Instant::now() < deadline {
         if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
