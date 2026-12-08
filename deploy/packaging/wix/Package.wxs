@@ -88,7 +88,7 @@
           Type="ownProcess"
           Start="auto"
           Account="NT SERVICE\$(var.DaemonServiceName)"
-          Arguments="--service --profile protected --data-dir &quot;[DataDir].&quot;"
+          Arguments="--service --profile protected"
           ErrorControl="normal">
           <util:PermissionEx User="SYSTEM" GenericAll="yes" />
           <util:PermissionEx User="Administrators" GenericAll="yes" />

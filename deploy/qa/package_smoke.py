@@ -80,9 +80,43 @@ def _load_meta() -> dict[str, Any]:
 def _run(cmd: list[str], *, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     if check and proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
+        parts = [p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip()]
+        detail = "\n".join(parts)
         raise RuntimeError(f"command {cmd!r} failed ({proc.returncode}): {detail}")
     return proc
+
+
+def _read_msi_log(log_path: Path) -> str:
+    if not log_path.is_file():
+        return ""
+    raw = log_path.read_bytes()
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in raw[:128] else "utf-8"
+    text = raw.decode(encoding, errors="replace").replace("\x00", "")
+    lines = text.splitlines()
+    err_idx = next((i for i, ln in enumerate(lines) if "Return value 3" in ln or "Error " in ln), None)
+    if err_idx is not None:
+        lo = max(0, err_idx - 25)
+        hi = min(len(lines), err_idx + 12)
+        excerpt = "\n".join(lines[lo:hi])
+        return f"{excerpt}\n---\n" + "\n".join(lines[-40:])
+    return "\n".join(lines[-80:])
+
+
+def _install_macos_pkg(pkg: Path) -> None:
+    cmd = ["sudo", "installer", "-verboseR", "-pkg", str(pkg), "-target", "/"]
+    proc = _run(cmd, check=False, timeout=300)
+    if proc.returncode == 0:
+        return
+    parts = [p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip()]
+    for extra in (Path("/var/log/install.log"), Path("/Library/Logs/grdr/daemon.log")):
+        if extra.is_file():
+            try:
+                tail = "\n".join(extra.read_text("utf-8", errors="replace").splitlines()[-50:])
+            except OSError:
+                continue
+            if tail:
+                parts.append(f"=== tail {extra} ===\n{tail}")
+    raise RuntimeError(f"command {cmd!r} failed ({proc.returncode}):\n" + "\n".join(parts))
 
 
 def _check_doctor_payload(raw_json: str, expected_profile: str = "protected") -> dict[str, Any]:
@@ -270,7 +304,7 @@ def run_linux_container_smoke(
         shutil.copy2(pkg_old, work_dir / f"old.{kind}")
         shutil.copy2(pkg_new, work_dir / f"new.{kind}")
         smoke_sh = work_dir / "run.sh"
-        smoke_sh.write_text(_linux_smoke_script(meta, kind, v_old, v_new), encoding="utf-8")
+        smoke_sh.write_text(_linux_smoke_script(meta, kind, v_old, v_new), encoding="utf-8", newline="\n")
         if os.name != "nt":
             os.chmod(smoke_sh, 0o755)
 
@@ -371,8 +405,8 @@ def run_windows_msi_smoke(
     def msiexec(args: list[str], log_path: Path) -> None:
         proc = _run(["msiexec.exe", *args, "/qn", "/norestart", "/l*v", str(log_path)], check=False, timeout=300)
         if proc.returncode not in (0, 3010):
-            tail = log_path.read_text("utf-8", errors="replace")[-3000:] if log_path.is_file() else ""
-            raise RuntimeError(f"msiexec {' '.join(args)} failed ({proc.returncode}): {tail}")
+            detail = _read_msi_log(log_path)
+            raise RuntimeError(f"msiexec {' '.join(args)} failed ({proc.returncode}):\n{detail}")
 
     with tempfile.TemporaryDirectory(prefix="grdr-msi-smoke-") as tmp:
         logs = Path(tmp)
@@ -478,7 +512,7 @@ def run_macos_pkg_smoke(
         return ""
 
     core_pkg_id = macos_u["package_ids"][0]
-    _run(["sudo", "installer", "-pkg", str(pkg_old), "-target", "/"], timeout=300)
+    _install_macos_pkg(pkg_old)
     _wait_until(
         lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
         30,
@@ -490,7 +524,7 @@ def run_macos_pkg_smoke(
     doc = _run([str(grdr_bin), "doctor", "--profile", "protected", "--json"]).stdout
     _check_doctor_payload(doc, "protected")
 
-    _run(["sudo", "installer", "-pkg", str(pkg_new), "-target", "/"], timeout=300)
+    _install_macos_pkg(pkg_new)
     _wait_until(
         lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
         30,

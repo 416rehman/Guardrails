@@ -353,7 +353,7 @@ class DeployManifestTests(unittest.TestCase):
             ["$(var.DaemonServiceName)", "grdr-engine", "grdr-proxy"],
         )
         daemon = svc_installs[0]
-        self.assertEqual(daemon.attrib["Arguments"], '--service --profile protected --data-dir "[DataDir]."')
+        self.assertEqual(daemon.attrib["Arguments"], "--service --profile protected")
         self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
         self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])

@@ -758,12 +758,12 @@ function checkPackagingUnits(errors) {
     if (!txt.includes("NoNewPrivileges=true")) errors.push(`${svc}: missing NoNewPrivileges=true`);
   }
   const decideSock = readRel("deploy/packaging/systemd/grdr-decide.socket");
-  if (!decideSock.includes("SocketMode=0666") || !decideSock.includes("SocketUser=root") || !decideSock.includes("SocketGroup=root")) {
-    errors.push("deploy/packaging/systemd/grdr-decide.socket: must enforce SocketMode=0666 and root:root matching peer_transport.rs");
+  if (!decideSock.includes("SocketMode=0666") || !decideSock.includes("SocketUser=root") || !decideSock.includes("SocketGroup=root") || !decideSock.includes("FileDescriptorName=decide")) {
+    errors.push("deploy/packaging/systemd/grdr-decide.socket: must enforce SocketMode=0666, root:root, and FileDescriptorName=decide matching peer_transport.rs");
   }
   const localSock = readRel("deploy/packaging/systemd/grdr-local.socket");
-  if (!localSock.includes("SocketMode=0660") || !localSock.includes("SocketGroup=grdr")) {
-    errors.push("deploy/packaging/systemd/grdr-local.socket: must enforce SocketMode=0660 and SocketGroup=grdr");
+  if (!localSock.includes("SocketMode=0660") || !localSock.includes("SocketGroup=grdr") || !localSock.includes("FileDescriptorName=local")) {
+    errors.push("deploy/packaging/systemd/grdr-local.socket: must enforce SocketMode=0660, SocketGroup=grdr, and FileDescriptorName=local");
   }
   const sysusers = readRel("deploy/packaging/systemd/sysusers.d/grdr.conf");
   if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || sysusers.includes("grdr-server")) {

@@ -313,6 +313,14 @@ def build_macos_pkg(
 
         pkg_work = tmp_path / "pkgs"
         pkg_work.mkdir(parents=True, exist_ok=True)
+        pkg_scripts = pkg_work / "scripts"
+        pkg_scripts.mkdir(parents=True, exist_ok=True)
+        for src_script in sorted(scripts_dir.iterdir()):
+            if src_script.is_file():
+                dst_script = pkg_scripts / src_script.name
+                shutil.copy2(src_script, dst_script)
+                if os.name == "posix":
+                    os.chmod(dst_script, 0o755)
         _run_checked(
             [
                 "pkgbuild",
@@ -325,7 +333,7 @@ def build_macos_pkg(
                 "--ownership",
                 "recommended",
                 "--scripts",
-                str(scripts_dir),
+                str(pkg_scripts),
                 "--install-location",
                 "/",
                 str(pkg_work / core_pkg_name),
