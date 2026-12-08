@@ -717,6 +717,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             grant_id: None,
             reason: "bad".into(),
             next_step: "none".into(),
+            response_action: None,
             receipt_digest: "d".into(),
             decided_at: Timestamp::now(),
             key_id: None,

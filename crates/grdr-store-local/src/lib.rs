@@ -519,6 +519,7 @@ mod tests {
             grant_id: None,
             reason: "Blocked".into(),
             next_step: "Pick safe path".into(),
+            response_action: None,
             receipt_digest: "deadbeef".into(),
             decided_at: now,
             key_id: None,

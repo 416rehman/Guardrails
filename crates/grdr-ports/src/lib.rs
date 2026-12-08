@@ -21,6 +21,7 @@ pub mod relational;
 pub mod schema_migration;
 mod schema_steps;
 pub mod seal;
+pub mod sensor;
 pub mod server_boot;
 pub mod tenant;
 pub mod transport;
@@ -73,6 +74,7 @@ pub use jobs::{
     JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
     cancellation_refusal,
 };
+pub use sensor::{SensorEvent, SensorProcessMetadata};
 mod token_use;
 
 pub use keys::{
@@ -170,6 +172,14 @@ pub trait DecisionEnginePort {
 pub trait SensorPort {
     fn sensor_name(&self) -> &'static str;
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError>;
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
+        self.poll_events(max_events).map(|attempts| {
+            attempts
+                .into_iter()
+                .map(SensorEvent::from_attempt)
+                .collect()
+        })
+    }
 }
 
 pub trait SandboxPort {

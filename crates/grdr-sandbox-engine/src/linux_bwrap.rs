@@ -118,6 +118,88 @@ pub fn attach_pid_to_cgroup_v2(dir: &Path, pid: u32) -> Result<(), SandboxError>
         .map_err(|err| SandboxError::ContainmentSetup(format!("write cgroup.procs: {err}")))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupStopOutcome {
+    KilledViaCgroupKill,
+    KilledViaProcs { signaled: usize },
+}
+
+pub fn stop_cgroup_v2_subtree(
+    dir: &Path,
+    allowed_root: &Path,
+) -> Result<CgroupStopOutcome, SandboxError> {
+    validate_cgroup_v2_dir_in(dir, allowed_root)?;
+    let dir_meta = fs::symlink_metadata(dir).map_err(|err| {
+        SandboxError::ContainmentSetup(format!("stat cgroup dir `{}`: {err}", dir.display()))
+    })?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(SandboxError::InvalidPolicy(format!(
+            "cgroup_dir `{}` must be a real directory",
+            dir.display()
+        )));
+    }
+    let kill_path = dir.join("cgroup.kill");
+    if let Ok(meta) = fs::symlink_metadata(&kill_path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(SandboxError::InvalidPolicy(format!(
+                "cgroup.kill `{}` must be a regular non-symlink file",
+                kill_path.display()
+            )));
+        }
+        fs::write(&kill_path, b"1\n")
+            .map_err(|err| SandboxError::ContainmentSetup(format!("write cgroup.kill: {err}")))?;
+        return Ok(CgroupStopOutcome::KilledViaCgroupKill);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        stop_cgroup_procs_linux(dir)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(SandboxError::ContainmentSetup(format!(
+            "cgroup.kill absent under `{}` on non-Linux host",
+            dir.display()
+        )))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn stop_cgroup_procs_linux(dir: &Path) -> Result<CgroupStopOutcome, SandboxError> {
+    let freeze_path = dir.join("cgroup.freeze");
+    if let Ok(meta) = fs::symlink_metadata(&freeze_path)
+        && !meta.file_type().is_symlink()
+        && meta.is_file()
+    {
+        let _ = fs::write(&freeze_path, b"1\n");
+    }
+    let procs_path = dir.join("cgroup.procs");
+    let raw = fs::read_to_string(&procs_path)
+        .map_err(|err| SandboxError::ContainmentSetup(format!("read cgroup.procs: {err}")))?;
+    let self_pid = std::process::id();
+    let mut signaled = 0usize;
+    for line in raw.lines() {
+        let Ok(pid) = line.trim().parse::<u32>() else {
+            continue;
+        };
+        if pid <= 2 || pid == self_pid {
+            continue;
+        }
+        let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+            continue;
+        };
+        #[allow(
+            unsafe_code,
+            reason = "Terminate process belonging to blocked cgroup subtree."
+        )]
+        // SAFETY: `raw_pid` is positive (> 2) and excludes the current process.
+        let rc = unsafe { libc::kill(raw_pid, libc::SIGKILL) };
+        if rc == 0 {
+            signaled = signaled.saturating_add(1);
+        }
+    }
+    Ok(CgroupStopOutcome::KilledViaProcs { signaled })
+}
+
 pub fn find_safe_executable(names: &[&str]) -> Option<PathBuf> {
     find_trusted_executable(names, false)
 }

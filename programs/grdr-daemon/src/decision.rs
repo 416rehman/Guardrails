@@ -3,7 +3,8 @@
 
 use std::sync::Mutex;
 
-use grdr_model::ApprovalGrade;
+use grdr_model::{ApprovalGrade, ReceiptResponseAction};
+use grdr_ports::{SensorEvent, SensorProcessMetadata};
 use grdr_wire::messages::{
     DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
     WireControlPoint, WireVerdict,
@@ -13,8 +14,13 @@ use crate::decision_outcome::resolve_outcome;
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
 use crate::receipt_audit::{
-    kill_switch_block_reason, now_wall_checked, persist_snapshot, record_decision_audit_with_id,
+    kill_switch_block_reason, now_wall_checked, persist_snapshot,
+    record_decision_audit_with_response,
 };
+use crate::sensor_attribution::{
+    attribute_fanotify_pid, attribute_sensor_event, build_containment_target,
+};
+use crate::sensor_response::{SensorContainmentTarget, apply_block_response};
 use crate::state::{CallerPrincipal, ChildSlot, DaemonData, DaemonState, DecisionOrigin};
 
 pub(crate) enum DecisionFreeze {
@@ -63,6 +69,25 @@ impl ApprovalRequirement {
 }
 
 impl DaemonState {
+    pub(crate) fn register_interactive_session(
+        &self,
+        session_id: &str,
+        caller: &CallerPrincipal,
+        peer_pid: Option<u32>,
+    ) {
+        let Ok(now) = now_wall_checked() else {
+            return;
+        };
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.session_memberships.register_hook_session(
+                session_id,
+                caller,
+                peer_pid,
+                now.as_second(),
+            );
+        }
+    }
+
     pub fn decide_request(
         &self,
         req: &DecideRequestFrame,
@@ -71,11 +96,57 @@ impl DaemonState {
         self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive)
     }
 
-    pub(crate) fn decide_sensor_request(
+    pub(crate) fn dispatch_sensor_observation(
+        &self,
+        event: &SensorEvent,
+        hook_seq: u64,
+        emitted_mono_ms: u64,
+    ) -> Result<DecideVerdictFrame, String> {
+        let now = now_wall_checked()?;
+        let attributed = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            attribute_sensor_event(&mut guard, event, hook_seq, emitted_mono_ms, now)
+        };
+        self.decide_sensor_event(
+            &attributed.req,
+            &attributed.principal,
+            attributed.containment,
+        )
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn decide_fanotify_open_pid(
+        &self,
+        pid: u32,
+        fallback_session_id: &str,
+        req: &mut DecideRequestFrame,
+    ) -> Result<DecideVerdictFrame, String> {
+        let now = now_wall_checked()?;
+        let (principal, containment) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            attribute_fanotify_pid(&mut guard, pid, fallback_session_id, req, now)
+        };
+        self.decide_sensor_event(req, &principal, containment)
+    }
+
+    pub(crate) fn decide_sensor_event(
         &self,
         req: &DecideRequestFrame,
+        principal: &CallerPrincipal,
+        containment: Option<SensorContainmentTarget>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor)
+        self.decide_request_with_origin_and_target(
+            req,
+            Some(principal),
+            DecisionOrigin::BuiltInSensor,
+            containment,
+        )
     }
 
     pub(crate) fn decide_request_with_origin(
@@ -83,6 +154,16 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_origin_and_target(req, caller, origin, None)
+    }
+
+    pub(crate) fn decide_request_with_origin_and_target(
+        &self,
+        req: &DecideRequestFrame,
+        caller: Option<&CallerPrincipal>,
+        origin: DecisionOrigin,
+        containment: Option<SensorContainmentTarget>,
     ) -> Result<DecideVerdictFrame, String> {
         if origin == DecisionOrigin::Interactive
             && req.control_point == WireControlPoint::Sensor as i32
@@ -97,7 +178,14 @@ impl DaemonState {
         } else {
             req.request_id.clone()
         };
-        let principal = caller.cloned().unwrap_or_else(default_principal);
+        let principal = match (origin, caller) {
+            (DecisionOrigin::Interactive, Some(c)) => c.clone(),
+            (DecisionOrigin::Interactive, None) => default_principal(),
+            (DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor, Some(c)) => c.clone(),
+            (DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor, None) => {
+                CallerPrincipal::unidentified()
+            }
+        };
         let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids) = {
             let mut guard = self
                 .inner
@@ -147,6 +235,8 @@ impl DaemonState {
                 tool_name: req.tool_name.clone(),
                 device_id,
                 eligible_grant_ids,
+                cwd: req.cwd.clone(),
+                sha256: req.sha256.clone(),
             };
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -200,7 +290,25 @@ impl DaemonState {
                 origin,
                 caller,
             );
-            commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
+            let response_action = if origin.is_sensor() && out.verdict == WireVerdict::Block {
+                let effective_target = containment.or_else(|| {
+                    let matched = guard.session_memberships.match_for_session(&req.session_id);
+                    build_containment_target(matched.as_ref(), &SensorProcessMetadata::default())
+                });
+                apply_block_response(&mut guard, req, effective_target.as_ref())
+            } else {
+                None
+            };
+            commit_outcome_and_queue(
+                &mut guard,
+                &attempt_id,
+                req,
+                out,
+                now,
+                principal,
+                origin,
+                response_action,
+            )?
         };
         // The verdict, receipt and spend are committed; the engine is only offered spent grants
         // the daemon still holds, and supervision sends a missed bundle again.
@@ -211,6 +319,7 @@ impl DaemonState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_outcome_and_queue(
     guard: &mut DaemonData,
     attempt_id: &str,
@@ -219,6 +328,7 @@ pub(crate) fn commit_outcome_and_queue(
     now: jiff::Timestamp,
     principal: CallerPrincipal,
     origin: DecisionOrigin,
+    response_action: Option<ReceiptResponseAction>,
 ) -> Result<(DecideVerdictFrame, bool), String> {
     let before_grants = (
         guard.grants.clone(),
@@ -272,8 +382,15 @@ pub(crate) fn commit_outcome_and_queue(
             }
         }
     }
-    let mut frame = match record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal,
+    let mut frame = match record_decision_audit_with_response(
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        out,
+        now,
+        principal,
+        response_action,
     ) {
         Ok(frame) => frame,
         Err(err) => {
@@ -415,6 +532,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap_err();
             assert!(err.contains("GRDR-DAEM-0004"));
@@ -454,6 +572,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap();
             let last_rcp = guard.recent_receipts.last().unwrap();
@@ -532,6 +651,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap_err();
             assert!(err.contains("append receipt WAL"));
@@ -592,6 +712,7 @@ mod tests {
                 now,
                 caller.clone(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -624,6 +745,7 @@ mod tests {
                     now,
                     caller,
                     DecisionOrigin::Interactive,
+                    None,
                 )
                 .is_err()
             );

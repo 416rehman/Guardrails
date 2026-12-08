@@ -236,6 +236,7 @@ pub fn sample_receipt(id: &str, verdict: Verdict, target: &str) -> DecisionRecei
         grant_id: None,
         reason: "Contract test receipt".into(),
         next_step: "None".into(),
+        response_action: None,
         receipt_digest: format!("digest-{id}"),
         decided_at: sample_timestamp(),
         key_id: None,

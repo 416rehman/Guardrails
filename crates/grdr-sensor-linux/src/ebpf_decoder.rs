@@ -9,6 +9,7 @@ use jiff::Timestamp;
 
 use grdr_model::log_safe::sanitize_log_fragment;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+use grdr_ports::{SensorEvent, SensorProcessMetadata};
 
 use crate::SensorError;
 use crate::catalogue::HarnessCatalogue;
@@ -96,8 +97,21 @@ impl RingbufDecoder {
         device_name: &str,
         catalogue: &HarnessCatalogue,
     ) -> ActionAttempt {
+        self.to_sensor_event(event, device_id, device_name, catalogue)
+            .attempt
+    }
+
+    pub fn to_sensor_event(
+        &self,
+        event: &DecodedRingEvent,
+        device_id: &str,
+        device_name: &str,
+        catalogue: &HarnessCatalogue,
+    ) -> SensorEvent {
         let hdr = event.header;
         let ts = self.event_timestamp(hdr.timestamp_ns);
+        let pid = (hdr.tgid != 0).then_some(hdr.tgid);
+        let uid = (hdr.uid != u32::MAX).then_some(hdr.uid);
 
         match &event.payload {
             DecodedPayload::Execve {
@@ -128,7 +142,10 @@ impl RingbufDecoder {
                 } else {
                     safe_argv
                 };
-                ActionAttempt {
+                let executable_path = (!filename.is_empty()
+                    && !filename.chars().any(char::is_control))
+                .then(|| filename.clone());
+                SensorEvent::from_attempt(ActionAttempt {
                     id: format!("att-ebpf-{}", hdr.seq),
                     session_id: cgroup_session_id(*cgroup_id),
                     device_id: device_id.to_string(),
@@ -143,7 +160,14 @@ impl RingbufDecoder {
                     ),
                     timestamp: ts,
                     ..Default::default()
-                }
+                })
+                .with_meta(SensorProcessMetadata {
+                    pid,
+                    uid,
+                    cgroup_id: (*cgroup_id != 0).then_some(*cgroup_id),
+                    executable_path,
+                    ..SensorProcessMetadata::default()
+                })
             }
             DecodedPayload::FileOp {
                 op,
@@ -166,7 +190,7 @@ impl RingbufDecoder {
                 } else {
                     format!("{safe_path} -> {safe_target_path}")
                 };
-                ActionAttempt {
+                SensorEvent::from_attempt(ActionAttempt {
                     id: format!("att-ebpf-{}", hdr.seq),
                     session_id: cgroup_session_id(*cgroup_id),
                     device_id: device_id.to_string(),
@@ -181,7 +205,13 @@ impl RingbufDecoder {
                     ),
                     timestamp: ts,
                     ..Default::default()
-                }
+                })
+                .with_meta(SensorProcessMetadata {
+                    pid,
+                    uid,
+                    cgroup_id: (*cgroup_id != 0).then_some(*cgroup_id),
+                    ..SensorProcessMetadata::default()
+                })
             }
             DecodedPayload::NetOp {
                 op,
@@ -189,7 +219,7 @@ impl RingbufDecoder {
                 cgroup_id,
                 addr,
                 ..
-            } => ActionAttempt {
+            } => SensorEvent::from_attempt(ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
                 session_id: cgroup_session_id(*cgroup_id),
                 device_id: device_id.to_string(),
@@ -204,7 +234,13 @@ impl RingbufDecoder {
                 ),
                 timestamp: ts,
                 ..Default::default()
-            },
+            })
+            .with_meta(SensorProcessMetadata {
+                pid,
+                uid,
+                cgroup_id: (*cgroup_id != 0).then_some(*cgroup_id),
+                ..SensorProcessMetadata::default()
+            }),
             DecodedPayload::Ipc {
                 op,
                 target_pid,
@@ -212,7 +248,7 @@ impl RingbufDecoder {
                 next_uid,
                 cgroup_id,
                 detail,
-            } => ActionAttempt {
+            } => SensorEvent::from_attempt(ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
                 session_id: cgroup_session_id(*cgroup_id),
                 device_id: device_id.to_string(),
@@ -227,8 +263,14 @@ impl RingbufDecoder {
                 ),
                 timestamp: ts,
                 ..Default::default()
-            },
-            DecodedPayload::ProcExit => ActionAttempt {
+            })
+            .with_meta(SensorProcessMetadata {
+                pid,
+                uid,
+                cgroup_id: (*cgroup_id != 0).then_some(*cgroup_id),
+                ..SensorProcessMetadata::default()
+            }),
+            DecodedPayload::ProcExit => SensorEvent::from_attempt(ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
                 session_id: format!("sess-tgid-{}", hdr.tgid),
                 device_id: device_id.to_string(),
@@ -240,12 +282,17 @@ impl RingbufDecoder {
                 summary: format!("eBPF proc_exit tgid={}", hdr.tgid),
                 timestamp: ts,
                 ..Default::default()
-            },
+            })
+            .with_meta(SensorProcessMetadata {
+                pid,
+                uid,
+                ..SensorProcessMetadata::default()
+            }),
             DecodedPayload::Health {
                 channel,
                 ring_utilization_permille,
                 dropped_events,
-            } => ActionAttempt {
+            } => SensorEvent::from_attempt(ActionAttempt {
                 id: format!("att-ebpf-health-{}", hdr.seq),
                 session_id: "sensor-health".into(),
                 device_id: device_id.to_string(),
@@ -259,7 +306,7 @@ impl RingbufDecoder {
                 ),
                 timestamp: ts,
                 ..Default::default()
-            },
+            }),
         }
     }
 }

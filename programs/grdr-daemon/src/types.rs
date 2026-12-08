@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
@@ -28,6 +29,13 @@ pub enum DecisionOrigin {
     Interactive,
     BuiltInSensor,
     ExternalSensor,
+}
+
+impl DecisionOrigin {
+    #[must_use]
+    pub const fn is_sensor(self) -> bool {
+        matches!(self, Self::BuiltInSensor | Self::ExternalSensor)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +93,7 @@ pub enum LocalAccess {
 #[derive(Debug, Clone)]
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
+    pub peer_pid: Option<u32>,
     pub local_access: LocalAccess,
 }
 
@@ -149,6 +158,10 @@ pub struct DaemonData {
     pub recent_receipts: Vec<DecisionReceipt>,
     pub(crate) receipt_owners: Vec<ReceiptOwner>,
     pub(crate) session_owners: crate::session_owners::SessionOwners,
+    pub(crate) session_memberships: crate::session_membership::SessionMemberships,
+    pub(crate) sensor_response_tracker: crate::sensor_response::SensorResponseTracker,
+    pub(crate) sensor_response_policy: crate::sensor_response::SensorResponsePolicy,
+    pub(crate) sensor_response_backend: Arc<dyn crate::sensor_response::SensorResponseBackend>,
     pub last_recorder_head_seq: u64,
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,
@@ -210,6 +223,41 @@ impl CallerPrincipal {
             uid: peer.uid(),
             windows_sid: peer.windows_sid().map(ToOwned::to_owned),
             containment: if contained {
+                Containment::Contained
+            } else {
+                Containment::Standard
+            },
+        }
+    }
+
+    /// An unattributed caller principal (neither UID nor Windows SID).
+    #[must_use]
+    pub const fn unidentified() -> Self {
+        Self {
+            uid: None,
+            windows_sid: None,
+            containment: Containment::Standard,
+        }
+    }
+
+    /// Derives a principal from raw OS sensor metadata (UID and/or Windows SID).
+    #[must_use]
+    pub fn from_sensor_meta(
+        uid: Option<u32>,
+        windows_sid: Option<&str>,
+        contained: Option<bool>,
+    ) -> Self {
+        let sid = windows_sid
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if uid.is_none() && sid.is_none() {
+            return Self::unidentified();
+        }
+        Self {
+            uid,
+            windows_sid: sid,
+            containment: if contained == Some(true) {
                 Containment::Contained
             } else {
                 Containment::Standard

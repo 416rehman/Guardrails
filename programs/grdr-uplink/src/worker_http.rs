@@ -503,6 +503,7 @@ mod tests {
             grant_id: None,
             reason: "allowed".to_string(),
             next_step: String::new(),
+            response_action: None,
             receipt_digest: "deadbeef".to_string(),
             decided_at: Timestamp::UNIX_EPOCH,
             key_id: None,

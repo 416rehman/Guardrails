@@ -8,6 +8,7 @@ use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, Finding, FindingClass, FindingLifecycle,
     FindingSeverity,
 };
+use grdr_ports::SensorProcessMetadata;
 
 use crate::WindowsSensorError;
 use crate::etw_tamper::{lineage_event_finding, user_mode_identity_finding};
@@ -91,6 +92,14 @@ pub struct RawEtwRecord {
     pub session_id: String,
     pub agent_name: String,
     pub timestamp: Timestamp,
+    #[serde(default)]
+    pub user_sid: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub image_sha256: Option<String>,
+    #[serde(default)]
+    pub contained: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,12 +235,36 @@ pub fn normalize_etw_record(
     device_id: &str,
     device_name: &str,
 ) -> EtwNormalizationOutcome {
+    normalize_etw_record_with_meta(record, device_id, device_name).0
+}
+
+pub fn normalize_etw_record_with_meta(
+    record: &RawEtwRecord,
+    device_id: &str,
+    device_name: &str,
+) -> (EtwNormalizationOutcome, Option<SensorProcessMetadata>) {
     if record.provider.agent_lineage_only() && !record.lineage.is_member() {
-        return EtwNormalizationOutcome::DroppedOutOfInterest;
+        return (EtwNormalizationOutcome::DroppedOutOfInterest, None);
     }
     if let Some(finding) = user_mode_identity_finding(record, device_id, device_name) {
-        return EtwNormalizationOutcome::TamperFinding(finding);
+        return (EtwNormalizationOutcome::TamperFinding(finding), None);
     }
+
+    let resolved_pid = match record.claimed_pid {
+        ClaimedPid::Claimed(pid) if pid != 0 => Some(pid),
+        _ => (record.kernel_header_pid != 0).then_some(record.kernel_header_pid),
+    };
+    let meta = SensorProcessMetadata {
+        pid: resolved_pid,
+        ppid: (record.parent_pid != 0).then_some(record.parent_pid),
+        windows_sid: record.user_sid.clone(),
+        executable_path: (!record.process_image.trim().is_empty())
+            .then(|| record.process_image.clone()),
+        cwd: record.cwd.clone(),
+        sha256: record.image_sha256.clone(),
+        contained: record.contained,
+        ..SensorProcessMetadata::default()
+    };
 
     let attempt = ActionAttempt {
         id: format!(
@@ -257,10 +290,11 @@ pub fn normalize_etw_record(
         timestamp: record.timestamp,
         ..Default::default()
     };
-    match lineage_event_finding(record, device_id, device_name) {
+    let outcome = match lineage_event_finding(record, device_id, device_name) {
         Some(finding) => EtwNormalizationOutcome::AttemptWithTamper(attempt, Box::new(finding)),
         None => EtwNormalizationOutcome::Attempt(attempt),
-    }
+    };
+    (outcome, Some(meta))
 }
 
 pub fn evaluate_etw_loss(metrics: EtwLossMetrics) -> CoverageLossSignal {
@@ -339,6 +373,10 @@ mod tests {
             session_id: "sess-1".into(),
             agent_name: "claude-code".into(),
             timestamp: ts,
+            user_sid: None,
+            cwd: None,
+            image_sha256: None,
+            contained: None,
         };
         assert!(matches!(
             normalize_etw_record(&spoof_ps, "dev-1", "win"),
@@ -357,6 +395,10 @@ mod tests {
             session_id: "sess-1".into(),
             agent_name: "claude-code".into(),
             timestamp: ts,
+            user_sid: None,
+            cwd: None,
+            image_sha256: None,
+            contained: None,
         };
         assert!(matches!(
             normalize_etw_record(&spoof_dns, "dev-1", "win"),
@@ -375,6 +417,10 @@ mod tests {
             session_id: "sess-sys".into(),
             agent_name: "system".into(),
             timestamp: ts,
+            user_sid: None,
+            cwd: None,
+            image_sha256: None,
+            contained: None,
         };
         assert!(matches!(
             normalize_etw_record(&reg_non_lineage, "dev-1", "win"),
@@ -395,6 +441,10 @@ mod tests {
             session_id: "sess-1".into(),
             agent_name: "claude-code".into(),
             timestamp: Timestamp::from_second(1_700_000_000).unwrap(),
+            user_sid: None,
+            cwd: None,
+            image_sha256: None,
+            contained: None,
         }
     }
 

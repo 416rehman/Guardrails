@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::log_safe::sanitize_log_fragment;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+use grdr_ports::{SensorEvent, SensorProcessMetadata};
 
 use crate::SensorError;
 use crate::cri::CriWorkloadIdentity;
@@ -58,6 +59,14 @@ pub struct SeccheckRawEvent {
     pub argv: Vec<String>,
     #[serde(default)]
     pub write_intent: bool,
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub executable_path: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[cfg(unix)]
@@ -100,6 +109,14 @@ pub fn parse_seccheck_json_line(
     workload: Option<&CriWorkloadIdentity>,
     limits: &SeccheckLimits,
 ) -> Result<ActionAttempt, SensorError> {
+    parse_seccheck_json_line_event(line, workload, limits).map(|ev| ev.attempt)
+}
+
+pub fn parse_seccheck_json_line_event(
+    line: &str,
+    workload: Option<&CriWorkloadIdentity>,
+    limits: &SeccheckLimits,
+) -> Result<SensorEvent, SensorError> {
     if limits.max_line_bytes == 0 {
         return Err(SensorError::SeccheckParse {
             detail: "seccheck max_line_bytes limit must be > 0".into(),
@@ -199,7 +216,7 @@ pub fn parse_seccheck_json_line(
         .and_then(|ns| Timestamp::from_nanosecond(i128::from(ns)).ok())
         .unwrap_or_else(Timestamp::now);
 
-    Ok(ActionAttempt {
+    let attempt = ActionAttempt {
         id: format!("att-gvisor-{}", raw.seq),
         session_id,
         device_id,
@@ -211,7 +228,17 @@ pub fn parse_seccheck_json_line(
         summary,
         timestamp: ts,
         ..Default::default()
-    })
+    };
+    Ok(
+        SensorEvent::from_attempt(attempt).with_meta(SensorProcessMetadata {
+            pid: (raw.pid != 0).then_some(raw.pid),
+            uid: raw.uid,
+            executable_path: raw.executable_path,
+            cwd: raw.cwd,
+            sha256: raw.sha256,
+            ..SensorProcessMetadata::default()
+        }),
+    )
 }
 
 pub fn parse_seccheck_stream<R: Read>(

@@ -217,6 +217,7 @@ pub fn build_proxy_receipt(
         grant_id: None,
         reason: clean,
         next_step: "Inspect daemon policy or retry with an approved session.".into(),
+        response_action: None,
         receipt_digest: digest,
         decided_at: now,
         key_id: None,

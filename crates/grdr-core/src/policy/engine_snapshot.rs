@@ -180,6 +180,7 @@ pub(crate) fn build_receipt(
         grant_id,
         reason,
         next_step,
+        response_action: None,
         receipt_digest: digest,
         decided_at: now,
         key_id: None,

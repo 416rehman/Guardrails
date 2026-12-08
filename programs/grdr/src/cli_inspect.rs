@@ -474,6 +474,7 @@ mod tests {
             grant_id: None,
             reason: "Blocked local SSH private key read\nwith extra newline".to_owned(),
             next_step: "Ask user".to_owned(),
+            response_action: None,
             receipt_digest: "deadbeef".to_owned(),
             decided_at: jiff::Timestamp::UNIX_EPOCH,
             key_id: None,

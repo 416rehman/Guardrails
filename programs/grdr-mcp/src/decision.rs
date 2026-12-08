@@ -307,6 +307,7 @@ pub fn build_mcp_receipt(
         grant_id: None,
         reason: reason.to_owned(),
         next_step: next_step.to_owned(),
+        response_action: None,
         receipt_digest: digest,
         decided_at: now,
         key_id: None,

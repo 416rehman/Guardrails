@@ -453,6 +453,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         grant_id: None,
         reason: "Needs a person".to_owned(),
         next_step: "Ask".to_owned(),
+        response_action: None,
         receipt_digest: "digest".to_owned(),
         decided_at: Timestamp::now(),
         key_id: None,

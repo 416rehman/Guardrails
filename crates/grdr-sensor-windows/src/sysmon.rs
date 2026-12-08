@@ -11,6 +11,7 @@ use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, Finding, FindingClass, FindingLifecycle,
     FindingSeverity,
 };
+use grdr_ports::SensorProcessMetadata;
 
 use crate::WindowsSensorError;
 
@@ -43,65 +44,97 @@ pub fn parse_sysmon_event_xml(
     device_id: &str,
     device_name: &str,
 ) -> Result<SysmonNormalizationOutcome, WindowsSensorError> {
+    parse_sysmon_event_xml_with_meta(
+        xml,
+        expected_sysmon_pid,
+        in_agent_lineage,
+        session_id,
+        agent_name,
+        device_id,
+        device_name,
+    )
+    .map(|(outcome, _)| outcome)
+}
+
+pub fn parse_sysmon_event_xml_with_meta(
+    xml: &str,
+    expected_sysmon_pid: Option<u32>,
+    in_agent_lineage: bool,
+    session_id: &str,
+    agent_name: &str,
+    device_id: &str,
+    device_name: &str,
+) -> Result<(SysmonNormalizationOutcome, Option<SensorProcessMetadata>), WindowsSensorError> {
     let parsed = parse_windows_event_xml(xml)?;
     if let Some(expected_pid) = expected_sysmon_pid
         && parsed.system_pid != expected_pid
     {
-        return Ok(SysmonNormalizationOutcome::TamperFinding(Finding {
-            id: format!(
-                "fnd-sysmon-spoof-{}-{}",
-                parsed.system_pid,
-                parsed.timestamp.as_nanosecond()
-            ),
-            title: "Sysmon Execution ProcessID mismatch".into(),
-            class: FindingClass::Tamper,
-            finding_class_other: None,
-            severity: FindingSeverity::High,
-            lifecycle: FindingLifecycle::Open,
-            device_id: device_id.into(),
-            device_name: device_name.into(),
-            session_id: session_id.into(),
-            agent_name: agent_name.into(),
-            rule_id: Some("windows.sysmon.pid_validation".into()),
-            summary: format!(
-                "Sysmon XML event {} emitted by Execution ProcessID {} (expected {expected_pid})",
-                parsed.event_id, parsed.system_pid
-            ),
-            target: parsed
-                .data
-                .get("Image")
-                .cloned()
-                .unwrap_or_else(|| parsed.computer.clone()),
-            detected_at: parsed.timestamp,
-        }));
+        return Ok((
+            SysmonNormalizationOutcome::TamperFinding(Finding {
+                id: format!(
+                    "fnd-sysmon-spoof-{}-{}",
+                    parsed.system_pid,
+                    parsed.timestamp.as_nanosecond()
+                ),
+                title: "Sysmon Execution ProcessID mismatch".into(),
+                class: FindingClass::Tamper,
+                finding_class_other: None,
+                severity: FindingSeverity::High,
+                lifecycle: FindingLifecycle::Open,
+                device_id: device_id.into(),
+                device_name: device_name.into(),
+                session_id: session_id.into(),
+                agent_name: agent_name.into(),
+                rule_id: Some("windows.sysmon.pid_validation".into()),
+                summary: format!(
+                    "Sysmon XML event {} emitted by Execution ProcessID {} (expected {expected_pid})",
+                    parsed.event_id, parsed.system_pid
+                ),
+                target: parsed
+                    .data
+                    .get("Image")
+                    .cloned()
+                    .unwrap_or_else(|| parsed.computer.clone()),
+                detected_at: parsed.timestamp,
+            }),
+            None,
+        ));
     }
 
     let Some((action_class, lineage_only, target, summary)) = map_sysmon_fields(&parsed) else {
-        return Ok(SysmonNormalizationOutcome::IgnoredEventId(parsed.event_id));
+        return Ok((
+            SysmonNormalizationOutcome::IgnoredEventId(parsed.event_id),
+            None,
+        ));
     };
 
     if lineage_only && !in_agent_lineage {
-        return Ok(SysmonNormalizationOutcome::DroppedOutOfInterest);
+        return Ok((SysmonNormalizationOutcome::DroppedOutOfInterest, None));
     }
 
-    Ok(SysmonNormalizationOutcome::Attempt(ActionAttempt {
-        id: format!(
-            "att-sysmon-{}-{}-{}",
-            parsed.event_id,
-            parsed.system_pid,
-            parsed.timestamp.as_nanosecond()
-        ),
-        session_id: session_id.into(),
-        device_id: device_id.into(),
-        device_name: device_name.into(),
-        agent_name: agent_name.into(),
-        action_class,
-        control_point: ControlPoint::Sensor,
-        target,
-        summary,
-        timestamp: parsed.timestamp,
-        ..Default::default()
-    }))
+    let meta = crate::win_attribution::sysmon_process_meta(parsed.system_pid, &parsed.data);
+
+    Ok((
+        SysmonNormalizationOutcome::Attempt(ActionAttempt {
+            id: format!(
+                "att-sysmon-{}-{}-{}",
+                parsed.event_id,
+                parsed.system_pid,
+                parsed.timestamp.as_nanosecond()
+            ),
+            session_id: session_id.into(),
+            device_id: device_id.into(),
+            device_name: device_name.into(),
+            agent_name: agent_name.into(),
+            action_class,
+            control_point: ControlPoint::Sensor,
+            target,
+            summary,
+            timestamp: parsed.timestamp,
+            ..Default::default()
+        }),
+        Some(meta),
+    ))
 }
 
 pub(crate) fn parse_windows_event_xml(

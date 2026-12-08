@@ -728,6 +728,7 @@ fn receipt(device_id: &str, grant: Option<&str>) -> grdr_model::DecisionReceipt 
         grant_id: grant.map(str::to_owned),
         reason: String::new(),
         next_step: String::new(),
+        response_action: None,
         receipt_digest: "test".into(),
         decided_at: Timestamp::now(),
         key_id: None,

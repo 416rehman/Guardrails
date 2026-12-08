@@ -76,6 +76,7 @@ impl LaunchGateClient for StubGateClient {
                 grant_id: None,
                 reason: "gate test".into(),
                 next_step: "ok".into(),
+                response_action: None,
                 receipt_digest: digest,
                 decided_at: now,
                 key_id: None,

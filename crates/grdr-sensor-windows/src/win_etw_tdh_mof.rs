@@ -35,6 +35,9 @@ pub struct DecodedEtwPayload {
     pub query_name: Option<String>,
     pub remote_addr: Option<String>,
     pub remote_port: Option<u16>,
+    pub user_sid: Option<String>,
+    pub cwd: Option<String>,
+    pub image_sha256: Option<String>,
     pub decoded_via_tdh: bool,
 }
 
@@ -149,6 +152,25 @@ pub(crate) fn apply_named_property(
         "dport" | "destport" | "destinationport" | "remoteport" => {
             if let Some(port) = decode_port_prop(raw, out_type) {
                 out.remote_port = Some(port);
+            }
+        }
+        "currentdirectory" | "workingdirectory" => {
+            if let Some(s) = decode_text_prop(raw, in_type) {
+                out.cwd = Some(s);
+            }
+        }
+        "usersid" | "sid" => {
+            if let Some(s) = decode_text_prop(raw, in_type)
+                && s.starts_with("S-1-")
+            {
+                out.user_sid = Some(s);
+            }
+        }
+        "hashes" | "sha256" => {
+            if let Some(s) = decode_text_prop(raw, in_type)
+                && let Some(hex) = crate::win_attribution::extract_sha256_from_hashes(&s)
+            {
+                out.image_sha256 = Some(hex);
             }
         }
         _ => {}
@@ -466,6 +488,10 @@ mod tests {
             session_id: "sess-spoof".into(),
             agent_name: "agent".into(),
             timestamp: Timestamp::UNIX_EPOCH,
+            user_sid: None,
+            cwd: None,
+            image_sha256: None,
+            contained: None,
         };
         assert_eq!(record.target, "exfil.example");
         assert!(matches!(

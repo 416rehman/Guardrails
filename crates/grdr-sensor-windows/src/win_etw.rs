@@ -515,6 +515,10 @@ mod tests {
                 session_id: String::new(),
                 agent_name: String::new(),
                 timestamp: Timestamp::UNIX_EPOCH,
+                user_sid: None,
+                cwd: None,
+                image_sha256: None,
+                contained: None,
             });
         }
         let first = src.take_degradation();

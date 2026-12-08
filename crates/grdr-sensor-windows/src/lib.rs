@@ -17,6 +17,7 @@ pub mod wfp;
 pub mod wfp_conditions;
 pub mod wfp_fences;
 pub mod win_amsi_host;
+pub mod win_attribution;
 pub mod win_containment;
 pub mod win_dev_drive;
 pub mod win_etw;
@@ -87,7 +88,7 @@ use grdr_model::{
     ActionAttempt, ActionClass, AssuranceRecord, CodedError, ControlStrength, Finding,
     InstallProfile, OnFailure, TamperGrade, Visibility,
 };
-use grdr_ports::SensorPort;
+use grdr_ports::{SensorEvent, SensorPort};
 use jiff::Timestamp;
 
 pub use brand_config::{
@@ -118,6 +119,7 @@ pub use etw::{
     EtwProvenanceGrade, EtwProviderKind, EtwProviderSpec, EtwSessionDescriptor, EtwSource,
     LineageStanding, NoopEtwSource, RawEtwRecord, default_etw_session_descriptor,
     etw_degradation_finding, evaluate_etw_loss, normalize_etw_record,
+    normalize_etw_record_with_meta,
 };
 pub use eventlog::{
     CapturedWindowsEvent, ChannelProbeStatus, EventLogChannelKind, EventLogSubscriptionState,
@@ -233,6 +235,7 @@ pub struct WindowsSensor<S> {
     tamper_findings: VecDeque<Finding>,
     dropped_findings_count: u64,
     max_buffered_findings: usize,
+    hash_cache: win_attribution::WinFileHashCache,
 }
 
 impl From<WindowsSensorError> for CodedError {
@@ -268,6 +271,7 @@ impl<S: EtwSource> WindowsSensor<S> {
             tamper_findings: VecDeque::new(),
             dropped_findings_count: 0,
             max_buffered_findings: windows_sensor_limits()?.max_buffered_findings,
+            hash_cache: win_attribution::WinFileHashCache::default(),
         })
     }
 
@@ -294,6 +298,14 @@ impl<S: EtwSource> SensorPort for WindowsSensor<S> {
     }
 
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        Ok(self
+            .poll_observations(max_events)?
+            .into_iter()
+            .map(|ev| ev.attempt)
+            .collect())
+    }
+
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
         if max_events == 0 {
             return Ok(Vec::new());
         }
@@ -315,15 +327,22 @@ impl<S: EtwSource> SensorPort for WindowsSensor<S> {
             );
             self.push_finding(finding);
         }
-        let mut attempts = Vec::new();
+        let mut events = Vec::new();
         for record in records {
-            if attempts.len() >= max_events {
+            if events.len() >= max_events {
                 break;
             }
-            match normalize_etw_record(&record, &self.device_id, &self.device_name) {
-                EtwNormalizationOutcome::Attempt(attempt) => attempts.push(attempt),
+            let (outcome, maybe_meta) =
+                normalize_etw_record_with_meta(&record, &self.device_id, &self.device_name);
+            let mut meta = maybe_meta.unwrap_or_default();
+            match outcome {
+                EtwNormalizationOutcome::Attempt(attempt) => {
+                    self.hash_cache.enrich_sensor_meta(&mut meta);
+                    events.push(SensorEvent::from_attempt(attempt).with_meta(meta));
+                }
                 EtwNormalizationOutcome::AttemptWithTamper(attempt, finding) => {
-                    attempts.push(attempt);
+                    self.hash_cache.enrich_sensor_meta(&mut meta);
+                    events.push(SensorEvent::from_attempt(attempt).with_meta(meta));
                     self.push_finding(*finding);
                 }
                 EtwNormalizationOutcome::TamperFinding(finding) => {
@@ -332,7 +351,7 @@ impl<S: EtwSource> SensorPort for WindowsSensor<S> {
                 EtwNormalizationOutcome::DroppedOutOfInterest => {}
             }
         }
-        Ok(attempts)
+        Ok(events)
     }
 }
 
@@ -511,6 +530,10 @@ mod tests {
             session_id: "sess-win-1".into(),
             agent_name: "claude-code".into(),
             timestamp: Timestamp::from_second(1_700_000_000).unwrap(),
+            user_sid: None,
+            cwd: None,
+            image_sha256: None,
+            contained: None,
         });
 
         let mut sensor = WindowsSensor::new(
@@ -557,5 +580,52 @@ mod tests {
         );
         assert_eq!(w2_non_os.visibility, Visibility::Claimed);
         assert_eq!(w2_non_os.level(), grdr_model::AssuranceLevel::Al2Guided);
+    }
+
+    #[test]
+    fn poll_observations_preserves_sid_cwd_and_hashes_executable() {
+        let dir = std::env::temp_dir().join(format!("grdr-win-obs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exe = dir.join("agent-child.exe");
+        std::fs::write(&exe, b"windows-child-binary").expect("write exe");
+        let expected_sha = grdr_crypto::sha256_hex(b"windows-child-binary");
+
+        let mut queue = VecDeque::new();
+        queue.push_back(RawEtwRecord {
+            provider: EtwProviderKind::KernelProcess,
+            event_id: 1,
+            kernel_header_pid: 9876,
+            claimed_pid: ClaimedPid::Claimed(9876),
+            parent_pid: 4200,
+            process_image: exe.to_string_lossy().into_owned(),
+            lineage: LineageStanding::Member,
+            target: "curl https://example.invalid".into(),
+            session_id: "sess-win-job".into(),
+            agent_name: "claude-code".into(),
+            timestamp: Timestamp::from_second(1_700_000_000).unwrap(),
+            user_sid: Some("S-1-5-21-100-200-300-1001".into()),
+            cwd: Some(r"C:\Users\dev\repo".into()),
+            image_sha256: None,
+            contained: Some(true),
+        });
+
+        let mut sensor = WindowsSensor::new(
+            ScriptedEtwSource { queue },
+            "dev-win-obs",
+            "win11-workstation",
+        )
+        .expect("sensor limits");
+        let obs = sensor.poll_observations(4).expect("poll observations");
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].meta.pid, Some(9876));
+        assert_eq!(
+            obs[0].meta.windows_sid.as_deref(),
+            Some("S-1-5-21-100-200-300-1001")
+        );
+        assert_eq!(obs[0].meta.cwd.as_deref(), Some(r"C:\Users\dev\repo"));
+        assert_eq!(obs[0].meta.sha256.as_deref(), Some(expected_sha.as_str()));
+        assert_eq!(obs[0].meta.contained, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

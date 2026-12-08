@@ -41,6 +41,7 @@ pub mod probe_parse;
 pub mod probe_profile;
 mod probe_syscalls;
 mod proc_identity;
+mod proc_meta;
 pub mod seccheck;
 pub mod seccomp_broker;
 #[cfg(target_os = "linux")]
@@ -53,7 +54,6 @@ mod seccomp_tree;
 pub mod slot_broker;
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -61,13 +61,16 @@ use jiff::Timestamp;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::log_safe::sanitize_log_fragment;
 use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint, Finding};
-use grdr_ports::SensorPort;
+use grdr_ports::{SensorEvent, SensorPort, SensorProcessMetadata};
 
 use crate::a3_store_watch::AgentStoreTracker;
 use crate::catalogue::HarnessCatalogue;
 use crate::ebpf_decoder::{LinuxEventSource, RingbufDecoder, RingbufDecoderStats};
-use crate::fs_safe::{open_nofollow_bounded_bytes, verify_non_symlink_dir};
+use crate::fs_safe::verify_non_symlink_dir;
 use crate::proc_identity::{ProcKey, read_proc_key};
+pub(crate) use crate::proc_meta::read_pid_snapshot;
+use crate::proc_meta::{ProcFileHashCache, infer_agent_name, read_pid_snapshot_with_meta};
+pub use crate::proc_meta::{ProcProcessSnapshot, decode_proc_cmdline, parse_proc_status};
 
 pub const CODE_SENSOR_PROC_IO: &str = "GRDR-SENSOR-0001";
 pub const CODE_SENSOR_CATALOGUE_LOAD: &str = "GRDR-SENSOR-0002";
@@ -92,25 +95,16 @@ pub enum SensorError {
     SeccheckParse { detail: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcProcessSnapshot {
-    pub pid: u32,
-    pub ppid: u32,
-    pub uid: u32,
-    pub comm: String,
-    pub cmdline: Vec<String>,
-    pub exe_path: Option<String>,
-    pub cwd: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct LinuxProcSensor {
     proc_root: PathBuf,
+    cgroup_root: PathBuf,
     device_id: String,
     device_name: String,
     proc_read_max_bytes: u64,
     catalogue: HarnessCatalogue,
     seen: HashSet<ProcKey>,
+    hash_cache: ProcFileHashCache,
 }
 
 #[derive(Debug)]
@@ -120,6 +114,9 @@ pub struct LinuxSensor<S: LinuxEventSource> {
     catalogue: HarnessCatalogue,
     proc_fallback: Option<LinuxProcSensor>,
     a3_tracker: AgentStoreTracker,
+    proc_root: Option<PathBuf>,
+    cgroup_root: PathBuf,
+    hash_cache: ProcFileHashCache,
     device_id: String,
     device_name: String,
 }
@@ -151,12 +148,19 @@ impl LinuxProcSensor {
     ) -> Self {
         Self {
             proc_root,
+            cgroup_root: PathBuf::from("/sys/fs/cgroup"),
             device_id: device_id.into(),
             device_name: device_name.into(),
             proc_read_max_bytes: proc_read_max_bytes.max(1024),
             catalogue: HarnessCatalogue::empty(),
             seen: HashSet::new(),
+            hash_cache: ProcFileHashCache::default(),
         }
+    }
+
+    pub fn with_cgroup_root(mut self, cgroup_root: PathBuf) -> Self {
+        self.cgroup_root = cgroup_root;
+        self
     }
 
     pub fn with_catalogue(mut self, catalogue: HarnessCatalogue) -> Self {
@@ -211,6 +215,14 @@ impl SensorPort for LinuxProcSensor {
     }
 
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        Ok(self
+            .poll_observations(max_events)?
+            .into_iter()
+            .map(|ev| ev.attempt)
+            .collect())
+    }
+
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
         if max_events == 0 || !self.proc_root.is_dir() {
             return Ok(Vec::new());
         }
@@ -241,15 +253,20 @@ impl SensorPort for LinuxProcSensor {
         new_keys.sort_unstable_by_key(|key| (key.pid, key.start_ticks));
 
         let now = Timestamp::now();
-        let mut attempts = Vec::new();
+        let mut out = Vec::new();
         for key in new_keys {
             let pid = key.pid;
-            if attempts.len() >= max_events {
+            if out.len() >= max_events {
                 break;
             }
             self.seen.insert(key);
-            let Some(snap) = read_pid_snapshot(&self.proc_root, pid, self.proc_read_max_bytes)
-            else {
+            let Some(snap) = read_pid_snapshot_with_meta(
+                &self.proc_root,
+                &self.cgroup_root,
+                pid,
+                self.proc_read_max_bytes,
+                Some(&mut self.hash_cache),
+            ) else {
                 continue;
             };
             let raw_target = if snap.cmdline.is_empty() {
@@ -263,7 +280,7 @@ impl SensorPort for LinuxProcSensor {
             }
             let agent_name = infer_agent_name(&self.catalogue, &snap);
             let safe_comm = sanitize_log_fragment(&snap.comm, 64);
-            attempts.push(ActionAttempt {
+            let attempt = ActionAttempt {
                 id: format!("att-proc-{pid}-{}", key.start_ticks),
                 session_id: format!("sess-ppid-{}", snap.ppid),
                 device_id: self.device_id.clone(),
@@ -275,9 +292,21 @@ impl SensorPort for LinuxProcSensor {
                 summary: format!("Process pid={pid} uid={} cmd={safe_comm}", snap.uid),
                 timestamp: now,
                 ..Default::default()
-            });
+            };
+            let meta = SensorProcessMetadata {
+                pid: Some(snap.pid),
+                ppid: Some(snap.ppid),
+                start_time: snap.start_ticks.or(Some(key.start_ticks)),
+                uid: Some(snap.uid),
+                cgroup_id: snap.cgroup_id,
+                executable_path: snap.exe_path,
+                cwd: snap.cwd,
+                sha256: snap.exe_sha256,
+                ..SensorProcessMetadata::default()
+            };
+            out.push(SensorEvent::from_attempt(attempt).with_meta(meta));
         }
-        Ok(attempts)
+        Ok(out)
     }
 }
 
@@ -289,12 +318,19 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
         device_id: impl Into<String>,
         device_name: impl Into<String>,
     ) -> Self {
+        let proc_root = proc_fallback
+            .as_ref()
+            .map(|p| p.proc_root.clone())
+            .or_else(|| Path::new("/proc").is_dir().then(|| PathBuf::from("/proc")));
         Self {
             source,
             decoder: RingbufDecoder::new(),
             catalogue,
             proc_fallback,
             a3_tracker: AgentStoreTracker::new(),
+            proc_root,
+            cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+            hash_cache: ProcFileHashCache::default(),
             device_id: device_id.into(),
             device_name: device_name.into(),
         }
@@ -316,8 +352,54 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
     }
 
     pub fn with_proc_root(mut self, proc_root: PathBuf) -> Self {
-        self.a3_tracker = self.a3_tracker.with_proc_root(proc_root);
+        self.a3_tracker = self.a3_tracker.with_proc_root(proc_root.clone());
+        self.proc_root = Some(proc_root);
         self
+    }
+
+    pub fn with_cgroup_root(mut self, cgroup_root: PathBuf) -> Self {
+        self.cgroup_root = cgroup_root;
+        self
+    }
+
+    fn enrich_ebpf_sensor_event(&mut self, event: &mut SensorEvent) {
+        if let Some(pid) = event.meta.pid
+            && let Some(proc_root) = &self.proc_root
+            && let Some(snap) = read_pid_snapshot_with_meta(
+                proc_root,
+                &self.cgroup_root,
+                pid,
+                32_768,
+                Some(&mut self.hash_cache),
+            )
+        {
+            if event.meta.ppid.is_none() {
+                event.meta.ppid = Some(snap.ppid);
+            }
+            if event.meta.start_time.is_none() {
+                event.meta.start_time = snap.start_ticks;
+            }
+            if event.meta.uid.is_none() {
+                event.meta.uid = Some(snap.uid);
+            }
+            if event.meta.cgroup_id.is_none() {
+                event.meta.cgroup_id = snap.cgroup_id;
+            }
+            if event.meta.executable_path.is_none() {
+                event.meta.executable_path = snap.exe_path;
+            }
+            if event.meta.cwd.is_none() {
+                event.meta.cwd = snap.cwd;
+            }
+            if event.meta.sha256.is_none() {
+                event.meta.sha256 = snap.exe_sha256;
+            }
+        }
+        if event.meta.sha256.is_none()
+            && let Some(exe) = event.meta.executable_path.as_deref()
+        {
+            event.meta.sha256 = self.hash_cache.sha256_file(Path::new(exe));
+        }
     }
 
     pub fn prune_dead_agent_pids(&mut self) {
@@ -335,6 +417,14 @@ impl<S: LinuxEventSource + Send + Sync> SensorPort for LinuxSensor<S> {
     }
 
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        Ok(self
+            .poll_observations(max_events)?
+            .into_iter()
+            .map(|ev| ev.attempt)
+            .collect())
+    }
+
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
         if max_events == 0 {
             return Ok(Vec::new());
         }
@@ -342,7 +432,7 @@ impl<S: LinuxEventSource + Send + Sync> SensorPort for LinuxSensor<S> {
             .source
             .poll_raw_frames(max_events)
             .map_err(CodedError::from)?;
-        let mut attempts = Vec::with_capacity(frames.len().min(max_events));
+        let mut events = Vec::with_capacity(frames.len().min(max_events));
         for frame in frames.into_iter().take(max_events) {
             match self.decoder.decode_frame(&frame) {
                 Ok(decoded) => {
@@ -352,106 +442,33 @@ impl<S: LinuxEventSource + Send + Sync> SensorPort for LinuxSensor<S> {
                         &self.device_id,
                         &self.device_name,
                     );
-                    attempts.push(self.decoder.to_action_attempt(
+                    let mut event = self.decoder.to_sensor_event(
                         &decoded,
                         &self.device_id,
                         &self.device_name,
                         &self.catalogue,
-                    ));
+                    );
+                    self.enrich_ebpf_sensor_event(&mut event);
+                    events.push(event);
                 }
                 Err(err) => return Err(CodedError::from(err)),
             }
         }
-        if attempts.len() < max_events
+        if events.len() < max_events
             && let Some(proc_sensor) = self.proc_fallback.as_mut()
         {
-            let remaining = max_events.saturating_sub(attempts.len());
-            let mut fallback = proc_sensor.poll_events(remaining)?;
-            attempts.append(&mut fallback);
+            let remaining = max_events.saturating_sub(events.len());
+            let mut fallback = proc_sensor.poll_observations(remaining)?;
+            events.append(&mut fallback);
         }
-        Ok(attempts)
-    }
-}
-
-pub fn decode_proc_cmdline(bytes: &[u8]) -> Vec<String> {
-    bytes
-        .split(|&b| b == 0)
-        .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8_lossy(part).into_owned())
-        .collect()
-}
-
-pub fn parse_proc_status(raw: &str) -> (String, u32, u32) {
-    let mut comm = String::new();
-    let mut ppid = 0u32;
-    let mut uid = 0u32;
-
-    for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("Name:") {
-            comm = rest.trim().to_string();
-        } else if let Some(rest) = line.strip_prefix("PPid:") {
-            if let Ok(parsed) = rest.trim().parse::<u32>() {
-                ppid = parsed;
-            }
-        } else if let Some(rest) = line.strip_prefix("Uid:")
-            && let Some(first) = rest.split_whitespace().next()
-            && let Ok(parsed) = first.parse::<u32>()
-        {
-            uid = parsed;
-        }
-    }
-    (comm, ppid, uid)
-}
-
-pub(crate) fn read_pid_snapshot(
-    proc_root: &Path,
-    pid: u32,
-    max_proc_bytes: u64,
-) -> Option<ProcProcessSnapshot> {
-    let dir = proc_root.join(pid.to_string());
-    let status_bytes =
-        open_nofollow_bounded_bytes(&dir.join("status"), max_proc_bytes, "proc status").ok()?;
-    let status_raw = String::from_utf8_lossy(&status_bytes);
-    let (raw_comm, ppid, uid) = parse_proc_status(&status_raw);
-    let comm = sanitize_log_fragment(&raw_comm, 64);
-    let cmd_bytes =
-        open_nofollow_bounded_bytes(&dir.join("cmdline"), max_proc_bytes, "proc cmdline")
-            .unwrap_or_default();
-    let cmdline = decode_proc_cmdline(&cmd_bytes);
-    let exe_path = fs::read_link(dir.join("exe"))
-        .ok()
-        .map(|p| p.display().to_string());
-    let cwd = fs::read_link(dir.join("cwd"))
-        .ok()
-        .map(|p| p.display().to_string());
-
-    Some(ProcProcessSnapshot {
-        pid,
-        ppid,
-        uid,
-        comm,
-        cmdline,
-        exe_path,
-        cwd,
-    })
-}
-
-fn infer_agent_name(catalogue: &HarnessCatalogue, snap: &ProcProcessSnapshot) -> String {
-    if let Some(matched) =
-        catalogue.match_process(&snap.comm, &snap.cmdline, snap.exe_path.as_deref(), &[])
-    {
-        return matched;
-    }
-    if snap.comm.trim().is_empty() {
-        "linux-process".into()
-    } else {
-        snap.comm.clone()
+        Ok(events)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::fs;
 
     use super::*;
     use crate::catalogue::{HarnessMatchKind, HarnessMatchRule};
@@ -592,5 +609,61 @@ mod tests {
         );
         assert!(grdr_ports_testkit::assert_sensor_port_contract(&mut sensor).is_ok());
         assert_eq!(sensor.stats().decoded_frames, 1);
+    }
+
+    #[test]
+    fn poll_observations_preserves_uid_cgroup_and_exe_sha256() {
+        let dir = std::env::temp_dir().join(format!("grdr-linux-obs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let exe_file = dir.join("curl-bin");
+        fs::write(&exe_file, b"curl-binary-bytes").expect("write exe");
+        let expected_sha = grdr_crypto::sha256_hex(b"curl-binary-bytes");
+
+        let comm = b"curl";
+        let exe_bytes = exe_file.to_string_lossy().as_bytes().to_vec();
+        let argv = b"curl https://example.invalid";
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1042u32.to_le_bytes());
+        payload.extend_from_slice(&[0u8; 16]);
+        payload.extend_from_slice(&77u64.to_le_bytes());
+        payload.push(u8::try_from(comm.len()).unwrap());
+        payload.extend_from_slice(&u16::try_from(exe_bytes.len()).unwrap().to_le_bytes());
+        payload.extend_from_slice(&u16::try_from(argv.len()).unwrap().to_le_bytes());
+        payload.extend_from_slice(comm);
+        payload.extend_from_slice(&exe_bytes);
+        payload.extend_from_slice(argv);
+
+        let mut frame = Vec::with_capacity(RING_EVENT_HEADER_LEN + payload.len());
+        frame.extend_from_slice(&RING_EVENT_MAGIC);
+        frame.extend_from_slice(&RING_EVENT_VERSION.to_le_bytes());
+        frame.extend_from_slice(&1u16.to_le_bytes());
+        frame.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        frame.push(1);
+        frame.push(0);
+        frame.extend_from_slice(&0u32.to_le_bytes());
+        frame.extend_from_slice(&1u64.to_le_bytes());
+        frame.extend_from_slice(&1_700_000_000_000_000_000u64.to_le_bytes());
+        frame.extend_from_slice(&((4242u64 << 32) | 4242u64).to_le_bytes());
+        frame.extend_from_slice(&((1001u64 << 32) | 1001u64).to_le_bytes());
+        frame.extend_from_slice(&payload);
+
+        let mut queue = VecDeque::new();
+        queue.push_back(frame);
+        let mut sensor = LinuxSensor::new(
+            VecFrameSource { frames: queue },
+            HarnessCatalogue::empty(),
+            None,
+            "dev-linux-obs",
+            "node-linux",
+        );
+        let obs = sensor.poll_observations(4).expect("poll observations");
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].meta.pid, Some(4242));
+        assert_eq!(obs[0].meta.uid, Some(1001));
+        assert_eq!(obs[0].meta.cgroup_id, Some(77));
+        assert_eq!(obs[0].meta.sha256.as_deref(), Some(expected_sha.as_str()));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

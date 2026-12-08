@@ -13,8 +13,8 @@ use crate::SandboxError;
 #[cfg(target_os = "linux")]
 use crate::env_policy::{build_filtered_env, parse_proxy_port_from_env};
 pub use crate::linux_bwrap::{
-    CgroupV2Plan, attach_pid_to_cgroup_v2, build_cgroup_plan, prepare_cgroup_v2_dir,
-    validate_cgroup_v2_dir_in,
+    CgroupStopOutcome, CgroupV2Plan, attach_pid_to_cgroup_v2, build_cgroup_plan,
+    prepare_cgroup_v2_dir, stop_cgroup_v2_subtree, validate_cgroup_v2_dir_in,
 };
 #[cfg(target_os = "linux")]
 pub use crate::linux_bwrap::{build_bwrap_args, build_systemd_scope_args, find_safe_executable};

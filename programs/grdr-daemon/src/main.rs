@@ -52,10 +52,15 @@ mod receipt_ownership_tests;
 mod rule_ops;
 mod runtime_loops;
 mod self_test;
+mod sensor_attribution;
+#[cfg(test)]
+mod sensor_attribution_tests;
 mod sensor_health;
 mod sensor_ingest;
 mod sensor_loop;
+mod sensor_response;
 mod server_pins;
+mod session_membership;
 mod session_owners;
 mod snapshot_custody;
 mod state;

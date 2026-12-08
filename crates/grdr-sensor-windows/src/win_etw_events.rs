@@ -74,21 +74,21 @@ pub(crate) fn handle_event_record(
         .as_ref()
         .map(|m| m.image.clone())
         .filter(|image| !image.is_empty());
+    let attr = crate::win_attribution::query_process_attribution_fields(subject_pid);
     let process_image = match (tracked_image, kind.grade()) {
         (Some(image), _) => image,
-        (None, EtwProvenanceGrade::ObservedUser) => {
-            crate::win_process::query_process_identity_fields(header_pid)
-                .1
-                .unwrap_or_default()
-        }
-        (None, EtwProvenanceGrade::ObservedKernel) => {
-            decoded.process_image.clone().unwrap_or_default()
-        }
+        (None, EtwProvenanceGrade::ObservedUser) => attr.image_path.clone().unwrap_or_default(),
+        (None, EtwProvenanceGrade::ObservedKernel) => decoded
+            .process_image
+            .clone()
+            .or_else(|| attr.image_path.clone())
+            .unwrap_or_default(),
     };
     let parent_pid = decoded
         .parent_pid
         .or_else(|| member.as_ref().map(|m| m.parent_pid))
         .unwrap_or(0);
+    let user_sid = decoded.user_sid.clone().or(attr.user_sid);
 
     Some(RawEtwRecord {
         provider: kind,
@@ -102,6 +102,10 @@ pub(crate) fn handle_event_record(
         session_id: shared.session_id.clone(),
         agent_name: String::new(),
         timestamp: filetime_to_timestamp(rec.EventHeader.TimeStamp),
+        user_sid,
+        cwd: decoded.cwd,
+        image_sha256: decoded.image_sha256,
+        contained: attr.is_contained,
     })
 }
 

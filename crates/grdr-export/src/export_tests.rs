@@ -53,6 +53,7 @@ fn sample_receipt(target: &str) -> DecisionReceipt {
         grant_id: None,
         reason: "Secret token blocked before egress".into(),
         next_step: "Tell user".into(),
+        response_action: None,
         receipt_digest: "deadbeef".into(),
         decided_at: Timestamp::UNIX_EPOCH,
         key_id: None,

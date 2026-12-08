@@ -542,6 +542,7 @@ mod tests {
             grant_id: None,
             reason: "ok".to_owned(),
             next_step: String::new(),
+            response_action: None,
             receipt_digest: sha256_hex(b"rcp-1"),
             decided_at: Timestamp::UNIX_EPOCH,
             key_id: None,

@@ -370,6 +370,7 @@ pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, Strin
         grant_id: r.grant_id,
         reason: r.reason,
         next_step: r.next_step,
+        response_action: None,
         receipt_digest: r.receipt_digest,
         key_id: r.key_id,
         signature: r.signature,

@@ -235,6 +235,12 @@ pub fn decision_receipt_schema() -> SchemaDocument {
             SchemaProperty::req("action_class", JsonType::String, true, "Normalized action"),
             SchemaProperty::req("target", JsonType::String, false, "Attempt target resource"),
             SchemaProperty::req("verdict", JsonType::String, true, "Decision verdict"),
+            SchemaProperty::req("reason", JsonType::String, false, "Decision reason"),
+            SchemaProperty::opt(
+                "response_action",
+                JsonType::Object,
+                "Response action executed on Block verdict",
+            ),
             SchemaProperty::req("receipt_digest", JsonType::String, true, "Integrity digest"),
             SchemaProperty::req("decided_at", JsonType::String, true, "RFC 3339 timestamp"),
         ],

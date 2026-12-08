@@ -206,6 +206,14 @@ fn extract_observables(
     fwd: &EngineForwardFrame,
 ) -> Vec<(ObservableKind, String)> {
     let mut out = Vec::new();
+    let trimmed_sha = fwd
+        .sha256
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or_else(|| fwd.sha256.trim());
+    if trimmed_sha.len() == 64 && trimmed_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        out.push((ObservableKind::Sha256, trimmed_sha.to_ascii_lowercase()));
+    }
     for raw in [&attempt.target, &fwd.command_line] {
         let trimmed = raw.trim();
         if trimmed.is_empty() {

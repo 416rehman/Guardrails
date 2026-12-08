@@ -284,6 +284,8 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
+        let sensor_response_policy =
+            crate::sensor_response::SensorResponsePolicy::from_env(&data_dir);
         let mut data = DaemonData {
             device_id,
             hostname,
@@ -329,6 +331,13 @@ impl DaemonState {
             recent_receipts,
             receipt_owners,
             session_owners,
+            session_memberships: crate::session_membership::SessionMemberships::new(
+                crate::session_membership::DEFAULT_MAX_SESSION_MEMBERSHIPS,
+                crate::session_membership::DEFAULT_MAX_PID_BINDINGS,
+            ),
+            sensor_response_tracker: Default::default(),
+            sensor_response_policy,
+            sensor_response_backend: Arc::new(crate::sensor_response::OsSensorResponseBackend),
             last_recorder_head_seq,
             persistence_errors: 0,
             sensors: Vec::new(),
@@ -795,6 +804,7 @@ mod tests {
                 now_wall(),
                 crate::dir_guard::default_principal(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .expect_err("SafeRecovery must reject interactive Ask even with approval=None");
             assert!(ask_err.contains("GRDR-DAEM-0012"), "{ask_err}");

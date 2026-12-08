@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use grdr_model::{ActionAttempt, CodedError, KeyPurpose, keys_for};
-use grdr_ports::SensorPort;
+use grdr_ports::{SensorEvent, SensorPort};
 use grdr_sensor_linux::SensorError;
 use grdr_sensor_linux::catalogue::HarnessCatalogue;
 use grdr_sensor_linux::cgroup_lookup::cgroup_id_of_container;
@@ -272,9 +272,17 @@ impl SensorPort for LinuxOsSensor {
     }
 
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        Ok(self
+            .poll_observations(max_events)?
+            .into_iter()
+            .map(|ev| ev.attempt)
+            .collect())
+    }
+
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
         match self {
-            Self::Proc(sensor) => sensor.poll_events(max_events),
-            Self::Kernel(node) => node.poll_events(max_events),
+            Self::Proc(sensor) => sensor.poll_observations(max_events),
+            Self::Kernel(node) => node.poll_observations(max_events),
         }
     }
 }
@@ -413,25 +421,25 @@ impl KernelNode {
 
     /// The daemon polls once a second, so one call drains the rings up to `ring_drain_frames_max`
     /// frames instead of one batch; a ring that fills between polls drops frames.
-    fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
         if max_events == 0 {
             return Ok(Vec::new());
         }
         self.mark_agent_workloads();
         self.refresh_watched_stores();
-        let mut attempts = Vec::new();
+        let mut events = Vec::new();
         let mut poll_err = None;
-        while attempts.len() < self.drain_max {
-            let batch_size = max_events.min(self.drain_max.saturating_sub(attempts.len()));
-            match self.sensor.poll_events(batch_size) {
+        while events.len() < self.drain_max {
+            let batch_size = max_events.min(self.drain_max.saturating_sub(events.len()));
+            match self.sensor.poll_observations(batch_size) {
                 Ok(round) => {
                     let drained = round.len() < batch_size;
-                    attempts.extend(round);
+                    events.extend(round);
                     if drained {
                         break;
                     }
                 }
-                Err(err) if attempts.is_empty() => {
+                Err(err) if events.is_empty() => {
                     poll_err = Some(err);
                     break;
                 }
@@ -444,7 +452,7 @@ impl KernelNode {
         if let Some(err) = poll_err {
             return Err(err);
         }
-        Ok(attempts)
+        Ok(events)
     }
 
     fn refresh_watched_stores(&mut self) {

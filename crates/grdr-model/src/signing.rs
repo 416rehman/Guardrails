@@ -82,6 +82,8 @@ struct CanonicalReceipt<'a> {
     grant_id: Option<&'a str>,
     reason: &'a str,
     next_step: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_action: Option<&'a crate::policy::ReceiptResponseAction>,
     receipt_digest: &'a str,
     decided_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -337,6 +339,7 @@ pub fn canonical_receipt_payload(
         grant_id: receipt.grant_id.as_deref(),
         reason: &receipt.reason,
         next_step: &receipt.next_step,
+        response_action: receipt.response_action.as_ref(),
         receipt_digest: &receipt.receipt_digest,
         decided_at: receipt.decided_at,
         provenance: ctx.provenance.as_deref(),
@@ -459,6 +462,7 @@ mod tests {
             grant_id: None,
             reason: "Allowed".into(),
             next_step: "None".into(),
+            response_action: None,
             receipt_digest: "deadbeef".into(),
             decided_at: Timestamp::from_second(1_700_000_000).unwrap(),
             key_id: None,
@@ -520,6 +524,7 @@ mod tests {
             grant_id: None,
             reason: "Allowed".into(),
             next_step: "None".into(),
+            response_action: None,
             receipt_digest: "deadbeef".into(),
             decided_at: Timestamp::from_second(1_700_000_000).unwrap(),
             key_id: None,
@@ -552,5 +557,45 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err_bundle.code(), grdr_crypto::CODE_CRYPTO_SERIALIZATION);
         }
+    }
+
+    #[test]
+    fn canonical_receipt_commits_response_action_against_tampering() {
+        let kp = SigningKeypair::generate().unwrap();
+        let keys = vec![kp.public_info()];
+        let mut receipt = DecisionReceipt {
+            receipt_id: "rcp_resp_test".into(),
+            attempt_id: "att-resp".into(),
+            session_id: "sess-resp".into(),
+            device_id: "dev-resp".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Sensor,
+            target: "bad.sh".into(),
+            verdict: Verdict::Deny,
+            would_be: None,
+            rule_id: Some("sensor.block".into()),
+            pack_id: Some("floor-or-engine".into()),
+            mode_applied: Some(Mode::Block),
+            grant_id: None,
+            reason: "Blocked".into(),
+            next_step: String::new(),
+            response_action: Some(crate::policy::ReceiptResponseAction {
+                action: "stop-job".into(),
+                target: "job:sess-resp".into(),
+                status: "applied".into(),
+            }),
+            receipt_digest: "deadbeef".into(),
+            decided_at: Timestamp::from_second(1_700_000_000).unwrap(),
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        };
+        kp.sign_receipt(&mut receipt).unwrap();
+        assert_eq!(verify_receipt(&receipt, &keys), SignatureStatus::Verified);
+
+        let mut tampered = receipt.clone();
+        tampered.response_action = None;
+        assert_eq!(verify_receipt(&tampered, &keys), SignatureStatus::Invalid);
     }
 }

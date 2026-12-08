@@ -146,6 +146,7 @@ pub(super) fn denied_receipt(id: &str) -> DecisionReceipt {
         grant_id: None,
         reason: "Blocked".to_owned(),
         next_step: "Ask an admin".to_owned(),
+        response_action: None,
         receipt_digest: "digest".to_owned(),
         decided_at: Timestamp::now(),
         key_id: None,

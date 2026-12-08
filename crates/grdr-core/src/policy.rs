@@ -487,6 +487,7 @@ fn build_receipt(
         grant_id: outcome.grant_id,
         reason: outcome.reason,
         next_step: outcome.next_step,
+        response_action: None,
         receipt_digest,
         decided_at: now,
         key_id: None,

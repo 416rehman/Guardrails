@@ -18,6 +18,7 @@ pub mod ffi_types;
 #[cfg(any(target_os = "macos", test))]
 mod fsevents_queue;
 mod fsevents_walk;
+mod mac_hash;
 pub mod macos_host_probes;
 pub mod macos_probes;
 pub mod network_ext;
@@ -38,13 +39,14 @@ mod macos_seccode;
 mod macos_sys;
 
 use std::collections::VecDeque;
+use std::path::Path;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint, DecideInput};
-use grdr_ports::SensorPort;
+use grdr_ports::{SensorEvent, SensorPort, SensorProcessMetadata};
 
 pub use assurance::{
     MacOsCapabilityFlags, MacOsTier, compute_macos_assurance, macos_session_level,
@@ -85,6 +87,7 @@ pub use ffi_types::{
     GrdrMacSeatbeltRequestC, GrdrMacStrSliceC, GrdrMacTlsSniOutC, GrdrMacTlsSniStatusCode,
     GrdrMacTokenLookupOutC, GrdrMacVerdictCode,
 };
+pub use mac_hash::terminate_es_tree_members;
 pub use macos_host_probes::{parse_scutil_nc_list, parse_systemextensionsctl_list};
 pub use macos_probes::{
     DeveloperSigningStatus, FseventsBackendKind, FseventsDirectoryWatch, MacOsExtensionEntry,
@@ -180,6 +183,7 @@ pub struct MacOsSensor<S> {
     tree: EsTreeFollower,
     gaps: VecDeque<HealthGapEvent>,
     dropped_gaps_count: u64,
+    hash_cache: mac_hash::MacFileHashCache,
 }
 
 impl From<MacOsSensorError> for CodedError {
@@ -213,6 +217,66 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
             tree: EsTreeFollower::new(),
             gaps: VecDeque::new(),
             dropped_gaps_count: 0,
+            hash_cache: mac_hash::MacFileHashCache::default(),
+        }
+    }
+
+    fn es_payload_meta(&mut self, payload: &EsEventPayload) -> SensorProcessMetadata {
+        match payload {
+            EsEventPayload::RegisterAgentRoot { root, .. } => SensorProcessMetadata {
+                pid: Some(root.key.pid),
+                uid: Some(root.uid),
+                es_pidversion: Some(root.key.pidversion),
+                ..SensorProcessMetadata::default()
+            },
+            EsEventPayload::NotifyFork { parent, child } => SensorProcessMetadata {
+                pid: Some(child.key.pid),
+                ppid: Some(parent.pid),
+                uid: Some(child.uid),
+                es_pidversion: Some(child.key.pidversion),
+                ..SensorProcessMetadata::default()
+            },
+            EsEventPayload::AuthExec {
+                old_key,
+                target,
+                executable_path,
+            } => {
+                let sha256 = self.hash_cache.sha256_file(Path::new(executable_path));
+                SensorProcessMetadata {
+                    pid: Some(target.key.pid),
+                    ppid: Some(old_key.pid),
+                    uid: Some(target.uid),
+                    executable_path: Some(executable_path.clone()),
+                    sha256,
+                    es_pidversion: Some(target.key.pidversion),
+                    ..SensorProcessMetadata::default()
+                }
+            }
+            EsEventPayload::NotifyExec {
+                old_key,
+                new_token,
+                executable_path,
+            } => {
+                let sha256 = self.hash_cache.sha256_file(Path::new(executable_path));
+                SensorProcessMetadata {
+                    pid: Some(new_token.key.pid),
+                    ppid: Some(old_key.pid),
+                    uid: Some(new_token.uid),
+                    executable_path: Some(executable_path.clone()),
+                    sha256,
+                    es_pidversion: Some(new_token.key.pidversion),
+                    ..SensorProcessMetadata::default()
+                }
+            }
+            EsEventPayload::NotifyExit { key } => {
+                let uid = self.tree.lookup_member(*key).map(|m| m.token.uid);
+                SensorProcessMetadata {
+                    pid: Some(key.pid),
+                    uid,
+                    es_pidversion: Some(key.pidversion),
+                    ..SensorProcessMetadata::default()
+                }
+            }
         }
     }
 
@@ -273,6 +337,14 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
     }
 
     fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        Ok(self
+            .poll_observations(max_events)?
+            .into_iter()
+            .map(|ev| ev.attempt)
+            .collect())
+    }
+
+    fn poll_observations(&mut self, max_events: usize) -> Result<Vec<SensorEvent>, CodedError> {
         if max_events == 0 {
             return Ok(Vec::new());
         }
@@ -303,9 +375,10 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                     if let Some(gap) = self.tree.record_sequence(seq_num, timestamp) {
                         self.push_gap(gap);
                     }
+                    let meta = self.es_payload_meta(&payload);
                     let outcome = self.tree.apply_event(&payload);
                     if let Some(session_id) = outcome.session_id {
-                        out.push(self.mint_attempt(
+                        let attempt = self.mint_attempt(
                             session_id,
                             agent_name,
                             outcome.action_class,
@@ -313,11 +386,27 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                             target,
                             outcome.summary,
                             timestamp,
-                        ));
+                        );
+                        out.push(SensorEvent::from_attempt(attempt).with_meta(meta));
                     }
                 }
                 MacOsRawEvent::DeniedExecSynthesized { audit, agent_name } => {
-                    out.push(self.mint_attempt(
+                    let sha256 = self
+                        .hash_cache
+                        .sha256_file(Path::new(&audit.executable_path));
+                    let uid = self
+                        .tree
+                        .lookup_member(audit.target_key)
+                        .map(|m| m.token.uid);
+                    let meta = SensorProcessMetadata {
+                        pid: Some(audit.target_key.pid),
+                        uid,
+                        executable_path: Some(audit.executable_path.clone()),
+                        sha256,
+                        es_pidversion: Some(audit.target_key.pidversion),
+                        ..SensorProcessMetadata::default()
+                    };
+                    let attempt = self.mint_attempt(
                         audit.session_id,
                         agent_name,
                         ActionClass::Exec,
@@ -325,7 +414,8 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         audit.executable_path,
                         format!("Denied exec (synthesized from EXIT): {}", audit.reason),
                         audit.occurred_at,
-                    ));
+                    );
+                    out.push(SensorEvent::from_attempt(attempt).with_meta(meta));
                 }
                 MacOsRawEvent::FseventsConfigWatch {
                     session_id,
@@ -333,7 +423,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                     target,
                     timestamp,
                 } => {
-                    out.push(self.mint_attempt(
+                    out.push(SensorEvent::from_attempt(self.mint_attempt(
                         session_id,
                         agent_name,
                         ActionClass::ConfigChange,
@@ -341,7 +431,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         target,
                         "Tier 1 macOS FSEvents config integrity watch change".into(),
                         timestamp,
-                    ));
+                    )));
                 }
                 MacOsRawEvent::FseventsGap {
                     lost_events,
@@ -362,7 +452,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                     target,
                     timestamp,
                 } => {
-                    out.push(self.mint_attempt(
+                    out.push(SensorEvent::from_attempt(self.mint_attempt(
                         session_id,
                         agent_name,
                         action_class,
@@ -370,7 +460,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         target,
                         "Tier 1 macOS claimed transcript/hook event".into(),
                         timestamp,
-                    ));
+                    )));
                 }
             }
         }
@@ -495,5 +585,66 @@ mod tests {
             "macbook-pro",
         );
         assert!(s2.poll_events(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn poll_observations_preserves_es_uid_pid_pidversion_and_sha256() {
+        let dir = std::env::temp_dir().join(format!("grdr-mac-obs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exe = dir.join("curl");
+        std::fs::write(&exe, b"macho-curl-bytes").expect("write exe");
+        let expected_sha = grdr_crypto::sha256_hex(b"macho-curl-bytes");
+
+        let ts = Timestamp::from_second(1_700_000_000).unwrap();
+        let root_key = ProcessTreeKey {
+            pid: 500,
+            pidversion: 1,
+        };
+        let child_key = ProcessTreeKey {
+            pid: 501,
+            pidversion: 3,
+        };
+        let mut queue = VecDeque::new();
+        queue.push_back(MacOsRawEvent::EsEvent {
+            payload: EsEventPayload::RegisterAgentRoot {
+                root: EsAuditToken {
+                    key: root_key,
+                    uid: 502,
+                    team_id: None,
+                },
+                session_id: "sess-mac-hook".into(),
+            },
+            seq_num: 1,
+            agent_name: "claude-code".into(),
+            target: "/usr/local/bin/claude".into(),
+            timestamp: ts,
+        });
+        queue.push_back(MacOsRawEvent::EsEvent {
+            payload: EsEventPayload::NotifyExec {
+                old_key: root_key,
+                new_token: EsAuditToken {
+                    key: child_key,
+                    uid: 502,
+                    team_id: None,
+                },
+                executable_path: exe.to_string_lossy().into_owned(),
+            },
+            seq_num: 2,
+            agent_name: "claude-code".into(),
+            target: "curl https://example.invalid".into(),
+            timestamp: ts,
+        });
+
+        let mut sensor =
+            MacOsSensor::new(ScriptedMacSource { queue }, "dev-mac-obs", "macbook-pro");
+        let obs = sensor.poll_observations(10).expect("poll observations");
+        assert_eq!(obs.len(), 2);
+        assert_eq!(obs[1].meta.pid, Some(501));
+        assert_eq!(obs[1].meta.ppid, Some(500));
+        assert_eq!(obs[1].meta.uid, Some(502));
+        assert_eq!(obs[1].meta.es_pidversion, Some(3));
+        assert_eq!(obs[1].meta.sha256.as_deref(), Some(expected_sha.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

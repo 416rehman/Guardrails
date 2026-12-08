@@ -308,6 +308,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             grant_id: None,
             reason: "Allowed read of secret.txt".into(),
             next_step: "Open secret.txt".into(),
+            response_action: None,
             receipt_digest: "dig-eva".into(),
             decided_at: now,
             key_id: None,

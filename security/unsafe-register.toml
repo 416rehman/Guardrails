@@ -4664,3 +4664,66 @@ lines = "59-82"
 invariant = "OpenThread with THREAD_SUSPEND_RESUME is checked for null and owned by OwnedHandle before ResumeThread; a u32::MAX return is reported as an error."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_bwrap.rs"
+symbol = "stop_cgroup_procs_linux"
+lines = "166-201"
+invariant = "Freezes cgroup.freeze before reading cgroup.procs and sends SIGKILL only to positive PIDs (> 2) excluding the current daemon PID."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sensor-macos"
+file = "crates/grdr-sensor-macos/src/mac_hash.rs"
+symbol = "terminate_es_tree_members"
+lines = "108-154"
+invariant = "Verified ES process tree members with PID > 2 and != current daemon PID receive SIGKILL; ESRCH is treated as exited."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-macos"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_attribution.rs"
+symbol = "LocalAllocGuard::drop"
+lines = "195-203"
+invariant = "Non-null ConvertSidToStringSidW pointer is freed once on drop via LocalFree."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_attribution.rs"
+symbol = "query_token"
+lines = "206-244"
+invariant = "Probes required length via GetTokenInformation before allocating 8-byte aligned Vec<u64> capped at 64 KiB."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_attribution.rs"
+symbol = "psid_to_string"
+lines = "246-272"
+invariant = "Checks non-null PSID and ConvertSidToStringSidW success, bounds UTF-16 scan to 256 code units, and frees buffer via LocalAllocGuard."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_attribution.rs"
+symbol = "integrity_is_low"
+lines = "274-308"
+invariant = "Reads aligned TOKEN_MANDATORY_LABEL and bounded subauthority RID pointer from verified TokenIntegrityLevel kernel SID."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_attribution.rs"
+symbol = "query_process_attribution_fields"
+lines = "310-404"
+invariant = "Excludes system PIDs <= 4 and self PID, validates non-null OpenProcess/OpenProcessToken/OwnedHandle, and reads aligned TOKEN_USER / TOKEN_MANDATORY_LABEL structs."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]

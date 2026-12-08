@@ -214,6 +214,7 @@ pub fn build_acp_receipt(
         grant_id: None,
         reason: clean_reason,
         next_step: sanitize_untrusted_text(next_step),
+        response_action: None,
         receipt_digest: digest,
         decided_at: now,
         key_id: None,

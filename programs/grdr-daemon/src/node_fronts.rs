@@ -121,7 +121,7 @@ impl Drop for FrontThread {
 fn decide_fanotify_open(
     event: &FanotifyMetaEvent,
     owner: OpenOwner,
-    decide: impl FnOnce(&DecideRequestFrame) -> Result<i32, String>,
+    decide: impl FnOnce(&mut DecideRequestFrame) -> Result<i32, String>,
 ) -> Option<bool> {
     let Some(target) = event
         .path
@@ -135,7 +135,7 @@ fn decide_fanotify_open(
         OpenOwner::Session(id) => id,
         OpenOwner::Unresolvable | OpenOwner::Outside => UNATTRIBUTED_SESSION.to_string(),
     };
-    let frame = DecideRequestFrame {
+    let mut frame = DecideRequestFrame {
         request_id: uuid::Uuid::now_v7().to_string(),
         control_point: WireControlPoint::Sensor as i32,
         action_class: WireActionClass::FileRead as i32,
@@ -144,7 +144,7 @@ fn decide_fanotify_open(
         summary: "fanotify open permission".to_string(),
         ..DecideRequestFrame::default()
     };
-    match decide(&frame) {
+    match decide(&mut frame) {
         Ok(verdict) => Some(verdict == WireVerdict::Allow as i32),
         Err(err) => {
             tracing::warn!(error = %err, "fanotify open decision failed; failing closed");
@@ -159,9 +159,11 @@ fn open_decider(
 ) -> impl Fn(&FanotifyMetaEvent) -> Option<bool> + Send + Sync + 'static {
     move |event| {
         let owner = lookup.owner_of(event.pid);
+        let pid_u32 = u32::try_from(event.pid).unwrap_or(0);
         decide_fanotify_open(event, owner, |frame| {
+            let fallback = frame.session_id.clone();
             state
-                .decide_sensor_request(frame)
+                .decide_fanotify_open_pid(pid_u32, &fallback, frame)
                 .map(|verdict| verdict.verdict)
         })
     }

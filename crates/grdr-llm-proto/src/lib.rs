@@ -308,6 +308,7 @@ mod tests {
             grant_id: None,
             reason: "Repo deletion blocked".into(),
             next_step: "Use console".into(),
+            response_action: None,
             receipt_digest: "abc123".into(),
             decided_at: now,
             key_id: None,

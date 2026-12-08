@@ -437,6 +437,7 @@ fn finish_receipt(
         grant_id: outcome.grant_id.map(str::to_owned),
         reason: outcome.reason,
         next_step: outcome.next_step,
+        response_action: None,
         receipt_digest,
         decided_at: now,
         key_id: None,

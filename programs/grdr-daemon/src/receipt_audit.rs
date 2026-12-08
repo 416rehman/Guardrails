@@ -227,6 +227,7 @@ pub(crate) fn persist_checkpoint(
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_signed_receipt(
     key: &SigningKeypair,
@@ -238,6 +239,35 @@ pub(crate) fn build_signed_receipt(
     rule_id: &str,
     redacted_reason: &str,
     grant_id: Option<String>,
+    now: Timestamp,
+) -> Result<DecisionReceipt, String> {
+    build_signed_receipt_with_response(
+        key,
+        device_id,
+        receipt_id,
+        attempt_id,
+        req,
+        verdict,
+        rule_id,
+        redacted_reason,
+        grant_id,
+        None,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_signed_receipt_with_response(
+    key: &SigningKeypair,
+    device_id: &str,
+    receipt_id: &str,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    verdict: WireVerdict,
+    rule_id: &str,
+    redacted_reason: &str,
+    grant_id: Option<String>,
+    response_action: Option<grdr_model::ReceiptResponseAction>,
     now: Timestamp,
 ) -> Result<DecisionReceipt, String> {
     let model_verdict = match verdict {
@@ -273,6 +303,7 @@ pub(crate) fn build_signed_receipt(
         pack_id: Some("floor-or-engine".to_string()),
         mode_applied: Some(Mode::Block),
         grant_id,
+        response_action,
         reason: redacted_reason.to_string(),
         next_step: String::new(),
         receipt_digest: digest,
@@ -313,6 +344,22 @@ pub(crate) fn record_decision_audit_with_id(
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+) -> Result<DecideVerdictFrame, String> {
+    record_decision_audit_with_response(
+        guard, attempt_id, receipt_id, req, out, now, principal, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_decision_audit_with_response(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    receipt_id: String,
+    req: &DecideRequestFrame,
+    out: EngineOutcome,
+    now: Timestamp,
+    principal: CallerPrincipal,
+    response_action: Option<grdr_model::ReceiptResponseAction>,
 ) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
@@ -360,7 +407,7 @@ pub(crate) fn record_decision_audit_with_id(
     }
 
     let redacted_reason = scrub_p8_text(&out.reason);
-    let signed = build_signed_receipt(
+    let signed = build_signed_receipt_with_response(
         &guard.signing_key,
         &guard.device_id,
         &receipt_id,
@@ -370,6 +417,7 @@ pub(crate) fn record_decision_audit_with_id(
         &out.rule_id,
         &redacted_reason,
         out.consumed_grant_ids.first().cloned(),
+        response_action,
         now,
     )?;
     guard

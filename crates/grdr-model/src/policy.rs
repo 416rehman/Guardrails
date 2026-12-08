@@ -59,6 +59,13 @@ pub struct PolicyPack {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptResponseAction {
+    pub action: String,
+    pub target: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionReceipt {
     pub receipt_id: String,
     pub attempt_id: String,
@@ -76,6 +83,8 @@ pub struct DecisionReceipt {
     pub grant_id: Option<String>,
     pub reason: String,
     pub next_step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_action: Option<ReceiptResponseAction>,
     pub receipt_digest: String,
     pub decided_at: Timestamp,
     #[serde(default)]

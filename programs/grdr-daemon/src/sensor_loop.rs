@@ -12,10 +12,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_ports::SensorPort;
-use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+use grdr_ports::{SensorEvent, SensorPort};
 
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::state::DaemonState;
@@ -160,14 +158,14 @@ impl PlatformSensor {
         reports
     }
 
-    fn poll_attempts(&mut self) -> Vec<ActionAttempt> {
+    fn poll_observations(&mut self) -> Vec<SensorEvent> {
         let Some(sensor) = self.sensor.as_mut() else {
             return Vec::new();
         };
-        match sensor.poll_events(MAX_SENSOR_BATCH) {
-            Ok(attempts) => {
+        match sensor.poll_observations(MAX_SENSOR_BATCH) {
+            Ok(events) => {
                 self.poll_fault = None;
-                attempts
+                events
             }
             Err(err) => {
                 tracing::warn!(error = %err, sensor = self.polled_source, "sensor poll failed");
@@ -261,16 +259,15 @@ fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> 
 }
 
 fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
-    let attempts = sensor.poll_attempts();
+    let events = sensor.poll_observations();
     let mut first_dispatch_error = None;
-    if !attempts.is_empty() {
+    if !events.is_empty() {
         let mono_ms = SystemClock::new()
             .boot_uptime()
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        for attempt in attempts {
+        for event in events {
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
-            let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_sensor_request(&req) {
+            if let Err(err) = state.dispatch_sensor_observation(&event, sensor.hook_seq, mono_ms) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)
@@ -280,81 +277,6 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
         sensor.dispatch_fault = first_dispatch_error;
     }
     state.publish_sensor_reports(sensor.reports());
-}
-
-fn decide_frame(
-    attempt: &ActionAttempt,
-    hook_seq: u64,
-    emitted_mono_ms: u64,
-) -> DecideRequestFrame {
-    let or_default = |value: &str, default: &str| {
-        if value.is_empty() {
-            default.to_owned()
-        } else {
-            value.to_owned()
-        }
-    };
-    let is_command = matches!(
-        attempt.action_class,
-        ActionClass::Exec | ActionClass::Elevate
-    );
-    DecideRequestFrame {
-        request_id: if attempt.id.is_empty() {
-            uuid::Uuid::now_v7().to_string()
-        } else {
-            attempt.id.clone()
-        },
-        hook_seq,
-        agent: or_default(&attempt.agent_name, "os-sensor"),
-        control_point: map_control_point_to_wire(attempt.control_point) as i32,
-        action_class: map_action_class_to_wire(attempt.action_class) as i32,
-        session_id: or_default(&attempt.session_id, "sensor"),
-        target: attempt.target.clone(),
-        summary: attempt.summary.clone(),
-        command_line: if is_command {
-            attempt.target.clone()
-        } else {
-            String::new()
-        },
-        cwd: String::new(),
-        sha256: String::new(),
-        emitted_mono_ms,
-        tool_name: "Sensor".to_owned(),
-        raw_payload: Vec::new(),
-    }
-}
-
-const fn map_control_point_to_wire(cp: ControlPoint) -> WireControlPoint {
-    match cp {
-        ControlPoint::Hook => WireControlPoint::Hook,
-        ControlPoint::McpBroker => WireControlPoint::McpBroker,
-        ControlPoint::Proxy => WireControlPoint::Proxy,
-        ControlPoint::Sandbox => WireControlPoint::Sandbox,
-        ControlPoint::Sensor => WireControlPoint::Sensor,
-        ControlPoint::Browser => WireControlPoint::Browser,
-        ControlPoint::Gateway => WireControlPoint::Gateway,
-        ControlPoint::Connector => WireControlPoint::Hook,
-    }
-}
-
-const fn map_action_class_to_wire(ac: ActionClass) -> WireActionClass {
-    match ac {
-        ActionClass::Exec => WireActionClass::Exec,
-        ActionClass::FileRead => WireActionClass::FileRead,
-        ActionClass::FileWrite => WireActionClass::FileWrite,
-        ActionClass::FileDelete => WireActionClass::FileDelete,
-        ActionClass::NetConnect => WireActionClass::NetConnect,
-        ActionClass::NetRequest => WireActionClass::NetRequest,
-        ActionClass::LlmRequest => WireActionClass::LlmRequest,
-        ActionClass::McpConnect => WireActionClass::McpConnect,
-        ActionClass::McpCall => WireActionClass::McpCall,
-        ActionClass::CredUse => WireActionClass::CredUse,
-        ActionClass::AgentSpawn => WireActionClass::AgentSpawn,
-        ActionClass::ConfigChange => WireActionClass::ConfigChange,
-        ActionClass::Elevate => WireActionClass::Elevate,
-        ActionClass::UiAct => WireActionClass::UiAct,
-        ActionClass::DataFlow => WireActionClass::DataFlow,
-    }
 }
 
 #[cfg(test)]

@@ -40,6 +40,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
     let peer = chan.peer();
     AuthenticatedClientInfo {
         principal: CallerPrincipal::from_peer(peer),
+        peer_pid: peer.pid(),
         local_access: if service == EndpointServiceKind::Local {
             crate::dir_guard::local_caller_access(
                 peer,
@@ -89,6 +90,11 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             Some(WirePayload::CreditGrant(_)) => {}
             Some(WirePayload::DecideRequest(req)) if service == EndpointServiceKind::Decide => {
+                state.register_interactive_session(
+                    &req.session_id,
+                    &client.principal,
+                    client.peer_pid,
+                );
                 handle_decide_frame(
                     &mut chan,
                     stream_id,

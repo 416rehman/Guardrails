@@ -84,6 +84,7 @@ fn build_sample_receipt(target: &str) -> DecisionReceipt {
         grant_id: None,
         reason: "Blocked commit bypass flag.".into(),
         next_step: "Run without --no-verify.".into(),
+        response_action: None,
         receipt_digest: String::new(),
         decided_at: ts,
         key_id: None,

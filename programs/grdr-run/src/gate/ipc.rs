@@ -264,6 +264,7 @@ fn verdict_frame_to_receipt(
         grant_id: None,
         reason: frame.reason.clone(),
         next_step: "enforced".into(),
+        response_action: None,
         receipt_digest: digest,
         decided_at: attempt.timestamp,
         key_id: None,
