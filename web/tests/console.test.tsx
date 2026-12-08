@@ -1378,6 +1378,136 @@ describe("Console and Operator Plane workflows", () => {
       expect(window.location.search).not.toContain("userId=");
     });
   }, 15_000);
+
+  it("renders rule-specific history controls, unique entry aria-labels, and scrollable RuleHistoryDialog body", async () => {
+    window.history.replaceState(null, "", pathOf("protect.rules"));
+    installFetchMock();
+    const baseRule = packsFixture[0].rules[0];
+    const page1Entries: AuditEntry[] = [
+      {
+        id: "aud-h1",
+        timestamp: "2026-11-23T12:00:10Z",
+        kind: "PolicyChange",
+        actor: "console-admin",
+        summary: "Updated rule Protect SSH keys",
+        target: baseRule.id,
+        policy_change: {
+          change_id: "chg-1",
+          source: "console",
+          pack_id: packsFixture[0].id,
+          before: { ...baseRule, mode: "watch", cedar: 'forbid(principal, action, resource) when { resource.target like "*id_rsa*" };' },
+          after: { ...baseRule, mode: "block", cedar: 'forbid(principal, action, resource) when { resource.target like "*id_ed25519*" };' },
+        },
+      },
+      {
+        id: "aud-h2",
+        timestamp: "2026-11-23T12:00:40Z",
+        kind: "PolicyChange",
+        actor: "console-admin",
+        summary: "Updated rule Protect SSH keys",
+        target: baseRule.id,
+        policy_change: {
+          change_id: "chg-2",
+          source: "console",
+          pack_id: packsFixture[0].id,
+          before: { ...baseRule, enabled: false, cedar: null },
+          after: { ...baseRule, enabled: true, cedar: 'forbid(principal, action, resource);' },
+        },
+      },
+    ];
+    const page2Entries: AuditEntry[] = [
+      {
+        id: "aud-h3",
+        timestamp: "2026-11-23T11:55:00Z",
+        kind: "PolicyChange",
+        actor: "console-admin",
+        summary: "Created rule Protect SSH keys",
+        target: baseRule.id,
+        policy_change: {
+          change_id: "chg-3",
+          source: "console",
+          pack_id: packsFixture[0].id,
+          after: { ...baseRule, mode: "watch", cedar: 'forbid(principal, action, resource);' },
+        },
+      },
+    ];
+
+    const auditSpy = vi.spyOn(api, "listAuditEventsPage").mockImplementation(async (query) => {
+      if (query?.page_token === "cursor-2") {
+        return {
+          items: page2Entries,
+          page_info: {
+            next_page_token: "",
+            prev_page_token: "cursor-2",
+            total_size_estimate: 3,
+            has_more: false,
+          },
+        };
+      }
+      return {
+        items: page1Entries,
+        page_info: {
+          next_page_token: "cursor-2",
+          prev_page_token: "",
+          total_size_estimate: 3,
+          has_more: true,
+        },
+      };
+    });
+
+    try {
+      render(<App />);
+      const openBtn = await waitFor(() =>
+        screen.getByRole("button", { name: "Rule history for Protect SSH keys" }),
+      );
+      expect(
+        screen.getByRole("button", {
+          name: "Rule history for Floor: block destructive root wipes",
+        }),
+      ).toBeTruthy();
+
+      fireEvent.click(openBtn);
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Rule history" }));
+      const scrollRegion = within(dialog).getByRole("region", { name: "History entries" });
+      expect(scrollRegion.tabIndex).toBe(0);
+      expect(scrollRegion.style.overflowX).toBe("hidden");
+      expect(scrollRegion.contains(within(dialog).getByRole("button", { name: "Close" }))).toBe(false);
+
+      await waitFor(() => {
+        expect(within(scrollRegion).getAllByRole("button", { name: /View details for / })).toHaveLength(2);
+      });
+
+      const detailButtons = within(scrollRegion).getAllByRole("button", { name: /View details for / });
+      const labels = detailButtons.map((btn) => btn.getAttribute("aria-label") ?? "");
+      expect(new Set(labels).size).toBe(2);
+      expect(labels[0]).toContain("chg-1");
+      expect(labels[1]).toContain("chg-2");
+
+      fireEvent.click(detailButtons[0]);
+      const hideBtn = await waitFor(() =>
+        within(scrollRegion).getByRole("button", {
+          name: labels[0].replace(/^View details/, "Hide details"),
+        }),
+      );
+      expect(hideBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(within(scrollRegion).getByRole("heading", { name: /^Before$/ })).toBeTruthy();
+      expect(within(scrollRegion).getByRole("heading", { name: /^After$/ })).toBeTruthy();
+
+      const loadMoreBtn = within(scrollRegion).getByRole("button", { name: "Load more" });
+      fireEvent.click(loadMoreBtn);
+      await waitFor(() => {
+        const allButtons = within(scrollRegion).getAllByRole("button", { name: /details for / });
+        expect(allButtons.some((btn) => (btn.getAttribute("aria-label") ?? "").includes("chg-3"))).toBe(true);
+      });
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Rule history" })).toBeNull();
+      });
+    } finally {
+      auditSpy.mockRestore();
+    }
+  });
 });
 
 function walkSourceFiles(dir: string): string[] {
