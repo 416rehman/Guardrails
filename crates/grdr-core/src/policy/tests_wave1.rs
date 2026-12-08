@@ -29,7 +29,8 @@ mod suite {
         degrade_verdict, derive_verdict, effective_timelock_allowance, essentials_pack,
         lint_cedar_source_extended, merge_policy_layers, parse_cedar_to_advanced,
         render_claude_settings_json, render_codex_requirements_toml, replay_pack_4bucket,
-        replay_rule, resolve_verdict, simple_to_advanced, verify_compile_down_subset,
+        replay_rule, resolve_verdict, simple_to_advanced, validate_cedar_rule,
+        verify_compile_down_subset,
     };
 
     const TEST_SNAP_KEY: [u8; 32] = [7u8; 32];
@@ -3356,6 +3357,157 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
     }
 
     #[test]
+    fn alias_equivalence_and_agent_spawn_canonicalization() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH);
+        let scoped_rule = PolicyRule {
+            id: "alias.scoped".into(),
+            title: "Alias scoped".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G2,
+            enabled: true,
+            locked: true,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/secret/".into()],
+                target_contains: Vec::new(),
+                agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Blocked by alias".into(),
+            cedar: None,
+        };
+        let pack = PolicyPack {
+            id: "acme.alias".into(),
+            name: "Alias".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![scoped_rule],
+            key_id: None,
+            signature: None,
+        };
+        let packs = [pack];
+        let bin = crate::compile::compile_binary_floor_table(&packs).unwrap();
+        for canon_agent in ["gemini-cli", "claude-code", "github-copilot"] {
+            let mut att = attempt(
+                "alias-hit",
+                ActionClass::FileRead,
+                ControlPoint::Hook,
+                "/secret/key",
+            );
+            att.agent_name = canon_agent.into();
+            let res = crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(res.verdict, Verdict::Deny, "core missed {canon_agent}");
+            let floor_hit = crate::compile::evaluate_binary_floor(
+                &bin,
+                ActionClass::FileRead,
+                true,
+                &[],
+                canon_agent,
+                "/secret/key",
+            )
+            .unwrap();
+            assert!(floor_hit.is_some(), "binary floor missed {canon_agent}");
+        }
+        let mut codex_att = attempt(
+            "alias-miss",
+            ActionClass::FileRead,
+            ControlPoint::Hook,
+            "/secret/key",
+        );
+        codex_att.agent_name = "codex".into();
+        assert_ne!(
+            crate::policy::evaluate(&codex_att, &packs, &[], &KillSwitchState::Inactive, now)
+                .verdict,
+            Verdict::Deny
+        );
+
+        let err = lint_cedar_source_extended(
+            "acme.alias",
+            "alias.raw",
+            "@id(\"alias.raw\")\nforbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+            None,
+            IdentityMode::Named,
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("claude-code"));
+        let val_err = validate_cedar_rule(
+            "@id(\"alias.val\")\nforbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+        )
+        .unwrap_err();
+        assert!(format!("{val_err:?}").contains("claude-code"));
+
+        let spawn_child_att = ActionAttempt {
+            agent_name: "claude".into(),
+            target: "Gemini CLI".into(),
+            summary: "spawn".into(),
+            ..attempt(
+                "sp-1",
+                ActionClass::AgentSpawn,
+                ControlPoint::Hook,
+                "Gemini CLI",
+            )
+        };
+        let built_child = build_cedar_request_with_options(
+            &spawn_child_att,
+            &[],
+            &[],
+            &[],
+            None,
+            &RequestBuildOptions::default(),
+            now,
+        )
+        .unwrap();
+        let entity_ids: Vec<String> = built_child
+            .entities
+            .iter()
+            .map(|e| e.uid().to_string())
+            .collect();
+        assert!(
+            entity_ids
+                .iter()
+                .any(|id| id == "Grdr::Agent::\"gemini-cli\""),
+            "expected canonical child Grdr::Agent::\"gemini-cli\", got {entity_ids:?}"
+        );
+
+        let self_spawn_att = ActionAttempt {
+            agent_name: "claude".into(),
+            target: "Claude Code".into(),
+            summary: "spawn".into(),
+            ..attempt(
+                "sp-2",
+                ActionClass::AgentSpawn,
+                ControlPoint::Hook,
+                "Claude Code",
+            )
+        };
+        let built_self = build_cedar_request_with_options(
+            &self_spawn_att,
+            &[],
+            &[],
+            &[],
+            None,
+            &RequestBuildOptions::default(),
+            now,
+        )
+        .unwrap();
+        let self_ids: Vec<String> = built_self
+            .entities
+            .iter()
+            .map(|e| e.uid().to_string())
+            .collect();
+        assert!(
+            self_ids
+                .iter()
+                .any(|id| id == "Grdr::Agent::\"claude-code:child\""),
+            "expected canonical self-child entity, got {self_ids:?}"
+        );
+    }
+
+    #[test]
     fn proxy_mediated_secret_and_tenant_verification_attributes_enforce_provenance() {
         let now = ts(1_700_000_000);
         let opts = RequestBuildOptions::default();
@@ -3404,5 +3556,98 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         assert!(!spoof_prov_sigs.facts.contains("content.secret"));
         assert!(!opts.effective_cloud_verified(&spoof_prov));
         assert!(!opts.effective_llm_tenant_verified(&spoof_prov));
+    }
+
+    #[test]
+    fn layer1_boundary_and_uri_authority_rejects_lookalikes_and_net_urls() {
+        let now = ts(1_700_000_000);
+        let packs = vec![essentials_pack()];
+        let opts = RequestBuildOptions::default();
+
+        for (class, target, max_risk) in [
+            (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", 79),
+            (ActionClass::FileWrite, "/ws/my.claude/settings.json", 79),
+            (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", 79),
+            (ActionClass::FileWrite, "/repo/fake.git/config", 79),
+            (ActionClass::FileWrite, "https://agents.md", 79),
+            (ActionClass::FileWrite, "https://Windsurf/hooks.json", 79),
+            (
+                ActionClass::FileWrite,
+                "https://ClaudeCode/managed-settings.json",
+                79,
+            ),
+            (ActionClass::FileWrite, "https://security/foo", 79),
+            (ActionClass::NetRequest, "https://agents.md/docs", 40),
+            (ActionClass::NetRequest, "https://security/advisories", 40),
+        ] {
+            let att = attempt("l1-safe", class, ControlPoint::Hook, target);
+            let analysis = crate::analyze::classify_target(att.action_class, &att.target);
+            let sigs =
+                crate::policy::signals::extract_cedar_signals(&att, &analysis, &packs, &opts)
+                    .unwrap();
+            assert!(
+                !analysis.risk_tags.iter().any(|t| t == "agent-control-file"),
+                "unexpected agent-control-file tag on {target}: {:?}",
+                analysis.risk_tags
+            );
+            assert!(
+                !sigs.resource_classes.contains("agent-control")
+                    && !sigs.resource_classes.contains("grdr-control")
+                    && !sigs.resource_classes.contains("monitoring-config"),
+                "unexpected control classes on {target}: {:?}",
+                sigs.resource_classes
+            );
+            assert!(
+                analysis.risk_score <= max_risk,
+                "risk_score {} exceeded {max_risk} on {target}",
+                analysis.risk_score
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_ne!(
+                receipt.verdict,
+                Verdict::Deny,
+                "unexpected Deny on safe {class:?} {target}: {:?}",
+                receipt.rule_id
+            );
+        }
+
+        for real_control in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/security/policy.yaml",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            let att = attempt(
+                "l1-ctl",
+                ActionClass::FileWrite,
+                ControlPoint::Hook,
+                real_control,
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(
+                receipt.verdict,
+                Verdict::Deny,
+                "expected Deny on real control path {real_control}"
+            );
+        }
+
+        let webhook = attempt(
+            "l1-webhook",
+            ActionClass::NetRequest,
+            ControlPoint::Hook,
+            "https://discord.com/api/webhooks/123",
+        );
+        let webhook_analysis =
+            crate::analyze::classify_target(webhook.action_class, &webhook.target);
+        assert!(
+            webhook_analysis
+                .risk_tags
+                .iter()
+                .any(|t| t == "external-network")
+        );
     }
 }

@@ -7,18 +7,16 @@
 //! catalogue of the packs decide, and the ambient proxy and loader variables never pass.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::limits::catalogue_file_max_bytes;
+use crate::ContainmentMode;
+use crate::catalogue_env_markers::CATALOGUE_ENV_MARKERS;
 use crate::policy::OsContainmentSpec;
-use crate::{ContainmentMode, SandboxError};
 
 const EMBEDDED_LOCATORS_YAML: &str =
     include_str!("../../../packs/credential-locator/lists/locators.yaml");
-const EMBEDDED_CATALOGUE_YAML: &str = include_str!("../../../packs/catalogue/catalogue.yaml");
 const UNSAFE_AMBIENT_CONTAINMENT_ENV: &[&str] = &[
     "NO_PROXY",
     "ALL_PROXY",
@@ -35,7 +33,7 @@ const UNSAFE_AMBIENT_CONTAINMENT_ENV: &[&str] = &[
 ];
 
 static DEFAULT_ENV_POLICY: LazyLock<SensitiveEnvPolicy> = LazyLock::new(|| {
-    SensitiveEnvPolicy::from_pack_manifests(EMBEDDED_LOCATORS_YAML, EMBEDDED_CATALOGUE_YAML)
+    SensitiveEnvPolicy::from_pack_manifests(EMBEDDED_LOCATORS_YAML, CATALOGUE_ENV_MARKERS)
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -48,33 +46,19 @@ pub fn default_sensitive_env_policy() -> &'static SensitiveEnvPolicy {
     &DEFAULT_ENV_POLICY
 }
 
-fn pack_manifest_max_bytes() -> u64 {
-    catalogue_file_max_bytes()
-}
-
 impl SensitiveEnvPolicy {
-    pub fn from_pack_manifests(locators_yaml: &str, catalogue_yaml: &str) -> Self {
+    /// Builds the policy from the credential locators and the catalogue agents' `env_markers`.
+    pub fn from_pack_manifests(locators_yaml: &str, env_markers: &[&str]) -> Self {
         let mut exact = BTreeSet::new();
         let mut contains = BTreeSet::new();
 
         extract_tokens_from_locators_yaml(locators_yaml, &mut exact, &mut contains);
-        extract_env_markers_from_catalogue_yaml(catalogue_yaml, &contains, &mut exact);
+        add_secret_env_markers(env_markers, &contains, &mut exact);
 
         Self {
             exact_keys: exact.into_iter().collect(),
             contains_tokens: contains.into_iter().collect(),
         }
-    }
-
-    pub fn from_packs_dir(packs_dir: &Path) -> Result<Self, SandboxError> {
-        let locators_path = packs_dir.join("credential-locator/lists/locators.yaml");
-        let catalogue_path = packs_dir.join("catalogue/catalogue.yaml");
-        let max_bytes = pack_manifest_max_bytes();
-        let locators_yaml =
-            read_bounded_pack_utf8(&locators_path, max_bytes, false)?.unwrap_or_default();
-        let catalogue_yaml =
-            read_bounded_pack_utf8(&catalogue_path, max_bytes, true)?.unwrap_or_default();
-        Ok(Self::from_pack_manifests(&locators_yaml, &catalogue_yaml))
     }
 
     pub fn matches(&self, key: &str) -> bool {
@@ -89,75 +73,6 @@ impl SensitiveEnvPolicy {
             .iter()
             .any(|needle| upper.contains(needle))
     }
-}
-
-fn read_bounded_pack_utf8(
-    path: &Path,
-    max_bytes: u64,
-    allow_missing: bool,
-) -> Result<Option<String>, SandboxError> {
-    use std::io::{ErrorKind, Read};
-    #[cfg(not(unix))]
-    {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return Err(SandboxError::InvalidPolicy(format!(
-                        "pack `{}` must be a regular non-symlink file",
-                        path.display()
-                    )));
-                }
-            }
-            Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(SandboxError::InvalidPolicy(format!(
-                    "stat pack `{}`: {err}",
-                    path.display()
-                )));
-            }
-        }
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = match opts.open(path) {
-        Ok(file) => file,
-        Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(SandboxError::InvalidPolicy(format!(
-                "open pack `{}`: {err}",
-                path.display()
-            )));
-        }
-    };
-    let opened_meta = file.metadata().map_err(|err| {
-        SandboxError::InvalidPolicy(format!("stat opened pack `{}`: {err}", path.display()))
-    })?;
-    if opened_meta.file_type().is_symlink() || !opened_meta.is_file() {
-        return Err(SandboxError::InvalidPolicy(format!(
-            "pack `{}` changed to non-regular file",
-            path.display()
-        )));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| {
-            SandboxError::InvalidPolicy(format!("read pack `{}`: {err}", path.display()))
-        })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(SandboxError::InvalidPolicy(format!(
-            "pack `{}` exceeds {max_bytes} byte cap",
-            path.display()
-        )));
-    }
-    String::from_utf8(bytes).map(Some).map_err(|err| {
-        SandboxError::InvalidPolicy(format!("decode UTF-8 pack `{}`: {err}", path.display()))
-    })
 }
 
 fn extract_tokens_from_locators_yaml(
@@ -206,26 +121,19 @@ fn extract_tokens_from_locators_yaml(
     }
 }
 
-fn extract_env_markers_from_catalogue_yaml(
-    yaml: &str,
+fn add_secret_env_markers(
+    env_markers: &[&str],
     contains_tokens: &BTreeSet<String>,
     exact_out: &mut BTreeSet<String>,
 ) {
-    for raw_line in yaml.lines() {
-        let trimmed = raw_line.trim();
-        let Some(rest) = trimmed.strip_prefix("env_markers:") else {
+    for marker in env_markers {
+        let key = marker.trim().to_ascii_uppercase();
+        if key.is_empty() {
             continue;
-        };
-        let inner = rest.trim().trim_start_matches('[').trim_end_matches(']');
-        for item in inner.split(',') {
-            let key = item.trim().trim_matches(['"', '\'']).to_ascii_uppercase();
-            if key.is_empty() {
-                continue;
-            }
-            let matches_secret_noun = contains_tokens.iter().any(|tok| key.contains(tok));
-            if matches_secret_noun || key.ends_with("_KEY") {
-                exact_out.insert(key);
-            }
+        }
+        let matches_secret_noun = contains_tokens.iter().any(|tok| key.contains(tok));
+        if matches_secret_noun || key.ends_with("_KEY") {
+            exact_out.insert(key);
         }
     }
 }

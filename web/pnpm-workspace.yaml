@@ -2,6 +2,7 @@ packages:
   - "packages/*"
   - "apps/*"
   - "../platform/browser-ext"
+  - "../resources/docs"
 
 strictDepBuilds: true
 ignoreDepScripts: true
