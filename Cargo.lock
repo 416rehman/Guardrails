@@ -3220,6 +3220,7 @@ dependencies = [
 name = "grdr-sensor-windows"
 version = "0.1.0"
 dependencies = [
+ "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
  "grdr-os-service",

@@ -401,6 +401,19 @@ class DeployManifestTests(unittest.TestCase):
 
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
         self.assertEqual(control.attrib["Name"], "$(var.DaemonServiceName)")
+        uninstall_seq = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrUninstall']", ns)
+        self.assertIsNotNone(uninstall_seq)
+        self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
+        self.assertNotIn("Before", uninstall_seq.attrib)
+        uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        win_cfg = uninstall_manifest["windows"]
+        self.assertEqual(
+            win_cfg["services"],
+            [os_id[s["brand_key"]] for s in win_svc["services"]],
+        )
+        self.assertGreater(win_cfg["service_stop_timeout_ms"], 0)
+        self.assertGreater(win_cfg["service_stop_poll_ms"], 0)
+        self.assertLessEqual(win_cfg["service_stop_poll_ms"], win_cfg["service_stop_timeout_ms"])
         recovery = svc_installs[0].find("util:ServiceConfig", ns)
         self.assertEqual(
             [recovery.attrib[f"{attempt}FailureActionType"] for attempt in ("First", "Second", "Third")],

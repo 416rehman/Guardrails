@@ -4,8 +4,7 @@
 use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 
 use crate::etw::{
-    ClaimedPid, EtwProvenanceGrade, EtwProviderKind, LineageStanding, RawEtwRecord,
-    is_powershell_host,
+    ClaimedPid, EtwDecoderId, EtwProvenanceGrade, LineageStanding, RawEtwRecord, is_powershell_host,
 };
 
 struct TamperEvidence<'a> {
@@ -54,7 +53,7 @@ pub(crate) fn user_mode_identity_finding(
     device_id: &str,
     device_name: &str,
 ) -> Option<Finding> {
-    if record.provider.grade() != EtwProvenanceGrade::ObservedUser {
+    if record.grade != EtwProvenanceGrade::ObservedUser {
         return None;
     }
     let pid_mismatch = match record.claimed_pid {
@@ -62,7 +61,7 @@ pub(crate) fn user_mode_identity_finding(
         ClaimedPid::Missing => true,
         ClaimedPid::NotCarried => false,
     };
-    let host_mismatch = record.provider == EtwProviderKind::PowerShellScriptBlock
+    let host_mismatch = record.provider == EtwDecoderId::PowerShellScriptBlock
         && !is_powershell_host(&record.process_image);
     if !pid_mismatch && !host_mismatch {
         return None;

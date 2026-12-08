@@ -25,10 +25,16 @@ use crate::win_token::{LocalAllocGuard, psid_to_string};
 
 const MAX_SDDL_CODE_UNITS: usize = 65_536;
 /// type;flags;rights;object;inherited-object;trustee;condition
-const SDDL_ACE_FIELDS: usize = 7;
+pub(crate) const SDDL_ACE_FIELDS: usize = 7;
 const SDDL_REVISION_1: u32 = 1;
 // Generic/standard/file-specific write, append, delete, DAC, owner, and take-control bits.
 const WIN_WRITE_ACCESS_MASK: u32 = 0x500D_0156;
+
+pub(crate) struct HandleSecuritySddl {
+    pub(crate) owner_sid: String,
+    pub(crate) owner_sddl: String,
+    pub(crate) dacl_sddl: String,
+}
 
 enum PathTrust {
     UserWrites,
@@ -69,7 +75,9 @@ pub(crate) fn verify_windows_private_file_with_owner(
     unsafe_code,
     reason = "Win32 GetSecurityInfo and ConvertSecurityDescriptorToStringSecurityDescriptorW on open file handle"
 )]
-fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result<(), PeerError> {
+pub(crate) fn query_handle_security_sddl(
+    handle: BorrowedHandle<'_>,
+) -> Result<HandleSecuritySddl, PeerError> {
     let raw = handle.as_raw_handle() as HANDLE;
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(PeerError::PathUnsafe(
@@ -109,7 +117,17 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
 
     let owner_sid = psid_to_string(owner_psid)?;
     let owner_sddl = dacl_to_sddl(sec_desc, OWNER_SECURITY_INFORMATION)?;
-    let owner_token = parse_owner_sddl_token(&owner_sddl);
+    let dacl_sddl = dacl_to_sddl(sec_desc, DACL_SECURITY_INFORMATION)?;
+    Ok(HandleSecuritySddl {
+        owner_sid,
+        owner_sddl,
+        dacl_sddl,
+    })
+}
+
+fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result<(), PeerError> {
+    let sec = query_handle_security_sddl(handle)?;
+    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
     let protected = matches!(
         trust,
         PathTrust::AdminWrites | PathTrust::ProtectedPrivateFile
@@ -119,23 +137,27 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
     } else {
         Some(current_process_sid()?)
     };
-    let sddl = dacl_to_sddl(sec_desc, DACL_SECURITY_INFORMATION)?;
     if matches!(
         trust,
         PathTrust::PrivateFile | PathTrust::ProtectedPrivateFile
     ) {
-        if !private_file_principal(&owner_sid, caller_sid.as_deref())
+        if !private_file_principal(&sec.owner_sid, caller_sid.as_deref())
             && !owner_token
                 .is_some_and(|owner| private_file_principal(owner, caller_sid.as_deref()))
         {
             return Err(PeerError::PathForeign);
         }
-        return validate_private_file_dacl(&sddl, caller_sid.as_deref());
+        return validate_private_file_dacl(&sec.dacl_sddl, caller_sid.as_deref());
     }
-    validate_owner_sid(&owner_sid, owner_token, caller_sid.as_deref(), protected)?;
+    validate_owner_sid(
+        &sec.owner_sid,
+        owner_token,
+        caller_sid.as_deref(),
+        protected,
+    )?;
     validate_dacl_sddl(
-        &sddl,
-        &owner_sid,
+        &sec.dacl_sddl,
+        &sec.owner_sid,
         owner_token,
         caller_sid.as_deref(),
         protected,
@@ -239,6 +261,24 @@ fn restrict_windows_handle_dacl(
     let sddl = format!(
         "D:P(A;{ace_flags};FA;;;SY)(A;{ace_flags};FA;;;BA)(A;{ace_flags};FA;;;{caller_sid})"
     );
+    apply_handle_protected_sddl_dacl(handle, &sddl, kind_label)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Win32 ConvertStringSecurityDescriptorToSecurityDescriptorW + SetSecurityInfo protected DACL on open handle"
+)]
+pub(crate) fn apply_handle_protected_sddl_dacl(
+    handle: BorrowedHandle<'_>,
+    sddl: &str,
+    kind_label: &str,
+) -> Result<(), PeerError> {
+    let raw = handle.as_raw_handle() as HANDLE;
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(PeerError::PathUnsafe(format!(
+            "invalid Windows {kind_label} handle for DACL update"
+        )));
+    }
     let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut new_sd: PSECURITY_DESCRIPTOR = null_mut();
     let conv_ok = {
@@ -351,7 +391,7 @@ fn dacl_to_sddl(sec_desc: PSECURITY_DESCRIPTOR, info: u32) -> Result<String, Pee
         .map_err(|_| PeerError::Unverifiable("invalid UTF-16 SDDL string".to_string()))
 }
 
-fn parse_owner_sddl_token(sddl: &str) -> Option<&str> {
+pub(crate) fn parse_owner_sddl_token(sddl: &str) -> Option<&str> {
     sddl.strip_prefix("O:")
         .filter(|token| !token.is_empty() && !token.contains(':'))
 }
@@ -424,7 +464,7 @@ fn validate_dacl_sddl(
 /// The body of every top-level ACE in an SDDL string. Conditional ACEs (`XA`, `ZA`, `XD`, ...)
 /// carry a parenthesised, possibly quoted expression, so ACEs are delimited by depth rather than
 /// by the next `(`.
-fn sddl_ace_bodies(sddl: &str) -> Result<Vec<&str>, PeerError> {
+pub(crate) fn sddl_ace_bodies(sddl: &str) -> Result<Vec<&str>, PeerError> {
     let malformed = || PeerError::PathUnsafe("malformed SDDL ACE".to_string());
     let mut bodies = Vec::new();
     let mut depth = 0usize;
@@ -455,7 +495,7 @@ fn sddl_ace_bodies(sddl: &str) -> Result<Vec<&str>, PeerError> {
     Ok(bodies)
 }
 
-fn is_privileged_windows_sid(sid: &str) -> bool {
+pub(crate) fn is_privileged_windows_sid(sid: &str) -> bool {
     let Ok(identities) = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded() else {
         return false;
     };
@@ -472,7 +512,7 @@ fn is_privileged_windows_sid_for(
     ) || identities.is_trusted_service_sid(sid)
 }
 
-fn is_broad_sddl_trustee(trustee: &str) -> bool {
+pub(crate) fn is_broad_sddl_trustee(trustee: &str) -> bool {
     matches!(
         trustee,
         "WD" | "AN"
@@ -520,12 +560,12 @@ fn is_trusted_write_trustee(
     false
 }
 
-fn ace_has_flag(flags: &str, target: &[u8; 2]) -> bool {
+pub(crate) fn ace_has_flag(flags: &str, target: &[u8; 2]) -> bool {
     let bytes = flags.as_bytes();
     bytes.len().is_multiple_of(2) && bytes.as_chunks::<2>().0.iter().any(|pair| pair == target)
 }
 
-fn ace_grants_write(rights: &str) -> bool {
+pub(crate) fn ace_grants_write(rights: &str) -> bool {
     if rights.is_empty() {
         return false;
     }
