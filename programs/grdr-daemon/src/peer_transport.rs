@@ -106,6 +106,7 @@ pub fn authenticate_accepted_stream(
     auth: &AuthContext,
     digest: &str,
     epoch: u64,
+    state: &crate::state::DaemonState,
 ) -> Result<
     (
         AuthenticatedChannel<PlatformChannelStream>,
@@ -177,6 +178,7 @@ pub fn authenticate_accepted_stream(
         auth.service,
         pre_claims.peer_started_at_100ns,
         win_elevated_admin,
+        state,
     );
     drop(proc_hold);
     Ok((chan, info))
@@ -250,6 +252,7 @@ pub fn authenticate_accepted_stream(
     auth: &AuthContext,
     digest: &str,
     epoch: u64,
+    state: &crate::state::DaemonState,
 ) -> Result<
     (
         AuthenticatedChannel<PlatformChannelStream>,
@@ -309,6 +312,7 @@ pub fn authenticate_accepted_stream(
         auth.service,
         peer_hold.chain_started_at_ticks(),
         None,
+        state,
     );
     confirm_peer_unchanged(&peer_hold)?;
     Ok((chan, info))

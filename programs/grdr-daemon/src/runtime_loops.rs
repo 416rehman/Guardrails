@@ -7,9 +7,10 @@
 //! updater handover.
 
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
+use grdr_peer_os::{OsPeerReader, PeerReader};
 use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
@@ -18,8 +19,8 @@ use serde::Serialize;
 
 use crate::catalogue_guard::discover_installed_agents;
 use crate::child_loop::minimal_child_env;
-use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
-use crate::state::{DaemonState, UplinkState, now_wall};
+use crate::child_loop::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
+use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity, UplinkState, now_wall};
 use crate::supervisor::child_link::ChildLink;
 use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
 use crate::uplink_transport::UplinkSession;
@@ -86,7 +87,7 @@ impl ProxyProcessSlot {
         }
     }
 
-    pub(crate) fn start_or_supervise(&mut self, now_s: i64) {
+    pub(crate) fn start_or_supervise(&mut self, state: &DaemonState, now_s: i64) {
         let Some(ref spec) = self.spec else {
             return;
         };
@@ -95,11 +96,13 @@ impl ProxyProcessSlot {
                 Ok(None) => return,
                 Ok(Some(status)) => {
                     tracing::warn!(%status, "grdr-proxy exited; scheduling restart");
+                    clear_supervised_proxy_identity(state);
                     self.child = None;
                     self.retry_not_before_s = now_s.saturating_add(2);
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "failed checking grdr-proxy status");
+                    clear_supervised_proxy_identity(state);
                     self.child = None;
                     self.retry_not_before_s = now_s.saturating_add(2);
                 }
@@ -108,7 +111,15 @@ impl ProxyProcessSlot {
         if now_s < self.retry_not_before_s {
             return;
         }
-        match spawn_proxy_child(spec) {
+        let prepared = match prepare_proxy_command(spec) {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed preparing grdr-proxy launch");
+                self.retry_not_before_s = now_s.saturating_add(5);
+                return;
+            }
+        };
+        match spawn_and_register_proxy_child(prepared, state) {
             Ok(proc_child) => {
                 self.child = Some(proc_child);
                 self.retry_not_before_s = 0;
@@ -120,10 +131,64 @@ impl ProxyProcessSlot {
         }
     }
 
-    pub(crate) fn kill_and_wait(&mut self) {
+    pub(crate) fn kill_and_wait(&mut self, state: &DaemonState) {
+        clear_supervised_proxy_identity(state);
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+}
+
+fn clear_supervised_proxy_identity(state: &DaemonState) {
+    if let Ok(mut guard) = state.supervised_proxy.lock() {
+        *guard = SupervisedProxyIdentity::Inactive;
+    }
+}
+
+fn capture_supervised_proxy_identity(child: &mut Child) -> Result<ProcessIdentity, String> {
+    let pid = child.id();
+    let obs = OsPeerReader
+        .read_peer(pid)
+        .map_err(|err| format!("read spawned grdr-proxy peer observation failed: {err}"))?;
+    if obs.started_at_ticks == 0 {
+        return Err(format!(
+            "missing start time for spawned grdr-proxy pid {pid}"
+        ));
+    }
+    match child.try_wait() {
+        Ok(None) => Ok(ProcessIdentity {
+            pid,
+            started_at_ticks: obs.started_at_ticks,
+        }),
+        Ok(Some(status)) => Err(format!("spawned grdr-proxy exited immediately: {status}")),
+        Err(err) => Err(format!(
+            "failed checking spawned grdr-proxy liveness: {err}"
+        )),
+    }
+}
+
+fn spawn_and_register_proxy_child(
+    (binary, mut cmd): (VerifiedBinary, Command),
+    state: &DaemonState,
+) -> Result<Child, String> {
+    let mut slot = state
+        .supervised_proxy
+        .lock()
+        .map_err(|_| "supervised proxy state lock poisoned".to_owned())?;
+    *slot = SupervisedProxyIdentity::Inactive;
+    let mut proc_child = binary.spawn(&mut cmd)?;
+    match capture_supervised_proxy_identity(&mut proc_child) {
+        Ok(identity) => {
+            *slot = SupervisedProxyIdentity::Running(identity);
+            Ok(proc_child)
+        }
+        Err(err) => {
+            *slot = SupervisedProxyIdentity::Inactive;
+            drop(slot);
+            let _ = proc_child.kill();
+            let _ = proc_child.wait();
+            Err(err)
         }
     }
 }
@@ -242,7 +307,7 @@ fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
     }
 }
 
-fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
+fn prepare_proxy_command(spec: &ProxyRestartSpec) -> Result<(VerifiedBinary, Command), String> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
     let mut cmd = binary.command()?;
     cmd.env_clear();
@@ -263,7 +328,7 @@ fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    binary.spawn(&mut cmd)
+    Ok((binary, cmd))
 }
 
 /// Refreshes the uplink transport key outside the slot lock and returns the link to send on.

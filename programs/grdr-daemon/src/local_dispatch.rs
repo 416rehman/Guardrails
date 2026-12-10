@@ -36,8 +36,16 @@ pub(crate) fn authorize_client<S: FrameStream>(
     service: EndpointServiceKind,
     expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
+    state: &DaemonState,
 ) -> AuthenticatedClientInfo {
     let peer = chan.peer();
+    let decide_origin = if service == EndpointServiceKind::Decide
+        && state.is_supervised_proxy_peer(peer.pid(), expected_started_at_ticks)
+    {
+        DecisionOrigin::SupervisedProxy
+    } else {
+        DecisionOrigin::Interactive
+    };
     AuthenticatedClientInfo {
         principal: CallerPrincipal::from_peer(peer),
         local_access: if service == EndpointServiceKind::Local {
@@ -49,6 +57,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
         } else {
             LocalAccess::ReadOnly
         },
+        decide_origin,
     }
 }
 
@@ -96,7 +105,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     state,
                     &clock,
                     &client.principal,
-                    DecisionOrigin::Interactive,
+                    client.decide_origin,
                 );
             }
             Some(WirePayload::DecideRequest(req))
@@ -400,7 +409,7 @@ fn handle_local_evaluate(
             verdict.encode_to_vec(),
             Some(state.health_summary()),
         ),
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
+        Err(err) => local_err_for_message(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
     }
 }
 
@@ -1209,6 +1218,7 @@ mod tests {
             EndpointServiceKind::SensorIngest,
             Some(10),
             Some(true),
+            &state,
         );
         assert_eq!(client.local_access, LocalAccess::ReadOnly);
         let stop = AtomicBool::new(false);
@@ -1351,7 +1361,13 @@ mod tests {
                 1_048_576,
             )
             .expect("handshake2");
-        let client2 = authorize_client(&chan2, EndpointServiceKind::SensorIngest, Some(10), None);
+        let client2 = authorize_client(
+            &chan2,
+            EndpointServiceKind::SensorIngest,
+            Some(10),
+            None,
+            &state,
+        );
         handle_authenticated_client(
             chan2,
             EndpointServiceKind::SensorIngest,
@@ -1615,5 +1631,232 @@ mod tests {
         let non_daemon =
             local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-WIRE-0006: untrusted key");
         assert_eq!(non_daemon.error_code, "GRDR-DAEM-0002");
+    }
+
+    #[test]
+    fn local_evaluate_and_decide_dispatch_restrict_proxy_control_point_by_peer_identity() {
+        use std::collections::{BTreeMap, VecDeque};
+        use std::sync::{Arc, Mutex};
+
+        use crate::types::{Containment, ProcessIdentity, SupervisedProxyIdentity};
+        use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
+        use grdr_wire::frame::{
+            IPC_WIRE_VERSION, IpcFrameError, decode_proto_payload, encode_proto_payload,
+        };
+        use grdr_wire::messages::{ChannelProfileKind, HelloFrame, WireVerdict};
+        use grdr_wire::peer_auth::{
+            OsPeerClaims, Profile, ServerIdentityPolicy, UnixPeerClaims, accept,
+        };
+
+        struct RecordingPipe {
+            inbound: VecDeque<Vec<u8>>,
+            outbound: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+
+        impl FrameStream for RecordingPipe {
+            fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError> {
+                if let Ok(mut out) = self.outbound.lock() {
+                    out.push(payload.to_vec());
+                }
+                Ok(())
+            }
+
+            fn recv_frame_bytes(&mut self, _max_bytes: usize) -> Result<Vec<u8>, IpcFrameError> {
+                self.inbound.pop_front().ok_or_else(|| IpcFrameError::Io {
+                    detail: "eof".to_owned(),
+                })
+            }
+        }
+
+        let root = private_ephemeral_base_dir().join(format!(
+            "grdr-local-proxy-origin-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+        };
+        let mediated_attempt = ActionAttempt {
+            id: "att-eval-1".into(),
+            session_id: "sess-proxy-dispatch".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::LlmRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.example.com/v1/chat".into(),
+            summary: "proxy".into(),
+            timestamp: now_wall(),
+            provenance: ProvenanceSource::Mediated,
+            attributes: BTreeMap::from([
+                ("cloud.verified".into(), "true".into()),
+                ("tenant.verified".into(), "true".into()),
+            ]),
+            ..Default::default()
+        };
+        let proxy_req = DecideRequestFrame {
+            request_id: "proxy-eval-1".into(),
+            session_id: "sess-proxy-dispatch".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            target: "https://api.example.com/v1/chat".into(),
+            raw_payload: serde_json::to_vec(&mediated_attempt).expect("serialize mediated attempt"),
+            ..Default::default()
+        };
+
+        let local_eval = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "local-proxy-eval".into(),
+                kind: LocalCommandKind::Evaluate as i32,
+                payload: proxy_req.encode_to_vec(),
+                ..LocalRequestFrame::default()
+            },
+            &state,
+            true,
+            &caller,
+        );
+        assert!(!local_eval.ok);
+        assert_eq!(local_eval.error_code, "GRDR-DAEM-0018");
+        assert!(local_eval.message.contains("GRDR-DAEM-0018"));
+
+        *state
+            .supervised_proxy
+            .lock()
+            .expect("lock supervised proxy") = SupervisedProxyIdentity::Running(ProcessIdentity {
+            pid: 4242,
+            started_at_ticks: 777,
+        });
+
+        let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
+        let policy = ServerIdentityPolicy {
+            profile: Profile::User,
+            allowed_client_uids: vec![1000],
+            allowed_windows_sids: vec![],
+            minimum_integrity_rid: 0x2000,
+            reject_app_container: true,
+            require_start_time_before_connect: true,
+            require_open_as_self_pipe_check: false,
+            require_kernel_peer_token: true,
+        };
+        let make_chan =
+            |pid: u32, service: EndpointServiceKind, started_ms: Option<u64>, req_id: &str| {
+                let hello = encode(WireFrame::with_payload(
+                    1,
+                    1,
+                    WirePayload::Hello(HelloFrame {
+                        protocol_version: IPC_WIRE_VERSION,
+                        service: service as i32,
+                        profile: ChannelProfileKind::User as i32,
+                        client_nonce: vec![0xAB; 24],
+                        pid,
+                        capabilities: vec![],
+                    }),
+                ));
+                let decide = encode(WireFrame::with_payload(
+                    1,
+                    2,
+                    WirePayload::DecideRequest(DecideRequestFrame {
+                        request_id: req_id.to_owned(),
+                        ..proxy_req.clone()
+                    }),
+                ));
+                let outbound = Arc::new(Mutex::new(Vec::new()));
+                let pipe = RecordingPipe {
+                    inbound: VecDeque::from([hello, decide]),
+                    outbound: Arc::clone(&outbound),
+                };
+                let claims = OsPeerClaims::Unix(UnixPeerClaims {
+                    uid: 1000,
+                    gid: 1000,
+                    pid: Some(pid),
+                    peer_started_at_ticks: started_ms,
+                    has_pidfd: true,
+                    local_peertoken_verified: false,
+                    logon_session: None,
+                });
+                let (chan, _) = accept(pipe, &claims, 1_000, &policy)
+                    .expect("accept")
+                    .first_frame(service, "sha256:floor", 1, HandoverStage::Normal, 1_048_576)
+                    .expect("handshake");
+                (chan, outbound)
+            };
+
+        let (local_chan, _) = make_chan(4242, EndpointServiceKind::Local, Some(777), "loc");
+        let local_client = authorize_client(
+            &local_chan,
+            EndpointServiceKind::Local,
+            Some(777),
+            None,
+            &state,
+        );
+        assert_eq!(local_client.decide_origin, DecisionOrigin::Interactive);
+
+        let (mismatch_chan, mismatch_out) =
+            make_chan(4242, EndpointServiceKind::Decide, Some(888), "bad-start");
+        let mismatch_client = authorize_client(
+            &mismatch_chan,
+            EndpointServiceKind::Decide,
+            Some(888),
+            None,
+            &state,
+        );
+        assert_eq!(mismatch_client.decide_origin, DecisionOrigin::Interactive);
+        handle_authenticated_client(
+            mismatch_chan,
+            EndpointServiceKind::Decide,
+            &state,
+            &AtomicBool::new(false),
+            mismatch_client,
+        );
+        let mismatch_frames: Vec<WireFrame> = mismatch_out
+            .lock()
+            .expect("out")
+            .iter()
+            .map(|b| decode_proto_payload(b, 1_048_576).expect("decode"))
+            .collect();
+        let Some(WirePayload::DecideVerdict(mismatch_verdict)) = &mismatch_frames[2].payload else {
+            panic!("expected DecideVerdict");
+        };
+        assert_eq!(mismatch_verdict.verdict, WireVerdict::Block as i32);
+        assert_eq!(mismatch_verdict.rule_id, "DAEMON-FAIL-CLOSED");
+        assert!(mismatch_verdict.reason.contains("GRDR-DAEM-0018"));
+
+        let (proxy_chan, proxy_out) =
+            make_chan(4242, EndpointServiceKind::Decide, Some(777), "ok-proxy");
+        let proxy_client = authorize_client(
+            &proxy_chan,
+            EndpointServiceKind::Decide,
+            Some(777),
+            None,
+            &state,
+        );
+        assert_eq!(proxy_client.decide_origin, DecisionOrigin::SupervisedProxy);
+        handle_authenticated_client(
+            proxy_chan,
+            EndpointServiceKind::Decide,
+            &state,
+            &AtomicBool::new(false),
+            proxy_client,
+        );
+        let proxy_frames: Vec<WireFrame> = proxy_out
+            .lock()
+            .expect("out")
+            .iter()
+            .map(|b| decode_proto_payload(b, 1_048_576).expect("decode"))
+            .collect();
+        let Some(WirePayload::DecideVerdict(proxy_verdict)) = &proxy_frames[2].payload else {
+            panic!("expected DecideVerdict");
+        };
+        assert_ne!(proxy_verdict.rule_id, "DAEMON-FAIL-CLOSED");
+        assert!(!proxy_verdict.reason.contains("GRDR-DAEM-0018"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

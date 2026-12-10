@@ -85,13 +85,7 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
     ) -> Result<DecideVerdictFrame, String> {
-        if origin == DecisionOrigin::Interactive
-            && req.control_point == WireControlPoint::Sensor as i32
-        {
-            return Err(
-                "GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into(),
-            );
-        }
+        validate_control_point_for_origin(origin, req.control_point)?;
         let now = now_wall_checked()?;
         let attempt_id = if req.request_id.is_empty() {
             uuid::Uuid::now_v7().to_string()
@@ -133,7 +127,7 @@ impl DaemonState {
             Err("kill-switch".to_string())
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
-            let attributes = extract_trusted_proxy_attributes(req);
+            let attributes = extract_trusted_proxy_attributes(req, origin);
             let fwd = EngineForwardFrame {
                 request_id: internal_req_id.clone(),
                 attempt_id: attempt_id.clone(),
@@ -363,7 +357,46 @@ pub(crate) fn persist_grant_spends(
     Ok(spent)
 }
 
-fn extract_trusted_proxy_attributes(req: &DecideRequestFrame) -> BTreeMap<String, String> {
+fn validate_control_point_for_origin(
+    origin: DecisionOrigin,
+    control_point: i32,
+) -> Result<(), String> {
+    if control_point == WireControlPoint::Sensor as i32
+        && !matches!(
+            origin,
+            DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor
+        )
+    {
+        return Err("GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into());
+    }
+    if control_point == WireControlPoint::Proxy as i32
+        && !matches!(
+            origin,
+            DecisionOrigin::SupervisedProxy | DecisionOrigin::BuiltInSensor
+        )
+    {
+        return Err(
+            "GRDR-DAEM-0018: proxy decisions require the daemon-supervised proxy peer".into(),
+        );
+    }
+    if origin == DecisionOrigin::SupervisedProxy
+        && !matches!(
+            WireControlPoint::try_from(control_point),
+            Ok(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway)
+        )
+    {
+        return Err(
+            "GRDR-DAEM-0018: supervised proxy peer may only request proxy, gateway, or broker control points"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn extract_trusted_proxy_attributes(
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+) -> BTreeMap<String, String> {
     const ALLOWED_KEYS: &[&str] = &[
         "content.secret",
         "content.secret.rule",
@@ -377,7 +410,10 @@ fn extract_trusted_proxy_attributes(req: &DecideRequestFrame) -> BTreeMap<String
         "github.owner",
     ];
     let mut out = BTreeMap::new();
-    if req.control_point != WireControlPoint::Proxy as i32 || req.raw_payload.is_empty() {
+    if origin != DecisionOrigin::SupervisedProxy
+        || req.control_point != WireControlPoint::Proxy as i32
+        || req.raw_payload.is_empty()
+    {
         return out;
     }
     let Ok(attempt) = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload) else {
@@ -709,7 +745,8 @@ mod tests {
             raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
             ..Default::default()
         };
-        let extracted = extract_trusted_proxy_attributes(&proxy_req);
+        let extracted =
+            extract_trusted_proxy_attributes(&proxy_req, DecisionOrigin::SupervisedProxy);
         assert_eq!(
             extracted.get("content.secret").map(String::as_str),
             Some("true")
@@ -724,11 +761,24 @@ mod tests {
         );
         assert!(!extracted.contains_key("evil.spoof"));
 
+        for untrusted_origin in [
+            DecisionOrigin::Interactive,
+            DecisionOrigin::BuiltInSensor,
+            DecisionOrigin::ExternalSensor,
+        ] {
+            assert!(
+                extract_trusted_proxy_attributes(&proxy_req, untrusted_origin).is_empty(),
+                "origin {untrusted_origin:?} must not extract mediated proxy attributes"
+            );
+        }
+
         let spoof_cp = DecideRequestFrame {
             control_point: WireControlPoint::Hook as i32,
             ..proxy_req.clone()
         };
-        assert!(extract_trusted_proxy_attributes(&spoof_cp).is_empty());
+        assert!(
+            extract_trusted_proxy_attributes(&spoof_cp, DecisionOrigin::SupervisedProxy).is_empty()
+        );
 
         let mut unmediated_attempt = mediated_attempt;
         unmediated_attempt.provenance = ProvenanceSource::Claimed;
@@ -736,6 +786,116 @@ mod tests {
             raw_payload: serde_json::to_vec(&unmediated_attempt).unwrap(),
             ..proxy_req
         };
-        assert!(extract_trusted_proxy_attributes(&spoof_prov).is_empty());
+        assert!(
+            extract_trusted_proxy_attributes(&spoof_prov, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn proxy_control_point_requires_supervised_proxy_origin() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-proxy-origin-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let mediated_attempt = grdr_model::ActionAttempt {
+            id: "att-proxy-1".into(),
+            session_id: "sess-proxy-origin".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::LlmRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.example.com/v1/chat".into(),
+            summary: "proxy".into(),
+            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            provenance: ProvenanceSource::Mediated,
+            attributes: BTreeMap::from([("cloud.verified".into(), "true".into())]),
+            ..Default::default()
+        };
+        let proxy_req = DecideRequestFrame {
+            request_id: "proxy-req-1".into(),
+            session_id: "sess-proxy-origin".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            target: "https://api.example.com/v1/chat".into(),
+            summary: "proxy".into(),
+            raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
+            ..Default::default()
+        };
+
+        let interactive_err = state
+            .decide_request(&proxy_req, Some(&caller))
+            .expect_err("interactive caller must not submit WireControlPoint::Proxy");
+        assert!(
+            interactive_err.contains("GRDR-DAEM-0018"),
+            "{interactive_err}"
+        );
+
+        let ext_sensor_err = state
+            .decide_request_with_origin(&proxy_req, Some(&caller), DecisionOrigin::ExternalSensor)
+            .expect_err("external sensor must not submit WireControlPoint::Proxy");
+        assert!(
+            ext_sensor_err.contains("GRDR-DAEM-0018"),
+            "{ext_sensor_err}"
+        );
+
+        let proxy_hook_req = DecideRequestFrame {
+            control_point: WireControlPoint::Hook as i32,
+            ..proxy_req.clone()
+        };
+        let proxy_hook_err = state
+            .decide_request_with_origin(
+                &proxy_hook_req,
+                Some(&caller),
+                DecisionOrigin::SupervisedProxy,
+            )
+            .expect_err("supervised proxy must not submit WireControlPoint::Hook");
+        assert!(
+            proxy_hook_err.contains("GRDR-DAEM-0018"),
+            "{proxy_hook_err}"
+        );
+
+        let proxy_sensor_req = DecideRequestFrame {
+            control_point: WireControlPoint::Sensor as i32,
+            ..proxy_req.clone()
+        };
+        let proxy_sensor_err = state
+            .decide_request_with_origin(
+                &proxy_sensor_req,
+                Some(&caller),
+                DecisionOrigin::SupervisedProxy,
+            )
+            .expect_err("supervised proxy must not submit WireControlPoint::Sensor");
+        assert!(
+            proxy_sensor_err.contains("GRDR-DAEM-0004"),
+            "{proxy_sensor_err}"
+        );
+
+        let ok_verdict = state
+            .decide_request_with_origin(&proxy_req, Some(&caller), DecisionOrigin::SupervisedProxy)
+            .expect("supervised proxy origin must evaluate WireControlPoint::Proxy");
+        assert_eq!(ok_verdict.request_id, "proxy-req-1");
+        assert!(
+            !state
+                .inner
+                .lock()
+                .expect("lock")
+                .session_owners
+                .owned_by("sess-proxy-origin", &caller),
+            "supervised proxy traffic must not claim interactive session ownership"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

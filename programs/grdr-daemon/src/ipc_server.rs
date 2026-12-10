@@ -242,7 +242,7 @@ fn serve_platform_loop(
             .name(format!("ipc-{:?}", auth.service))
             .spawn(move || {
                 let _permit = permit;
-                match authenticate_accepted_stream(stream, &auth_ref, &digest, epoch) {
+                match authenticate_accepted_stream(stream, &auth_ref, &digest, epoch, &st) {
                     Ok((chan, client)) => {
                         handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
                     }
@@ -304,7 +304,7 @@ fn serve_platform_loop(
             .name(format!("ipc-{:?}", auth.service))
             .spawn(move || {
                 let _permit = permit;
-                match authenticate_accepted_stream(link, &auth_ref, &digest, epoch) {
+                match authenticate_accepted_stream(link, &auth_ref, &digest, epoch, &st) {
                     Ok((chan, client)) => {
                         handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
                     }

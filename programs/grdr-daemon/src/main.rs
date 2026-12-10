@@ -409,7 +409,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     )?;
 
     let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
-    proxy_slot.start_or_supervise(now_wall().as_second());
+    proxy_slot.start_or_supervise(&state, now_wall().as_second());
 
     let mut loop_err = notify_systemd_msg("READY=1\n")
         .and_then(|()| {
@@ -461,7 +461,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             }
         }
         supervise_children(&state, &clock, hb_seq);
-        proxy_slot.start_or_supervise(now_wall().as_second());
+        proxy_slot.start_or_supervise(&state, now_wall().as_second());
         scheduler.tick(hb_seq, &state, &state_dir);
         if scheduler.handover_requested {
             if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
@@ -476,7 +476,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     stop.store(true, Ordering::SeqCst);
     let stopping = sensor.stop_after(|| {
         let reported = report_scm_state(ScmState::StopPending, 0);
-        proxy_slot.kill_and_wait();
+        proxy_slot.kill_and_wait(&state);
         kill_slot(&state.engine);
         reported.map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
     });
