@@ -6,6 +6,7 @@ PartOf=grdr-daemon.service
 [Socket]
 # Endpoint hooks from any local user connect here; daemon authenticates callers via SO_PEERCRED.
 ListenStream=/run/guardrails/decide.sock
+FileDescriptorName=decide
 SocketUser=root
 SocketGroup=root
 SocketMode=0666

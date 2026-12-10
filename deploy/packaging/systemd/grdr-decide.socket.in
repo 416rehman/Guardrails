@@ -6,6 +6,7 @@ PartOf=grdr-daemon.service
 [Socket]
 # Endpoint hooks from any local user connect here; daemon authenticates callers via SO_PEERCRED.
 ListenStream=@socket:decide@
+FileDescriptorName=decide
 SocketUser=root
 SocketGroup=root
 SocketMode=0666

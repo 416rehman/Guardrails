@@ -974,7 +974,7 @@ class CheckReleaseTest(Offline):
         return install_tool.check_release(install_tool.validate(tool, REAL["tool"][tool], INSTALL), run)
 
     def test_the_matching_listing_passes(self):
-        for tool in ("buf", "protoc-gen-connect-openapi", "bpf-linker"):
+        for tool in ("buf", "protoc-gen-connect-openapi", "bpf-linker", "nfpm"):
             with self.subTest(tool=tool):
                 line = self.check(tool, gh_printing(release_listing(REAL["tool"][tool])))
                 self.assertEqual(line, f"release matches {tool} {REAL['tool'][tool]['version']}")

@@ -6,6 +6,8 @@
     <OutputType>Package</OutputType>
     <InstallerPlatform Condition="'$(InstallerPlatform)' == ''">x64</InstallerPlatform>
     <ProductVersion Condition="'$(ProductVersion)' == ''">0.1.0</ProductVersion>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath>$(MSBuildThisFileDirectory)packages.lock.json</NuGetLockFilePath>
     <BrandManifest>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\..\contracts\interface\brand\brand.toml'))</BrandManifest>
     <DaemonServiceName>$([System.Text.RegularExpressions.Regex]::Match('$(BrandManifest)', '(?m)^windows_daemon_service\s*=\s*"([^"]+)"').Groups[1].Value)</DaemonServiceName>
     <WindowsDataDir>$([System.Text.RegularExpressions.Regex]::Match('$(BrandManifest)', '(?m)^windows_data_dir\s*=\s*"([^"]+)"').Groups[1].Value)</WindowsDataDir>

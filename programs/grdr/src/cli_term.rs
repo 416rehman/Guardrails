@@ -439,27 +439,43 @@ pub fn send_daemon_ipc(
 pub fn detect_install_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
-            .into_iter()
-            .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
-        {
-            return InstallProfile::Protected;
+        if let Ok(paths) = crate::brand::brand_paths() {
+            let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
+            let program_data = std::env::var_os("ProgramData")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+            let data_dir = program_data.join(paths.windows_data_dir);
+            if grdr_peer_os::win_peer::probe_scm_services(&refs)
+                .into_iter()
+                .any(|p| p.is_some())
+                || trusted_protected_dir_exists(&data_dir)
+                || trusted_protected_dir_exists(&data_dir.join("state"))
+            {
+                return InstallProfile::Protected;
+            }
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
+        let brand_hit = crate::brand::brand_paths().is_ok_and(|paths| {
+            paths
+                .macos_protected_dirs
+                .iter()
+                .any(|dir| trusted_protected_dir_exists(dir))
+        });
+        if brand_hit || trusted_protected_dir_exists(Path::new("/var/lib/guardrails")) {
             return InstallProfile::Protected;
         }
     }
     #[cfg(target_os = "linux")]
     {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
+        let brand_hit = crate::brand::brand_paths().is_ok_and(|paths| {
+            paths
+                .linux_protected_dirs
+                .iter()
+                .any(|dir| trusted_protected_dir_exists(dir))
+        });
+        if brand_hit || trusted_protected_dir_exists(Path::new("/var/lib/guardrails")) {
             return InstallProfile::Protected;
         }
     }

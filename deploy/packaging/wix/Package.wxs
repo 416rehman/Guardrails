@@ -14,6 +14,8 @@
       DowngradeErrorMessage="A newer version of Guardrails ADR is already installed."
       Schedule="afterInstallInitialize" />
 
+    <MediaTemplate EmbedCab="yes" />
+
     <Property Id="WINDOWS_EDITION" Secure="yes">
       <RegistrySearch Id="WindowsEditionSearch" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="EditionID" Type="raw" />
     </Property>
@@ -86,7 +88,7 @@
           Type="ownProcess"
           Start="auto"
           Account="NT SERVICE\$(var.DaemonServiceName)"
-          Arguments="--service --profile protected --data-dir &quot;[DataDir].&quot;"
+          Arguments="--service --profile protected"
           ErrorControl="normal">
           <util:PermissionEx User="SYSTEM" GenericAll="yes" />
           <util:PermissionEx User="Administrators" GenericAll="yes" />

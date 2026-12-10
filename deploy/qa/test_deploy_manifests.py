@@ -353,7 +353,7 @@ class DeployManifestTests(unittest.TestCase):
             ["$(var.DaemonServiceName)", "grdr-engine", "grdr-proxy"],
         )
         daemon = svc_installs[0]
-        self.assertEqual(daemon.attrib["Arguments"], '--service --profile protected --data-dir "[DataDir]."')
+        self.assertEqual(daemon.attrib["Arguments"], "--service --profile protected")
         self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
         self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])
@@ -1213,6 +1213,119 @@ class DeployManifestTests(unittest.TestCase):
                     expected_ne,
                     f"{ent_path} must declare -systemextension NetworkExtension capabilities",
                 )
+
+    def test_package_tools_versions_and_distribution_xml(self) -> None:
+        pkg_dir = str(ROOT / "deploy" / "packaging")
+        if pkg_dir not in sys.path:
+            sys.path.insert(0, pkg_dir)
+        import package_tools as pt
+
+        manifest = json.loads((ROOT / "deploy" / "release" / ".release-please-manifest.json").read_text("utf-8"))
+        base = manifest["programs/grdr"]
+        v_old, v_new = pt.compute_smoke_versions(ROOT)
+        self.assertEqual(v_old, base)
+        major, minor, patch = (int(x) for x in base.split("."))
+        self.assertEqual(v_new, f"{major}.{minor}.{patch + 1}")
+
+        xml_text, pkg_ids = pt._stamp_distribution_xml(
+            ROOT / "deploy" / "packaging" / "macos-pkg" / "distribution.xml",
+            "9.8.7",
+        )
+        self.assertIn("grdr-core.pkg", pkg_ids)
+        self.assertIn("grdr-desktop.pkg", pkg_ids)
+        parsed = ET.fromstring(xml_text)
+        versions = [el.attrib.get("version") for el in parsed.findall("pkg-ref")]
+        self.assertTrue(versions and all(v == "9.8.7" for v in versions))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            rendered = pt._render_nfpm_manifest(
+                ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml",
+                {"NFPM_ARCH": "amd64", "GRDR_VERSION": "0.1.0", "GRDR_BIN_DIR": "/staged/bin"},
+                tmp_path / "nfpm.rendered.yaml",
+                root=ROOT,
+            )
+            rendered_text = rendered.read_text("utf-8")
+            self.assertIn('arch: "amd64"', rendered_text)
+            self.assertIn('version: "0.1.0"', rendered_text)
+            self.assertIn('src: "/staged/bin/grdr"', rendered_text)
+            self.assertIn("maintainer: \"Guardrails ADR Packagers <packaging@localhost>\"", rendered_text)
+            self.assertNotIn("${GRDR_BIN_DIR}", rendered_text)
+            with self.assertRaises(ValueError):
+                pt._render_nfpm_manifest(
+                    ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml",
+                    {"NFPM_ARCH": "amd64", "GRDR_VERSION": "0.1.0"},
+                    tmp_path / "nfpm.bad.yaml",
+                    root=ROOT,
+                )
+            with self.assertRaises(FileNotFoundError):
+                pt.build_nfpm_package(
+                    fmt="deb",
+                    version="0.1.0",
+                    arch="amd64",
+                    target_triple="x86_64-unknown-linux-musl",
+                    out_dir=tmp_path / "out",
+                    bin_dirs=[tmp_path / "empty-bins"],
+                    nfpm_bin=tmp_path / "missing-nfpm",
+                )
+
+    def test_package_smoke_doctor_payload_and_linux_scripts(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import package_smoke as ps
+
+        for verdict, daemon_state in (("ready", "pass"), ("degraded", "advisory")):
+            payload = json.dumps({
+                "data": {
+                    "verdict": verdict,
+                    "sections": [
+                        {"id": "service", "state": "pass", "details": {}},
+                        {"id": "profile", "state": "pass", "details": {"detected_profile": "protected"}},
+                        {
+                            "id": "daemon",
+                            "state": daemon_state,
+                            "details": {"kind": "reachable", "engine": "running"},
+                        },
+                    ],
+                }
+            })
+            parsed = ps._check_doctor_payload(payload, "protected")
+            self.assertEqual(parsed["verdict"], verdict)
+
+        bad_payload = json.dumps({
+            "data": {
+                "verdict": "not_protected",
+                "sections": [
+                    {"id": "service", "state": "pass", "details": {}},
+                    {"id": "profile", "state": "pass", "details": {"detected_profile": "protected"}},
+                    {"id": "daemon", "state": "fail", "details": {"kind": "reachable", "engine": "stopped"}},
+                ],
+            }
+        })
+        with self.assertRaises(AssertionError):
+            ps._check_doctor_payload(bad_payload, "protected")
+
+        meta = ps._load_meta()
+        deb_sh = ps._linux_smoke_script(meta, "deb", "0.1.0", "0.1.1")
+        rpm_sh = ps._linux_smoke_script(meta, "rpm", "0.1.0", "0.1.1")
+        self.assertIn("doctor --profile protected", deb_sh)
+        self.assertIn("dpkg --purge grdr", deb_sh)
+        self.assertIn("systemctl restart grdr-daemon.service", deb_sh)
+        self.assertIn("rpm -Uvh /work/new.rpm", rpm_sh)
+        self.assertIn("rpm -e grdr", rpm_sh)
+
+        md = ps.render_summary_markdown([
+            {
+                "target": "linux-debian-deb",
+                "package_new": "grdr_0.1.1_amd64.deb",
+                "version_old": "0.1.0",
+                "version_new": "0.1.1",
+                "checks": ["fresh-install", "upgrade", "remove-and-purge"],
+                "status": "pass",
+            }
+        ])
+        self.assertIn("| `linux-debian-deb` | `grdr_0.1.1_amd64.deb` | `0.1.0 -> 0.1.1` | fresh-install, upgrade, remove-and-purge | **PASS** |", md)
 
 
 if __name__ == "__main__":

@@ -828,6 +828,121 @@ mod tests {
     }
 
     #[test]
+    fn baseline_tier1_sensor_gaps_yield_degraded_advisory_while_real_faults_fail() {
+        let now = Timestamp::now();
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::Running {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+            pid: Some(4242),
+        };
+        let tier1_daemon = DaemonProbeResult::Reachable {
+            pid: 4242,
+            floor_digest: "abcd".into(),
+            degraded_reason: "sensor-unavailable:linux-ebpf:ring_buffer_not_attached".into(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Stopped,
+            updater: SubsystemRunState::Stopped,
+            uplink_health: UplinkHealthKind::Standalone,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: vec![
+                "linux-ebpf:unavailable:ring_buffer_not_attached".into(),
+                "linux-procfs:reduced:procfs_poll_only".into(),
+            ],
+        };
+        let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_id: "org_local_standalone".into(),
+            history_preserved_entries: 0,
+            updated_at: now,
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, true);
+        let versions = healthy_version_report(InstallProfile::Protected);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let non_win = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+
+        let tier1_ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &tier1_daemon,
+            enrolment_result: &enrolment,
+            discovery: &discovery,
+            version_report: &versions,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &non_win,
+            process_source: &processes,
+            now,
+        };
+        let tier1_report =
+            build_doctor_report_from_context("linux-tier1", Some("daemon"), &tier1_ctx);
+        assert_eq!(tier1_report.sections[0].state, DoctorSectionState::Advisory);
+        assert_eq!(tier1_report.verdict, DoctorVerdict::Degraded);
+        assert_eq!(
+            exit_code_for_report(&tier1_report, false),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(exit_code_for_report(&tier1_report, true), ExitCode::from(1));
+
+        let stopped_engine = DaemonProbeResult::Reachable {
+            pid: 4242,
+            floor_digest: "abcd".into(),
+            degraded_reason: "sensor-reduced:macos-tier1:endpoint_security_not_attached".into(),
+            engine: SubsystemRunState::Stopped,
+            uplink: SubsystemRunState::Stopped,
+            updater: SubsystemRunState::Stopped,
+            uplink_health: UplinkHealthKind::Standalone,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: vec!["macos-tier1:reduced:endpoint_security_not_attached".into()],
+        };
+        let stopped_ctx = DoctorProbeContext {
+            daemon_result: &stopped_engine,
+            ..tier1_ctx
+        };
+        let stopped_report =
+            build_doctor_report_from_context("mac-bad", Some("daemon"), &stopped_ctx);
+        assert_eq!(stopped_report.sections[0].state, DoctorSectionState::Fail);
+        assert_eq!(stopped_report.verdict, DoctorVerdict::NotProtected);
+        assert_eq!(
+            exit_code_for_report(&stopped_report, false),
+            ExitCode::from(1)
+        );
+
+        let kernel_fail = DaemonProbeResult::Reachable {
+            pid: 4242,
+            floor_digest: "abcd".into(),
+            degraded_reason: "sensor-unavailable:linux-ebpf:kernel_object_failed".into(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Stopped,
+            updater: SubsystemRunState::Stopped,
+            uplink_health: UplinkHealthKind::Standalone,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: vec!["linux-ebpf:unavailable:kernel_object_failed".into()],
+        };
+        let fault_ctx = DoctorProbeContext {
+            daemon_result: &kernel_fail,
+            ..tier1_ctx
+        };
+        let fault_report =
+            build_doctor_report_from_context("linux-fault", Some("daemon"), &fault_ctx);
+        assert_eq!(fault_report.sections[0].state, DoctorSectionState::Fail);
+        assert_eq!(
+            exit_code_for_report(&fault_report, false),
+            ExitCode::from(1)
+        );
+    }
+
+    #[test]
     fn proxy_sanitizer_strips_credentials_and_schema_rejects_bad_docs() {
         assert_eq!(
             sanitize_proxy_env_value("HTTPS_PROXY", "https://u:p@proxy.example:3128/secret?a=1"),

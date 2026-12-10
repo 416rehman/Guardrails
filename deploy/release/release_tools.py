@@ -31,13 +31,16 @@ from archive_tools import (
 from component_tools import (
     bundle_tag_for_version,
     classify_artefact_name,
+    components_for_installer,
     confine_repo_path as _confine_repo_path,
     list_archive_sbom_targets,
+    list_installer_packages_for,
     list_packages_for,
     list_standalone_entries,
     load_components_config,
     release_uri_for_asset,
     sha256_file,
+    stage_installer_bins,
     validate_components_config,
 )
 from sbom_tools import (
@@ -875,9 +878,18 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--version", required=True)
 
     lp = sub.add_parser("list-packages")
-    lp.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
+    lp_target = lp.add_mutually_exclusive_group(required=True)
+    lp_target.add_argument("--os", choices=["linux", "windows", "macos"])
+    lp_target.add_argument("--installer")
     lp.add_argument("--archive")
     lp.add_argument("--scope", choices=["workspace", "standalone", "fips-test", "all"], default="all")
+
+    sb = sub.add_parser("stage-installer-bins")
+    sb.add_argument("--installer", required=True)
+    sb.add_argument("--target", required=True)
+    sb.add_argument("--dest", type=Path, required=True)
+    sb.add_argument("--bin-dir", type=Path, action="append", default=[])
+    sb.add_argument("--no-verify-arch", action="store_true")
 
     lm = sub.add_parser("list-manifests")
     lm.add_argument("--os", choices=["linux", "windows", "macos"], required=True)
@@ -1014,6 +1026,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "list-packages":
         cfg = load_components_config()
+        if args.installer:
+            if args.scope == "standalone":
+                for entry in components_for_installer(cfg, args.installer, scope="standalone"):
+                    fips_flag = "true" if entry.get("fips_capable") else "false"
+                    print(f"{entry['manifest_path']}\t{entry['package']}\t{fips_flag}")
+                return 0
+            scope_arg = None if args.scope == "all" else args.scope
+            for pkg in list_installer_packages_for(cfg, args.installer, scope=scope_arg):
+                print(pkg)
+            return 0
         if args.scope == "standalone":
             for entry in list_standalone_entries(cfg, args.os, archive=args.archive):
                 fips_flag = "true" if entry.get("fips_capable") else "false"
@@ -1022,6 +1044,17 @@ def main(argv: list[str] | None = None) -> int:
         scope_arg = None if args.scope == "all" else args.scope
         for pkg in list_packages_for(cfg, args.os, archive=args.archive, scope=scope_arg):
             print(pkg)
+        return 0
+    if args.cmd == "stage-installer-bins":
+        verify_fn = None if args.no_verify_arch else verify_binary_architecture
+        staged = stage_installer_bins(
+            installer=args.installer,
+            target_triple=args.target,
+            dest_dir=args.dest,
+            bin_dirs=args.bin_dir or None,
+            verify_arch_fn=verify_fn,
+        )
+        print(f"stage-installer-bins PASS ({args.installer}, {len(staged)} files -> {args.dest})")
         return 0
     if args.cmd == "list-manifests":
         cfg = load_components_config()

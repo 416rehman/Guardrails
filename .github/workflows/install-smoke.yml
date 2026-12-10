@@ -8,6 +8,19 @@ on:
   pull_request:
     paths:
       - deploy/**
+      - programs/**
+      - desktop/grdr-desktop/**
+      - security/supply-chain/build-tools.toml
+      - .github/workflows/install-smoke.yml
+      - .github/install-smoke/**
+  push:
+    branches:
+      - main
+    paths:
+      - deploy/**
+      - programs/**
+      - desktop/grdr-desktop/**
+      - security/supply-chain/build-tools.toml
       - .github/workflows/install-smoke.yml
       - .github/install-smoke/**
   workflow_call:
@@ -97,9 +110,280 @@ jobs:
           echo "::error::GRDR-GATE-0006 no Python with tomllib on this runner"
           exit 1
 
+  package-smoke-linux:
+    name: package-smoke (linux deb & rpm)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      results_json: ${{ steps.smoke.outputs.results_json }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: nfpm
+        uses: $/.github/actions/install-tool
+        with:
+          tool: nfpm
+      - id: meta
+        name: Install Linux static musl toolchain and resolve versions
+        run: |
+          python3 -I -B deploy/release/release_tools.py ensure-rust-target --target x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          python3 -I -B deploy/packaging/package_tools.py smoke-versions --github-output "$GITHUB_OUTPUT"
+      - name: Build Linux installer binaries from components.toml
+        run: |
+          target="x86_64-unknown-linux-musl"
+          ws_pkgs=()
+          while IFS= read -r pkg; do
+            pkg="${pkg//$'\r'/}"
+            [ -n "$pkg" ] && ws_pkgs+=(-p "$pkg")
+          done < <(python3 -I -B deploy/release/release_tools.py list-packages --installer deb --scope workspace)
+          cargo build --release --locked "${ws_pkgs[@]}" --target "$target"
+          while IFS=$'\t' read -r mpath pkg _fips; do
+            mpath="${mpath//$'\r'/}"
+            pkg="${pkg//$'\r'/}"
+            [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
+          done < <(python3 -I -B deploy/release/release_tools.py list-packages --installer deb --scope standalone)
+      - name: Build N-1 and N .deb and .rpm installers
+        env:
+          NFPM_DIR: ${{ steps.nfpm.outputs.path }}
+          VERSION_OLD: ${{ steps.meta.outputs.version_old }}
+          VERSION_NEW: ${{ steps.meta.outputs.version_new }}
+        run: |
+          target="x86_64-unknown-linux-musl"
+          bin_dir="target/${target}/release"
+          mkdir -p dist-packages/linux-old dist-packages/linux-new
+          python3 -I -B deploy/packaging/package_tools.py build-deb --version "$VERSION_OLD" --arch amd64 --target "$target" --bin-dir "$bin_dir" --nfpm "$NFPM_DIR/nfpm" --out-dir dist-packages/linux-old
+          python3 -I -B deploy/packaging/package_tools.py build-deb --version "$VERSION_NEW" --arch amd64 --target "$target" --bin-dir "$bin_dir" --nfpm "$NFPM_DIR/nfpm" --out-dir dist-packages/linux-new
+          python3 -I -B deploy/packaging/package_tools.py build-rpm --version "$VERSION_OLD" --arch amd64 --target "$target" --bin-dir "$bin_dir" --nfpm "$NFPM_DIR/nfpm" --out-dir dist-packages/linux-old
+          python3 -I -B deploy/packaging/package_tools.py build-rpm --version "$VERSION_NEW" --arch amd64 --target "$target" --bin-dir "$bin_dir" --nfpm "$NFPM_DIR/nfpm" --out-dir dist-packages/linux-new
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-packages-linux
+          path: dist-packages/linux-new
+          if-no-files-found: error
+      - id: smoke
+        name: Run systemd container lifecycle smoke (Debian, Ubuntu, Rocky)
+        env:
+          VERSION_OLD: ${{ steps.meta.outputs.version_old }}
+          VERSION_NEW: ${{ steps.meta.outputs.version_new }}
+        run: |
+          mkdir -p dist-packages
+          python3 -I -B deploy/qa/package_smoke.py smoke-linux \
+            --deb-old "dist-packages/linux-old/grdr_${VERSION_OLD}_amd64.deb" \
+            --deb-new "dist-packages/linux-new/grdr_${VERSION_NEW}_amd64.deb" \
+            --rpm-old "dist-packages/linux-old/grdr-${VERSION_OLD}-1.amd64.rpm" \
+            --rpm-new "dist-packages/linux-new/grdr-${VERSION_NEW}-1.amd64.rpm" \
+            --version-old "$VERSION_OLD" \
+            --version-new "$VERSION_NEW" \
+            --summary-json dist-packages/linux-results.json
+          compact=$(python3 -I -c "import json,pathlib; print(json.dumps(json.loads(pathlib.Path('dist-packages/linux-results.json').read_text())))")
+          printf 'results_json=%s\n' "$compact" >> "$GITHUB_OUTPUT"
+
+  package-smoke-windows:
+    name: package-smoke (windows msi)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      results_json: ${{ steps.smoke.outputs.results_json }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: meta
+        name: Resolve smoke versions and Python interpreter
+        run: |
+          for py in python3 python; do
+            if "$py" -I -c "import tomllib" > /dev/null 2>&1; then
+              echo "py_bin=$py" >> "$GITHUB_OUTPUT"
+              "$py" -I -B deploy/packaging/package_tools.py smoke-versions --github-output "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::GRDR-GATE-0006 no Python with tomllib on this runner"
+          exit 1
+      - name: Build Windows installer binaries from components.toml
+        env:
+          PY: ${{ steps.meta.outputs.py_bin }}
+        run: |
+          target="x86_64-pc-windows-msvc"
+          ws_pkgs=()
+          while IFS= read -r pkg; do
+            pkg="${pkg//$'\r'/}"
+            [ -n "$pkg" ] && ws_pkgs+=(-p "$pkg")
+          done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer msi --scope workspace)
+          cargo build --release --locked "${ws_pkgs[@]}" --target "$target"
+          while IFS=$'\t' read -r mpath pkg _fips; do
+            mpath="${mpath//$'\r'/}"
+            pkg="${pkg//$'\r'/}"
+            [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
+          done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer msi --scope standalone)
+      - name: Build N-1 and N .msi installers with pinned WiX v5
+        env:
+          PY: ${{ steps.meta.outputs.py_bin }}
+          VERSION_OLD: ${{ steps.meta.outputs.version_old }}
+          VERSION_NEW: ${{ steps.meta.outputs.version_new }}
+        run: |
+          target="x86_64-pc-windows-msvc"
+          bin_dir="target/${target}/release"
+          mkdir -p dist-packages/windows-old dist-packages/windows-new
+          "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_OLD" --arch x64 --target "$target" --bin-dir "$bin_dir" --out-dir dist-packages/windows-old
+          "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_NEW" --arch x64 --target "$target" --bin-dir "$bin_dir" --out-dir dist-packages/windows-new
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-packages-windows
+          path: dist-packages/windows-new
+          if-no-files-found: error
+      - id: smoke
+        name: Run Windows MSI lifecycle smoke
+        env:
+          PY: ${{ steps.meta.outputs.py_bin }}
+          VERSION_OLD: ${{ steps.meta.outputs.version_old }}
+          VERSION_NEW: ${{ steps.meta.outputs.version_new }}
+        run: |
+          mkdir -p dist-packages
+          "$PY" -I -B deploy/qa/package_smoke.py smoke-windows \
+            --msi-old "dist-packages/windows-old/GuardrailsADR-${VERSION_OLD}-x64.msi" \
+            --msi-new "dist-packages/windows-new/GuardrailsADR-${VERSION_NEW}-x64.msi" \
+            --version-old "$VERSION_OLD" \
+            --version-new "$VERSION_NEW" \
+            --summary-json dist-packages/windows-results.json
+          compact=$("$PY" -I -c "import json,pathlib; print(json.dumps(json.loads(pathlib.Path('dist-packages/windows-results.json').read_text())))")
+          printf 'results_json=%s\n' "$compact" >> "$GITHUB_OUTPUT"
+
+  package-smoke-macos:
+    name: package-smoke (macos pkg)
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      results_json: ${{ steps.smoke.outputs.results_json }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: meta
+        name: Resolve smoke versions and Python interpreter
+        run: |
+          for py in python3 python; do
+            if "$py" -I -c "import tomllib" > /dev/null 2>&1; then
+              echo "py_bin=$py" >> "$GITHUB_OUTPUT"
+              "$py" -I -B deploy/packaging/package_tools.py smoke-versions --github-output "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::GRDR-GATE-0006 no Python with tomllib on this runner"
+          exit 1
+      - name: Build macOS installer binaries from components.toml
+        env:
+          PY: ${{ steps.meta.outputs.py_bin }}
+        run: |
+          target="aarch64-apple-darwin"
+          ws_pkgs=()
+          while IFS= read -r pkg; do
+            pkg="${pkg//$'\r'/}"
+            [ -n "$pkg" ] && ws_pkgs+=(-p "$pkg")
+          done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer pkg --scope workspace)
+          cargo build --release --locked "${ws_pkgs[@]}" --target "$target"
+          while IFS=$'\t' read -r mpath pkg _fips; do
+            mpath="${mpath//$'\r'/}"
+            pkg="${pkg//$'\r'/}"
+            [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
+          done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer pkg --scope standalone)
+      - name: Build N-1 and N unsigned .pkg installers
+        env:
+          PY: ${{ steps.meta.outputs.py_bin }}
+          VERSION_OLD: ${{ steps.meta.outputs.version_old }}
+          VERSION_NEW: ${{ steps.meta.outputs.version_new }}
+        run: |
+          target="aarch64-apple-darwin"
+          bin_dir="target/${target}/release"
+          mkdir -p dist-packages/macos-old dist-packages/macos-new
+          "$PY" -I -B deploy/packaging/package_tools.py build-pkg --version "$VERSION_OLD" --arch arm64 --target "$target" --bin-dir "$bin_dir" --out-dir dist-packages/macos-old
+          "$PY" -I -B deploy/packaging/package_tools.py build-pkg --version "$VERSION_NEW" --arch arm64 --target "$target" --bin-dir "$bin_dir" --out-dir dist-packages/macos-new
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-packages-macos
+          path: dist-packages/macos-new
+          if-no-files-found: error
+      - id: smoke
+        name: Run macOS pkg lifecycle smoke
+        env:
+          PY: ${{ steps.meta.outputs.py_bin }}
+          VERSION_OLD: ${{ steps.meta.outputs.version_old }}
+          VERSION_NEW: ${{ steps.meta.outputs.version_new }}
+        run: |
+          mkdir -p dist-packages
+          "$PY" -I -B deploy/qa/package_smoke.py smoke-macos \
+            --pkg-old "dist-packages/macos-old/GuardrailsADR-${VERSION_OLD}-arm64.pkg" \
+            --pkg-new "dist-packages/macos-new/GuardrailsADR-${VERSION_NEW}-arm64.pkg" \
+            --version-old "$VERSION_OLD" \
+            --version-new "$VERSION_NEW" \
+            --summary-json dist-packages/macos-results.json
+          compact=$("$PY" -I -c "import json,pathlib; print(json.dumps(json.loads(pathlib.Path('dist-packages/macos-results.json').read_text())))")
+          printf 'results_json=%s\n' "$compact" >> "$GITHUB_OUTPUT"
+
   summary:
-    needs: [plan, install-smoke]
-    if: always() && !cancelled() && needs.plan.result == 'success' && (needs.install-smoke.result == 'success' || needs.install-smoke.result == 'skipped')
+    needs:
+      - plan
+      - install-smoke
+      - package-smoke-linux
+      - package-smoke-windows
+      - package-smoke-macos
+    if: always() && !cancelled() && needs.plan.result == 'success' && (needs.install-smoke.result == 'success' || needs.install-smoke.result == 'skipped') && needs.package-smoke-linux.result == 'success' && needs.package-smoke-windows.result == 'success' && needs.package-smoke-macos.result == 'success'
     name: summary
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -109,10 +393,40 @@ jobs:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - name: Report planned cell count
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Publish install-smoke and package-smoke summary
         env:
           CELL_COUNT: ${{ needs.plan.outputs.count }}
-        run: echo "$CELL_COUNT cells"
+          LINUX_JSON: ${{ needs.package-smoke-linux.outputs.results_json }}
+          WINDOWS_JSON: ${{ needs.package-smoke-windows.outputs.results_json }}
+          MACOS_JSON: ${{ needs.package-smoke-macos.outputs.results_json }}
+        run: |
+          echo "$CELL_COUNT cells"
+          mkdir -p summary-tmp
+          printf '%s\n' "$LINUX_JSON" > summary-tmp/linux.json
+          printf '%s\n' "$WINDOWS_JSON" > summary-tmp/windows.json
+          printf '%s\n' "$MACOS_JSON" > summary-tmp/macos.json
+          {
+            echo "### User Profile Install Smoke"
+            echo ""
+            echo "Planned cells executed: $CELL_COUNT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I -B deploy/qa/package_smoke.py render-summary \
+            --result-json summary-tmp/linux.json \
+            --result-json summary-tmp/windows.json \
+            --result-json summary-tmp/macos.json \
+            --github-step-summary "$GITHUB_STEP_SUMMARY"
 
   oracle-self-test:
     name: oracle-self-test

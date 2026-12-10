@@ -171,28 +171,50 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 || *engine == SubsystemRunState::Stopped
                 || !sensor_gaps.is_empty();
             if has_degraded {
-                let mut problems = Vec::new();
-                if *engine == SubsystemRunState::Stopped {
-                    problems.push("engine stopped".to_owned());
+                if *engine == SubsystemRunState::Running
+                    && is_baseline_tier1_sensor_only(degraded_reason, sensor_gaps)
+                {
+                    let detail = if !sensor_gaps.is_empty() {
+                        sensor_gaps.join(", ")
+                    } else {
+                        degraded_reason.trim().to_owned()
+                    };
+                    (
+                        DoctorSectionState::Advisory,
+                        CODE_DOC_DAEMON_DEGRADED,
+                        format!(
+                            "Daemon (pid {pid}) is reachable over peer-verified {profile_label} IPC (engine: {:?}, uplink: {:?}, updater: {:?}; tier-1 sensor coverage: {detail}).",
+                            engine, uplink, updater
+                        ),
+                        Some(
+                            "Attach optional kernel or system-extension telemetry for full coverage, or run `grdr status` to inspect sensors."
+                                .to_owned(),
+                        ),
+                    )
+                } else {
+                    let mut problems = Vec::new();
+                    if *engine == SubsystemRunState::Stopped {
+                        problems.push("engine stopped".to_owned());
+                    }
+                    if !degraded_reason.trim().is_empty() {
+                        problems.push(format!("degraded: {}", degraded_reason.trim()));
+                    }
+                    if !sensor_gaps.is_empty() {
+                        problems.push(format!("sensor coverage gaps ({})", sensor_gaps.len()));
+                    }
+                    (
+                        DoctorSectionState::Fail,
+                        CODE_DOC_DAEMON_DEGRADED,
+                        format!(
+                            "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
+                            problems.join("; ")
+                        ),
+                        Some(
+                            "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
+                                .to_owned(),
+                        ),
+                    )
                 }
-                if !degraded_reason.trim().is_empty() {
-                    problems.push(format!("degraded: {}", degraded_reason.trim()));
-                }
-                if !sensor_gaps.is_empty() {
-                    problems.push(format!("sensor coverage gaps ({})", sensor_gaps.len()));
-                }
-                (
-                    DoctorSectionState::Fail,
-                    CODE_DOC_DAEMON_DEGRADED,
-                    format!(
-                        "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
-                        problems.join("; ")
-                    ),
-                    Some(
-                        "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
-                            .to_owned(),
-                    ),
-                )
             } else {
                 (
                     DoctorSectionState::Pass,
@@ -536,6 +558,60 @@ fn parse_uplink_health(details: &serde_json::Value) -> UplinkHealthKind {
     }
 }
 
+const BASELINE_TIER1_SENSOR_CODES: &[&str] = &[
+    "ring_buffer_not_attached",
+    "procfs_poll_only",
+    "endpoint_security_not_attached",
+    "etw_session_degraded",
+];
+
+fn is_baseline_tier1_code(code: &str) -> bool {
+    BASELINE_TIER1_SENSOR_CODES.contains(&code)
+}
+
+fn is_baseline_tier1_reason(degraded_reason: &str) -> bool {
+    let trimmed = degraded_reason.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some(rest) = trimmed
+        .strip_prefix("sensor-reduced:")
+        .or_else(|| trimmed.strip_prefix("sensor-unavailable:"))
+    else {
+        return false;
+    };
+    let mut parts = rest.split(':');
+    let Some(source) = parts.next() else {
+        return false;
+    };
+    let Some(code) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none() && !source.is_empty() && is_baseline_tier1_code(code)
+}
+
+fn is_baseline_tier1_gap(gap: &str) -> bool {
+    let mut parts = gap.split(':');
+    let Some(source) = parts.next() else {
+        return false;
+    };
+    let Some(state) = parts.next() else {
+        return false;
+    };
+    let Some(code) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && !source.is_empty()
+        && matches!(state, "reduced" | "unavailable")
+        && is_baseline_tier1_code(code)
+}
+
+fn is_baseline_tier1_sensor_only(degraded_reason: &str, sensor_gaps: &[String]) -> bool {
+    is_baseline_tier1_reason(degraded_reason)
+        && sensor_gaps.iter().all(|gap| is_baseline_tier1_gap(gap))
+}
+
 fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
     let Some(sensors) = details.get("sensors").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -548,11 +624,19 @@ fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
             .unwrap_or("");
         if matches!(state, "unavailable" | "reduced") {
             let name = sensor
-                .get("name")
+                .get("source")
+                .or_else(|| sensor.get("name"))
                 .or_else(|| sensor.get("sensor"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("sensor");
-            gaps.push(format!("{name}:{state}"));
+            let code = sensor
+                .pointer("/coverage/reason/code")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            match code {
+                Some(reason_code) => gaps.push(format!("{name}:{state}:{reason_code}")),
+                None => gaps.push(format!("{name}:{state}")),
+            }
         }
     }
     gaps

@@ -79,6 +79,31 @@ def pin_steps():
             yield workflow.name, name, job, steps
 
 
+TRIGGER_PATH_LINE = re.compile(r"^-\s+['\"]?security/supply-chain/build-tools\.toml['\"]?$")
+
+
+def workflow_non_trigger_lines(text):
+    in_on = False
+    paths_indent = None
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        content = re.split(r"\s+#", stripped, maxsplit=1)[0].strip()
+        if indent == 0:
+            in_on = content == "on:" or content.startswith("on:")
+            paths_indent = None
+        elif in_on:
+            if paths_indent is not None and (indent < paths_indent or (indent == paths_indent and not content.startswith("-"))):
+                paths_indent = None
+            if content in ("paths:", "paths-ignore:"):
+                paths_indent = indent
+            elif paths_indent is not None and TRIGGER_PATH_LINE.fullmatch(content):
+                continue
+        yield number, line
+
+
 def form_names():
     return set(FORM_ENTRY.findall(READER.read_text(encoding="utf-8")))
 
@@ -189,9 +214,36 @@ class Workflows(unittest.TestCase):
 
     def test_no_workflow_reads_the_pins_file_itself(self):
         for workflow in WORKFLOWS:
-            for number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1):
-                if not line.lstrip().startswith("#"):
-                    self.assertNotIn("build-tools.toml", line, f"{workflow.name}:{number}")
+            for number, line in workflow_non_trigger_lines(workflow.read_text(encoding="utf-8")):
+                self.assertNotIn("build-tools.toml", line, f"{workflow.name}:{number}")
+
+    def test_trigger_path_filter_allows_on_paths_but_rejects_usage(self):
+        workflow_yaml = "\n".join([
+            "on:",
+            "  pull_request:",
+            "    paths:",
+            "      - security/supply-chain/build-tools.toml",
+            "jobs:",
+            "  build:",
+            "    steps:",
+            "      - run: echo ok",
+        ])
+        remaining = list(workflow_non_trigger_lines(workflow_yaml))
+        self.assertFalse(any("build-tools.toml" in line for _, line in remaining))
+        unsafe_yaml = "\n".join([
+            "on:",
+            "  pull_request:",
+            "    paths:",
+            "      - deploy/**",
+            "env:",
+            "  PINS: security/supply-chain/build-tools.toml",
+            "jobs:",
+            "  build:",
+            "    steps:",
+            "      - run: cat security/supply-chain/build-tools.toml",
+        ])
+        flagged = [line for _, line in workflow_non_trigger_lines(unsafe_yaml) if "build-tools.toml" in line]
+        self.assertEqual(len(flagged), 2)
 
     def test_action_declares_an_output_for_every_form(self):
         action = (HERE / "action.yml").read_text(encoding="utf-8")
