@@ -3106,7 +3106,9 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
-    let _daemon = ChildGuard(
+    grdr_peer_os::fs_open::create_private_dir_all(&root).expect("create test root");
+    let stderr_log = root.join("daemon-prefix-libexec.stderr");
+    let mut daemon = ChildGuard(
         Command::new(&staged_daemon)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -3115,27 +3117,44 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
-            .arg("--engine-bin")
-            .arg(&resolved_engine)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
             .spawn()
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut engine_alive = false;
+    let mut last_status = String::new();
     while std::time::Instant::now() < deadline {
-        if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
-            && health.engine_alive
-        {
-            engine_alive = true;
+        if let Ok(Some(exit)) = daemon.0.try_wait() {
+            last_status = format!("daemon exited early with {exit}");
             break;
+        }
+        match query_status_json_and_health(&local_ep, 1) {
+            Ok((_, health)) if health.engine_alive => {
+                engine_alive = true;
+                break;
+            }
+            Ok((_, health)) => {
+                last_status = format!(
+                    "engine_alive=false degraded_reason={}",
+                    health.degraded_reason
+                );
+            }
+            Err(err) => {
+                last_status = err.to_string();
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        engine_alive,
-        "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr"
-    );
+    if !engine_alive {
+        let stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+        panic!(
+            "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr \
+             (last={last_status}; stderr={stderr})"
+        );
+    }
 }

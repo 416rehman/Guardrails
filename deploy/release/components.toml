@@ -20,6 +20,10 @@ nfpm_manifests = [
   "deploy/packaging/rpm/nfpm-server.yaml",
 ]
 
+[templates]
+user_install_script = "deploy/packaging/user-install/install.sh.in"
+user_systemd_unit = "deploy/packaging/systemd/user/grdr-daemon.service.in"
+
 [targets.linux]
 exe_ext = ""
 shared_lib_prefix = "lib"
