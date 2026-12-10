@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::post;
 use base64::Engine as _;
 use futures_util::StreamExt;
@@ -660,10 +660,24 @@ async fn connect_non_tls_port_allowlist_and_managed_agent_ech_enforced_over_tunn
 
 #[tokio::test]
 async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_e2e() {
+    let seen_upstream_headers: Arc<Mutex<Vec<(String, HeaderMap)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let seen_a2a = Arc::clone(&seen_upstream_headers);
     let upstream = Router::new()
         .route(
             "/a2a-ok",
-            post(|| async { (StatusCode::OK, br#"{"ok":true}"#.to_vec()) }),
+            post(move |headers: HeaderMap| {
+                let seen_a2a = Arc::clone(&seen_a2a);
+                async move {
+                    let marker = headers
+                        .get("x-test-case")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    seen_a2a.lock().await.push((marker, headers));
+                    (StatusCode::OK, br#"{"ok":true}"#.to_vec())
+                }
+            }),
         )
         .route(
             "/realtime-ok",
@@ -738,6 +752,54 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
             .unwrap(),
         );
     }
+    let mut entra_cfg = TenantHeaderPolicy::default();
+    entra_cfg
+        .insert("sec-restrict-tenant-access-policy", "tenant-corp-679")
+        .unwrap();
+    entra_cfg
+        .insert("x-goog-user-project", "proj-corp-679")
+        .unwrap();
+    routes.insert(
+        "entra-cfg".into(),
+        RouteUpstream::parse(
+            "entra-cfg",
+            "openai",
+            &format!("http://127.0.0.1:{up_port}"),
+            None,
+            entra_cfg,
+        )
+        .unwrap(),
+    );
+    let mut llm_cfg = TenantHeaderPolicy::default();
+    llm_cfg
+        .insert("chatgpt-allowed-workspace-id", "ws-corp-679")
+        .unwrap();
+    routes.insert(
+        "llm-cfg".into(),
+        RouteUpstream::parse(
+            "llm-cfg",
+            "openai",
+            &format!("http://127.0.0.1:{up_port}"),
+            None,
+            llm_cfg,
+        )
+        .unwrap(),
+    );
+    let mut bedrock_cfg = TenantHeaderPolicy::default();
+    bedrock_cfg
+        .insert("x-amz-account-id", "123456789012")
+        .unwrap();
+    routes.insert(
+        "bedrock-cfg".into(),
+        RouteUpstream::parse(
+            "bedrock-cfg",
+            "bedrock",
+            &format!("http://127.0.0.1:{up_port}"),
+            None,
+            bedrock_cfg,
+        )
+        .unwrap(),
+    );
     state
         .registry
         .lock()
@@ -856,7 +918,8 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         );
     }
 
-    // 3a. Secret scan + Entra + GCP tenant headers return 200 OK and populate DecisionClient attributes.
+    // 3a. Secret scan + unconfigured inbound Entra/GCP headers return 200 OK, keep verified=false,
+    // and strip unconfigured inbound tenant-restriction headers before forwarding upstream.
     let resp_attrs = app
         .clone()
         .oneshot(
@@ -865,6 +928,7 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
                 .uri(format!("/t/{token}/openai-r/a2a-ok"))
                 .header("host", "127.0.0.1:18080")
                 .header("content-type", "application/json")
+                .header("x-test-case", "unconfigured-3a")
                 .header("restrict-access-to-tenants", "contoso.onmicrosoft.com")
                 .header("x-goog-user-project", "proj-ai-679")
                 .body(Body::from(
@@ -885,7 +949,7 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         );
     }
 
-    // 3b. AWS SigV4 + x-amz-account-id populates cloud.verified + tenant.verified on decision attempt.
+    // 3b. Syntactic AWS SigV4 + inbound x-amz-account-id without configured policy leaves verified=false.
     let auth = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-east-1/bedrock/aws4_request, SignedHeaders=host;x-amz-account-id, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let resp_sigv4 = app
         .clone()
@@ -905,6 +969,70 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         .await
         .unwrap();
     assert_eq!(resp_sigv4.status(), StatusCode::FORBIDDEN);
+
+    // 3c. Configured Entra + GCP policy verifies both attributes and strips conflicting inbound headers.
+    let resp_entra_cfg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/entra-cfg/a2a-ok"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .header("x-test-case", "configured-entra-3c")
+                .header("restrict-access-to-tenants", "evil.onmicrosoft.com")
+                .header("restrict-access-context", "evil-ctx")
+                .header("x-goog-user-project", "proj-spoofed")
+                .body(Body::from(
+                    r#"{"model":"gpt-4.1","messages":[{"role":"user","content":"ok"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_entra_cfg.status(), StatusCode::OK);
+
+    // 3d. Configured LLM TenantHeaderPolicy verifies tenant only and strips conflicting sibling headers.
+    let resp_llm_cfg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/llm-cfg/a2a-ok"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .header("x-test-case", "configured-llm-3d")
+                .header("openai-organization", "org-spoofed")
+                .header("anthropic-allowed-org-ids", "org-ant-spoofed")
+                .body(Body::from(
+                    r#"{"model":"gpt-4.1","messages":[{"role":"user","content":"ok"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_llm_cfg.status(), StatusCode::OK);
+
+    // 3e. Configured AWS policy + Bedrock SigV4 sets cloud.verified=true and tenant.verified=true.
+    let bedrock_auth = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-east-1/bedrock/aws4_request, SignedHeaders=host, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let resp_bedrock_cfg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/bedrock-cfg/a2a-ok"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .header("authorization", bedrock_auth)
+                .header("x-amz-account-id", "999999999999")
+                .body(Body::from(
+                    r#"{"messages":[{"role":"user","content":"bedrock"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_bedrock_cfg.status(), StatusCode::FORBIDDEN);
 
     // 4. Split-chunk SSE markdown image URL triggers NetRequest check and aborts when denied.
     let resp_md_deny = app
@@ -957,52 +1085,122 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
         Some("true")
     );
 
-    let tenant_att = recorded
+    let unconfigured_att = recorded
         .iter()
         .find(|a| a.attributes.get("cloud.project").map(String::as_str) == Some("proj-ai-679"))
-        .expect("tenant-header + secret scan attempt missing");
+        .expect("unconfigured inbound tenant-header + secret scan attempt missing");
     assert_eq!(
-        tenant_att
+        unconfigured_att
             .attributes
             .get("content.secret")
             .map(String::as_str),
         Some("true")
     );
     assert_eq!(
-        tenant_att
+        unconfigured_att
             .attributes
             .get("cloud.verified")
             .map(String::as_str),
-        Some("true")
+        Some("false")
     );
     assert_eq!(
-        tenant_att
+        unconfigured_att
             .attributes
             .get("tenant.verified")
             .map(String::as_str),
-        Some("true")
+        Some("false")
     );
 
-    let sigv4_att = recorded
+    let sigv4_unconfigured_att = recorded
         .iter()
-        .find(|a| a.attributes.get("cloud.account").map(String::as_str) == Some("123456789012"))
-        .expect("AWS SigV4 tenant attempt missing");
+        .find(|a| {
+            a.attributes.get("cloud.account").map(String::as_str) == Some("123456789012")
+                && a.attributes.get("cloud.verified").map(String::as_str) == Some("false")
+        })
+        .expect("unconfigured AWS SigV4 attempt missing");
     assert_eq!(
-        sigv4_att
+        sigv4_unconfigured_att
             .attributes
             .get("cloud.provider")
             .map(String::as_str),
         Some("aws")
     );
     assert_eq!(
-        sigv4_att
+        sigv4_unconfigured_att
+            .attributes
+            .get("tenant.verified")
+            .map(String::as_str),
+        Some("false")
+    );
+
+    let entra_cfg_att = recorded
+        .iter()
+        .find(|a| a.attributes.get("cloud.project").map(String::as_str) == Some("proj-corp-679"))
+        .expect("configured Entra + GCP attempt missing");
+    assert_eq!(
+        entra_cfg_att
+            .attributes
+            .get("tenant.id")
+            .map(String::as_str),
+        Some("tenant-corp-679")
+    );
+    assert_eq!(
+        entra_cfg_att
             .attributes
             .get("cloud.verified")
             .map(String::as_str),
         Some("true")
     );
     assert_eq!(
-        sigv4_att
+        entra_cfg_att
+            .attributes
+            .get("tenant.verified")
+            .map(String::as_str),
+        Some("true")
+    );
+
+    let llm_cfg_att = recorded
+        .iter()
+        .find(|a| a.attributes.get("tenant.id").map(String::as_str) == Some("ws-corp-679"))
+        .expect("configured LLM attempt missing");
+    assert_eq!(
+        llm_cfg_att
+            .attributes
+            .get("tenant.provider")
+            .map(String::as_str),
+        Some("openai")
+    );
+    assert_eq!(
+        llm_cfg_att
+            .attributes
+            .get("cloud.verified")
+            .map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(
+        llm_cfg_att
+            .attributes
+            .get("tenant.verified")
+            .map(String::as_str),
+        Some("true")
+    );
+
+    let bedrock_cfg_att = recorded
+        .iter()
+        .find(|a| {
+            a.attributes.get("cloud.account").map(String::as_str) == Some("123456789012")
+                && a.attributes.get("cloud.verified").map(String::as_str) == Some("true")
+        })
+        .expect("configured AWS Bedrock SigV4 attempt missing");
+    assert_eq!(
+        bedrock_cfg_att
+            .attributes
+            .get("cloud.provider")
+            .map(String::as_str),
+        Some("aws")
+    );
+    assert_eq!(
+        bedrock_cfg_att
             .attributes
             .get("tenant.verified")
             .map(String::as_str),
@@ -1010,10 +1208,55 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
     );
 
     let opts = RequestBuildOptions::default();
-    assert!(opts.effective_cloud_verified(tenant_att));
-    assert!(opts.effective_llm_tenant_verified(tenant_att));
+    assert!(!opts.effective_cloud_verified(unconfigured_att));
+    assert!(!opts.effective_llm_tenant_verified(unconfigured_att));
+    assert!(!opts.effective_cloud_verified(sigv4_unconfigured_att));
+    assert!(!opts.effective_llm_tenant_verified(sigv4_unconfigured_att));
+    assert!(opts.effective_cloud_verified(entra_cfg_att));
+    assert!(opts.effective_llm_tenant_verified(entra_cfg_att));
+    assert!(!opts.effective_cloud_verified(llm_cfg_att));
+    assert!(opts.effective_llm_tenant_verified(llm_cfg_att));
     let now = SystemClock::new().now_wall().unwrap();
-    build_cedar_request_with_options(tenant_att, &[], &[], &[], None, &opts, now).unwrap();
+    build_cedar_request_with_options(entra_cfg_att, &[], &[], &[], None, &opts, now).unwrap();
+
+    let captured_upstream = seen_upstream_headers.lock().await;
+    let (_, hdrs_3a) = captured_upstream
+        .iter()
+        .find(|(tag, _)| tag == "unconfigured-3a")
+        .expect("upstream headers missing for unconfigured-3a");
+    assert!(!hdrs_3a.contains_key("restrict-access-to-tenants"));
+
+    let (_, hdrs_3c) = captured_upstream
+        .iter()
+        .find(|(tag, _)| tag == "configured-entra-3c")
+        .expect("upstream headers missing for configured-entra-3c");
+    assert_eq!(
+        hdrs_3c
+            .get("sec-restrict-tenant-access-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("tenant-corp-679")
+    );
+    assert_eq!(
+        hdrs_3c
+            .get("x-goog-user-project")
+            .and_then(|v| v.to_str().ok()),
+        Some("proj-corp-679")
+    );
+    assert!(!hdrs_3c.contains_key("restrict-access-to-tenants"));
+    assert!(!hdrs_3c.contains_key("restrict-access-context"));
+
+    let (_, hdrs_3d) = captured_upstream
+        .iter()
+        .find(|(tag, _)| tag == "configured-llm-3d")
+        .expect("upstream headers missing for configured-llm-3d");
+    assert_eq!(
+        hdrs_3d
+            .get("chatgpt-allowed-workspace-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("ws-corp-679")
+    );
+    assert!(!hdrs_3d.contains_key("openai-organization"));
+    assert!(!hdrs_3d.contains_key("anthropic-allowed-org-ids"));
 
     assert!(recorded.iter().any(|a| {
         a.action_class == ActionClass::NetRequest
