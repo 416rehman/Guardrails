@@ -39,6 +39,10 @@ mod otlp_redact;
 pub mod otlp_wire;
 pub mod peer_provenance;
 mod request_inspect;
+mod response_eventstream;
+mod response_markdown;
+mod response_markdown_dest;
+mod response_markdown_refs;
 mod response_scan;
 pub mod router;
 mod router_forward;
@@ -103,6 +107,8 @@ pub enum ProxyError {
     SessionEgressCut(String),
     #[error("GRDR-PROXY-0006: proxy transport or upstream error: {0}")]
     Transport(String),
+    #[error("GRDR-PROXY-0006: upstream payload rejected: {0}")]
+    UpstreamPayloadRejected(String),
     #[error("GRDR-PROXY-0007: daemon unavailable; proxy operating fail-closed / floor: {0}")]
     DaemonDegraded(String),
     #[error("GRDR-PROXY-0008: net.sni-mismatch TLS SNI disagrees with CONNECT target: {0}")]
@@ -131,7 +137,9 @@ impl From<ProxyError> for CodedError {
             ProxyError::PolicyDenied(_) => CODE_PROXY_POLICY_DENIED,
             ProxyError::CredentialDenied(_) => CODE_PROXY_CREDENTIAL,
             ProxyError::SessionEgressCut(_) => CODE_PROXY_EGRESS_CUT,
-            ProxyError::Transport(_) => CODE_PROXY_TRANSPORT,
+            ProxyError::Transport(_) | ProxyError::UpstreamPayloadRejected(_) => {
+                CODE_PROXY_TRANSPORT
+            }
             ProxyError::DaemonDegraded(_) => CODE_PROXY_DEGRADED,
             ProxyError::SniMismatch(_) => CODE_PROXY_SNI_MISMATCH,
         };
