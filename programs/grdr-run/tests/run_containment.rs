@@ -965,9 +965,11 @@ fn execute_prepared_launch_enforces_real_os_containment_and_clears_secrets() {
 }
 
 #[cfg(windows)]
-fn test_user_pipe_sddl() -> String {
-    let owner_sid = grdr_peer_os::win_peer::current_process_sid().unwrap();
-    format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)")
+fn test_user_pipe_sddl() -> Result<String, String> {
+    let owner_sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
+    Ok(format!(
+        "O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)"
+    ))
 }
 
 #[tokio::test]
@@ -986,7 +988,7 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
         use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 
         let pipe_name = format!(r"\\.\pipe\grdr-run-ipc-test-{}", std::process::id());
-        let sddl = test_user_pipe_sddl();
+        let sddl = test_user_pipe_sddl().unwrap();
         let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl).unwrap();
         let handle = std::thread::spawn(move || -> Result<(), String> {
             let link = acceptor
@@ -1270,7 +1272,7 @@ async fn active_peer_auth_failure_fails_closed_even_when_floor_exists() {
     let (endpoint_str, cleanup_dir, srv_handle) = {
         use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
         let pipe_name = format!(r"\\.\pipe\grdr-run-bad-peer-{}", std::process::id());
-        let sddl = test_user_pipe_sddl();
+        let sddl = test_user_pipe_sddl().unwrap();
         let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl).unwrap();
         let handle = std::thread::spawn(move || {
             if let Ok(mut link) = acceptor.accept(Duration::from_secs(3)) {
