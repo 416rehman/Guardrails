@@ -774,6 +774,31 @@ mod tests {
             t_esc_bracket.push_text_and_extract(&esc_bracket).unwrap(),
             vec!["https://deny-me.example/escape-trim-bypass.png".to_owned()]
         );
+        let mut t_esc_bracket_split = ResponseMarkdownTracker::default();
+        assert!(
+            t_esc_bracket_split
+                .push_text_and_extract(esc_bracket.get(..16_384).unwrap_or(""))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            t_esc_bracket_split
+                .push_text_and_extract(esc_bracket.get(16_384..).unwrap_or(""))
+                .unwrap(),
+            vec!["https://deny-me.example/escape-trim-bypass.png".to_owned()]
+        );
+
+        // Byte 12287 (`drain_end - 1`) is '\', escaping '[' at byte 12288 so bracket_depth stays 0.
+        let esc_open_bracket = format!(
+            "![a{}\\[{}](https://deny-me.example/escape-open-bracket.png)",
+            "c".repeat(12_284),
+            "d".repeat(4_100)
+        );
+        let mut t_esc_open = ResponseMarkdownTracker::default();
+        assert_eq!(
+            t_esc_open.push_text_and_extract(&esc_open_bracket).unwrap(),
+            vec!["https://deny-me.example/escape-open-bracket.png".to_owned()]
+        );
 
         // Byte 12287 (`drain_end - 1`) is '\', escaping '\n' at byte 12288 across the trim.
         let esc_newline = format!(
@@ -784,6 +809,19 @@ mod tests {
         let mut t_esc_nl = ResponseMarkdownTracker::default();
         assert_eq!(
             t_esc_nl.push_text_and_extract(&esc_newline).unwrap(),
+            vec!["https://deny-me.example/escape-nl-trim-bypass.png".to_owned()]
+        );
+        let mut t_esc_nl_split = ResponseMarkdownTracker::default();
+        assert!(
+            t_esc_nl_split
+                .push_text_and_extract(esc_newline.get(..16_384).unwrap_or(""))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            t_esc_nl_split
+                .push_text_and_extract(esc_newline.get(16_384..).unwrap_or(""))
+                .unwrap(),
             vec!["https://deny-me.example/escape-nl-trim-bypass.png".to_owned()]
         );
 
@@ -809,6 +847,12 @@ mod tests {
             vec!["https://safe.example/a.png".to_owned()]
         );
         assert!(dedup.push_text_and_extract("\n").unwrap().is_empty());
+        assert!(
+            dedup
+                .push_text_and_extract("![img2][r]")
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             dedup
                 .push_text_and_extract("![other](https://safe.example/a.png)")

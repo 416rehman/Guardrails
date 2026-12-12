@@ -504,5 +504,20 @@ mod tests {
                 "https://deny-me.example/leak.png".to_owned(),
             ]
         );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](<https://safe.example/x\\> ![real](https://deny-me.example/leak.png)"
+            ),
+            vec![
+                "https://safe.example/x/%3E".to_owned(),
+                "https://deny-me.example/leak.png".to_owned(),
+            ]
+        );
+        assert_eq!(
+            extract_markdown_image_urls(
+                "![fake](<not_a_scheme\\\n![real](https://deny-me.example/leak.png)>"
+            ),
+            vec!["https://deny-me.example/leak.png".to_owned()]
+        );
     }
 }

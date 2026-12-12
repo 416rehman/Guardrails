@@ -173,7 +173,7 @@ impl ParenCapture {
         ch: char,
         next: usize,
     ) -> ParenStep {
-        if idx.saturating_sub(self.url_start) > MAX_PARSED_URL_LEN {
+        if idx.saturating_sub(self.url_start) > MAX_PARSED_URL_LEN || ch == '\n' {
             return ParenStep::AbortReplay;
         }
         if escape == EscapePhase::Escaped {
@@ -185,7 +185,7 @@ impl ParenCapture {
                 self.phase = ParenPhase::AngleUrl(EscapePhase::Escaped);
                 ParenStep::Continue
             }
-            '\n' | '<' => ParenStep::AbortReplay,
+            '<' => ParenStep::AbortReplay,
             '!' if starts_bang_bracket(s, next) => ParenStep::EmitUrlAndEnterAlt {
                 url_start: self.url_start,
                 url_end: idx,
