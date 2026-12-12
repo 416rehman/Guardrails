@@ -51,30 +51,15 @@ fn current_daemon_exe() -> Option<PathBuf> {
     Some(canonicalize_exe_path(&raw))
 }
 
-fn is_installed_bin_dir(exe_dir: &Path, platform: grdr_wire::endpoint::PlatformKind) -> bool {
-    exe_dir.parent().is_some()
-        && exe_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name == "bin"
-                    || (platform == grdr_wire::endpoint::PlatformKind::Windows
-                        && name.eq_ignore_ascii_case("bin"))
-            })
-}
-
 pub(crate) fn allows_worker_auto_discovery(
     exe_path: &Path,
     is_protected: bool,
     layout: &InstallLayout,
 ) -> bool {
-    if is_protected {
-        return true;
-    }
-    let Some(exe_dir) = exe_path.parent() else {
-        return false;
-    };
-    layout.is_system_or_slot_exe_dir(exe_dir) || is_installed_bin_dir(exe_dir, layout.platform)
+    is_protected
+        || exe_path
+            .parent()
+            .is_some_and(|dir| layout.is_installed_exe_dir(dir))
 }
 
 pub(crate) fn resolve_worker_lookup_context_for_exe(
@@ -154,44 +139,25 @@ pub(crate) fn discover_trusted_worker_with_layout(
     None
 }
 
-fn discover_trusted_sibling_for_exe(
-    exe_path: Option<&Path>,
-    base_name: &str,
-    protected: bool,
-    ctx: Option<&WorkerLookupContext>,
-) -> Option<PathBuf> {
-    let exe = canonicalize_exe_path(exe_path?);
-    let owned_ctx;
-    let lookup = match ctx {
-        Some(lookup) => lookup,
-        None => {
-            owned_ctx = resolve_worker_lookup_context_for_exe(Some(&exe), protected, None, None)?;
-            &owned_ctx
-        }
-    };
-    if !allows_worker_auto_discovery(&exe, protected, &lookup.layout) {
-        return None;
-    }
-    discover_trusted_worker_with_layout(
-        &exe,
-        base_name,
-        protected,
-        &lookup.layout,
-        lookup.authority,
-        lookup.active_slot.as_deref(),
-    )
-}
-
 fn resolve_one(
     cli_override: Option<&PathBuf>,
     exe_path: Option<&Path>,
     base_name: &str,
     is_protected: bool,
-    lookup: Option<&WorkerLookupContext>,
+    auto_lookup: Option<&WorkerLookupContext>,
 ) -> Option<PathBuf> {
-    cli_override
-        .cloned()
-        .or_else(|| discover_trusted_sibling_for_exe(exe_path, base_name, is_protected, lookup))
+    if let Some(override_path) = cli_override {
+        return Some(override_path.clone());
+    }
+    let (exe, ctx) = exe_path.zip(auto_lookup)?;
+    discover_trusted_worker_with_layout(
+        exe,
+        base_name,
+        is_protected,
+        &ctx.layout,
+        ctx.authority,
+        ctx.active_slot.as_deref(),
+    )
 }
 
 pub(crate) fn resolve_worker_bins_for_exe(
@@ -209,19 +175,45 @@ pub(crate) fn resolve_worker_bins_for_exe(
         Some(data_dir),
         Some(state_dir),
     );
-    let ctx = lookup.as_ref();
+    let auto_lookup = lookup.as_ref().filter(|ctx| {
+        exe_ref.is_some_and(|exe| allows_worker_auto_discovery(exe, is_protected, &ctx.layout))
+    });
     WorkerBins {
-        uplink: resolve_one(overrides.uplink, exe_ref, "grdr-uplink", is_protected, ctx),
-        infer: resolve_one(overrides.infer, exe_ref, "grdr-infer", is_protected, ctx),
-        engine: resolve_one(overrides.engine, exe_ref, "grdr-engine", is_protected, ctx),
+        uplink: resolve_one(
+            overrides.uplink,
+            exe_ref,
+            "grdr-uplink",
+            is_protected,
+            auto_lookup,
+        ),
+        infer: resolve_one(
+            overrides.infer,
+            exe_ref,
+            "grdr-infer",
+            is_protected,
+            auto_lookup,
+        ),
+        engine: resolve_one(
+            overrides.engine,
+            exe_ref,
+            "grdr-engine",
+            is_protected,
+            auto_lookup,
+        ),
         updater: resolve_one(
             overrides.updater,
             exe_ref,
             "grdr-updater",
             is_protected,
-            ctx,
+            auto_lookup,
         ),
-        proxy: resolve_one(overrides.proxy, exe_ref, "grdr-proxy", is_protected, ctx),
+        proxy: resolve_one(
+            overrides.proxy,
+            exe_ref,
+            "grdr-proxy",
+            is_protected,
+            auto_lookup,
+        ),
     }
 }
 
