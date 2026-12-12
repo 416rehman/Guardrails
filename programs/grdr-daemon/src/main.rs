@@ -18,6 +18,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod cli_startup;
 mod daemon_runtime;
 mod data_dir_lock;
 mod decision;
@@ -76,10 +77,11 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use grdr_model::InstallProfile;
-use grdr_wire::data_dirs::{DataDirs, data_dirs};
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
+pub(crate) use crate::cli_startup::has_protected_override;
+use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -103,8 +105,8 @@ pub(crate) enum CliProfile {
 )]
 // grdr:allow-s4 independent CLI boolean flags parsed by clap
 pub(crate) struct Args {
-    #[arg(long, value_enum, default_value = "user")]
-    pub(crate) profile: CliProfile,
+    #[arg(long, value_enum)]
+    pub(crate) profile: Option<CliProfile>,
     #[arg(long)]
     pub(crate) data_dir: Option<PathBuf>,
     #[arg(long)]
@@ -161,9 +163,13 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     let res = if let Some(path) = &args.enrol_approver {
-        let (profile, _) = profiles(args.profile);
-        approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
-            .map_err(DaemonError::InitFailed)
+        match resolve_profile(&args) {
+            Ok((profile, _)) => {
+                approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
+                    .map_err(DaemonError::InitFailed)
+            }
+            Err(err) => Err(err),
+        }
     } else if args.self_test {
         run_self_test(&args)
     } else if args.reset_state {
@@ -183,7 +189,8 @@ fn main() -> ExitCode {
 fn run_self_test(args: &Args) -> Result<(), DaemonError> {
     grdr_crypto::startup_crypto_self_test_from_env()
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    if args.profile == CliProfile::Protected {
+    let (install_profile, _) = resolve_profile(args)?;
+    if install_profile == InstallProfile::Protected {
         return Err(DaemonError::InitFailed(
             "Protected profile prohibits --self-test".to_string(),
         ));
@@ -199,7 +206,7 @@ fn run_self_test(args: &Args) -> Result<(), DaemonError> {
 }
 
 fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
-    let (install_profile, profile) = profiles(args.profile);
+    let (install_profile, profile) = resolve_profile(args)?;
     let (data_dir, _) = resolve_dirs(args, profile)?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
     let backup_dir =
@@ -211,42 +218,6 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
     Ok(())
 }
 
-pub(crate) const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
-    match profile {
-        CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
-        CliProfile::User => (InstallProfile::User, Profile::User),
-    }
-}
-
-pub(crate) fn resolve_dirs(
-    args: &Args,
-    profile: Profile,
-) -> Result<(PathBuf, PathBuf), DaemonError> {
-    let defaults = data_dirs(profile).ok_or_else(|| {
-        DaemonError::InitFailed("brand manifest names no data directory".to_string())
-    })?;
-    let (data_dir, default_state_dir) = match args.data_dir.clone() {
-        Some(dir) => {
-            let under = DataDirs::under(dir);
-            (under.data_dir, under.state_dir)
-        }
-        None => (defaults.data_dir, defaults.state_dir),
-    };
-    let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
-    Ok((data_dir, state_dir))
-}
-
-pub(crate) fn has_protected_override(args: &Args) -> bool {
-    args.decide_endpoint.is_some()
-        || args.local_endpoint.is_some()
-        || args.sensor_ingest_endpoint.is_some()
-        || args.engine_bin.is_some()
-        || args.uplink_bin.is_some()
-        || args.updater_bin.is_some()
-        || args.proxy_bin.is_some()
-        || args.infer_bin.is_some()
-        || args.server.is_some()
-        || args.deployment_id.is_some()
 }
 
 #[cfg(test)]

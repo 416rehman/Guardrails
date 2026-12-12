@@ -90,44 +90,77 @@ pub(crate) fn discover_trusted_worker_with_layout(
     None
 }
 
-pub(crate) fn discover_trusted_sibling(
+fn resolve_one(
+    cli_override: Option<&PathBuf>,
+    exe_path: Option<&Path>,
     base_name: &str,
-    protected: bool,
-    ctx: Option<&WorkerLookupContext>,
+    is_protected: bool,
+    auto_lookup: Option<&WorkerLookupContext>,
 ) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    if let Some(lookup) = ctx {
-        return discover_trusted_worker_with_layout(
-            &exe,
-            base_name,
-            protected,
-            &lookup.layout,
-            lookup.authority,
-            lookup.active_slot.as_deref(),
-        );
+    if let Some(override_path) = cli_override {
+        return Some(override_path.clone());
     }
-    let owned_ctx = resolve_worker_lookup_context(None)?;
+    let (exe, ctx) = exe_path.zip(auto_lookup)?;
     discover_trusted_worker_with_layout(
-        &exe,
+        exe,
         base_name,
-        protected,
-        &owned_ctx.layout,
-        owned_ctx.authority,
-        owned_ctx.active_slot.as_deref(),
+        is_protected,
+        &ctx.layout,
+        ctx.authority,
+        ctx.active_slot.as_deref(),
     )
 }
 
-fn resolve_one(
-    cli_override: Option<&PathBuf>,
-    base_name: &str,
+pub(crate) fn resolve_worker_bins_for_exe(
+    exe_path: Option<&Path>,
+    overrides: WorkerOverrides<'_>,
     is_protected: bool,
-    lookup: Option<&WorkerLookupContext>,
-) -> Option<PathBuf> {
-    cli_override.cloned().or_else(|| {
+    state_dir: &Path,
+) -> WorkerBins {
+    let lookup = resolve_worker_lookup_context(Some(state_dir));
+    let auto_lookup = lookup.as_ref().filter(|ctx| {
         is_protected
-            .then(|| discover_trusted_sibling(base_name, is_protected, lookup))
-            .flatten()
-    })
+            || exe_path
+                .and_then(Path::parent)
+                .is_some_and(|dir| ctx.layout.is_installed_exe_dir(dir))
+    });
+    WorkerBins {
+        uplink: resolve_one(
+            overrides.uplink,
+            exe_path,
+            "grdr-uplink",
+            is_protected,
+            auto_lookup,
+        ),
+        infer: resolve_one(
+            overrides.infer,
+            exe_path,
+            "grdr-infer",
+            is_protected,
+            auto_lookup,
+        ),
+        engine: resolve_one(
+            overrides.engine,
+            exe_path,
+            "grdr-engine",
+            is_protected,
+            auto_lookup,
+        ),
+        updater: resolve_one(
+            overrides.updater,
+            exe_path,
+            "grdr-updater",
+            is_protected,
+            auto_lookup,
+        ),
+        proxy: resolve_one(
+            overrides.proxy,
+            exe_path,
+            "grdr-proxy",
+            is_protected,
+            auto_lookup,
+        ),
+    }
 }
 
 pub(crate) fn resolve_worker_bins(
@@ -135,17 +168,8 @@ pub(crate) fn resolve_worker_bins(
     is_protected: bool,
     state_dir: &Path,
 ) -> WorkerBins {
-    let lookup = is_protected
-        .then(|| resolve_worker_lookup_context(Some(state_dir)))
-        .flatten();
-    let ctx = lookup.as_ref();
-    WorkerBins {
-        uplink: resolve_one(overrides.uplink, "grdr-uplink", is_protected, ctx),
-        infer: resolve_one(overrides.infer, "grdr-infer", is_protected, ctx),
-        engine: resolve_one(overrides.engine, "grdr-engine", is_protected, ctx),
-        updater: resolve_one(overrides.updater, "grdr-updater", is_protected, ctx),
-        proxy: resolve_one(overrides.proxy, "grdr-proxy", is_protected, ctx),
-    }
+    let exe = std::env::current_exe().ok();
+    resolve_worker_bins_for_exe(exe.as_deref(), overrides, is_protected, state_dir)
 }
 
 #[cfg(test)]

@@ -71,6 +71,15 @@ impl InstallLayout {
         self.system_bin_dirs.iter().any(|dir| dir == exe_dir)
             || exe_dir.starts_with(&self.slots_dir)
     }
+
+    /// Whether `exe_dir` follows a `<prefix>/bin` install layout or canonical system/slot dir.
+    pub fn is_installed_exe_dir(&self, exe_dir: &Path) -> bool {
+        self.is_system_or_slot_exe_dir(exe_dir) || is_prefix_bin_dir(exe_dir)
+    }
+}
+
+fn is_prefix_bin_dir(exe_dir: &Path) -> bool {
+    exe_dir.file_name() == Some(OsStr::new("bin")) && exe_dir.parent().is_some()
 }
 
 /// Load brand directory segments from the embedded `brand.toml`.
@@ -166,7 +175,7 @@ pub fn worker_search_dirs(
         }
     }
 
-    if exe_dir.file_name() == Some(OsStr::new("bin"))
+    if is_prefix_bin_dir(exe_dir)
         && let Some(prefix) = exe_dir.parent()
     {
         match layout.platform {
@@ -529,5 +538,27 @@ mod tests {
             parse_active_slot_from_journal_json(json).as_deref(),
             Some("b")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_exe_dirs_distinguish_install_and_build_layouts() {
+        let linux = install_layout_for(PlatformKind::Linux, &test_names());
+        assert!(linux.is_installed_exe_dir(Path::new("/usr/bin")));
+        assert!(linux.is_installed_exe_dir(Path::new("/opt/grdr/slots/slot_a")));
+        assert!(linux.is_installed_exe_dir(Path::new("/home/ada/.local/share/grdr/bin")));
+        assert!(linux.is_installed_exe_dir(Path::new("/tmp/prefix/bin")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/release")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug/deps")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_exe_dirs_distinguish_install_and_build_layouts() {
+        let win = install_layout_for(PlatformKind::Windows, &test_names());
+        assert!(win.is_installed_exe_dir(Path::new(r"C:\Program Files\Guardrails ADR")));
+        assert!(win.is_installed_exe_dir(Path::new(r"C:\Users\ada\AppData\Local\grdr\bin")));
+        assert!(!win.is_installed_exe_dir(Path::new(r"E:\guardrails-build\debug")));
     }
 }

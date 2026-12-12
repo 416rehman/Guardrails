@@ -22,6 +22,7 @@ use crate::child_loop::{
     build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
     supervise_children,
 };
+use crate::cli_startup::{has_protected_override, resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
@@ -32,7 +33,7 @@ use crate::sensor_loop::SensorThread;
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_launch::UplinkLauncher;
-use crate::{Args, DaemonError, has_protected_override, profiles, resolve_dirs};
+use crate::{Args, DaemonError};
 
 pub(crate) fn launch_daemon(args: Args) -> Result<(), DaemonError> {
     let brand = brand_identity().map_err(DaemonError::InitFailed)?;
@@ -55,7 +56,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
     install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
 
-    let (install_profile, profile) = profiles(args.profile);
+    let (install_profile, profile) = resolve_profile(args)?;
     if profile == Profile::Protected && has_protected_override(args) {
         return Err(DaemonError::InitFailed(
             "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),
