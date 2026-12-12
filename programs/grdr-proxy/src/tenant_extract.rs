@@ -335,7 +335,9 @@ fn apply_inbound_observations(
             }
             continue;
         }
-        if group.kind == PolicyGroupKind::GcpProject && state.cloud.is_policy_decided() {
+        if (group.kind == PolicyGroupKind::GcpProject && state.cloud.is_policy_decided())
+            || (group.kind == PolicyGroupKind::Tenant && state.tenant.is_policy_decided())
+        {
             continue;
         }
         let InboundHeaderValue::Single(val) = extract_unambiguous_inbound(group.headers, headers)
@@ -912,6 +914,10 @@ mod tests {
             "sec-github-allowed-enterprise",
             HeaderValue::from_static("ent-other"),
         );
+        conflicting_llm.insert(
+            "restrict-access-to-tenants",
+            HeaderValue::from_static("evil.onmicrosoft.com"),
+        );
         let mut attrs_llm = BTreeMap::new();
         populate_request_policy_attributes(
             &conflicting_llm,
@@ -938,6 +944,7 @@ mod tests {
             attrs_llm.get("tenant.id").map(String::as_str),
             Some("org-corp-openai")
         );
+        assert!(!attrs_llm.contains_key("cloud.provider"));
     }
 
     #[test]
@@ -1315,6 +1322,28 @@ mod tests {
             Some("false")
         );
         assert!(!attrs5.contains_key("cloud.account"));
+
+        let mut aws_then_bad_gcp = TenantHeaderPolicy::default();
+        aws_then_bad_gcp
+            .insert("x-amz-account-id", "123456789012")
+            .unwrap();
+        aws_then_bad_gcp
+            .insert("x-goog-user-project", "BAD!")
+            .unwrap();
+        let mut attrs6 = BTreeMap::new();
+        populate_request_policy_attributes(
+            &HeaderMap::new(),
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude/converse",
+            "bedrock-runtime.us-east-1.amazonaws.com",
+            None,
+            &SecretScanSummary::default(),
+            Some(&aws_then_bad_gcp),
+            &mut attrs6,
+        );
+        assert_eq!(
+            attrs6.get("cloud.verified").map(String::as_str),
+            Some("false")
+        );
     }
 
     #[test]

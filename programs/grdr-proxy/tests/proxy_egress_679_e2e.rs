@@ -999,7 +999,7 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
                 .header("restrict-access-context", "evil-ctx")
                 .header("x-goog-user-project", "proj-spoofed")
                 .body(Body::from(
-                    r#"{"model":"gpt-4.1-gh-conflict","messages":[{"role":"user","content":"ok"}]}"#,
+                    r#"{"model":"gpt-4.1","messages":[{"role":"user","content":"ok"}]}"#,
                 ))
                 .unwrap(),
         )
@@ -1020,7 +1020,7 @@ async fn a2a_webhook_realtime_ws_markdown_images_secret_scan_and_tenant_headers_
                 .header("openai-organization", "org-spoofed")
                 .header("anthropic-allowed-org-ids", "org-ant-spoofed")
                 .body(Body::from(
-                    r#"{"model":"gpt-4.1-gh-conflict","messages":[{"role":"user","content":"ok"}]}"#,
+                    r#"{"model":"gpt-4.1","messages":[{"role":"user","content":"ok"}]}"#,
                 ))
                 .unwrap(),
         )
