@@ -18,6 +18,7 @@ mod brand;
 mod catalogue_guard;
 mod child_loop;
 mod cli;
+mod cli_startup;
 mod data_dir_lock;
 mod decision;
 mod decision_outcome;
@@ -76,6 +77,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::Parser;
+use grdr_model::InstallProfile;
 use grdr_os_clock::SystemClock;
 use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
@@ -90,7 +92,9 @@ use crate::child_loop::{
     build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, resolve_engine_bin,
     retire_slot, supervise_children,
 };
-use crate::cli::{Args, CliProfile, has_protected_override, profiles, resolve_dirs};
+use crate::cli::{Args, CliProfile};
+pub(crate) use crate::cli_startup::has_protected_override;
+use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
@@ -123,9 +127,13 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     let res = if let Some(path) = &args.enrol_approver {
-        let (profile, _) = profiles(args.profile);
-        approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
-            .map_err(DaemonError::InitFailed)
+        match resolve_profile(&args) {
+            Ok((profile, _)) => {
+                approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
+                    .map_err(DaemonError::InitFailed)
+            }
+            Err(err) => Err(err),
+        }
     } else if args.self_test {
         run_self_test(&args)
     } else if args.reset_state {
@@ -145,7 +153,8 @@ fn main() -> ExitCode {
 fn run_self_test(args: &Args) -> Result<(), DaemonError> {
     grdr_crypto::startup_crypto_self_test_from_env()
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    if args.profile == CliProfile::Protected {
+    let (install_profile, _) = resolve_profile(args)?;
+    if install_profile == InstallProfile::Protected {
         return Err(DaemonError::InitFailed(
             "Protected profile prohibits --self-test".to_string(),
         ));
@@ -161,7 +170,7 @@ fn run_self_test(args: &Args) -> Result<(), DaemonError> {
 }
 
 fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
-    let (install_profile, profile) = profiles(args.profile);
+    let (install_profile, profile) = resolve_profile(args)?;
     let (data_dir, _) = resolve_dirs(args, profile)?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
     let backup_dir =
@@ -194,7 +203,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
     install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
 
-    let (install_profile, profile) = profiles(args.profile);
+    let (install_profile, profile) = resolve_profile(args)?;
     if profile == Profile::Protected && has_protected_override(args) {
         return Err(DaemonError::InitFailed(
             "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),

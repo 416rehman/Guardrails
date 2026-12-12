@@ -4,7 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::overview::SetupStep;
-use crate::common::{RevisionMeta, reid_request_status_serde, subject_request_status_serde};
+use crate::common::{
+    ConfigSchemaOptions, RevisionMeta, SettingValueSource, reid_request_status_serde,
+    subject_request_status_serde,
+};
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -87,6 +90,9 @@ pub struct RetentionStateSummary {
     #[prost(string, tag = "11")]
     #[serde(alias = "conflict_note")]
     pub conflict_note: String,
+    #[prost(string, tag = "12")]
+    #[serde(alias = "capture_level")]
+    pub capture_level: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -307,6 +313,12 @@ pub struct GetComplianceWorkspaceResponse {
     pub first_run: Option<FirstRunState>,
     #[prost(message, optional, tag = "11")]
     pub revision: Option<RevisionMeta>,
+    #[prost(message, optional, tag = "12")]
+    #[serde(alias = "config_options")]
+    pub config_options: Option<ConfigSchemaOptions>,
+    #[prost(message, repeated, tag = "13")]
+    #[serde(alias = "setting_sources")]
+    pub setting_sources: Vec<SettingValueSource>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -330,6 +342,9 @@ pub struct UpdateCompliancePolicyRequest {
 pub struct UpdateCompliancePolicyResponse {
     #[prost(message, optional, tag = "1")]
     pub retention: Option<RetentionStateSummary>,
+    #[prost(message, repeated, tag = "2")]
+    #[serde(alias = "setting_sources")]
+    pub setting_sources: Vec<SettingValueSource>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
