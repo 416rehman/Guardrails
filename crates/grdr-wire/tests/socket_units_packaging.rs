@@ -14,7 +14,10 @@ use grdr_wire::endpoint::{
 };
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
-use grdr_wire::socket_units::{SOCKET_UNIT_TEMPLATES, SocketTemplateError, render_socket_template};
+use grdr_wire::socket_units::{
+    SOCKET_UNIT_TEMPLATES, SocketTemplateError, USER_SERVICE_UNIT_TEMPLATE, UserServiceLayout,
+    render_socket_template, render_user_service_template,
+};
 
 fn repo_file(relative: &str) -> Result<String, Box<dyn Error>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -117,4 +120,40 @@ fn a_template_naming_an_unknown_or_pipe_only_socket_does_not_render() {
         render_socket_template("@socket:decide", PlatformKind::Linux),
         Err(SocketTemplateError::Unterminated)
     );
+}
+
+#[test]
+fn generated_user_service_unit_is_current_and_renders_both_layouts() -> Result<(), Box<dyn Error>> {
+    let template = repo_file(USER_SERVICE_UNIT_TEMPLATE.template)?;
+    let system_rendered =
+        render_user_service_template(&template, UserServiceLayout::SystemPackage)?;
+    assert_eq!(
+        repo_file(USER_SERVICE_UNIT_TEMPLATE.output)?,
+        system_rendered,
+        "{} is stale: run `cargo run -p grdr-wire --example render_socket_units -- --write`",
+        USER_SERVICE_UNIT_TEMPLATE.output
+    );
+    assert!(
+        system_rendered.contains("ExecStart=/usr/bin/env /usr/bin/grdr-daemon --profile user\n")
+    );
+
+    let user_rendered = render_user_service_template(&template, UserServiceLayout::UserInstall)?;
+    assert!(
+        user_rendered.contains(
+            "ExecStart=/usr/bin/env %h/.local/share/grdr/bin/grdr-daemon --profile user\n"
+        )
+    );
+
+    assert_eq!(
+        render_user_service_template(
+            "Description=@PRODUCT_NAME@\n",
+            UserServiceLayout::SystemPackage
+        ),
+        Err(SocketTemplateError::MissingToken("@DAEMON_BIN@"))
+    );
+    assert_eq!(
+        render_user_service_template("ExecStart=@DAEMON_BIN@\n", UserServiceLayout::SystemPackage),
+        Err(SocketTemplateError::MissingToken("@PRODUCT_NAME@"))
+    );
+    Ok(())
 }

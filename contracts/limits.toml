@@ -221,7 +221,6 @@ erasure_cancel_window_days = 30
 payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90
-structural_default_retention_days = 184
 
 [server.preflight]
 backup_max_age_hours = 24

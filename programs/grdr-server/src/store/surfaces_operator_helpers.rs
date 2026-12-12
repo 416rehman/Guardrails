@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_comply::RetentionPreset;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_proto::api::operator::{ConfigDiffEntry, ConfigRevisionEntry, OperatorRuntimeConfig};
@@ -130,23 +129,6 @@ pub(crate) fn revision_to_proto(r: &OperatorRevisionRecord) -> ConfigRevisionEnt
             })
             .collect(),
         config: Some(config_to_proto(&r.config)),
-    }
-}
-
-pub(crate) fn parse_op_preset(raw: &str) -> Result<RetentionPreset, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "default" => Ok(RetentionPreset::Default),
-        "eu-ai-act-deployer" => Ok(RetentionPreset::EuAiActDeployer),
-        "pci-dss-4" => Ok(RetentionPreset::PciDss4),
-        "hipaa" => Ok(RetentionPreset::Hipaa),
-        "nydfs-500" => Ok(RetentionPreset::Nydfs500),
-        "colorado-adm" => Ok(RetentionPreset::ColoradoAdm),
-        "sox-itgc" => Ok(RetentionPreset::SoxItgc),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Unsupported retention preset `{raw}`."),
-            "Select a supported retention preset.",
-        )),
     }
 }
 
