@@ -7,9 +7,9 @@ use jiff::Timestamp;
 
 use grdr_comply::{
     ComplyError, EvidenceItem, EvidencePipelineInput, EvidenceResult, HoldLifecycle, HoldNotice,
-    PrivacyCeilingProfile, Responsibility, RetentionPolicy, RetentionPreset, RetentionProposal,
-    default_compliance_pack_digest, default_evidence_queries, evaluate_evidence_item,
-    format_utc_quarter, resolve_retention_policy, try_default_registry,
+    Responsibility, RetentionPolicy, RetentionProposal, default_compliance_pack_digest,
+    default_evidence_queries, evaluate_evidence_item, format_utc_quarter,
+    resolve_retention_policy_with_defaults, try_default_registry,
 };
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_model::error::CODE_INVALID_INPUT;
@@ -21,6 +21,7 @@ use grdr_proto::api::surfaces::{
     RetentionStateSummary,
 };
 use grdr_proto::common::ReidRequestStatus;
+use grdr_wire::defaults::RetentionDefaults;
 
 use super::StoreData;
 use super::surfaces_types::{ComplianceGovernanceState, ReidLifecycle, ReidentificationRecord};
@@ -181,6 +182,7 @@ pub(crate) fn clean_customer_basis(raw: &str) -> String {
 pub(crate) fn build_retention_summary(
     comp: &ComplianceGovernanceState,
     organisation: &str,
+    defaults: &RetentionDefaults,
 ) -> RetentionStateSummary {
     let mut basis_map = BTreeMap::new();
     for p in &comp.presets {
@@ -203,6 +205,7 @@ pub(crate) fn build_retention_summary(
                     backup_days_max: 0,
                     legal_basis: Vec::new(),
                     conflict_note: err.to_string(),
+                    capture_level: comp.capture_level.clone(),
                 };
             }
         };
@@ -224,19 +227,22 @@ pub(crate) fn build_retention_summary(
             basis_map.insert(*p, basis);
         }
     }
-    match resolve_retention_policy(&RetentionProposal {
-        organisation: organisation.to_owned(),
-        presets: comp.presets.clone(),
-        ceiling_profile: comp.privacy_profile,
-        legal_basis: basis_map,
-        override_legal_basis: comp.override_legal_basis.clone(),
-        content_days: None,
-        activity_days: None,
-        decision_days: None,
-        audit_days: None,
-        hot_days: None,
-    }) {
-        Ok(policy) => retention_summary_from_policy(&policy),
+    match resolve_retention_policy_with_defaults(
+        &RetentionProposal {
+            organisation: organisation.to_owned(),
+            presets: comp.presets.clone(),
+            ceiling_profile: comp.privacy_profile,
+            legal_basis: basis_map,
+            override_legal_basis: comp.override_legal_basis.clone(),
+            content_days: None,
+            activity_days: None,
+            decision_days: None,
+            audit_days: None,
+            hot_days: None,
+        },
+        defaults,
+    ) {
+        Ok(policy) => retention_summary_from_policy(&policy, &comp.capture_level),
         Err(err) => RetentionStateSummary {
             organisation: organisation.to_owned(),
             privacy_profile: profile_str(comp.privacy_profile).to_owned(),
@@ -245,19 +251,23 @@ pub(crate) fn build_retention_summary(
                 .iter()
                 .map(|p| preset_str(*p).to_owned())
                 .collect(),
-            content_days: 30,
-            activity_days: 90,
-            decision_days: 396,
-            audit_days: 396,
-            hot_days: 30,
-            backup_days_max: 35,
+            content_days: defaults.content_days,
+            activity_days: defaults.activity_days,
+            decision_days: defaults.decision_days,
+            audit_days: defaults.audit_days,
+            hot_days: defaults.hot_days,
+            backup_days_max: defaults.backup_days_max,
             legal_basis: Vec::new(),
             conflict_note: err.to_string(),
+            capture_level: comp.capture_level.clone(),
         },
     }
 }
 
-pub(crate) fn retention_summary_from_policy(policy: &RetentionPolicy) -> RetentionStateSummary {
+pub(crate) fn retention_summary_from_policy(
+    policy: &RetentionPolicy,
+    capture_level: &str,
+) -> RetentionStateSummary {
     RetentionStateSummary {
         organisation: policy.organisation.clone(),
         privacy_profile: profile_str(policy.ceilings_from).to_owned(),
@@ -278,6 +288,7 @@ pub(crate) fn retention_summary_from_policy(policy: &RetentionPolicy) -> Retenti
             .map(|b| clean_customer_basis(b))
             .collect(),
         conflict_note: String::new(),
+        capture_level: capture_level.to_owned(),
     }
 }
 
@@ -392,35 +403,6 @@ pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationReque
     }
 }
 
-pub(crate) fn parse_privacy_profile(raw: &str) -> Result<PrivacyCeilingProfile, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "standard" => Ok(PrivacyCeilingProfile::Standard),
-        "works-council" | "works_council" => Ok(PrivacyCeilingProfile::WorksCouncil),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Unsupported privacy profile `{raw}`."),
-            "Select `standard` or `works-council`.",
-        )),
-    }
-}
-
-pub(crate) fn parse_retention_preset(raw: &str) -> Result<RetentionPreset, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "default" => Ok(RetentionPreset::Default),
-        "eu-ai-act-deployer" => Ok(RetentionPreset::EuAiActDeployer),
-        "pci-dss-4" => Ok(RetentionPreset::PciDss4),
-        "hipaa" => Ok(RetentionPreset::Hipaa),
-        "nydfs-500" => Ok(RetentionPreset::Nydfs500),
-        "colorado-adm" => Ok(RetentionPreset::ColoradoAdm),
-        "sox-itgc" => Ok(RetentionPreset::SoxItgc),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Unsupported retention preset `{raw}`."),
-            "Pick default, eu-ai-act-deployer, pci-dss-4, hipaa, nydfs-500, colorado-adm, or sox-itgc.",
-        )),
-    }
-}
-
 pub(crate) fn hold_lifecycle_str(h: HoldLifecycle) -> &'static str {
     match h {
         HoldLifecycle::Active => "active",
@@ -461,21 +443,6 @@ pub(crate) fn comply_to_coded(err: ComplyError) -> CodedError {
     )
 }
 
-pub(crate) fn profile_str(profile: PrivacyCeilingProfile) -> &'static str {
-    match profile {
-        PrivacyCeilingProfile::Standard => "standard",
-        PrivacyCeilingProfile::WorksCouncil => "works-council",
-    }
-}
-
-pub(crate) fn preset_str(preset: RetentionPreset) -> &'static str {
-    match preset {
-        RetentionPreset::Default => "default",
-        RetentionPreset::EuAiActDeployer => "eu-ai-act-deployer",
-        RetentionPreset::PciDss4 => "pci-dss-4",
-        RetentionPreset::Hipaa => "hipaa",
-        RetentionPreset::Nydfs500 => "nydfs-500",
-        RetentionPreset::ColoradoAdm => "colorado-adm",
-        RetentionPreset::SoxItgc => "sox-itgc",
-    }
-}
+pub(crate) use grdr_comply::{
+    privacy_profile_str as profile_str, retention_preset_str as preset_str,
+};

@@ -10,6 +10,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
@@ -38,6 +40,7 @@ from component_tools import (
     load_components_config,
     release_uri_for_asset,
     sha256_file,
+    support_triple_map,
     validate_components_config,
 )
 from sbom_tools import (
@@ -604,6 +607,205 @@ def _extract_dist_oidc(dist: dict[str, Any], root: Path | None = None) -> dict[s
     }
 
 
+PLACEHOLDER_TOKEN_RE = re.compile(r"@([A-Z0-9_]+)@")
+DEFAULT_BRAND_REL = "contracts/interface/brand/brand.toml"
+DEFAULT_DIST_REL = "deploy/release/dist.toml"
+
+
+def _sh_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def _sh_write_file_body(value: str, sentinel: str) -> str:
+    normalized = value.replace("\r\n", "\n")
+    if normalized.endswith("\n") and f"\n{sentinel}\n" not in f"\n{normalized}":
+        return f"  cat <<'{sentinel}' > \"$1\"\n{normalized}{sentinel}"
+    return f"  printf '%s' {_sh_single_quote(normalized)} > \"$1\""
+
+
+def _escape_identity_regex(uri: str) -> str:
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", uri)
+
+
+def _render_token_template(template_text: str, mapping: dict[str, str], label: str) -> str:
+    missing_keys = [k for k in mapping if f"@{k}@" not in template_text]
+    if missing_keys:
+        raise ValueError(f"{label} template missing expected placeholder(s): {', '.join(missing_keys)}")
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in mapping:
+            raise ValueError(f"{label} template contains unsupported placeholder @{key}@")
+        return mapping[key]
+
+    return PLACEHOLDER_TOKEN_RE.sub(_replace, template_text).replace("\r\n", "\n")
+
+
+def render_user_install(
+    manifest_path: Path,
+    out_dir: Path,
+    *,
+    root: Path = ROOT,
+    brand_path: Path | None = None,
+    dist_path: Path | None = None,
+    script_template_path: Path | None = None,
+    unit_template_path: Path | None = None,
+) -> tuple[Path, Path]:
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    bundle_version = str(manifest.get("bundle_version", "")).strip()
+    if not SEMVER_RE.match(bundle_version):
+        raise ValueError(f"release manifest has invalid bundle_version: {bundle_version!r}")
+
+    components_cfg = load_components_config(root)
+    templates_cfg = components_cfg.get("templates", {})
+    default_script_rel = str(templates_cfg.get("user_install_script", "")).strip()
+    default_unit_rel = str(templates_cfg.get("user_systemd_unit", "")).strip()
+    if not default_script_rel or not default_unit_rel:
+        raise ValueError("components.toml missing [templates] entries for user install")
+
+    resolved_brand_path = brand_path or (root / DEFAULT_BRAND_REL)
+    resolved_dist_path = dist_path or (root / DEFAULT_DIST_REL)
+    resolved_script_tpl = script_template_path or _confine_repo_path(root, default_script_rel)
+    resolved_unit_tpl = unit_template_path or _confine_repo_path(root, default_unit_rel)
+
+    brand = tomllib.loads(resolved_brand_path.read_text("utf-8"))
+    dist = tomllib.loads(resolved_dist_path.read_text("utf-8"))
+
+    namespace = str(brand.get("identity", {}).get("namespace", "")).strip()
+    display_name = str(
+        brand.get("display", {}).get("name")
+        or brand.get("identity", {}).get("product_name")
+        or ""
+    ).strip()
+    unit_prefix = str(brand.get("os_identity", {}).get("linux_systemd_unit_prefix", "")).strip()
+    if not namespace or not display_name or not unit_prefix:
+        raise ValueError("brand contract must define namespace, display name, and linux_systemd_unit_prefix")
+
+    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip().rstrip("/")
+    if not release_origin:
+        raise ValueError("distribution config missing [endpoints].release_origin")
+    oidc = _extract_dist_oidc(dist, root=None if dist_path is not None else root)
+    parsed_origin = urlsplit(release_origin)
+    origin_base = (
+        f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+        if parsed_origin.scheme and parsed_origin.netloc
+        else release_origin
+    )
+    identity_uri = f"{origin_base}/{oidc['repository']}/{oidc['workflow_path'].lstrip('/')}@{oidc['source_ref']}"
+    identity_regexp = f"^{_escape_identity_regex(identity_uri)}$"
+
+    trusted_root_rel = str(dist.get("trust", {}).get("trusted_root_path", "")).strip()
+    if not trusted_root_rel:
+        raise ValueError("distribution config missing [trust].trusted_root_path")
+    if dist_path is not None and (dist_path.parent / trusted_root_rel).is_file():
+        trusted_root_path = _confine_repo_path(dist_path.parent, trusted_root_rel)
+    else:
+        trusted_root_path = _confine_repo_path(root, trusted_root_rel)
+    trusted_root_bytes = trusted_root_path.read_bytes()
+    json.loads(trusted_root_bytes.decode("utf-8"))
+    trusted_root_sha256 = sha256_file(trusted_root_path)
+
+    linux_triples = {
+        arch: triple
+        for triple, (target_os, arch) in support_triple_map(root).items()
+        if target_os == "linux"
+    }
+    linux_user_archives: dict[str, dict[str, Any]] = {}
+    for entry in manifest.get("artefacts", []):
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == "user-archive"
+            and entry.get("os") == "linux"
+        ):
+            arch = str(entry.get("arch", "")).strip()
+            if arch in linux_triples:
+                linux_user_archives[arch] = entry
+    if not linux_user_archives:
+        raise ValueError("release manifest contains no Linux user-archive artefact")
+
+    def _archive_fields(arch: str) -> tuple[str, str, str, str]:
+        triple = linux_triples.get(arch, "")
+        entry = linux_user_archives.get(arch)
+        if entry is None:
+            return triple, "", "", ""
+        name = str(entry.get("name", "")).strip()
+        digest = str(entry.get("sha256", "")).strip()
+        bundle_name = str(entry.get("sigstore_bundle") or f"{name}.sigstore.json").strip()
+        if not name or not HEX64_RE.match(digest) or not bundle_name:
+            raise ValueError(f"invalid Linux {arch} user-archive manifest entry: {entry!r}")
+        return triple, name, digest, bundle_name
+
+    triple_x86_64, archive_x86_64, sha_x86_64, sig_x86_64 = _archive_fields("x86_64")
+    triple_aarch64, archive_aarch64, sha_aarch64, sig_aarch64 = _archive_fields("aarch64")
+
+    cli_bin = namespace
+    hook_bin = f"{namespace}-hook"
+    daemon_bin = f"{namespace}-daemon"
+    unit_name = f"{unit_prefix}-daemon.service"
+    user_daemon_exec_target = f"%h/.local/share/{namespace}/bin/{daemon_bin}"
+
+    unit_text = _render_token_template(
+        resolved_unit_tpl.read_text("utf-8"),
+        {
+            "PRODUCT_NAME": display_name,
+            "DAEMON_BIN": user_daemon_exec_target,
+        },
+        "systemd user unit",
+    )
+
+    script_filename = "install.sh"
+    script_text = _render_token_template(
+        resolved_script_tpl.read_text("utf-8"),
+        {
+            "DISPLAY_NAME": display_name,
+            "NAMESPACE": namespace,
+            "CLI_BIN": cli_bin,
+            "HOOK_BIN": hook_bin,
+            "DAEMON_BIN": daemon_bin,
+            "SYSTEMD_UNIT_NAME": unit_name,
+            "BUNDLE_VERSION": bundle_version,
+            "TAG_PREFIX": f"{namespace}-v",
+            "SCRIPT_FILENAME": script_filename,
+            "RELEASE_ORIGIN": release_origin,
+            "TRIPLE_X86_64": triple_x86_64,
+            "ARCHIVE_X86_64": archive_x86_64,
+            "SHA256_X86_64": sha_x86_64,
+            "SIG_BUNDLE_X86_64": sig_x86_64,
+            "TRIPLE_AARCH64": triple_aarch64,
+            "ARCHIVE_AARCH64": archive_aarch64,
+            "SHA256_AARCH64": sha_aarch64,
+            "SIG_BUNDLE_AARCH64": sig_aarch64,
+            "COSIGN_OIDC_ISSUER": oidc["issuer"],
+            "COSIGN_IDENTITY_REGEXP": identity_regexp,
+            "EXPECTED_REPOSITORY": oidc["repository"],
+            "EXPECTED_WORKFLOW": oidc["workflow_path"],
+            "EXPECTED_REF": oidc["source_ref"],
+            "TRUSTED_ROOT_SHA256": trusted_root_sha256,
+            "WRITE_TRUSTED_ROOT_BODY": _sh_write_file_body(
+                trusted_root_bytes.decode("utf-8"),
+                "__USER_INSTALL_TRUSTED_ROOT_EOF__",
+            ),
+            "WRITE_USER_UNIT_BODY": _sh_write_file_body(
+                unit_text,
+                "__USER_INSTALL_SYSTEMD_UNIT_EOF__",
+            ),
+        },
+        "user-install script",
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    script_out = out_dir / script_filename
+    unit_out = out_dir / unit_name
+    script_out.write_bytes(script_text.encode("utf-8"))
+    unit_out.write_bytes(unit_text.encode("utf-8"))
+    try:
+        os.chmod(script_out, 0o755)
+        os.chmod(unit_out, 0o644)
+    except OSError:
+        pass
+    return script_out, unit_out
+
+
 def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
     if not SEMVER_RE.match(version_file):
@@ -918,6 +1120,12 @@ def main(argv: list[str] | None = None) -> int:
     vc = sub.add_parser("verify-containerfile")
     vc.add_argument("--path", type=Path, action="append", required=True)
 
+    ru = sub.add_parser("render-user-install")
+    ru.add_argument("--manifest", type=Path, required=True)
+    ru.add_argument("--out", type=Path, required=True)
+    ru.add_argument("--brand", type=Path)
+    ru.add_argument("--dist", type=Path)
+
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
     fp.add_argument("--build-script", type=Path, default=ROOT / ".clusterfuzzlite" / "build.sh")
@@ -1091,6 +1299,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "check-grype-report":
         total = check_grype_report(json.loads(args.report.read_text("utf-8")))
         print(f"check-grype-report PASS ({total} matches checked, 0 KEV/High/Critical)")
+        return 0
+    if args.cmd == "render-user-install":
+        script_out, unit_out = render_user_install(
+            args.manifest,
+            args.out,
+            brand_path=args.brand,
+            dist_path=args.dist,
+        )
+        print(f"render-user-install PASS ({script_out}, {unit_out})")
         return 0
     return 2
 
