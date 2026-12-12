@@ -260,18 +260,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut main_shutdown = shutdown_rx;
-    loop {
-        if *main_shutdown.borrow() {
-            listener_tasks.abort_all();
-            while listener_tasks.join_next().await.is_some() {}
-            break;
-        }
+    while !*main_shutdown.borrow() {
         tokio::select! {
-            _ = main_shutdown.changed() => {
-                listener_tasks.abort_all();
-                while listener_tasks.join_next().await.is_some() {}
-                break;
-            }
+            _ = main_shutdown.changed() => break,
             next = listener_tasks.join_next() => {
                 let Some(result) = next else {
                     break;
@@ -280,6 +271,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    listener_tasks.abort_all();
+    while listener_tasks.join_next().await.is_some() {}
     Ok(())
 }
 

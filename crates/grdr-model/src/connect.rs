@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_schema::defaults_types::SelectOptionSpec;
 use serde::{Deserialize, Serialize};
 
 pub const CREDENTIAL_EXPIRY_WARNING_DAYS: u32 = 14;
@@ -190,6 +191,16 @@ pub struct ConnectConfigResponse {
     pub deployment_keys: Vec<DeploymentKey>,
     pub otlp: OtlpFanoutConfig,
     pub integrations: Vec<IntegrationEntry>,
+    #[serde(default)]
+    pub deployment_key_profile_options: Vec<SelectOptionSpec>,
+    #[serde(default)]
+    pub default_key_profile: String,
+    #[serde(default)]
+    pub default_key_wave: String,
+    #[serde(default)]
+    pub default_key_max_uses: u32,
+    #[serde(default)]
+    pub default_key_ttl_days: u32,
 }
 
 #[cfg(test)]

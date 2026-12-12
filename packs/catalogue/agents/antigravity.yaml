@@ -5,6 +5,11 @@ name: Antigravity
 vendor: Google
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier2
+icon:
+  simple_icon: google
+  lucide: cpu
+  tone: accent
 surfaces: [ide, desktop]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -37,13 +42,17 @@ routes:
   autonomy_flags: [--yolo]
 hook:
   supported: true
-  dialect: antigravity
   config_rel: .agents/hooks.json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  modify_field: overwrite
+  default_event: PreToolUse
+  tool_hints: [write_to_file, run_command, view_file, replace_file_content]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

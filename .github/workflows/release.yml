@@ -632,11 +632,23 @@ jobs:
             --artefacts-json release-bundle/artefacts.json \
             --out-manifest release-bundle/release-manifest.json \
             --out-upgrade-path release-bundle/upgrade-path.json
+          python3 -I -B deploy/release/release_tools.py render-user-install \
+            --manifest release-bundle/release-manifest.json \
+            --out user-install-stage
+          cp user-install-stage/install.sh release-bundle/install.sh
       - name: Sign release-manifest bundle keylessly on main
         if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+        env:
+          REPO: ${{ github.repository }}
         run: |
-          for f in release-bundle/release-manifest.json release-bundle/upgrade-path.json release-bundle/support-matrix.json; do
+          for f in release-bundle/release-manifest.json release-bundle/upgrade-path.json release-bundle/support-matrix.json release-bundle/install.sh; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+            cosign verify-blob \
+              --trusted-root deploy/release/sigstore/trusted_root.json \
+              --bundle "$f.sigstore.json" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --certificate-identity-regexp "^https://github\\.com/${REPO}/\\.github/workflows/release\\.yml@refs/heads/main$" \
+              "$f"
           done
       - id: manifest-provenance
         if: github.ref == 'refs/heads/main' && github.event.repository.private == false

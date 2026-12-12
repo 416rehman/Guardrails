@@ -112,18 +112,67 @@ async fn record_or_abort(
     Response::from_parts(parts, Body::from(bytes))
 }
 
-fn build_audit_request(endpoint: &EndpointSpec, request: &Request<Body>) -> Value {
-    let mut fields: Map<String, Value> = endpoint.path_param_values(request.uri().path());
+// Insert query parameters before path parameters and skip colliding aliases so
+// lower_camel lookup in rpc/access.rs cannot shadow the route identifier.
+pub(super) fn build_audit_request(endpoint: &EndpointSpec, request: &Request<Body>) -> Value {
+    let path_params = endpoint.path_parameters();
+    let mut fields = Map::new();
     if let Some(query) = request.uri().query()
         && !query.is_empty()
     {
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            if !key.is_empty() && !value.is_empty() {
+            if !key.is_empty() && !value.is_empty() && !is_path_param_alias(&path_params, &key) {
                 fields.insert(key.into_owned(), Value::String(value.into_owned()));
             }
         }
     }
+    fields.extend(endpoint.path_param_values(request.uri().path()));
     Value::Object(fields)
+}
+
+fn is_path_param_alias(path_params: &[&str], key: &str) -> bool {
+    let key_snake = snake_case_key(key);
+    let key_camel = lower_camel_key(key);
+    path_params.iter().any(|&param| {
+        key == param
+            || key_snake == param
+            || key_camel == param
+            || key_snake == snake_case_key(param)
+            || key_camel == lower_camel_key(param)
+    })
+}
+
+fn snake_case_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_uppercase() {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn lower_camel_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut upper = false;
+    for ch in raw.chars() {
+        if ch == '_' {
+            upper = !out.is_empty();
+        } else if upper {
+            out.extend(ch.to_uppercase());
+            upper = false;
+        } else if out.is_empty() {
+            out.extend(ch.to_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn audit_internal_err(message: &str) -> ApiError {
@@ -136,4 +185,110 @@ fn audit_internal_err(message: &str) -> ApiError {
         fix: "Inspect server audit store and retry.".into(),
         metadata: BTreeMap::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Method;
+    use serde_json::json;
+
+    use crate::auth::{AuthPlane, ConfirmAssertion};
+    use crate::routes::rest::endpoints::parse_manifest;
+    use crate::store::StorageBackend;
+
+    #[test]
+    fn query_params_cannot_override_declared_path_parameters() {
+        let endpoint = find_endpoint(&Method::GET, "/v1/sessions/sess-actual").unwrap();
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/sessions/sess-actual?id=sess-other&page_size=25")
+            .body(Body::empty())
+            .unwrap();
+        let built = build_audit_request(endpoint, &req);
+        assert_eq!(built["id"], "sess-actual");
+        assert_eq!(built["page_size"], "25");
+
+        let encoded = Request::builder()
+            .method(Method::GET)
+            .uri("/sessions/sess%2042?%69%64=sess-other&page_size=10")
+            .body(Body::empty())
+            .unwrap();
+        let built_encoded = build_audit_request(endpoint, &encoded);
+        assert_eq!(built_encoded["id"], "sess 42");
+        assert_eq!(built_encoded["page_size"], "10");
+    }
+
+    #[test]
+    fn camel_and_snake_aliases_of_declared_path_params_are_skipped() {
+        let snake_manifest = parse_manifest(
+            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org","method":"post","path":"/orgs/{org_id}","summary":"Switch org","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
+        )
+        .unwrap();
+        let snake_ep = &snake_manifest[0];
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/orgs/org-actual?orgId=org-other&org_id=org-other2&OrgId=org-other3&reason=support&page_size=15")
+            .body(Body::empty())
+            .unwrap();
+        let audit_req = build_audit_request(snake_ep, &req);
+        assert_eq!(audit_req["org_id"], "org-actual");
+        assert_eq!(audit_req["reason"], "support");
+        assert_eq!(audit_req["page_size"], "15");
+        assert!(audit_req.get("orgId").is_none());
+        assert!(audit_req.get("OrgId").is_none());
+
+        let state = AppState::init(StorageBackend::Memory, false).unwrap();
+        let auth = AuthContext {
+            principal_id: "admin@alpha.example".into(),
+            tenant_id: "org-alpha".into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["*".into()],
+            confirmation: ConfirmAssertion::ConfirmedIntent,
+        };
+        let desc = snake_ep.method_descriptor().unwrap();
+        record_sensitive_read(
+            &state,
+            desc,
+            &auth,
+            Some("req_org_snake"),
+            AccessChannel::Api,
+            &audit_req,
+            &json!({ "ok": true }),
+        )
+        .unwrap();
+        let records = state.access_records("org-alpha").unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].target, "org-actual");
+
+        let camel_manifest = parse_manifest(
+            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org_camel","method":"post","path":"/orgs/{orgId}","summary":"Switch org","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
+        )
+        .unwrap();
+        let camel_ep = &camel_manifest[0];
+        let camel_req = Request::builder()
+            .method(Method::POST)
+            .uri("/orgs/org-camel-actual?org_id=org-other&orgId=org-other2&OrgId=org-other3&page_size=20")
+            .body(Body::empty())
+            .unwrap();
+        let camel_audit = build_audit_request(camel_ep, &camel_req);
+        assert_eq!(camel_audit["orgId"], "org-camel-actual");
+        assert_eq!(camel_audit["page_size"], "20");
+        assert!(camel_audit.get("org_id").is_none());
+        assert!(camel_audit.get("OrgId").is_none());
+    }
+
+    #[test]
+    fn collection_query_params_are_preserved_when_no_path_params_collide() {
+        let endpoint = find_endpoint(&Method::GET, "/v1/users").unwrap();
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/users?page_size=10&filter=state%3D%22ACTIVE%22&empty=")
+            .body(Body::empty())
+            .unwrap();
+        let built = build_audit_request(endpoint, &req);
+        assert_eq!(built["page_size"], "10");
+        assert_eq!(built["filter"], "state=\"ACTIVE\"");
+        assert!(built.get("empty").is_none());
+    }
 }

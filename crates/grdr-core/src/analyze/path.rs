@@ -426,6 +426,9 @@ fn strip_trailing_win_dots_and_spaces(segment: &str) -> &str {
 }
 
 fn extract_path_root(slashed: &str) -> (String, &str) {
+    if let Some((root, rest)) = grdr_fastpath::split_uri_scheme_root(slashed) {
+        return (root.to_owned(), rest);
+    }
     if let Some(rest) = slashed.strip_prefix("~/") {
         return ("~/".into(), rest);
     }
@@ -808,5 +811,35 @@ mod tests {
         assert_eq!(dot_cp.base_without_ads, "c:/ws/agents.md");
         assert!(!dot_cp.escaped_workspace);
         assert!(dot_cp.classes.contains(&ProtectedPathClass::AgentControl));
+    }
+
+    #[test]
+    fn preserves_non_file_uri_scheme_roots_without_collapsing_slashes() {
+        for (raw, expected) in [
+            ("https://etc/grdr", "https://etc/grdr"),
+            ("https://etc/grdr/cfg.toml", "https://etc/grdr/cfg.toml"),
+            (
+                "https://etc/claude-code/managed-settings.json",
+                "https://etc/claude-code/managed-settings.json",
+            ),
+            (r"https:\\etc\grdr\cfg.toml", "https://etc/grdr/cfg.toml"),
+            ("https://etc/grdr/../cfg.toml", "https://etc/cfg.toml"),
+            ("https://", "https://"),
+            ("file:///etc/grdr", "/etc/grdr"),
+            ("C:/etc/grdr", "C:/etc/grdr"),
+            (r"C:\etc\grdr", "C:/etc/grdr"),
+            (
+                "docker run -v myvol:/etc/grdr",
+                "docker run -v myvol:/etc/grdr",
+            ),
+        ] {
+            let once = canonicalize_path_lex(raw);
+            assert_eq!(once, expected, "unexpected canonical path for {raw}");
+            assert_eq!(
+                canonicalize_path_lex(&once),
+                once,
+                "canonicalize_path_lex not idempotent for {raw}"
+            );
+        }
     }
 }

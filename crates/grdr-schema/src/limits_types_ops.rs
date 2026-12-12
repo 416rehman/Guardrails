@@ -64,6 +64,17 @@ pub struct ServerOperatorLimits {
     pub max_backup_drills: usize,
     pub max_operator_note_chars: usize,
     pub max_audit_entries: usize,
+    pub support_grant_default_hours: u32,
+    pub support_grant_max_hours: u32,
+    pub break_glass_hours: u32,
+    pub support_text_max_chars: u32,
+    pub support_requests_per_requester_day: u32,
+    pub support_pending_hours: u32,
+    pub support_pending_per_requester: u32,
+    pub support_decision_attempts: usize,
+    pub support_quota_release_attempts: usize,
+    pub support_request_window_hours: u32,
+    pub support_record_retention_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

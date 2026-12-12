@@ -140,39 +140,8 @@ pub fn deserialize_vec_enum<'de, E: ProtoEnumCodec, D: Deserializer<'de>>(
 }
 
 #[macro_export]
-macro_rules! proto_enum_codec {
-    (
-        $ty:ty,
-        $mod_name:ident,
-        [
-            $( $variant:path => $proto_name:literal $( | $alias:literal )* ),* $(,)?
-        ]
-    ) => {
-        impl $crate::serde_proto::ProtoEnumCodec for $ty {
-            fn to_proto_str(value: i32) -> Option<&'static str> {
-                match <$ty>::try_from(value).ok()? {
-                    $( $variant => Some($proto_name), )*
-                }
-            }
-
-            fn from_proto_str(raw: &str) -> Option<i32> {
-                let trimmed = raw.trim();
-                let upper = trimmed.to_ascii_uppercase().replace(['-', '.'], "_");
-                let lower = trimmed.to_ascii_lowercase();
-                $(
-                    if trimmed == $proto_name || upper == $proto_name {
-                        return Some($variant as i32);
-                    }
-                    $(
-                        if lower == $alias {
-                            return Some($variant as i32);
-                        }
-                    )*
-                )*
-                None
-            }
-        }
-
+macro_rules! proto_enum_serde_mod {
+    ($ty:ty, $mod_name:ident) => {
         pub mod $mod_name {
             use super::*;
             use serde::{Deserializer, Serializer};
@@ -209,13 +178,81 @@ macro_rules! proto_enum_codec {
                     $crate::serde_proto::serialize_vec_enum::<$ty, S>(values, s)
                 }
 
-                pub fn deserialize<'de, D: Deserializer<'de>>(
-                    d: D,
-                ) -> Result<Vec<i32>, D::Error> {
+                pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i32>, D::Error> {
                     $crate::serde_proto::deserialize_vec_enum::<$ty, D>(d)
                 }
             }
         }
+    };
+}
+
+#[macro_export]
+macro_rules! proto_enum_codec_from_table {
+    (
+        $ty:ty,
+        $mod_name:ident,
+        $table:expr
+        $(, aliases: [ $( $alias:literal => $target:expr ),* $(,)? ] )?
+    ) => {
+        impl $crate::serde_proto::ProtoEnumCodec for $ty {
+            fn to_proto_str(value: i32) -> Option<&'static str> {
+                $table.to_proto_str(value)
+            }
+
+            fn from_proto_str(raw: &str) -> Option<i32> {
+                if let Some(val) = $table.from_proto_or_wire(raw) {
+                    return Some(val);
+                }
+                $(
+                    let lower = raw.trim().to_ascii_lowercase();
+                    match lower.as_str() {
+                        $( $alias => return Some($target as i32), )*
+                        _ => {}
+                    }
+                )?
+                None
+            }
+        }
+
+        $crate::proto_enum_serde_mod!($ty, $mod_name);
+    };
+}
+
+#[macro_export]
+macro_rules! proto_enum_codec {
+    (
+        $ty:ty,
+        $mod_name:ident,
+        [
+            $( $variant:path => $proto_name:literal $( | $alias:literal )* ),* $(,)?
+        ]
+    ) => {
+        impl $crate::serde_proto::ProtoEnumCodec for $ty {
+            fn to_proto_str(value: i32) -> Option<&'static str> {
+                match <$ty>::try_from(value).ok()? {
+                    $( $variant => Some($proto_name), )*
+                }
+            }
+
+            fn from_proto_str(raw: &str) -> Option<i32> {
+                let trimmed = raw.trim();
+                let upper = trimmed.to_ascii_uppercase().replace(['-', '.'], "_");
+                let lower = trimmed.to_ascii_lowercase();
+                $(
+                    if trimmed == $proto_name || upper == $proto_name {
+                        return Some($variant as i32);
+                    }
+                    $(
+                        if lower == $alias {
+                            return Some($variant as i32);
+                        }
+                    )*
+                )*
+                None
+            }
+        }
+
+        $crate::proto_enum_serde_mod!($ty, $mod_name);
     };
 }
 

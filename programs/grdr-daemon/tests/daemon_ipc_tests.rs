@@ -3019,6 +3019,54 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
 }
 
 #[test]
+fn defaults_override_changes_daemon_startup_profile() -> Result<(), Box<dyn Error>> {
+    let daemon_exe = env!("CARGO_BIN_EXE_grdr-daemon");
+    let root = std::env::temp_dir().join(format!(
+        "daemon-defaults-override-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+
+    let user_override = root.join("user-defaults.toml");
+    std::fs::write(&user_override, "[install]\nprofile = \"user\"\n")?;
+    let user_out = Command::new(daemon_exe)
+        .args(["--self-test"])
+        .env("GRDR_DEFAULTS_FILE", &user_override)
+        .output()?;
+    if !user_out.status.success() {
+        let _ = std::fs::remove_dir_all(&root);
+        return Err(format!(
+            "user profile override --self-test failed: {}",
+            String::from_utf8_lossy(&user_out.stderr)
+        )
+        .into());
+    }
+
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    std::fs::write(
+        state_dir.join("install.toml"),
+        "[install]\nprofile = \"protected\"\n",
+    )?;
+    let protected_out = Command::new(daemon_exe)
+        .args(["--self-test", "--state-dir"])
+        .arg(&state_dir)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&protected_out.stderr);
+    let _ = std::fs::remove_dir_all(&root);
+    if protected_out.status.success() || !stderr.contains("Protected profile prohibits --self-test")
+    {
+        return Err(format!(
+            "expected Protected profile override rejection, got status={:?} stderr={stderr}",
+            protected_out.status.code()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[test]
 fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
     let daemon_src = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let engine_src = built_sibling_exe("grdr-engine").expect("build or find grdr-engine");
@@ -3063,7 +3111,9 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
-    let _daemon = ChildGuard(
+    grdr_peer_os::fs_open::create_private_dir_all(&root).expect("create test root");
+    let stderr_log = root.join("daemon-prefix-libexec.stderr");
+    let mut daemon = ChildGuard(
         Command::new(&staged_daemon)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -3072,29 +3122,46 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
-            .arg("--engine-bin")
-            .arg(&resolved_engine)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
             .spawn()
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut engine_alive = false;
+    let mut last_status = String::new();
     while std::time::Instant::now() < deadline {
-        if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
-            && health.engine_alive
-        {
-            engine_alive = true;
+        if let Ok(Some(exit)) = daemon.0.try_wait() {
+            last_status = format!("daemon exited early with {exit}");
             break;
+        }
+        match query_status_json_and_health(&local_ep, 1) {
+            Ok((_, health)) if health.engine_alive => {
+                engine_alive = true;
+                break;
+            }
+            Ok((_, health)) => {
+                last_status = format!(
+                    "engine_alive=false degraded_reason={}",
+                    health.degraded_reason
+                );
+            }
+            Err(err) => {
+                last_status = err.to_string();
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        engine_alive,
-        "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr"
-    );
+    if !engine_alive {
+        let stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+        panic!(
+            "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr \
+             (last={last_status}; stderr={stderr})"
+        );
+    }
 }
 
 fn build_spoofed_proxy_decide_request(
@@ -3431,43 +3498,39 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     // Verify daemon persisted a signed Proxy receipt from the supervised proxy without accepting interactive spoofs.
     let mut local_chan = connect_and_open(&local_addr, EndpointServiceKind::Local)
         .expect("open Local IPC for receipt check");
-    if daemon_reports_privileged_caller(&mut local_chan, 1).expect("probe caller privilege") {
-        local_chan
-            .send_frame(WireFrame::with_payload(
-                1,
-                2,
-                WirePayload::LocalRequest(LocalRequestFrame {
-                    request_id: "list-proxy-receipts".to_owned(),
-                    kind: LocalCommandKind::ListReceipts as i32,
-                    argument: String::new(),
-                    payload: Vec::new(),
-                    limit: 20,
-                }),
-            ))
-            .expect("send ListReceipts");
-        let list_reply = local_chan.recv_frame().expect("recv ListReceipts");
-        let Some(WirePayload::LocalResponse(list_resp)) = list_reply.payload else {
-            panic!("expected LocalResponse for ListReceipts, got {list_reply:?}");
-        };
-        assert!(list_resp.ok, "{list_resp:?}");
-        let receipts = decode_receipt_list_json(&list_resp.payload).expect("decode receipts");
-        assert!(
-            receipts.iter().any(|r| {
-                r.control_point == ControlPoint::Proxy
-                    && r.session_id == "sess-otlp"
-                    && r.agent_name == "otlp-agent"
-                    && r.target.starts_with("sha256:")
-                    && r.verdict == Verdict::Allow
+    local_chan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "list-proxy-receipts".to_owned(),
+                kind: LocalCommandKind::ListReceipts as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 20,
             }),
-            "expected Allow Proxy receipt from supervised proxy, got {receipts:?}"
-        );
-        assert!(
-            !receipts.iter().any(|r| r.session_id == "sess-proxy-spoof"),
-            "rejected interactive proxy spoof must not record a decision receipt: {receipts:?}"
-        );
-    } else {
-        note_unprivileged_test_caller("ListReceipts supervised proxy audit check");
-    }
+        ))
+        .expect("send ListReceipts");
+    let list_reply = local_chan.recv_frame().expect("recv ListReceipts");
+    let Some(WirePayload::LocalResponse(list_resp)) = list_reply.payload else {
+        panic!("expected LocalResponse for ListReceipts, got {list_reply:?}");
+    };
+    assert!(list_resp.ok, "{list_resp:?}");
+    let receipts = decode_receipt_list_json(&list_resp.payload).expect("decode receipts");
+    assert!(
+        receipts.iter().any(|r| {
+            r.control_point == ControlPoint::Proxy
+                && r.session_id == "sess-otlp"
+                && r.agent_name == "otlp-agent"
+                && r.target.starts_with("sha256:")
+                && r.verdict == Verdict::Allow
+        }),
+        "expected Allow Proxy receipt from supervised proxy, got {receipts:?}"
+    );
+    assert!(
+        !receipts.iter().any(|r| r.session_id == "sess-proxy-spoof"),
+        "rejected interactive proxy spoof must not record a decision receipt: {receipts:?}"
+    );
     drop(local_chan);
     drop(daemon);
     assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10))
