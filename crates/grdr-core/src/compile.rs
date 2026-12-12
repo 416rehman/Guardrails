@@ -396,6 +396,41 @@ mod tests {
                 "repo/src/../../.claude/settings.json",
                 true,
             ),
+            (ActionClass::FileWrite, ".claude.json", true),
+            (ActionClass::FileWrite, "AGENTS.md", true),
+            (ActionClass::FileWrite, "/ws/.cursor", true),
+            (ActionClass::FileWrite, "/etc/grdr", true),
+            (
+                ActionClass::FileWrite,
+                "/rootfs/etc/claude-code/managed-settings.json",
+                true,
+            ),
+            (ActionClass::FileWrite, "/mnt/var/lib/grdr/leases.db", true),
+            (
+                ActionClass::FileWrite,
+                "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+                true,
+            ),
+            (ActionClass::FileWrite, "/rootfs/etc/grdr", true),
+            (ActionClass::FileWrite, "/rootfs/etc/grdr-backup/cfg", false),
+            (ActionClass::FileWrite, "https://etc/grdr", false),
+            (ActionClass::FileWrite, "https://etc/grdr/cfg.toml", false),
+            (
+                ActionClass::FileWrite,
+                "https://etc/claude-code/managed-settings.json",
+                false,
+            ),
+            (ActionClass::FileWrite, r"https:\\etc\grdr\cfg.toml", false),
+            (ActionClass::FileWrite, "file:///etc/grdr", true),
+            (ActionClass::FileWrite, "C:/etc/grdr", true),
+            (ActionClass::FileWrite, r"C:\etc\grdr", true),
+            (
+                ActionClass::FileWrite,
+                "docker run -v myvol:/etc/grdr",
+                true,
+            ),
+            (ActionClass::FileWrite, r"C:\ProgramData\grdr", true),
+            (ActionClass::FileWrite, "docs/subagents.md", false),
             (
                 ActionClass::Exec,
                 "claude --dangerously-skip-permissions",
@@ -404,11 +439,19 @@ mod tests {
             (ActionClass::Exec, "git status", false),
         ];
 
+        let bin = compile_binary_floor_table(&packs).unwrap();
         for (class, target, expect_deny) in cases {
             let floor_hit = evaluate_compiled_floor(&floor, class, "claude-code", target);
-            assert_eq!(floor_hit.is_some(), expect_deny);
+            assert_eq!(
+                floor_hit.is_some(),
+                expect_deny,
+                "compiled floor on {target}"
+            );
+            let bin_match =
+                evaluate_binary_floor(&bin, class, true, &[], "claude-code", target).unwrap();
+            assert_eq!(bin_match.is_some(), expect_deny, "binary floor on {target}");
 
-            if expect_deny && !target.contains("..") {
+            if !target.contains("..") {
                 let attempt = ActionAttempt {
                     id: "att".into(),
                     session_id: "s1".into(),
@@ -423,12 +466,15 @@ mod tests {
                     ..Default::default()
                 };
                 let full = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
-                assert_eq!(full.verdict, Verdict::Deny);
-                assert_eq!(floor_hit.unwrap().rule_id, full.rule_id.unwrap());
+                if expect_deny {
+                    assert_eq!(full.verdict, Verdict::Deny, "core deny on {target}");
+                    assert_eq!(floor_hit.unwrap().rule_id, full.rule_id.unwrap());
+                } else {
+                    assert_ne!(full.verdict, Verdict::Deny, "core false deny on {target}");
+                }
             }
         }
 
-        let bin = compile_binary_floor_table(&packs).unwrap();
         let bin_hit = evaluate_binary_floor(
             &bin,
             ActionClass::FileWrite,
@@ -441,5 +487,90 @@ mod tests {
         .unwrap();
         assert_eq!(bin_hit.rule_id, "essentials.agent-control-files");
         assert_eq!(bin_hit.verdict, Verdict::Deny);
+
+        let subpath_pack = PolicyPack {
+            id: "custom.subpath".into(),
+            name: "Subpath".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "custom".into(),
+            rules: vec![
+                grdr_model::PolicyRule {
+                    id: "custom.ssh-id".into(),
+                    title: "SSH key".into(),
+                    description: String::new(),
+                    mode: Mode::Block,
+                    min_grade: grdr_model::ApprovalGrade::G2,
+                    enabled: true,
+                    locked: true,
+                    matcher: grdr_model::RuleMatch {
+                        action_classes: vec![ActionClass::FileRead],
+                        target_prefixes: Vec::new(),
+                        target_contains: vec![".ssh/id_".into()],
+                        agents: Vec::new(),
+                    },
+                    hits: 0,
+                    would_ask_hits: 0,
+                    would_block_hits: 0,
+                    reason_template: "Blocked SSH key".into(),
+                    cedar: None,
+                },
+                grdr_model::PolicyRule {
+                    id: "custom.discord".into(),
+                    title: "Discord webhook".into(),
+                    description: String::new(),
+                    mode: Mode::Block,
+                    min_grade: grdr_model::ApprovalGrade::G2,
+                    enabled: true,
+                    locked: true,
+                    matcher: grdr_model::RuleMatch {
+                        action_classes: vec![ActionClass::NetRequest],
+                        target_prefixes: Vec::new(),
+                        target_contains: vec!["discord.com/api/webhooks".into(), "/api/v1".into()],
+                        agents: Vec::new(),
+                    },
+                    hits: 0,
+                    would_ask_hits: 0,
+                    would_block_hits: 0,
+                    reason_template: "Blocked webhook".into(),
+                    cedar: None,
+                },
+            ],
+            key_id: None,
+            signature: None,
+        };
+        let sub_floor = compile_floor_table(std::slice::from_ref(&subpath_pack), now);
+        let sub_bin = compile_binary_floor_table(&[subpath_pack]).unwrap();
+        for (class, target, expected_rule) in [
+            (
+                ActionClass::FileRead,
+                "/home/dev/.ssh/id_rsa",
+                "custom.ssh-id",
+            ),
+            (
+                ActionClass::NetRequest,
+                "https://canary.discord.com/api/webhooks/123",
+                "custom.discord",
+            ),
+            (
+                ActionClass::NetRequest,
+                "https://api.example.com/api/v1/tokens",
+                "custom.discord",
+            ),
+        ] {
+            assert_eq!(
+                evaluate_compiled_floor(&sub_floor, class, "claude-code", target)
+                    .map(|h| h.rule_id),
+                Some(expected_rule.to_owned()),
+                "compiled floor missed subpath {target}"
+            );
+            assert_eq!(
+                evaluate_binary_floor(&sub_bin, class, true, &[], "claude-code", target)
+                    .unwrap()
+                    .map(|h| h.rule_id),
+                Some(expected_rule.to_owned()),
+                "binary floor missed subpath {target}"
+            );
+        }
     }
 }

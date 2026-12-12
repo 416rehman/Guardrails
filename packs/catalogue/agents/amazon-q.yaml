@@ -5,6 +5,10 @@ name: Amazon Q Developer
 vendor: Amazon
 kind: coding-agent
 catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: terminal
+  tone: ask
 surfaces: [cli, ide-extension]
 declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
 containment_default: guided
@@ -34,7 +38,6 @@ routes:
   autonomy_flags: [--trust-all-tools]
 hook:
   supported: true
-  dialect: amazon-q
   config_rel: .aws/amazonq/hooks.json
   config_format: json
   root_key: hooks

@@ -132,8 +132,8 @@ pub(crate) fn execute_live_canary_probe(
                     health: HookHealthState::Effective,
                     canary: CanaryStatus::Passed,
                     detail: format!(
-                        "canary executed and verified for dialect `{}` ({attempt_summary})",
-                        manifest.hook.dialect
+                        "canary executed and verified for agent `{}` ({attempt_summary})",
+                        manifest.id
                     ),
                 };
             }
