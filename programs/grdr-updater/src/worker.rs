@@ -11,7 +11,7 @@ use grdr_crypto::SigningKeypair;
 use grdr_model::InstallProfile;
 use grdr_model::update::UpdateReport;
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_update::{RootMetadata, SignedMetadata};
+use grdr_update::{RootMetadata, SignedMetadata, canonical_sha256};
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
 
 use crate::cohort_fips::{worker_fips_self_test, worker_verify_handshake};
@@ -20,7 +20,6 @@ use crate::fs_safe::ensure_safe_dir;
 use crate::handover::HandoverCoordinator;
 use crate::journal_key::{JournalKeyCreation, load_journal_signer};
 use crate::signed_state::{SLOT_JOURNAL_FILE, present_journals, slot_binary_exists};
-use crate::slot_store::discover_initial_slot_image;
 use crate::slots::{SlotActivationManager, UpdateAuthority};
 use crate::tuf_journal::TUF_JOURNAL_FILE;
 use crate::verify::{DualRootVerifier, WorkerVerifierOpen};
@@ -160,14 +159,15 @@ impl UpdaterWorkerState {
                         .into(),
             });
         } else {
-            let initial = discover_initial_slot_image()?;
-            SlotActivationManager::init_new(
+            let version = env!("CARGO_PKG_VERSION");
+            let initial_sha = canonical_sha256(format!("grdr-baseline:{version}").as_bytes());
+            SlotActivationManager::open_or_init(
                 state_root.clone(),
                 config.authority,
                 signer.clone(),
-                initial.version,
+                version,
                 1,
-                &initial.bytes,
+                initial_sha,
             )?
         };
         let tuf_journal_exists = has_journal(TUF_JOURNAL_FILE);

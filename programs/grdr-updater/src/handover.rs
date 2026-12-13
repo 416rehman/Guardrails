@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_os_clock::Clock;
-use grdr_update::{UpdateSlot, canonical_sha256};
+use grdr_update::UpdateSlot;
 use serde::{Deserialize, Serialize};
 
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_mode_bytes, ensure_safe_dir, read_bounded_bytes};
+use crate::slot_store::hash_regular_file_sha256;
 
 /// Default handover retry ceiling matching the shim retry window (`1,800ms < 2,000ms` SLA).
 pub const DEFAULT_HANDOVER_WINDOW_MS: u64 = 1_800;
@@ -22,7 +23,6 @@ pub const DEFAULT_HANDOVER_WINDOW_MS: u64 = 1_800;
 pub const MAX_HANDOVER_WINDOW_MS: u64 = 2_000;
 pub const HANDOVER_MARKER_DOMAIN: &str = "grdr-handover-marker-v1";
 const MAX_HANDOVER_MARKER_BYTES: u64 = 65_536;
-const MAX_HANDOVER_BINARY_BYTES: u64 = 134_217_728;
 
 /// Explicit handover lifecycle status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,8 +163,7 @@ impl HandoverCoordinator {
             })?;
         let confined_bin = confine_path_under_root(&canonical_root, target_binary_path)?;
 
-        let binary_bytes = read_bounded_bytes(&confined_bin, MAX_HANDOVER_BINARY_BYTES)?;
-        let actual_sha256 = canonical_sha256(&binary_bytes);
+        let actual_sha256 = hash_regular_file_sha256(&confined_bin)?;
         if actual_sha256 != expected_sha256 {
             return Err(UpdaterError::HandoverInvalid {
                 detail: format!(
@@ -353,13 +352,10 @@ impl HandoverCoordinator {
         }
 
         let confined_bin = confine_path_under_root(&canonical_root, &marker.target_binary_path)?;
-        let bin_bytes =
-            read_bounded_bytes(&confined_bin, MAX_HANDOVER_BINARY_BYTES).map_err(|e| {
-                UpdaterError::HandoverInvalid {
-                    detail: format!("handover target binary invalid: {e}"),
-                }
+        let actual_sha =
+            hash_regular_file_sha256(&confined_bin).map_err(|e| UpdaterError::HandoverInvalid {
+                detail: format!("handover target binary invalid: {e}"),
             })?;
-        let actual_sha = canonical_sha256(&bin_bytes);
         if actual_sha != marker.target_sha256 {
             return Err(UpdaterError::HandoverInvalid {
                 detail: format!(

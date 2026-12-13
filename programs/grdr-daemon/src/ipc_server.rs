@@ -285,11 +285,11 @@ fn serve_platform_loop(
         let auth_ref = Arc::clone(&auth);
         let st = state.clone();
         let stop_ref = Arc::clone(stop);
-        let (digest, epoch) = floor_snapshot(state);
         if let Ok(handle) = std::thread::Builder::new()
             .name(format!("ipc-{:?}", auth.service))
             .spawn(move || {
                 let _permit = permit;
+                let (digest, epoch) = st.floor_snapshot();
                 match authenticate_accepted_stream(stream, &auth_ref, &digest, epoch, &st) {
                     Ok((chan, client)) => {
                         handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
@@ -348,11 +348,11 @@ fn serve_platform_loop(
         let auth_ref = Arc::clone(&auth);
         let st = state.clone();
         let stop_ref = Arc::clone(stop);
-        let (digest, epoch) = floor_snapshot(state);
         if let Ok(handle) = std::thread::Builder::new()
             .name(format!("ipc-{:?}", auth.service))
             .spawn(move || {
                 let _permit = permit;
+                let (digest, epoch) = st.floor_snapshot();
                 match authenticate_accepted_stream(link, &auth_ref, &digest, epoch, &st) {
                     Ok((chan, client)) => {
                         handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
@@ -411,13 +411,6 @@ fn try_acquire_worker_permit(counter: &Arc<AtomicUsize>) -> Option<ActiveWorkerP
             Err(observed) => current = observed,
         }
     }
-}
-
-fn floor_snapshot(state: &DaemonState) -> (String, u64) {
-    let Ok(guard) = state.inner.lock() else {
-        return (String::new(), 1);
-    };
-    (guard.floor.digest_hex.clone(), guard.epoch)
 }
 
 #[cfg(test)]

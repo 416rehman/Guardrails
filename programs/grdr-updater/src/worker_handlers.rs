@@ -45,6 +45,10 @@ impl UpdaterWorkerState {
                 deployment_root, ..
             } => (deployment_root.is_some(), false),
         };
+        let slot_bin = self.slots.slot_binary_path(active.slot);
+        let active_binary_path = (active.entry_rel_path.is_some()
+            || crate::fs_safe::path_exists_nofollow(&slot_bin).unwrap_or(false))
+        .then(|| slot_bin.display().to_string());
         let snap = UpdateStatusSnapshot {
             installed_version: active.version.clone(),
             authority: journal.authority,
@@ -52,12 +56,7 @@ impl UpdaterWorkerState {
             active_version: Some(active.version.clone()),
             active_generation: active.generation,
             active_sha256: Some(active.sha256.clone()),
-            active_binary_path: Some(
-                self.slots
-                    .slot_binary_path(active.slot)
-                    .display()
-                    .to_string(),
-            ),
+            active_binary_path,
             previous_slot: journal
                 .previous
                 .as_ref()

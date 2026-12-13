@@ -12,7 +12,7 @@ use grdr_crypto::SigningKeypair;
 use grdr_update::{PackKind, UpdateSlot, canonical_sha256};
 
 use crate::error::UpdaterError;
-use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow, read_bounded_bytes};
+use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
 use crate::signed_state::SLOT_JOURNAL_FILE;
 pub use crate::slot_journal::{
     BinaryIntegrityOutcome, PackChannelRecord, PendingCommitWindow, SignedSlotJournal, SlotJournal,
@@ -22,8 +22,8 @@ use crate::slot_journal::{
     initial_slot_journal, load_verified_journal, sync_slot_state_floor, validate_sha256_hex,
 };
 use crate::slot_store::{
-    DEFAULT_SLOT_ENTRY_BINARY, MAX_SLOT_BINARY_BYTES, materialize_slot_files,
-    persist_active_slot_pointer, verify_active_slot_pointer,
+    DEFAULT_SLOT_ENTRY_BINARY, MAX_SLOT_BINARY_BYTES, hash_regular_file_sha256,
+    materialize_slot_files, persist_active_slot_pointer, verify_active_slot_pointer,
 };
 use crate::verify::VerifiedUpdateArtifact;
 
@@ -109,7 +109,7 @@ impl SlotActivationManager {
             journal,
         };
         verify_active_slot_pointer(&state_root, &journal_signer, &mgr.journal.active)?;
-        mgr.verify_active_binary_on_disk(authority != UpdateAuthority::SelfManaged)?;
+        mgr.verify_active_binary_on_disk(true)?;
         Ok(mgr)
     }
 
@@ -277,12 +277,11 @@ impl SlotActivationManager {
         };
         let slot_dir = materialize_slot_files(&self.state_root, target_slot, &version, files)?;
         let entry_path = slot_dir.join(entry_rel_path);
-        let target_exec_bytes =
-            read_bounded_bytes(&entry_path, MAX_SLOT_BINARY_BYTES).map_err(|_| {
-                UpdaterError::SlotTransitionInvalid {
-                    detail: format!("entry binary `{entry_rel_path}` missing in slot directory"),
-                }
-            })?;
+        let entry_sha = hash_regular_file_sha256(&entry_path).map_err(|_| {
+            UpdaterError::SlotTransitionInvalid {
+                detail: format!("entry binary `{entry_rel_path}` missing in slot directory"),
+            }
+        })?;
         if let Some(check) = preflight
             && let Err(err) = check(&slot_dir, &entry_path)
         {
@@ -295,11 +294,6 @@ impl SlotActivationManager {
                 detail: e.to_string(),
             })?;
 
-        let entry_sha = if verified.verified_bytes() == target_exec_bytes.as_slice() {
-            sha256
-        } else {
-            canonical_sha256(&target_exec_bytes)
-        };
         let prev = self.journal.active.clone();
         let next_snapshot = SlotSnapshot {
             slot: target_slot,

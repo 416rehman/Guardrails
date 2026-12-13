@@ -10,18 +10,16 @@ use grdr_update::{PackKind, UpdateSlot, canonical_sha256};
 
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
-use crate::fs_safe::{
-    atomic_write_bytes, atomic_write_executable_bytes, ensure_not_symlink, path_exists_nofollow,
-    read_bounded_bytes,
-};
+use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_bytes};
 use crate::p7_delta::max_bytes_for_pack;
 use crate::slot_journal::{
     BinaryIntegrityOutcome, PackChannelRecord, PendingCommitWindow, SlotJournal, SlotSnapshot,
     UpdateAuthority, persist_signed_journal, sync_slot_state_floor, validate_channel_name,
 };
 use crate::slot_store::{
-    DEFAULT_SLOT_ENTRY_BINARY, MAX_SLOT_BINARY_BYTES, entry_binary_path_for,
-    persist_active_slot_pointer, versioned_slot_dir,
+    ACTIVE_SLOT_POINTER_FILE, DEFAULT_SLOT_ENTRY_BINARY, ensure_executable_file,
+    entry_binary_path_for, hash_regular_file_sha256, persist_active_slot_pointer,
+    remove_regular_file_if_exists, versioned_slot_dir,
 };
 use crate::slots::SlotActivationManager;
 use crate::verify::VerifiedUpdateArtifact;
@@ -105,9 +103,7 @@ impl SlotActivationManager {
         binary_path: &Path,
         expected_sha256: &str,
     ) -> Result<BinaryIntegrityOutcome, UpdaterError> {
-        ensure_not_symlink(binary_path)?;
-        let bytes = read_bounded_bytes(binary_path, MAX_SLOT_BINARY_BYTES)?;
-        let actual = canonical_sha256(&bytes);
+        let actual = hash_regular_file_sha256(binary_path)?;
         if actual == expected_sha256 {
             Ok(BinaryIntegrityOutcome::MatchesExpected)
         } else {
@@ -218,16 +214,22 @@ impl SlotActivationManager {
             std::fs::canonicalize(&self.state_root).map_err(|e| UpdaterError::Io {
                 detail: format!("failed to canonicalize state root during rollback: {e}"),
             })?;
-        let confined_prev = confine_path_under_root(&canonical_root, &prev_bin)?;
-        let prev_bytes = read_bounded_bytes(&confined_prev, MAX_SLOT_BINARY_BYTES)?;
-        if canonical_sha256(&prev_bytes) != prev.sha256 {
-            return Err(UpdaterError::SlotTransitionInvalid {
-                detail: format!(
-                    "rollback slot {} binary integrity mismatch against {}",
-                    prev.version, prev.sha256
-                ),
-            });
-        }
+        let verified_prev_bin =
+            if prev.entry_rel_path.is_none() && !path_exists_nofollow(&prev_bin)? {
+                None
+            } else {
+                let confined_prev = confine_path_under_root(&canonical_root, &prev_bin)?;
+                let actual_prev_sha = hash_regular_file_sha256(&confined_prev)?;
+                if actual_prev_sha != prev.sha256 {
+                    return Err(UpdaterError::SlotTransitionInvalid {
+                        detail: format!(
+                            "rollback slot {} binary integrity mismatch against {}",
+                            prev.version, prev.sha256
+                        ),
+                    });
+                }
+                Some(confined_prev)
+            };
         let rolled_state = self
             .journal
             .slot_state
@@ -247,14 +249,18 @@ impl SlotActivationManager {
         }
         self.journal.consecutive_crashes = 0;
         self.journal.last_result = Some(format!("rolled_back:{}", prev.version));
-        let rel = prev
-            .entry_rel_path
-            .as_deref()
-            .unwrap_or(DEFAULT_SLOT_ENTRY_BINARY);
-        if prev_bin.starts_with(self.state_root.join(crate::slot_store::SLOTS_DIR)) {
-            persist_active_slot_pointer(&self.state_root, &self.journal_signer, &prev, rel)?;
+        if let Some(ref confined_prev) = verified_prev_bin {
+            let rel = prev
+                .entry_rel_path
+                .as_deref()
+                .unwrap_or(DEFAULT_SLOT_ENTRY_BINARY);
+            if prev_bin.starts_with(self.state_root.join(crate::slot_store::SLOTS_DIR)) {
+                persist_active_slot_pointer(&self.state_root, &self.journal_signer, &prev, rel)?;
+            }
+            ensure_executable_file(confined_prev)?;
+        } else {
+            remove_regular_file_if_exists(&self.state_root.join(ACTIVE_SLOT_POINTER_FILE))?;
         }
-        let _ = atomic_write_executable_bytes(&confined_prev, &prev_bytes);
         self.persist()?;
         Ok(prev)
     }
@@ -266,8 +272,12 @@ impl SlotActivationManager {
         let active_path = self.slot_binary_path(self.journal.active.slot);
         if !path_exists_nofollow(&active_path)? {
             if allow_unpopulated_initial
-                && self.journal.previous.is_none()
                 && self.journal.active.entry_rel_path.is_none()
+                && (self.journal.previous.is_none()
+                    || matches!(
+                        self.journal.slot_state,
+                        grdr_update::SlotState::RolledBack { .. }
+                    ))
             {
                 return Ok(());
             }
@@ -278,8 +288,7 @@ impl SlotActivationManager {
                 ),
             });
         }
-        let actual_bytes = read_bounded_bytes(&active_path, MAX_SLOT_BINARY_BYTES)?;
-        let actual_sha = canonical_sha256(&actual_bytes);
+        let actual_sha = hash_regular_file_sha256(&active_path)?;
         if actual_sha != self.journal.active.sha256 {
             return Err(UpdaterError::SlotTransitionInvalid {
                 detail: format!(

@@ -78,17 +78,23 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
 
     let cand_bin = root.join("candidate-slot-b.bin");
     std::fs::write(&cand_bin, b"untrusted-candidate")?;
-    let exe_bytes = std::fs::read(exe)?;
-    let init_slot_a = root
-        .join("slots")
-        .join("a")
-        .join(format!("v-{}", env!("CARGO_PKG_VERSION")))
-        .join(if cfg!(windows) {
-            "grdr-daemon.exe"
-        } else {
-            "grdr-daemon"
-        });
-    let init_sha = canonical_sha256(&exe_bytes);
+    let signer = grdr_updater::journal_key::load_journal_signer(
+        grdr_model::InstallProfile::User,
+        &root,
+        grdr_updater::journal_key::JournalKeyCreation::FirstStart,
+    )?;
+    let init_bytes = b"grdr-daemon-slot-a-image";
+    let init_mgr = grdr_updater::slots::SlotActivationManager::init_new(
+        root.clone(),
+        UpdateAuthority::SelfManaged,
+        signer,
+        env!("CARGO_PKG_VERSION"),
+        1,
+        init_bytes,
+    )?;
+    let init_slot_a = init_mgr.slot_binary_path(UpdateSlot::SlotA);
+    let init_sha = canonical_sha256(init_bytes);
+    drop(init_mgr);
 
     let mut child = ChildGuard(
         Command::new(exe)
@@ -850,6 +856,30 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         || !crash3.detail.contains("rolled-back-to:slot_a")
     {
         return Err(format!("3rd crash must rollback to real SlotA: {crash3:?}").into());
+    }
+    drop(crash_worker);
+    let mut after_rollback = UpdaterWorkerState::open_with_config(
+        root.join("pinned"),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: Some(project_root),
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )?;
+    let rolled_q = after_rollback.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "q-post-rollback".to_string(),
+            action: "query_slots".to_string(),
+            security_floor: 1,
+            payload: Vec::new(),
+        },
+        &clock,
+    );
+    if !rolled_q.ok || rolled_q.active_slot != "slot_a" {
+        return Err(format!("reopen after baseline rollback failed: {rolled_q:?}").into());
     }
     let _ = UpdateSlot::SlotA;
     let _ = std::fs::remove_dir_all(&root);
@@ -1689,6 +1719,10 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
     assert_eq!(snap.pinned_version.as_deref(), Some("0.1.0"));
     assert!(snap.paused);
     assert_eq!(snap.pause_reason.as_deref(), Some("maintenance"));
+    assert_eq!(
+        snap.active_binary_path, None,
+        "fresh unpopulated SelfManaged baseline must not advertise a non-existent slot binary"
+    );
 
     let pause_ev = reopened.handle_command(
         &UpdaterCommandFrame {

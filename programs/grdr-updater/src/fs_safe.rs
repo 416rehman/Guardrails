@@ -111,7 +111,7 @@ pub fn atomic_write_mode_bytes(
     Ok(())
 }
 
-fn sync_parent_dir(parent: &Path) -> Result<(), UpdaterError> {
+pub(crate) fn sync_parent_dir(parent: &Path) -> Result<(), UpdaterError> {
     #[cfg(unix)]
     {
         let dir = std::fs::File::open(parent).map_err(|e| UpdaterError::Io {
@@ -128,8 +128,7 @@ fn sync_parent_dir(parent: &Path) -> Result<(), UpdaterError> {
     Ok(())
 }
 
-/// Read at most `max_bytes` from a non-symlink regular file cleanly via a single open handle.
-pub fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, UpdaterError> {
+pub(crate) fn open_verified_regular_file(path: &Path) -> Result<std::fs::File, UpdaterError> {
     reject_parent_traversal(path)?;
     ensure_ancestors_not_symlink(path)?;
     let lstat_meta = std::fs::symlink_metadata(path).map_err(|e| UpdaterError::Io {
@@ -150,6 +149,12 @@ pub fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Update
         detail: format!("failed to stat opened {}: {e}", path.display()),
     })?;
     verify_same_regular_file(&lstat_meta, &fd_meta, path)?;
+    Ok(file)
+}
+
+/// Read at most `max_bytes` from a non-symlink regular file cleanly via a single open handle.
+pub fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, UpdaterError> {
+    let file = open_verified_regular_file(path)?;
 
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
@@ -350,7 +355,7 @@ pub fn reject_parent_traversal(path: &Path) -> Result<(), UpdaterError> {
     Ok(())
 }
 
-fn ensure_ancestors_not_symlink(path: &Path) -> Result<(), UpdaterError> {
+pub(crate) fn ensure_ancestors_not_symlink(path: &Path) -> Result<(), UpdaterError> {
     let mut cur = path.parent();
     while let Some(dir) = cur {
         if dir.as_os_str().is_empty() {
@@ -369,7 +374,7 @@ fn ensure_ancestors_not_symlink(path: &Path) -> Result<(), UpdaterError> {
     Ok(())
 }
 
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;

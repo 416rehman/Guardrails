@@ -5,11 +5,10 @@
 //! Zero-downtime binary handover preparation, single-use startup marker consumption,
 //! and OS listener descriptor inheritance (`D-11`).
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use grdr_crypto::sha256_hex;
+use grdr_crypto::Sha256Hasher;
 use grdr_model::{InstallProfile, UpdateAuthority};
 #[cfg(unix)]
 use grdr_wire::messages::EndpointServiceKind;
@@ -26,8 +25,20 @@ use crate::ipc_server::PreservedUnixListeners;
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::SupervisedChild;
 
-const MAX_BINARY_VERIFY_BYTES: usize = 134_217_728;
 pub(crate) const HANDOVER_WINDOW_MS: u64 = 1_800;
+
+struct HasherSink<'a>(&'a mut Sha256Hasher);
+
+impl std::io::Write for HasherSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HandoverPlan {
@@ -440,19 +451,21 @@ pub(crate) fn execute_handover_swap(
 }
 
 fn file_sha256_bounded(path: &Path) -> Result<String, DaemonError> {
-    let f = std::fs::File::open(path)
-        .map_err(|e| DaemonError::RuntimeFailed(format!("open `{}`: {e}", path.display())))?;
-    let cap = u64::try_from(MAX_BINARY_VERIFY_BYTES).unwrap_or(u64::MAX);
-    let mut buf = Vec::new();
-    f.take(cap.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| DaemonError::RuntimeFailed(format!("read `{}`: {e}", path.display())))?;
-    if buf.len() > MAX_BINARY_VERIFY_BYTES {
-        return Err(DaemonError::RuntimeFailed(
-            "handover binary exceeds size bound".to_owned(),
-        ));
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| DaemonError::RuntimeFailed(format!("stat `{}`: {e}", path.display())))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(DaemonError::RuntimeFailed(format!(
+            "refusing non-regular or symlinked `{}`",
+            path.display()
+        )));
     }
-    Ok(sha256_hex(&buf))
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| DaemonError::RuntimeFailed(format!("open `{}`: {e}", path.display())))?;
+    let mut hasher = Sha256Hasher::new();
+    let mut sink = HasherSink(&mut hasher);
+    std::io::copy(&mut f, &mut sink)
+        .map_err(|e| DaemonError::RuntimeFailed(format!("read `{}`: {e}", path.display())))?;
+    Ok(hasher.finalize_hex())
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::{Sha256Hasher, SigningKeypair, verify_bytes};
 use grdr_update::UpdateSlot;
 use grdr_update::mirror::is_safe_relative_path;
 use serde::{Deserialize, Serialize};
@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::{
-    atomic_write_bytes, atomic_write_mode_bytes, ensure_safe_dir, path_exists_nofollow,
-    read_bounded_bytes,
+    atomic_write_bytes, atomic_write_mode_bytes, ensure_ancestors_not_symlink, ensure_safe_dir,
+    is_symlink_or_reparse, open_verified_regular_file, path_exists_nofollow, read_bounded_bytes,
+    reject_parent_traversal, sync_parent_dir,
 };
 use crate::slot_journal::{SlotSnapshot, validate_sha256_hex};
 
@@ -31,10 +32,17 @@ const ACTIVE_POINTER_DOMAIN: &str = "grdr-active-slot-pointer-v1";
 pub(crate) const MAX_SLOT_BINARY_BYTES: u64 = 134_217_728;
 const MAX_POINTER_BYTES: u64 = 16_384;
 
-/// Initial image metadata resolved from the live running Guardrails executable.
-pub struct InitialSlotImage {
-    pub version: String,
-    pub bytes: Vec<u8>,
+struct HasherSink<'a>(&'a mut Sha256Hasher);
+
+impl std::io::Write for HasherSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,15 +122,58 @@ pub fn entry_binary_path_for(
     legacy_slot_binary_path(state_root, slot)
 }
 
-pub fn discover_initial_slot_image() -> Result<InitialSlotImage, UpdaterError> {
-    let exe_path = std::env::current_exe().map_err(|e| UpdaterError::Io {
-        detail: format!("resolve current executable for slot journal init: {e}"),
+pub fn hash_regular_file_sha256(path: &Path) -> Result<String, UpdaterError> {
+    let mut file = open_verified_regular_file(path)?;
+    let mut hasher = Sha256Hasher::new();
+    let mut sink = HasherSink(&mut hasher);
+    std::io::copy(&mut file, &mut sink).map_err(|e| UpdaterError::Io {
+        detail: format!("failed to stream {}: {e}", path.display()),
     })?;
-    let bytes = read_bounded_bytes(&exe_path, MAX_SLOT_BINARY_BYTES)?;
-    Ok(InitialSlotImage {
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        bytes,
-    })
+    Ok(hasher.finalize_hex())
+}
+
+pub fn remove_regular_file_if_exists(path: &Path) -> Result<(), UpdaterError> {
+    reject_parent_traversal(path)?;
+    ensure_ancestors_not_symlink(path)?;
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(UpdaterError::Io {
+            detail: format!("failed to inspect {}: {err}", path.display()),
+        }),
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+                return Err(UpdaterError::PathUnsafe {
+                    detail: format!("refusing symlink or non-regular path {}", path.display()),
+                });
+            }
+            if let Err(err) = std::fs::remove_file(path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(UpdaterError::Io {
+                    detail: format!("failed to remove {}: {err}", path.display()),
+                });
+            }
+            if let Some(parent) = path.parent() {
+                sync_parent_dir(parent)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn ensure_executable_file(path: &Path) -> Result<(), UpdaterError> {
+    let file = open_verified_regular_file(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| UpdaterError::Io {
+                detail: format!("failed to enforce 0o755 mode on {}: {e}", path.display()),
+            })?;
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
 }
 
 pub fn materialize_slot_files(
