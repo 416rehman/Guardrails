@@ -647,8 +647,9 @@ fn table_driven_property_every_registry_row_respects_level_invariants() {
         msg_obj.insert(json_key.clone(), field_val);
         let input = Value::Object(msg_obj);
 
-        let out_meta = apply_capture(&msg_name, &input, meta, &keys)
-            .unwrap_or_else(|e| panic!("metadata failed for {}: {e}", spec.path));
+        let Ok(out_meta) = apply_capture(&msg_name, &input, meta, &keys) else {
+            panic!("metadata failed for {}", spec.path);
+        };
         if spec.data_class == DataClass::Content {
             assert!(
                 out_meta.value.get(&json_key).is_none(),
@@ -662,8 +663,9 @@ fn table_driven_property_every_registry_row_respects_level_invariants() {
             );
         }
 
-        let out_args = apply_capture(&msg_name, &input, red_args, &keys)
-            .unwrap_or_else(|e| panic!("redacted_arguments failed for {}: {e}", spec.path));
+        let Ok(out_args) = apply_capture(&msg_name, &input, red_args, &keys) else {
+            panic!("redacted_arguments failed for {}", spec.path);
+        };
         if spec.commitment_class == CommitmentClass::ContentBody {
             assert!(
                 out_args.value.get(&json_key).is_none(),
@@ -677,8 +679,9 @@ fn table_driven_property_every_registry_row_respects_level_invariants() {
             );
         }
 
-        let out_content = apply_capture(&msg_name, &input, red_content, &keys)
-            .unwrap_or_else(|e| panic!("redacted_content failed for {}: {e}", spec.path));
+        let Ok(out_content) = apply_capture(&msg_name, &input, red_content, &keys) else {
+            panic!("redacted_content failed for {}", spec.path);
+        };
         assert!(
             out_content.withheld_fields.is_empty(),
             "redacted_content unexpectedly withheld fields for {}: {:?}",
