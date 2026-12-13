@@ -12,11 +12,11 @@ fn verified_history(
     kv: &DurableKv,
     public_key_b64: &str,
 ) -> Result<super::super::AuditHistory, CodedError> {
-    VerifiedArchive::default().history(kv, public_key_b64)
+    VerifiedArchive::default().history(kv, public_key_b64, 4)
 }
 
 fn verified(kv: &DurableKv, public_key_b64: &str) -> Result<OperatorAuditLedger, CodedError> {
-    verify_stored(kv, &VerifiedArchive::default(), public_key_b64).map(|v| v.row)
+    verify_stored(kv, &VerifiedArchive::default(), public_key_b64, 4).map(|v| v.row)
 }
 
 fn append(
@@ -42,6 +42,7 @@ fn policy(max_entries: usize, segment_entries: usize) -> LedgerPolicy {
         max_entries,
         segment_entries,
         retention: None,
+        cas_attempts: 4,
     }
 }
 
@@ -82,7 +83,7 @@ fn store_dated_ledger(kv: &DurableKv, key: &SigningKeypair, policy: &LedgerPolic
     ledger.seal(key);
     kv.put(OPERATOR_AUDIT, KEY_LEDGER, Expect::Absent, &ledger)
         .unwrap();
-    raise_hwm(kv, ledger.entry_count()).unwrap();
+    raise_hwm(kv, ledger.entry_count(), policy.cas_attempts).unwrap();
 }
 
 fn archive_segments(kv: &DurableKv) -> Vec<(String, ArchiveSegment)> {
@@ -249,7 +250,7 @@ fn an_append_refuses_a_ledger_whose_archive_lost_or_changed_any_segment() {
     let keys = archive_keys(&kv);
     assert!(keys.len() >= 4, "several archived segments");
     archive
-        .history(&kv, &pk)
+        .history(&kv, &pk, policy.cas_attempts)
         .expect("the archive verifies and is held");
 
     for target in [keys[1].clone(), keys[keys.len() - 1].clone()] {
@@ -271,7 +272,10 @@ fn an_append_refuses_a_ledger_whose_archive_lost_or_changed_any_segment() {
         assert_eq!(refused.error.code, CODE_OPERATOR_AUDIT_TAMPERED);
         assert!(refused.committed.is_none());
         assert_eq!(
-            archive.history(&kv, &pk).unwrap_err().code,
+            archive
+                .history(&kv, &pk, policy.cas_attempts)
+                .unwrap_err()
+                .code,
             CODE_OPERATOR_AUDIT_TAMPERED,
             "a held copy is never served once the stored segment changed"
         );
@@ -290,7 +294,10 @@ fn an_append_refuses_a_ledger_whose_archive_lost_or_changed_any_segment() {
     let refused = append_entry(&kv, &archive, &key, &policy, &spec("after")).unwrap_err();
     assert_eq!(refused.error.code, CODE_OPERATOR_AUDIT_TAMPERED);
     assert_eq!(
-        archive.history(&kv, &pk).unwrap_err().code,
+        archive
+            .history(&kv, &pk, policy.cas_attempts)
+            .unwrap_err()
+            .code,
         CODE_OPERATOR_AUDIT_TAMPERED
     );
 }
@@ -579,7 +586,7 @@ fn retention_is_measured_from_the_ledger_and_moves_one_segment_per_append() {
     let pk = key.public_key_b64();
     let kv = DurableKv::new_operator(None).unwrap();
     store_dated_ledger(&kv, &key, &policy(4, 2), 12);
-    let stored = verify_stored(&kv, &VerifiedArchive::default(), &pk).unwrap();
+    let stored = verify_stored(&kv, &VerifiedArchive::default(), &pk, 4).unwrap();
     let oldest = stored.archive.first().expect("archived segment");
     let retention = SignedDuration::from_hours(1);
     let oldest_at = oldest.entries.iter().map(|e| e.recorded_at).max().unwrap();
@@ -733,7 +740,7 @@ fn a_skewed_writer_behind_a_trusted_relational_clock_never_prunes_recent_segment
         &future_row,
     )
     .unwrap();
-    raise_hwm(&kv, future_row.entry_count()).unwrap();
+    raise_hwm(&kv, future_row.entry_count(), aged.cas_attempts).unwrap();
 
     append(&kv, &key, &aged, &spec("still behind future entry")).unwrap();
     assert_eq!(
@@ -785,7 +792,7 @@ fn corrupt_json_in_ledger_hwm_and_archive_fails_closed_as_tampered() {
         CODE_OPERATOR_AUDIT_TAMPERED
     );
     assert_eq!(
-        raise_hwm(&kv_hwm, 10).unwrap_err().code,
+        raise_hwm(&kv_hwm, 10, pol.cas_attempts).unwrap_err().code,
         CODE_OPERATOR_AUDIT_TAMPERED
     );
     assert_eq!(

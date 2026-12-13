@@ -51,6 +51,7 @@ pub(crate) struct LedgerPolicy {
     pub max_entries: usize,
     pub segment_entries: usize,
     pub retention: Option<SignedDuration>,
+    pub cas_attempts: usize,
 }
 
 /// Entries are newest first. Sequence numbers `1..=pruned_count` left the archive under

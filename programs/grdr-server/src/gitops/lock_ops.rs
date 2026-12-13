@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::step_up::{ChallengeOut, new_nonce};
-use crate::store::kv::{Expect, etag_mismatch};
+use crate::store::kv::{Expect, KvError, etag_mismatch};
 use crate::store::{AppState, SERVER_ACTOR};
 
 use super::binding::{
@@ -290,8 +290,13 @@ impl GitopsStore {
                 operation_id,
             )
             .await?;
-            self.op_kv
-                .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
+            self.consume_rejected_challenge(
+                operation_id,
+                version,
+                &op,
+                &issued,
+                app_state.limits.server.operator.cas_attempts,
+            );
             return Err(failed_precondition(
                 "ATTESTATION_REJECTED",
                 "The proof does not match this operation, challenge and operator.",
@@ -454,6 +459,78 @@ impl GitopsStore {
             "GITOPS_OPERATION_NOT_PENDING",
             "This operation was already applied or has expired.",
         ))
+    }
+
+    /// Consumes a rejected challenge best-effort without masking `ATTESTATION_REJECTED` on error.
+    pub(super) fn consume_rejected_challenge(
+        &self,
+        operation_id: &str,
+        expected_version: u64,
+        updated: &GitopsOperation,
+        issued: &IssuedChallenge,
+        cas_attempts: usize,
+    ) {
+        if let Err(err) = self.try_consume_rejected_challenge(
+            operation_id,
+            expected_version,
+            updated,
+            issued,
+            cas_attempts,
+        ) {
+            tracing::warn!(
+                operation = %operation_id,
+                principal = %issued.principal_id,
+                error = ?err,
+                "failed removing rejected GitOps approval challenge"
+            );
+        }
+    }
+
+    fn try_consume_rejected_challenge(
+        &self,
+        operation_id: &str,
+        expected_version: u64,
+        updated: &GitopsOperation,
+        issued: &IssuedChallenge,
+        cas_attempts: usize,
+    ) -> Result<(), KvError> {
+        let mut last_err = match self.op_kv.put(
+            NS_OPERATIONS,
+            operation_id,
+            Expect::Version(expected_version),
+            updated,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(err @ KvError::Mismatch { .. }) => err,
+            Err(err) => return Err(err),
+        };
+        for _ in 0..cas_attempts.max(1) {
+            let Some(mut latest) = self
+                .op_kv
+                .get::<GitopsOperation>(NS_OPERATIONS, operation_id)?
+            else {
+                return Ok(());
+            };
+            let before = latest.value.challenges.len();
+            latest
+                .value
+                .challenges
+                .retain(|c| !(c.principal_id == issued.principal_id && c.nonce == issued.nonce));
+            if latest.value.challenges.len() == before {
+                return Ok(());
+            }
+            match self.op_kv.put(
+                NS_OPERATIONS,
+                operation_id,
+                Expect::Version(latest.version),
+                &latest.value,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(err @ KvError::Mismatch { .. }) => last_err = err,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err)
     }
 }
 

@@ -169,6 +169,16 @@ fn live_postgres_start_upgrade_and_rollback() {
             "CREATE POLICY rogue_operator_kv_rls ON operator_kv FOR ALL USING (true) WITH CHECK (true);",
             "DROP POLICY rogue_operator_kv_rls ON operator_kv;",
         ),
+        (
+            "ALTER POLICY operator_kv_realm_rls ON operator_kv USING (true);",
+            "ALTER POLICY operator_kv_realm_rls ON operator_kv
+             USING (current_setting('grdr.realm', true) = 'operator');",
+        ),
+        (
+            "ALTER POLICY operator_kv_realm_rls ON operator_kv WITH CHECK (true);",
+            "ALTER POLICY operator_kv_realm_rls ON operator_kv
+             WITH CHECK (current_setting('grdr.realm', true) = 'operator');",
+        ),
     ] {
         owner.execute_simple(break_sql, timeout).unwrap();
         assert_eq!(

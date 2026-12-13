@@ -1151,3 +1151,110 @@ async fn the_sweep_skips_settlement_while_standing_by() {
     assert_eq!(state.operator_audit_entries().unwrap().len(), audits_before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn rejected_attestation_does_not_mask_outcome_or_miss_concurrent_cleanup() {
+    use super::store::{GitopsStore, NS_OPERATIONS};
+    use super::types::{GitopsOperation, IssuedChallenge};
+    use crate::store::kv::Expect;
+
+    let (state, _app, op_app) = bound_apps().await;
+    let (op_id, hash) = request_edit_anyway(&op_app, "reject-cleanup").await;
+
+    let (st_c, issued) = send_req(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{op_id}:challenge"),
+        "op-bob",
+        Some(&idem("c-fail")),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::OK, "{issued}");
+    let nonce = issued["challenge"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let forged = operator_key("op-carol").sign_bytes(
+        ATTEST_DOMAIN,
+        format!("{op_id}|{hash}|{nonce}|op-bob").as_bytes(),
+    );
+
+    state.operator_kv.fail_writes_in(Some(NS_OPERATIONS));
+    let (st_rej, rej) = send_req(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{op_id}:attest"),
+        "op-bob",
+        Some(&idem("a-fail")),
+        Some(json!({ "diffHash": hash, "challenge": nonce, "proof": forged })),
+    )
+    .await;
+    state.operator_kv.fail_writes_in(None);
+    assert_eq!(st_rej, StatusCode::PRECONDITION_FAILED, "{rej}");
+    assert_eq!(reason(&rej), "ATTESTATION_REJECTED");
+    assert!(
+        state
+            .operator_audit_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "policy.gitops.operation.attestation_rejected" && e.target == op_id)
+    );
+
+    // Concurrent challenge updates bump the operation version; retry removes only the rejected
+    // challenge while preserving the newer challenge for another operator.
+    let stale = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap();
+    let bob_issued = stale
+        .value
+        .challenges
+        .iter()
+        .find(|c| c.principal_id == "op-bob")
+        .cloned()
+        .expect("transient failure left op-bob challenge unconsumed");
+    let mut updated_stale = stale.value.clone();
+    updated_stale
+        .challenges
+        .retain(|c| c.principal_id != "op-bob");
+
+    let mut concurrent = stale.value;
+    concurrent.challenges.push(IssuedChallenge {
+        principal_id: "op-alice".into(),
+        nonce: "alice-concurrent-nonce".into(),
+        expires_unix: bob_issued.expires_unix,
+    });
+    state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &op_id,
+            Expect::Version(stale.version),
+            &concurrent,
+        )
+        .unwrap();
+
+    GitopsStore::new(&state).consume_rejected_challenge(
+        &op_id,
+        stale.version,
+        &updated_stale,
+        &bob_issued,
+        state.limits.server.operator.cas_attempts,
+    );
+
+    let after = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(!after.challenges.iter().any(|c| c.principal_id == "op-bob"));
+    assert!(
+        after
+            .challenges
+            .iter()
+            .any(|c| c.principal_id == "op-alice" && c.nonce == "alice-concurrent-nonce")
+    );
+}

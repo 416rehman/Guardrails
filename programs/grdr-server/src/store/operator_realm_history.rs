@@ -65,8 +65,9 @@ impl VerifiedArchive {
         &self,
         kv: &DurableKv,
         public_key_b64: &str,
+        cas_attempts: usize,
     ) -> Result<AuditHistory, CodedError> {
-        let verified = ledger_ops::verify_stored(kv, self, public_key_b64)?;
+        let verified = ledger_ops::verify_stored(kv, self, public_key_b64, cas_attempts)?;
         let mut archive = verified.archive;
         archive.reverse();
         Ok(AuditHistory {

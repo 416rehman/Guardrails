@@ -871,6 +871,12 @@ mod tests {
         assert!(runtime_sql.contains("op_tbl.relrowsecurity"));
         assert!(runtime_sql.contains("op_tbl.relforcerowsecurity"));
         assert!(runtime_sql.contains("op_pol.polname = 'operator_kv_realm_rls'"));
+        assert!(runtime_sql.contains("pg_get_expr(op_pol.polqual, op_tbl.oid)"));
+        assert!(runtime_sql.contains("pg_get_expr(op_pol.polwithcheck, op_tbl.oid)"));
+        assert!(
+            runtime_sql
+                .contains("current_setting(''grdr.realm''::text, true) = ''operator''::text")
+        );
         assert!(runtime_sql.contains("extra_pol.polname <> 'operator_kv_realm_rls'"));
         assert!(runtime_sql.contains("pg_database AS db"));
         assert!(runtime_sql.contains("db.datdba"));

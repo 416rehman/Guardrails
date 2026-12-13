@@ -43,7 +43,6 @@ pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
 pub(crate) use ledger_ops::CODE_OPERATOR_AUDIT_TAMPERED;
 
 pub(super) const KEY_OPERATOR_STATE: &str = "state";
-const MAX_CAS_ATTEMPTS: usize = 4;
 /// The actor recorded for changes and maintenance the server makes on its own.
 pub(crate) const SERVER_ACTOR: &str = "server";
 
@@ -57,6 +56,7 @@ pub(crate) struct OperatorRealmStore {
     audit_key: SigningKeypair,
     max_audit_entries: usize,
     audit_segment_entries: usize,
+    cas_attempts: usize,
     archive: archive::VerifiedArchive,
     gate: Mutex<()>,
 }
@@ -93,6 +93,7 @@ impl OperatorRealmStore {
             audit_key: ledger::derive_audit_key(server_key),
             max_audit_entries: limits.max_audit_entries.max(1),
             audit_segment_entries: limits.audit_archive_segment_entries.max(1),
+            cas_attempts: limits.cas_attempts.max(1),
             archive: archive::VerifiedArchive::default(),
             gate: Mutex::new(()),
         };
@@ -113,7 +114,8 @@ impl OperatorRealmStore {
     /// Every retained operator audit entry, newest first, after verifying the ledger row and
     /// the archive behind it.
     pub(crate) fn verified_history(&self, kv: &DurableKv) -> Result<AuditHistory, CodedError> {
-        self.archive.history(kv, &self.audit_key.public_key_b64())
+        self.archive
+            .history(kv, &self.audit_key.public_key_b64(), self.cas_attempts)
     }
 
     /// Applies one governance change, audited write-ahead, under compare-and-swap. `If-Match`
@@ -149,7 +151,7 @@ impl OperatorRealmStore {
         HFut: std::future::Future<Output = ()>,
     {
         let _gate = self.gate.lock().await;
-        for attempt in 0..MAX_CAS_ATTEMPTS {
+        for attempt in 0..self.cas_attempts {
             let loaded = load_governance(kv)?.ok_or_else(missing_governance_err)?;
             if let Some(pre) = precondition {
                 let current = operator_state_revision(pre.tenant_id, loaded.version).etag;
@@ -180,7 +182,7 @@ impl OperatorRealmStore {
                     self.abort_off_runtime(kv, &intent).await;
                     match err {
                         KvError::Mismatch { .. }
-                            if attempt.saturating_add(1) < MAX_CAS_ATTEMPTS => {}
+                            if attempt.saturating_add(1) < self.cas_attempts => {}
                         KvError::Mismatch { .. } => break,
                         other => return Err(ledger_ops::kv_io_error(other).into()),
                     }
@@ -285,6 +287,7 @@ impl OperatorRealmStore {
             max_entries: self.max_audit_entries,
             segment_entries: self.audit_segment_entries,
             retention: audit_retention(kv)?,
+            cas_attempts: self.cas_attempts,
         };
         ledger_ops::append_entry(kv, &self.archive, &self.audit_key, &policy, spec)
     }
@@ -382,5 +385,96 @@ impl AppState {
                     "Retry.",
                 )
             })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn test_store(kv: &DurableKv, cas_attempts: usize) -> Arc<OperatorRealmStore> {
+        let mut limits = grdr_schema::limits::load_embedded_limits()
+            .unwrap()
+            .server
+            .operator;
+        limits.cas_attempts = cas_attempts;
+        let defaults = crate::store::defaults_source::default_store_defaults();
+        let key = SigningKeypair::from_seed([9_u8; 32]);
+        Arc::new(OperatorRealmStore::load_or_init(kv, &key, &limits, &defaults).unwrap())
+    }
+
+    fn bump_governance(kv: &DurableKv) {
+        let current = load_governance(kv).unwrap().unwrap();
+        kv.put(
+            OPERATOR_GOVERNANCE,
+            KEY_OPERATOR_STATE,
+            Expect::Version(current.version),
+            &current.value,
+        )
+        .unwrap();
+    }
+
+    fn test_audit(summary: &str) -> OperatorAuditSpec {
+        OperatorAuditSpec {
+            actor: "op-admin".into(),
+            kind: "operator.test.cas".into(),
+            summary: summary.into(),
+            target: "state".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn operator_realm_honors_cas_attempts_from_limits() {
+        let kv = DurableKv::new_operator(None).unwrap();
+        let store = test_store(&kv, 2);
+        let calls = AtomicUsize::new(0);
+        let succeeded = store
+            .mutate_with_audit_with_hooks(
+                &kv,
+                None,
+                || {
+                    let kv = kv.clone();
+                    let attempt = calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        if attempt == 0 {
+                            bump_governance(&kv);
+                        }
+                    }
+                },
+                |gov| {
+                    gov.current.otlp_enabled = true;
+                    Ok(((), test_audit("retry succeeds within cas_attempts")))
+                },
+                |_, _| async {},
+            )
+            .await;
+        assert!(succeeded.is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+        let exhausted_calls = AtomicUsize::new(0);
+        let err = store
+            .mutate_with_audit_with_hooks(
+                &kv,
+                None,
+                || {
+                    let kv = kv.clone();
+                    exhausted_calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        bump_governance(&kv);
+                    }
+                },
+                |gov| {
+                    gov.current.otlp_enabled = false;
+                    Ok(((), test_audit("exhausted cas_attempts")))
+                },
+                |_, _| async {},
+            )
+            .await
+            .err()
+            .expect("conflict exhausts cas_attempts");
+        assert_eq!(err.grdr_code, CODE_STORE_IO);
+        assert_eq!(exhausted_calls.load(Ordering::Relaxed), 2);
     }
 }

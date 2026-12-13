@@ -122,6 +122,8 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
           AND op_pol.polname = 'operator_kv_realm_rls'
           AND op_pol.polcmd = '*'
           AND op_pol.polpermissive
+          AND pg_get_expr(op_pol.polqual, op_tbl.oid) = '(current_setting(''grdr.realm''::text, true) = ''operator''::text)'
+          AND pg_get_expr(op_pol.polwithcheck, op_tbl.oid) = '(current_setting(''grdr.realm''::text, true) = ''operator''::text)'
           AND NOT EXISTS (
               SELECT FROM pg_policy AS extra_pol
               WHERE extra_pol.polrelid = op_tbl.oid

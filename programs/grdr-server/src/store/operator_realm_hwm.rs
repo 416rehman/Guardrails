@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::CODE_STORE_IO;
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
-use super::ledger_ops::{MAX_CAS_ATTEMPTS, audit_kv_error};
+use super::ledger_ops::audit_kv_error;
 
 pub(super) const KEY_HWM: &str = "hwm";
 
@@ -26,8 +26,12 @@ pub(super) fn load_hwm(kv: &DurableKv) -> Result<Option<Versioned<HighWaterMark>
 
 /// Raises the high-water mark to `entry_count`. Failing here fails the append, so the caller
 /// never acts on an entry whose rollback could go unnoticed.
-pub(super) fn raise_hwm(kv: &DurableKv, entry_count: u64) -> Result<(), CodedError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
+pub(super) fn raise_hwm(
+    kv: &DurableKv,
+    entry_count: u64,
+    cas_attempts: usize,
+) -> Result<(), CodedError> {
+    for _ in 0..cas_attempts.max(1) {
         let current = load_hwm(kv)?;
         if current
             .as_ref()

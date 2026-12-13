@@ -22,7 +22,6 @@ use super::hwm::{load_hwm, raise_hwm};
 use super::ledger::{LedgerPolicy, OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
 
 pub(super) const KEY_LEDGER: &str = "entries";
-pub(super) const MAX_CAS_ATTEMPTS: usize = 4;
 pub(crate) const CODE_OPERATOR_AUDIT_TAMPERED: &str = "GRDR-OPERATOR-0001";
 const PRUNED_KIND: &str = "operator.audit.pruned";
 
@@ -63,7 +62,9 @@ pub(super) fn verify_stored(
     kv: &DurableKv,
     archive: &VerifiedArchive,
     public_key_b64: &str,
+    cas_attempts: usize,
 ) -> Result<VerifiedLedger, CodedError> {
+    let max_attempts = cas_attempts.max(1);
     let mut attempt: usize = 0;
     loop {
         let stored = load_ledger(kv)?;
@@ -74,7 +75,7 @@ pub(super) fn verify_stored(
         };
         attempt = attempt.saturating_add(1);
         let moved = err.code == CODE_OPERATOR_AUDIT_TAMPERED
-            && attempt < MAX_CAS_ATTEMPTS
+            && attempt < max_attempts
             && load_ledger(kv)?.map(|s| s.version) != read_version;
         if !moved {
             if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
@@ -129,9 +130,10 @@ pub(crate) fn append_entry(
     spec: &OperatorAuditSpec,
 ) -> Result<OperatorAuditRecord, AppendError> {
     let public_key = key.public_key_b64();
-    for attempt in 0..MAX_CAS_ATTEMPTS {
-        let retry = attempt.saturating_add(1) < MAX_CAS_ATTEMPTS;
-        let verified = verify_stored(kv, archive, &public_key)?;
+    let cas_attempts = policy.cas_attempts.max(1);
+    for attempt in 0..cas_attempts {
+        let retry = attempt.saturating_add(1) < cas_attempts;
+        let verified = verify_stored(kv, archive, &public_key, cas_attempts)?;
         let trusted = kv.trusted_clock().map_err(kv_io_error)?;
         let clock = trusted.unwrap_or_else(Timestamp::now);
         let mut ledger = verified.row;
@@ -173,7 +175,7 @@ pub(crate) fn append_entry(
         let expect = verified.version.map_or(Expect::Absent, Expect::Version);
         match kv.put(OPERATOR_AUDIT, KEY_LEDGER, expect, &ledger) {
             Ok(_) => {
-                if let Err(error) = raise_hwm(kv, ledger.entry_count()) {
+                if let Err(error) = raise_hwm(kv, ledger.entry_count(), cas_attempts) {
                     return Err(AppendError {
                         error,
                         committed: Some(Box::new(entry)),

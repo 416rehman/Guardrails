@@ -124,6 +124,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             audit_archive_segment_entries: req_usize(sections, o, "audit_archive_segment_entries")?,
             ceiling_refresh_interval_ms: req_u64(sections, o, "ceiling_refresh_interval_ms")?,
             ceiling_stale_after_ms: req_u64(sections, o, "ceiling_stale_after_ms")?,
+            cas_attempts: req_usize(sections, o, "cas_attempts")?,
             support_grant_default_hours: req_u32(sections, o, "support_grant_default_hours")?,
             support_grant_max_hours: req_u32(sections, o, "support_grant_max_hours")?,
             break_glass_hours: req_u32(sections, o, "break_glass_hours")?,

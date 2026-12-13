@@ -405,6 +405,12 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             200,
             600_000,
         ),
+        (
+            "server.operator.cas_attempts",
+            u64::try_from(s.operator.cas_attempts).unwrap_or(u64::MAX),
+            1,
+            64,
+        ),
     ] {
         ensure_range(k, v, min, max)?;
     }
