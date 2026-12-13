@@ -3,6 +3,8 @@
 
 //! Data-driven schema registry (`P14`) for LLM, Realtime, and A2A providers.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -102,6 +104,8 @@ pub struct SseExtractionRules {
     pub done_event_types: Vec<String>,
     #[serde(default)]
     pub text_extractors: Vec<ConditionalPathExtractor>,
+    #[serde(default)]
+    pub text_keys: Vec<String>,
     #[serde(default)]
     pub tool_call_extractors: Vec<SseToolCallExtractor>,
     #[serde(default)]
@@ -221,6 +225,26 @@ impl ProviderSchemaRegistry {
     #[must_use]
     pub fn providers(&self) -> &[ProviderSchemaSpec] {
         &self.providers
+    }
+
+    #[must_use]
+    pub fn eventstream_text_keys(&self) -> Vec<&str> {
+        let mut seen = BTreeSet::new();
+        let mut keys = Vec::new();
+        for spec in &self.providers {
+            if spec.sse_format() != SseFormatKind::AwsEventStream {
+                continue;
+            }
+            if let Some(rules) = &spec.sse_rules {
+                for key in &rules.text_keys {
+                    let trimmed = key.trim();
+                    if !trimmed.is_empty() && seen.insert(trimmed) {
+                        keys.push(trimmed);
+                    }
+                }
+            }
+        }
+        keys
     }
 
     #[must_use]

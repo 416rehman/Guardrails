@@ -3784,11 +3784,22 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         "agent_name": "claude-code",
         "caller_program": "claude",
         "instance_token": instance_token,
-        "routes": [{
-            "route_id": "anthropic",
-            "provider": "anthropic",
-            "upstream_url": "http://127.0.0.1:19999/v1/messages"
-        }]
+        "routes": [
+            {
+                "route_id": "anthropic",
+                "provider": "anthropic",
+                "upstream_url": "http://127.0.0.1:19999/v1/messages"
+            },
+            {
+                "route_id": "anthropic-verified",
+                "provider": "anthropic",
+                "upstream_url": "http://127.0.0.1:19999/v1/messages",
+                "tenant_headers": {
+                    "x-goog-user-project": "proj-acme",
+                    "x-googapps-allowed-domains": "acme.example"
+                }
+            }
+        ]
     }))
     .expect("serialize register_session");
     ctrl_chan
@@ -3814,7 +3825,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
     let llm_body =
         r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"hello"}]}"#;
     let unverified_req = format!(
-        "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
+        "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nx-goog-user-project: proj-acme\r\nx-googapps-allowed-domains: acme.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
         llm_body.len()
     );
     let unverified_resp =
@@ -3829,14 +3840,14 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
     );
 
     let verified_req = format!(
-        "POST /t/{instance_token}/anthropic HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nx-goog-user-project: proj-acme\r\nx-googapps-allowed-domains: acme.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
+        "POST /t/{instance_token}/anthropic-verified HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_body}",
         llm_body.len()
     );
     let verified_resp =
         send_http_request(http_port, &verified_req).expect("verified proxy HTTP request");
     assert!(
         !verified_resp.contains("\"GRDR-PROXY-0003\""),
-        "verified mediated proxy headers should satisfy Cedar policy and pass daemon+engine decision: {verified_resp}"
+        "verified mediated proxy policy should satisfy Cedar policy and pass daemon+engine decision: {verified_resp}"
     );
 
     drop(daemon);

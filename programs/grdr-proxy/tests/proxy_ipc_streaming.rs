@@ -368,14 +368,11 @@ async fn ipc_client_rejects_protected_overrides_and_evaluates_signed_floor() {
         dir.join("decide.sock").to_string_lossy().into_owned()
     };
     let srv_ep = live_ep.clone();
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let srv_thread = std::thread::spawn(move || serve_one_decide_ipc(&srv_ep, ready_tx));
-    if ready_rx.recv().is_err() {
-        panic!(
-            "serve_one_decide_ipc exited before binding: {:?}",
-            srv_thread.join()
-        );
-    }
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("decide IPC test server failed before binding");
     let live_client =
         IpcProxyDecisionClient::new(Profile::User, Some(live_ep), None, Some(dir.clone()), 1_500)
             .unwrap();
@@ -400,7 +397,7 @@ fn serve_one_decide_ipc(
     };
 
     let sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
-    let sddl = format!("D:(A;;GA;;;{sid})");
+    let sddl = format!("O:{sid}D:(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
     let _ = ready_tx.send(());
     let stream = acc
