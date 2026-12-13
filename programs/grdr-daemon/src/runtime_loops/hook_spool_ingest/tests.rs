@@ -445,20 +445,48 @@ fn protected_dropbox_quarantines_hardlinks_without_wedging() {
     std::fs::write(&target_file, format!("{}\n", shim_line(10, "block"))).expect("target write");
     std::fs::hard_link(&target_file, &spool).expect("hardlink into spool");
 
-    let rejected = ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("quarantine pass");
-    assert_eq!(rejected.rejected, Some(Rejection::Untrusted));
-    assert!(fx.of_type(RECORD_TYPE).is_empty());
-    assert!(!spool.exists(), "quarantined spool moved out of dropbox");
+    #[cfg(unix)]
+    {
+        let rejected =
+            ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("quarantine pass");
+        assert_eq!(rejected.rejected, Some(Rejection::Untrusted));
+        assert!(fx.of_type(RECORD_TYPE).is_empty());
+        assert!(!spool.exists(), "quarantined spool moved out of dropbox");
 
-    let mut clean =
-        open_nofollow_file(&spool, OpenNofollowAccess::AppendCreate, 0o600).expect("open clean");
-    set_offline_spool_file_mode(&clean, true, Some(&dropbox)).expect("acl clean");
-    writeln!(clean, "{}", shim_line(11, "allow")).expect("write clean");
-    drop(clean);
+        let mut clean = open_nofollow_file(&spool, OpenNofollowAccess::AppendCreate, 0o600)
+            .expect("open clean");
+        set_offline_spool_file_mode(&clean, true, Some(&dropbox)).expect("acl clean");
+        writeln!(clean, "{}", shim_line(11, "allow")).expect("write clean");
+        drop(clean);
 
-    let next = ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("clean pass");
-    assert_eq!(next.sealed, 1);
-    assert_eq!(fx.of_type(RECORD_TYPE).len(), 1);
+        let next = ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("clean pass");
+        assert_eq!(next.sealed, 1);
+        assert_eq!(fx.of_type(RECORD_TYPE).len(), 1);
+    }
+    #[cfg(windows)]
+    {
+        assert!(ingest_hook_offline_spool(&fx.state, &fx.state_dir).is_err());
+        assert!(
+            spool.exists(),
+            "hardlinked spool rejected before entering state_dir"
+        );
+        assert!(!pending_path(&fx.state_dir, HOOK_OFFLINE_SPOOL_FILE).exists());
+        assert!(fx.of_type(RECORD_TYPE).is_empty());
+
+        let valid_bucket = offline_spool_dir(Profile::Protected, &fx.state_dir, Some("z-valid"));
+        let _valid_dir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &valid_bucket)
+            .expect("prep valid");
+        let valid_spool = valid_bucket.join(HOOK_OFFLINE_SPOOL_FILE);
+        let mut clean = open_nofollow_file(&valid_spool, OpenNofollowAccess::AppendCreate, 0o600)
+            .expect("open clean");
+        set_offline_spool_file_mode(&clean, true, Some(&dropbox)).expect("acl clean");
+        writeln!(clean, "{}", shim_line(11, "allow")).expect("write clean");
+        drop(clean);
+
+        let next = ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("clean pass");
+        assert_eq!(next.sealed, 1);
+        assert_eq!(fx.of_type(RECORD_TYPE).len(), 1);
+    }
     let _ = std::fs::remove_dir_all(&fx.base);
 }
 

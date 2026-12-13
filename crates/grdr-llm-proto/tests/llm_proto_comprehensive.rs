@@ -810,3 +810,26 @@ fn gated_decompression_charges_the_output_before_it_is_allocated() {
     assert!(matches!(refused, ProtoError::DecompressionRejected(_)));
     assert!(tight.granted <= 10_000);
 }
+
+#[test]
+fn embedded_manifest_declares_aws_eventstream_text_keys() {
+    let reg = ProviderSchemaRegistry::default_embedded().unwrap();
+    let keys = reg.eventstream_text_keys();
+    for expected in [
+        "text",
+        "content",
+        "output_text",
+        "outputText",
+        "completion",
+        "value",
+        "generation",
+        "reasoning_content",
+        "thinking",
+        "reasoning",
+    ] {
+        assert!(
+            keys.contains(&expected),
+            "missing EventStream text_keys entry `{expected}` in providers.json: {keys:?}"
+        );
+    }
+}
