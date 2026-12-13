@@ -15,6 +15,16 @@ use crate::PeerError;
 pub(crate) const SDDL_ACE_FIELDS: usize = 7;
 // Generic/standard/file-specific write, append, delete, DAC, owner, and take-control bits.
 const WIN_WRITE_ACCESS_MASK: u32 = 0x500D_0156;
+// Read+execute plus container create/append/write-EA/write-attributes permitted on Windows
+// %ProgramData% for BUILTIN\Users; excludes DELETE (0x10000), FILE_DELETE_CHILD (0x40),
+// WRITE_DAC (0x40000), WRITE_OWNER (0x80000), and Generic Write/All.
+const PROGRAM_DATA_USERS_ALLOWED_MASK: u32 = 0x0012_01BF;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectoryDaclPolicy {
+    Standard,
+    SharedProgramDataRoot,
+}
 
 pub(crate) fn build_restricted_handle_sddl(
     ace_flags: &str,
@@ -200,6 +210,39 @@ pub(crate) fn validate_dacl_sddl(
     caller_sid: Option<&str>,
     protected: bool,
 ) -> Result<(), PeerError> {
+    validate_dacl_sddl_with_policy(
+        sddl,
+        owner_sid,
+        owner_sddl_token,
+        caller_sid,
+        protected,
+        DirectoryDaclPolicy::Standard,
+    )
+}
+
+pub(crate) fn validate_program_data_root_dacl_sddl(
+    sddl: &str,
+    owner_sid: &str,
+    owner_sddl_token: Option<&str>,
+) -> Result<(), PeerError> {
+    validate_dacl_sddl_with_policy(
+        sddl,
+        owner_sid,
+        owner_sddl_token,
+        None,
+        true,
+        DirectoryDaclPolicy::SharedProgramDataRoot,
+    )
+}
+
+fn validate_dacl_sddl_with_policy(
+    sddl: &str,
+    owner_sid: &str,
+    owner_sddl_token: Option<&str>,
+    caller_sid: Option<&str>,
+    protected: bool,
+    policy: DirectoryDaclPolicy,
+) -> Result<(), PeerError> {
     if sddl.contains("NO_ACCESS_CONTROL") || !sddl.starts_with("D:") {
         return Err(PeerError::PathUnsafe(
             "DACL missing or grants unrestricted access".to_string(),
@@ -231,6 +274,11 @@ pub(crate) fn validate_dacl_sddl(
         ) {
             continue;
         }
+        if policy == DirectoryDaclPolicy::SharedProgramDataRoot
+            && is_shared_program_data_users_ace(ace_type, ace_flags, rights, trustee)
+        {
+            continue;
+        }
         if is_broad_sddl_trustee(trustee) {
             return Err(PeerError::PathUnsafe(format!(
                 "untrusted broad write ACE for principal {trustee}"
@@ -239,6 +287,79 @@ pub(crate) fn validate_dacl_sddl(
         return Err(PeerError::PathForeign);
     }
     Ok(())
+}
+
+fn has_only_container_ace_flags(flags: &str) -> bool {
+    let bytes = flags.as_bytes();
+    bytes.len().is_multiple_of(2)
+        && bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|pair| matches!(pair, b"CI" | b"NP" | b"IO" | b"ID"))
+}
+
+fn sddl_file_right_bit(token: &[u8; 2]) -> Option<u32> {
+    match token {
+        b"CC" => Some(0x0000_0001),
+        b"DC" => Some(0x0000_0002),
+        b"LC" => Some(0x0000_0004),
+        b"SW" => Some(0x0000_0008),
+        b"RP" => Some(0x0000_0010),
+        b"WP" => Some(0x0000_0020),
+        b"DT" => Some(0x0000_0040),
+        b"LO" => Some(0x0000_0080),
+        b"CR" => Some(0x0000_0100),
+        b"SD" => Some(0x0001_0000),
+        b"RC" => Some(0x0002_0000),
+        b"WD" => Some(0x0004_0000),
+        b"WO" => Some(0x0008_0000),
+        b"FA" => Some(0x001F_01FF),
+        b"FR" => Some(0x0012_0089),
+        b"FW" => Some(0x0012_0116),
+        b"FX" => Some(0x0012_00A0),
+        b"GA" => Some(0x1000_0000),
+        b"GX" => Some(0x2000_0000),
+        b"GW" => Some(0x4000_0000),
+        b"GR" => Some(0x8000_0000),
+        _ => None,
+    }
+}
+
+fn sddl_file_rights_mask(rights: &str) -> Option<u32> {
+    if rights.is_empty() {
+        return None;
+    }
+    if let Some(hex) = rights
+        .strip_prefix("0x")
+        .or_else(|| rights.strip_prefix("0X"))
+    {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    let bytes = rights.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut mask = 0u32;
+    for pair in bytes.as_chunks::<2>().0 {
+        mask |= sddl_file_right_bit(pair)?;
+    }
+    Some(mask)
+}
+
+fn is_shared_program_data_users_ace(
+    ace_type: &str,
+    ace_flags: &str,
+    rights: &str,
+    trustee: &str,
+) -> bool {
+    if ace_type != "A" || !matches!(trustee, "BU" | "S-1-5-32-545") {
+        return false;
+    }
+    if !has_only_container_ace_flags(ace_flags) {
+        return false;
+    }
+    sddl_file_rights_mask(rights).is_some_and(|mask| (mask & !PROGRAM_DATA_USERS_ALLOWED_MASK) == 0)
 }
 
 /// The body of every top-level ACE in an SDDL string. Conditional ACEs (`XA`, `ZA`, `XD`, ...)
@@ -794,5 +915,37 @@ mod tests {
         ));
         assert!(!is_privileged_os_filesystem_sid_for("S-1-5-20", &ids));
         assert!(!is_privileged_os_filesystem_sid_for("NS", &ids));
+    }
+
+    #[test]
+    fn program_data_root_dacl_allows_only_bounded_users_container_create_ace() {
+        let program_data_sddl = "D:PAI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)";
+        assert!(validate_dacl_sddl(program_data_sddl, "S-1-5-18", Some("SY"), None, true).is_err());
+        assert!(
+            validate_program_data_root_dacl_sddl(program_data_sddl, "S-1-5-18", Some("SY")).is_ok()
+        );
+        let numeric_bu =
+            "D:PAI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;0x116;;;S-1-5-32-545)";
+        assert!(validate_program_data_root_dacl_sddl(numeric_bu, "S-1-5-18", Some("SY")).is_ok());
+
+        for dangerous in [
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;DCLCDTRP;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;DCLCRPCRSD;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;DCLCRPCRWD;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;DCLCRPCRWO;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;FA;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;GW;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;0x156;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;0x10116;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;DCLCRPCR;;;BU)",
+            "D:PAI(A;OICI;FA;;;SY)(XA;CI;DCLCRPCR;;;BU;(Exists x))",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;DCLCRPCR;;;WD)",
+            "D:PAI(A;OICI;FA;;;SY)(A;CI;DCLCRPCR;;;AU)",
+        ] {
+            assert!(
+                validate_program_data_root_dacl_sddl(dangerous, "S-1-5-18", Some("SY")).is_err(),
+                "must fail closed on dangerous ProgramData ACL: {dangerous}"
+            );
+        }
     }
 }

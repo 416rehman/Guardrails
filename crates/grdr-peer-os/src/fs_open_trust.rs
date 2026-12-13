@@ -303,9 +303,33 @@ pub fn verify_open_dir_trust(
             continue;
         }
         let anc_handle = crate::fs_open::open_nofollow_dir(anc)?;
-        crate::win_peer::verify_windows_path_security(anc_handle.as_handle(), protected)?;
+        if is_verified_windows_program_data_ancestor(anc, &anc_handle) {
+            crate::win_acl::verify_windows_program_data_ancestor_security(anc_handle.as_handle())?;
+        } else {
+            crate::win_peer::verify_windows_path_security(anc_handle.as_handle(), protected)?;
+        }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_verified_windows_program_data_ancestor(anc: &Path, anc_handle: &File) -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+
+    if !anc
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("ProgramData"))
+    {
+        return false;
+    }
+    let Some(anc_nt) = crate::win_tcb_trust::final_path_by_handle(
+        anc_handle.as_raw_handle(),
+        crate::win_tcb_trust::VOLUME_NAME_NT,
+    ) else {
+        return false;
+    };
+    crate::win_tcb_trust::expected_program_data_nt_path()
+        .is_ok_and(|expected| anc_nt.eq_ignore_ascii_case(&expected))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -456,5 +480,39 @@ mod tests {
             format_dir_path_error(&foreign_err),
             PeerError::PathUnsafe(foreign_err.to_string())
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_program_data_root_fails_as_leaf_and_validates_live_os_dacl() {
+        let pd_env = std::env::var_os("ProgramData")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+        let pd_handle =
+            crate::fs_open::open_nofollow_dir(&pd_env).expect("open live ProgramData dir");
+        assert!(super::is_verified_windows_program_data_ancestor(
+            &pd_env, &pd_handle
+        ));
+        assert!(super::verify_open_dir_trust(&pd_handle, &pd_env, true).is_err());
+        {
+            use std::os::windows::io::AsHandle as _;
+            crate::win_acl::verify_windows_program_data_ancestor_security(pd_handle.as_handle())
+                .expect("live Windows ProgramData ancestor ACL should pass bounded policy");
+        }
+
+        let fake_root = std::env::temp_dir().join(format!(
+            "grdr-fake-pd-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7().simple()
+        ));
+        let fake_pd = fake_root.join("ProgramData");
+        let fake_child = fake_pd.join("grdr");
+        std::fs::create_dir_all(&fake_child).expect("create fake ProgramData subtree");
+        let fake_pd_handle = crate::fs_open::open_nofollow_dir(&fake_pd).expect("open fake pd");
+        assert!(!super::is_verified_windows_program_data_ancestor(
+            &fake_pd,
+            &fake_pd_handle
+        ));
+        let _ = std::fs::remove_dir_all(&fake_root);
     }
 }

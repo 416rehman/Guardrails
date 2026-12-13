@@ -238,7 +238,7 @@ fn prepare_unix_socket_parent(
 }
 
 const fn unix_socket_mode(service: EndpointServiceKind, profile: Profile, macos_host: bool) -> u32 {
-    if profile != Profile::Protected {
+    if !matches!(profile, Profile::Protected) {
         return 0o600;
     }
     match service {
