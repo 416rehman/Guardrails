@@ -38,6 +38,29 @@ pub enum ProvenanceSource {
     Unverified,
 }
 
+/// The Kubernetes identity of a container-origin action. The node
+/// that observed it is the device; the pod is a workload on that device, never a device itself.
+/// `pod_uid` identifies the pod; `pod` is its name, which repeats across restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workload {
+    pub cluster: String,
+    #[serde(default)]
+    pub cluster_uid: String,
+    pub node: String,
+    pub namespace: String,
+    pub pod: String,
+    #[serde(default)]
+    pub pod_uid: String,
+    pub container_name: String,
+    pub container_id: String,
+    pub image_digest: String,
+    pub runtime_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spiffe_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecondaryAction {
     pub command: String,
@@ -79,6 +102,8 @@ pub struct ActionAttempt {
     pub skill_used: Option<String>,
     #[serde(default)]
     pub compaction: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<Box<Workload>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attributes: BTreeMap<String, String>,
 }
@@ -139,6 +164,7 @@ impl Default for ActionAttempt {
             secondary_actions: Vec::new(),
             skill_used: None,
             compaction: false,
+            workload: None,
             attributes: BTreeMap::new(),
         }
     }
