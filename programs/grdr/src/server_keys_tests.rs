@@ -117,6 +117,8 @@ fn args(site: &Site, phase: CeremonyPhase) -> KeysCeremonyArgs {
         keys: site.keys.clone(),
         threshold: 1,
         expires_days: Some(365),
+        env_keys: Vec::new(),
+        contribution_digests: Vec::new(),
         out: None,
         out_dir: None,
         json: false,
@@ -1027,7 +1029,7 @@ fn run_sign_refuses_online_keys_on_a_project_root() {
     .unwrap();
     let sig_out = site.base.join("proj-root.sig.json");
     let err = run_keys_ceremony(&KeysCeremonyArgs {
-        kind: None,
+        kind: Some(CeremonyKindCli::Project),
         ceremony_id: "proj-c1".into(),
         role: Some("release-signer-root".into()),
         environment: Some("env-a".into()),

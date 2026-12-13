@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use grdr_crypto::SigningKeypair;
 use grdr_update::{
     CeremonyContribution, DEPLOYMENT_ONLINE_ROLES, FreshnessVouchRequest, OnlineKeyContribution,
-    RootDraft, SignatureAlgorithm, SnapshotMetadata, TufRole, TufRootKind, UpdateError,
-    combine_draft, contribute, draft_deployment_root, draft_project_root, issue_freshness_vouch,
-    sign_draft, tuf_role_name,
+    RootDraft, SignDraftRequest, SignatureAlgorithm, SnapshotMetadata, TufRole, TufRootKind,
+    UpdateError, combine_draft, contribute, draft_deployment_root, draft_project_root,
+    issue_freshness_vouch, sign_draft, tuf_role_name,
 };
 use jiff::Timestamp;
 
@@ -78,6 +78,35 @@ fn draft(f: &Fixture, online: &[OnlineKeyContribution]) -> Result<RootDraft, Upd
     draft_deployment_root(CEREMONY, &f.contributions, online, 1, later(365), now())
 }
 
+fn sign_custodian(
+    draft: &RootDraft,
+    expected: &RootDraft,
+    f: &Fixture,
+    idx: usize,
+) -> Result<grdr_update::DraftSignature, UpdateError> {
+    let role = format!("custodian-{idx}");
+    let env = format!("site-{idx}");
+    let contrib = f
+        .contributions
+        .get(idx)
+        .ok_or_else(|| UpdateError::MalformedMetadata(format!("missing contribution {idx}")))?;
+    let keypair = f
+        .custodians
+        .get(idx)
+        .ok_or_else(|| UpdateError::MalformedMetadata(format!("missing custodian {idx}")))?;
+    let digests = BTreeMap::from([(role.clone(), contrib.sha256()?)]);
+    sign_draft(&SignDraftRequest {
+        draft,
+        expected,
+        role: &role,
+        environment: &env,
+        keypair,
+        now: now(),
+        expires_days: 365,
+        env_contribution_digests: &digests,
+    })
+}
+
 #[test]
 fn custodians_hold_the_root_and_each_online_role_its_own_key() {
     let f = fixture();
@@ -90,7 +119,7 @@ fn custodians_hold_the_root_and_each_online_role_its_own_key() {
         assert_eq!(r.threshold, 1);
         assert!(!root_role.key_ids.contains(&kp.key_id().to_owned()));
     }
-    let sig = sign_draft(&d, &d, "custodian-0", "site-0", &f.custodians[0]).unwrap();
+    let sig = sign_custodian(&d, &d, &f, 0).unwrap();
     let bundle = combine_draft(&d, &[sig], now()).unwrap();
     let online_entries: Vec<_> = bundle
         .transcript
@@ -143,8 +172,25 @@ fn an_online_key_cannot_sign_the_root() {
     let f = fixture();
     let d = draft(&f, &f.online_keys).unwrap();
     let fleet = &f.online[&TufRole::Fleet];
-    assert!(sign_draft(&d, &d, "fleet", "local", fleet).is_err());
-    let mut forged = sign_draft(&d, &d, "custodian-0", "site-0", &f.custodians[0]).unwrap();
+    let fleet_digest = contribute(CEREMONY, TufRootKind::Deployment, "fleet", "local", fleet)
+        .unwrap()
+        .sha256()
+        .unwrap();
+    let fleet_digests = BTreeMap::from([("fleet".to_owned(), fleet_digest)]);
+    assert!(
+        sign_draft(&SignDraftRequest {
+            draft: &d,
+            expected: &d,
+            role: "fleet",
+            environment: "local",
+            keypair: fleet,
+            now: now(),
+            expires_days: 365,
+            env_contribution_digests: &fleet_digests,
+        })
+        .is_err()
+    );
+    let mut forged = sign_custodian(&d, &d, &f, 0).unwrap();
     forged.signature.keyid = fleet.key_id().into();
     assert!(combine_draft(&d, &[forged], now()).is_err());
 }
@@ -157,7 +203,7 @@ fn a_swapped_online_key_changes_the_draft_the_custodian_agreed_to() {
     let rogue = SigningKeypair::generate().unwrap();
     swapped_keys[0] = online_key(swapped_keys[0].role, &rogue);
     let swapped = draft(&f, &swapped_keys).unwrap();
-    assert!(sign_draft(&swapped, &agreed, "custodian-0", "site-0", &f.custodians[0]).is_err());
+    assert!(sign_custodian(&swapped, &agreed, &f, 0).is_err());
 }
 
 #[test]
@@ -235,7 +281,7 @@ fn a_draft_must_state_its_online_keys_and_nothing_unknown() {
 fn tampering_draft_online_keys_between_sign_and_combine_is_refused() {
     let f = fixture();
     let d = draft(&f, &f.online_keys).unwrap();
-    let sig = sign_draft(&d, &d, "custodian-0", "site-0", &f.custodians[0]).unwrap();
+    let sig = sign_custodian(&d, &d, &f, 0).unwrap();
 
     let mut swapped_custody = d.clone();
     swapped_custody.online_keys[0].custody = "openbao_transit".into();
@@ -261,15 +307,11 @@ fn tampering_draft_online_keys_between_sign_and_combine_is_refused() {
     let rogue = SigningKeypair::generate().unwrap();
     swapped_key.online_keys[0].key_id = rogue.key_id().into();
     swapped_key.online_keys[0].public_key_b64 = rogue.public_key_b64();
-    let rogue_sig = sign_draft(
-        &swapped_key,
-        &swapped_key,
-        "custodian-0",
-        "site-0",
-        &f.custodians[0],
-    )
-    .unwrap();
-    assert!(combine_draft(&swapped_key, &[rogue_sig], now()).is_err());
+    assert!(matches!(
+        sign_custodian(&swapped_key, &swapped_key, &f, 0),
+        Err(UpdateError::MixAndMatchDetected(_))
+    ));
+    assert!(combine_draft(&swapped_key, std::slice::from_ref(&sig), now()).is_err());
 }
 
 #[test]
@@ -287,21 +329,36 @@ fn project_draft_with_online_keys_is_refused_in_combine() {
         pk_map.insert(k.role, kp);
     }
     let mut proj_draft = draft_project_root(CEREMONY, &contribs, later(365), now()).unwrap();
-    let s1 = sign_draft(
-        &proj_draft,
-        &proj_draft,
-        "release-signer-root",
-        "env-a",
-        &pk_map["release-signer-root"],
-    )
+    let env_digests = |env_name: &str| -> BTreeMap<String, String> {
+        contribs
+            .iter()
+            .filter(|c| c.environment == env_name)
+            .map(|c| (c.role.clone(), c.sha256().unwrap()))
+            .collect()
+    };
+    let s1_digests = env_digests("env-a");
+    let s2_digests = env_digests("env-b");
+    let s1 = sign_draft(&SignDraftRequest {
+        draft: &proj_draft,
+        expected: &proj_draft,
+        role: "release-signer-root",
+        environment: "env-a",
+        keypair: &pk_map["release-signer-root"],
+        now: now(),
+        expires_days: 365,
+        env_contribution_digests: &s1_digests,
+    })
     .unwrap();
-    let s2 = sign_draft(
-        &proj_draft,
-        &proj_draft,
-        "rebuilder-root",
-        "env-b",
-        &pk_map["rebuilder-root"],
-    )
+    let s2 = sign_draft(&SignDraftRequest {
+        draft: &proj_draft,
+        expected: &proj_draft,
+        role: "rebuilder-root",
+        environment: "env-b",
+        keypair: &pk_map["rebuilder-root"],
+        now: now(),
+        expires_days: 365,
+        env_contribution_digests: &s2_digests,
+    })
     .unwrap();
     proj_draft.online_keys = f.online_keys;
     assert!(combine_draft(&proj_draft, &[s1, s2], now()).is_err());
