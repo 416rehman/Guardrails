@@ -12,24 +12,31 @@ use std::process::Command;
 pub fn install_parent_death_signal(cmd: &mut Command) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::process::CommandExt;
-
-        let expected_parent_pid = std::process::id();
-        #[allow(
-            unsafe_code,
-            reason = "register fork pre_exec hook to arm PR_SET_PDEATHSIG in supervised child"
-        )]
-        // SAFETY: closure runs post-fork pre-exec in child and invokes only async-signal-safe prctl/getppid.
-        unsafe {
-            cmd.pre_exec(move || apply_linux_parent_death_signal(expected_parent_pid));
-        }
-        Ok(())
+        install_parent_death_signal_for_pid(cmd, std::process::id())
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = cmd;
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn install_parent_death_signal_for_pid(
+    cmd: &mut Command,
+    expected_parent_pid: u32,
+) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    #[allow(
+        unsafe_code,
+        reason = "register fork pre_exec hook to arm PR_SET_PDEATHSIG in supervised child"
+    )]
+    // SAFETY: closure runs post-fork pre-exec in child and invokes only async-signal-safe syscalls with zero-allocation error paths.
+    unsafe {
+        cmd.pre_exec(move || apply_linux_parent_death_signal(expected_parent_pid));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -48,11 +55,13 @@ fn apply_linux_parent_death_signal(expected_parent_pid: u32) -> io::Result<()> {
     if prctl_rc != 0 {
         return Err(io::Error::last_os_error());
     }
+    verify_parent_pid_match(current_ppid, expected_parent_pid)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_parent_pid_match(current_ppid: libc::pid_t, expected_parent_pid: u32) -> io::Result<()> {
     if u32::try_from(current_ppid).ok() != Some(expected_parent_pid) {
-        return Err(io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            "parent exited before PR_SET_PDEATHSIG was armed",
-        ));
+        return Err(io::Error::from_raw_os_error(libc::EPIPE));
     }
     Ok(())
 }
@@ -77,5 +86,36 @@ mod tests {
         install_parent_death_signal(&mut cmd).expect("arm parent-death signal");
         let status = cmd.status().expect("spawn child after arming parent-death");
         assert!(status.success(), "child status: {status}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn verify_parent_pid_match_returns_zero_alloc_epipe_on_mismatch() {
+        use std::io::ErrorKind;
+
+        assert!(super::verify_parent_pid_match(4242, 4242).is_ok());
+
+        for (ppid, expected) in [(1, 4242), (-1, 4242), (4243, 4242)] {
+            let err = super::verify_parent_pid_match(ppid, expected)
+                .expect_err("mismatched parent pid must fail");
+            assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+            assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pre_exec_parent_death_signal_fails_with_epipe_when_parent_pid_mismatches() {
+        use std::io::ErrorKind;
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        super::install_parent_death_signal_for_pid(&mut cmd, 0)
+            .expect("arm parent-death signal with mismatched parent pid");
+        let err = cmd
+            .status()
+            .expect_err("mismatched expected parent pid must fail in pre_exec");
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+        assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
     }
 }

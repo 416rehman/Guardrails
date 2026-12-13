@@ -24,7 +24,7 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-const VOLUME_NAME_NT: u32 = 0x2;
+pub(crate) const VOLUME_NAME_NT: u32 = 0x2;
 /// System32 reached through the global `\SystemRoot` link, so a drive letter the caller's own
 /// session has remapped cannot send a read somewhere else.
 const GLOBAL_SYSTEM_ROOT: &str = r"\\?\GLOBALROOT\SystemRoot";
@@ -78,12 +78,12 @@ pub(crate) struct ByHandleFileInformation {
     ft_creation_time: FILETIME,
     ft_last_access_time: FILETIME,
     ft_last_write_time: FILETIME,
-    dw_volume_serial_number: u32,
+    pub(crate) dw_volume_serial_number: u32,
     n_file_size_high: u32,
     n_file_size_low: u32,
     pub(crate) n_number_of_links: u32,
-    n_file_index_high: u32,
-    n_file_index_low: u32,
+    pub(crate) n_file_index_high: u32,
+    pub(crate) n_file_index_low: u32,
 }
 
 #[repr(C)]

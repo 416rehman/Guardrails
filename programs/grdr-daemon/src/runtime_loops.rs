@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Trusted sibling binary discovery, `grdr-proxy` supervision, and jittered
+//! `grdr-proxy` supervision, and jittered
 //! scheduler ticks for discovery, uplink check-in, spool flush, offline hook spool ingest, and
 //! updater handover.
 
@@ -24,7 +24,9 @@ mod proxy_slot;
 mod worker_discovery;
 
 pub(crate) use self::proxy_slot::{ProxyProcessSlot, ProxyRestartSpec};
-pub(crate) use self::worker_discovery::{WorkerOverrides, resolve_worker_bins};
+pub(crate) use self::worker_discovery::{
+    WorkerOverrides, discover_trusted_worker_for_state_dir, resolve_worker_bins,
+};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
