@@ -26,6 +26,8 @@ folders = [
   "programs",
   "programs/*",
   "rfcs",
+  "resources",
+  "resources/docs",
   "scripts",
   "sdk",
   "security",

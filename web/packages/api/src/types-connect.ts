@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import type { Mode, Verdict } from "./types";
+import type { ConfigOption } from "./types-surfaces";
 
 export type ConfirmationClass = "none" | "consequence" | "typed" | "propose" | "quorum";
 
@@ -88,6 +92,11 @@ export interface ConnectConfigResponse {
   deployment_keys: DeploymentKey[];
   otlp: OtlpFanoutConfig;
   integrations: IntegrationEntry[];
+  deployment_key_profile_options?: ConfigOption[];
+  default_key_profile?: string;
+  default_key_wave?: string;
+  default_key_max_uses?: number;
+  default_key_ttl_days?: number;
 }
 
 export type BrowserDlpClass = "file_upload" | "paste_secret" | "source_code" | "customer_pii";

@@ -10,10 +10,14 @@
 
 use std::fmt;
 
+use grdr_schema::brand::load_embedded_brand_display;
+
 use crate::endpoint::{PlatformKind, endpoint_service_from_slug, protected_unix_socket_path};
 
 const TOKEN_OPEN: &str = "@socket:";
 const TOKEN_CLOSE: char = '@';
+const TOKEN_PRODUCT_NAME: &str = "@PRODUCT_NAME@";
+const TOKEN_DAEMON_BIN: &str = "@DAEMON_BIN@";
 
 /// One generated unit: the template and output paths relative to the repository root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +26,19 @@ pub struct SocketUnitTemplate {
     pub output: &'static str,
     pub platform: PlatformKind,
 }
+
+/// Target install layout when rendering the systemd user unit template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserServiceLayout {
+    SystemPackage,
+    UserInstall,
+}
+
+pub const USER_SERVICE_UNIT_TEMPLATE: SocketUnitTemplate = SocketUnitTemplate {
+    template: "deploy/packaging/systemd/user/grdr-daemon.service.in",
+    output: "deploy/packaging/systemd/user/grdr-daemon.service",
+    platform: PlatformKind::Linux,
+};
 
 pub const SOCKET_UNIT_TEMPLATES: [SocketUnitTemplate; 3] = [
     SocketUnitTemplate {
@@ -46,6 +63,8 @@ pub enum SocketTemplateError {
     UnknownService(String),
     NoUnixSocket(String),
     Unterminated,
+    MissingToken(&'static str),
+    BrandMetadata(String),
 }
 
 impl fmt::Display for SocketTemplateError {
@@ -59,11 +78,48 @@ impl fmt::Display for SocketTemplateError {
                 )
             }
             Self::Unterminated => write!(f, "GRDR-WIRE-0042: unterminated `@socket:` token"),
+            Self::MissingToken(token) => write!(f, "unit template missing required token {token}"),
+            Self::BrandMetadata(detail) => write!(f, "failed loading brand metadata: {detail}"),
         }
     }
 }
 
 impl std::error::Error for SocketTemplateError {}
+
+/// Render the systemd user service unit template using explicit display name and binary path.
+pub fn render_user_service_template_with(
+    template: &str,
+    product_name: &str,
+    daemon_bin: &str,
+) -> Result<String, SocketTemplateError> {
+    if !template.contains(TOKEN_PRODUCT_NAME) {
+        return Err(SocketTemplateError::MissingToken(TOKEN_PRODUCT_NAME));
+    }
+    if !template.contains(TOKEN_DAEMON_BIN) {
+        return Err(SocketTemplateError::MissingToken(TOKEN_DAEMON_BIN));
+    }
+    Ok(template
+        .replace(TOKEN_PRODUCT_NAME, product_name)
+        .replace(TOKEN_DAEMON_BIN, daemon_bin))
+}
+
+/// Render the systemd user service unit template from embedded brand metadata for `layout`.
+pub fn render_user_service_template(
+    template: &str,
+    layout: UserServiceLayout,
+) -> Result<String, SocketTemplateError> {
+    let brand = load_embedded_brand_display().map_err(SocketTemplateError::BrandMetadata)?;
+    let daemon_bin = match layout {
+        UserServiceLayout::SystemPackage => format!("/usr/bin/{}-daemon", brand.namespace),
+        UserServiceLayout::UserInstall => {
+            format!(
+                "%h/.local/share/{}/bin/{}-daemon",
+                brand.namespace, brand.namespace
+            )
+        }
+    };
+    render_user_service_template_with(template, &brand.product_name, &daemon_bin)
+}
 
 pub fn render_socket_template(
     template: &str,
