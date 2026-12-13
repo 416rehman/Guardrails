@@ -4840,7 +4840,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/hook_spool_claim.rs"
 symbol = "claim_spool_pinned"
-lines = "67-185"
+lines = "75-195"
 invariant = "Uses O_NOFOLLOW open directory fds with NUL-terminated CString filenames on openat, fstatat(AT_SYMLINK_NOFOLLOW), unlinkat, and renameat; wraps newly returned lock_fd immediately in File via FromRawFd."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -4853,3 +4853,30 @@ lines = "6-16"
 invariant = "Compile-time extern C function-pointer type check inside macro_rules! abi_fn so both safe and unsafe ABI exports typecheck; expands no unsafe operations and crate enforces forbid(unsafe_code)."
 owner = "core"
 verification = ["cargo test -p grdr-cabi-testkit --locked"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/fs_open_win.rs"
+symbol = "windows_handle_identity"
+lines = "163-197"
+invariant = "Validates File raw HANDLE is non-null and not INVALID_HANDLE_VALUE, passes stack POD ByHandleFileInformation to GetFileInformationByHandle, and resolves final NT path via final_path_by_handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/fs_open_win.rs"
+symbol = "windows_rename_handle_into_dir"
+lines = "199-259"
+invariant = "Validates single-segment filename and non-null non-INVALID file and dst_dir handles, resolves pinned dst_dir kernel DOS path via GetFinalPathNameByHandleW, allocates 8-byte aligned Vec<u64> sized >= max(sizeof(FILE_RENAME_INFO), offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + 2), populates ReplaceIfExists = 1 and null RootDirectory, copies exact UTF-16 length without overlap, and passes exact buffer size to SetFileInformationByHandle(FileRenameInfo)."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/fs_open_win.rs"
+symbol = "windows_set_dispose_on_close"
+lines = "261-295"
+invariant = "Validates non-null non-INVALID HANDLE and passes stack POD FILE_DISPOSITION_INFO (DeleteFile 1 or 0) of exact size_of::<FILE_DISPOSITION_INFO>() to SetFileInformationByHandle(FileDispositionInfo)."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
