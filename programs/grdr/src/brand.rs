@@ -6,6 +6,7 @@
 //! and OS peer / Unix path verification helpers for `grdr`.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use grdr_ipc_os::LocalEndpointAddress;
@@ -20,7 +21,7 @@ use grdr_wire::limits::{EmbeddedLimits, embedded_limits};
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile};
 
-const BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
+static LOADED_BRAND: OnceLock<Result<LoadedBrand, String>> = OnceLock::new();
 
 #[cfg(unix)]
 pub(crate) type PeerHoldGuard = Option<grdr_peer_os::unix_peer::UnixPeerHold>;
@@ -43,6 +44,24 @@ pub(crate) enum IpcCallError {
     Refused(String),
     Unreachable(String),
     FailClosed(String),
+}
+
+struct LoadedBrand {
+    namespace: String,
+    product_name: String,
+    short_name: String,
+    #[cfg(windows)]
+    windows_daemon_service: String,
+    #[cfg(windows)]
+    windows_data_dir: String,
+    #[cfg(target_os = "macos")]
+    macos_daemon_label: String,
+    #[cfg(target_os = "macos")]
+    macos_agent_label: String,
+    #[cfg(target_os = "linux")]
+    linux_systemd_unit_prefix: String,
+    #[cfg(windows)]
+    scm_service_names: Vec<String>,
 }
 
 pub(crate) struct BrandPaths {
@@ -88,37 +107,13 @@ impl IpcCallError {
 }
 
 pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
-    let short_name = require_toml_value("identity", "short_name")?;
-    let product_name = require_toml_value("identity", "product_name")?;
-    let namespace = require_toml_value("identity", "namespace")?;
-    #[cfg(windows)]
-    let windows_daemon_service = require_toml_value("os_identity", "windows_daemon_service")?;
-    #[cfg(windows)]
-    let windows_data_dir = require_toml_value("os_identity", "windows_data_dir")?;
-    #[cfg(target_os = "macos")]
-    let macos_daemon_label = require_toml_value("os_identity", "macos_daemon_label")?;
-    #[cfg(target_os = "macos")]
-    let macos_agent_label = require_toml_value("os_identity", "macos_agent_label")?;
-    #[cfg(target_os = "linux")]
-    let linux_systemd_unit_prefix = require_toml_value("os_identity", "linux_systemd_unit_prefix")?;
-
-    if short_name != BRAND_SHORT_NAME || product_name != BRAND_NAME {
-        return Err(format!(
-            "GRDR-CLI-0001: embedded brand.toml disagrees with grdr_strings ({short_name} vs {BRAND_SHORT_NAME})"
-        ));
-    }
+    let loaded = LOADED_BRAND
+        .get_or_init(load_embedded_brand)
+        .as_ref()
+        .map_err(Clone::clone)?;
 
     #[cfg(any(target_os = "linux", test))]
-    let short_lower = short_name.to_ascii_lowercase();
-    #[cfg(windows)]
-    let scm_service_names = {
-        let handover_name = format!("{short_name}Handover");
-        vec![
-            windows_daemon_service.to_owned(),
-            short_name.to_owned(),
-            handover_name,
-        ]
-    };
+    let short_lower = loaded.short_name.to_ascii_lowercase();
     #[cfg(any(target_os = "linux", test))]
     let linux_protected_dirs = [
         PathBuf::from(format!("/run/{short_lower}")),
@@ -131,25 +126,64 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     };
 
     Ok(BrandPaths {
-        namespace,
-        product_name,
-        short_name,
+        namespace: loaded.namespace.as_str(),
+        product_name: loaded.product_name.as_str(),
+        short_name: loaded.short_name.as_str(),
         #[cfg(windows)]
-        windows_daemon_service,
+        windows_daemon_service: loaded.windows_daemon_service.as_str(),
         #[cfg(windows)]
-        windows_data_dir,
+        windows_data_dir: loaded.windows_data_dir.as_str(),
         #[cfg(target_os = "macos")]
-        macos_daemon_label,
+        macos_daemon_label: loaded.macos_daemon_label.as_str(),
         #[cfg(target_os = "macos")]
-        macos_agent_label,
+        macos_agent_label: loaded.macos_agent_label.as_str(),
         #[cfg(target_os = "linux")]
-        linux_systemd_unit_prefix,
+        linux_systemd_unit_prefix: loaded.linux_systemd_unit_prefix.as_str(),
         #[cfg(windows)]
-        scm_service_names,
+        scm_service_names: loaded.scm_service_names.clone(),
         #[cfg(any(target_os = "linux", test))]
         linux_protected_dirs,
         #[cfg(target_os = "macos")]
         macos_protected_dirs,
+    })
+}
+
+fn load_embedded_brand() -> Result<LoadedBrand, String> {
+    let display = grdr_schema::load_embedded_brand_display()
+        .map_err(|e| format!("GRDR-CLI-0001: failed loading brand display metadata: {e}"))?;
+    let _dirs = grdr_schema::brand_data_dirs()
+        .ok_or_else(|| "GRDR-CLI-0001: brand manifest names no data directory".to_owned())?;
+    let ids = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+        .map_err(|e| format!("GRDR-CLI-0001: failed loading Windows identities: {e}"))?;
+    let _windows_daemon_service = ids
+        .daemon()
+        .map(|daemon| daemon.service_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| "GRDR-CLI-0001: missing Windows daemon service declaration".to_owned())?;
+
+    if display.short_name != BRAND_SHORT_NAME || display.product_name != BRAND_NAME {
+        return Err(format!(
+            "GRDR-CLI-0001: embedded brand.toml disagrees with grdr_strings ({} vs {BRAND_SHORT_NAME})",
+            display.short_name
+        ));
+    }
+
+    Ok(LoadedBrand {
+        namespace: display.namespace,
+        product_name: display.product_name,
+        short_name: display.short_name,
+        #[cfg(windows)]
+        windows_daemon_service: _windows_daemon_service,
+        #[cfg(windows)]
+        windows_data_dir: _dirs.windows_data_dir,
+        #[cfg(target_os = "macos")]
+        macos_daemon_label: display.macos_daemon_label,
+        #[cfg(target_os = "macos")]
+        macos_agent_label: display.macos_agent_label,
+        #[cfg(target_os = "linux")]
+        linux_systemd_unit_prefix: display.linux_systemd_unit_prefix,
+        #[cfg(windows)]
+        scm_service_names: ids.scm_daemon_probe_names(),
     })
 }
 
@@ -488,40 +522,6 @@ fn current_uid() -> u32 {
 #[cfg(unix)]
 fn current_gid() -> u32 {
     grdr_peer_os::unix_peer::current_effective_ids().map_or(u32::MAX, |ids| ids.1)
-}
-
-fn require_toml_value(section: &str, key: &str) -> Result<&'static str, String> {
-    read_toml_value(section, key)
-        .filter(|val| !val.trim().is_empty())
-        .ok_or_else(|| format!("GRDR-CLI-0001: missing `{section}.{key}` in embedded brand.toml"))
-}
-
-fn read_toml_value(section: &str, key: &str) -> Option<&'static str> {
-    let mut current_section = "";
-    for raw_line in BRAND_TOML.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            current_section = sec.trim();
-            continue;
-        }
-        if current_section != section {
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        if lhs.trim() != key {
-            continue;
-        }
-        let val = rhs.trim();
-        if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            return Some(inner);
-        }
-    }
-    None
 }
 
 #[cfg(test)]

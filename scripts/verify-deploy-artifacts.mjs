@@ -206,7 +206,7 @@ brand = tomls["contracts/interface/brand/brand.toml"]
 assert brand["schema"] == "grdr.brand.v1alpha1"
 assert brand["identity"]["namespace"] == "grdr"
 assert brand["legal"]["copyright_holder"] == "The Guardrails ADR Authors"
-assert brand["os_identity"]["windows_msi_upgrade_code"] in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
+assert "$(var.WindowsMsiUpgradeCode)" in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
 
 limits = tomls["contracts/limits.toml"]
 for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
@@ -805,8 +805,11 @@ function checkPackagingUnits(errors) {
   if (wxsServiceInstallCount !== decl.services.length || wxsServiceSidCount !== decl.services.length) {
     errors.push("deploy/packaging/wix/Package.wxs: ServiceInstall and ServiceConfig ServiceSid count must match grdr-services.json");
   }
-  if (/\b(?:Account|Name|User|ServiceSid)="(?:LocalSystem|NT SERVICE\\|grdr-daemon|grdr-engine|grdr-uplink|grdr-proxy|restricted|unrestricted)/.test(wxs)) {
-    errors.push("deploy/packaging/wix/Package.wxs: must derive service names, accounts, and SID types from generated .wxi");
+  if (/\b(?:Account|Name|User|ServiceSid)="(?:LocalSystem|NT SERVICE\\|grdr-daemon|grdr-engine|grdr-uplink|grdr-proxy|restricted|unrestricted)/.test(wxs)
+    || /worker-service-aces\.wxi/.test(wxs)
+    || wxs.includes('Name="Guardrails ADR"')
+    || wxs.includes('Manufacturer="Loonaro"')) {
+    errors.push("deploy/packaging/wix/Package.wxs: must derive service names, accounts, SID types, brand metadata, and per-service ACEs from generated .wxi");
   }
   if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
     errors.push('deploy/packaging/wix/Package.wxs: Feature Core must require Level="1" AllowAbsent="no"');

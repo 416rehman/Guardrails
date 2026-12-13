@@ -374,15 +374,24 @@ class DeployManifestTests(unittest.TestCase):
             "core-statedir-aces.wxi",
             "proxy-datadir-aces.wxi",
             "daemon-service-aces.wxi",
-            "worker-service-aces.wxi",
+            "engine-service-aces.wxi",
+            "uplink-service-aces.wxi",
+            "proxy-service-aces.wxi",
         ):
             self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
+        self.assertNotIn("worker-service-aces.wxi", wxs_text)
 
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {
             "w": "http://wixtoolset.org/schemas/v4/wxs",
             "util": "http://wixtoolset.org/schemas/v4/wxs/util",
         }
+        pkg_el = wxs_tree.find("w:Package", ns)
+        self.assertEqual(pkg_el.attrib["Name"], "$(var.ProductName)")
+        self.assertEqual(pkg_el.attrib["Manufacturer"], "$(var.Manufacturer)")
+        self.assertEqual(pkg_el.attrib["UpgradeCode"], "$(var.WindowsMsiUpgradeCode)")
+        install_dir = wxs_tree.find(".//w:Directory[@Id='INSTALLDIR']", ns)
+        self.assertEqual(install_dir.attrib["Name"], "$(var.WindowsProgramDir)")
         svc_installs = wxs_tree.findall(".//w:ServiceInstall", ns)
         self.assertEqual(
             [el.attrib["Name"] for el in svc_installs],
@@ -448,7 +457,19 @@ class DeployManifestTests(unittest.TestCase):
                     r'<\?define\s+(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')\s*\?>', wxi_text
                 )
             }
+            self.assertEqual(flat_defines["ProductName"], brand["identity"]["product_name"])
+            self.assertEqual(flat_defines["ProductShortName"], brand["identity"]["short_name"])
+            self.assertEqual(flat_defines["Manufacturer"], brand["identity"]["publisher"])
+            self.assertEqual(flat_defines["WindowsMsiUpgradeCode"], os_id["windows_msi_upgrade_code"])
+            self.assertEqual(flat_defines["WindowsProgramDir"], os_id["windows_program_dir"])
             self.assertEqual(flat_defines["WindowsDataDir"], os_id["windows_data_dir"])
+            self.assertEqual(flat_defines["WindowsProductRegistryKey"], r"SOFTWARE\GuardrailsADR")
+            self.assertEqual(
+                flat_defines["WindowsWslPluginRegistryKey"],
+                win_svc["wsl_plugin"]["registry_key"].removeprefix("HKLM\\"),
+            )
+            self.assertEqual(flat_defines["WindowsWslPluginDll"], win_svc["wsl_plugin"]["dll_name"])
+            self.assertEqual(flat_defines["WindowsTrayRunName"], "GuardrailsADRTray")
             for svc in win_svc["services"]:
                 p = svc["var_prefix"]
                 svc_name = os_id[svc["brand_key"]]
@@ -470,6 +491,9 @@ class DeployManifestTests(unittest.TestCase):
             )
             proxy_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
+            for svc in win_svc["services"]:
+                svc_aces = ET.parse(pathlib.Path(tmpdir) / f"{svc['role']}-service-aces.wxi").findall("util:PermissionEx", ns)
+                self.assertGreaterEqual(len(svc_aces), 2, f"{svc['role']}-service-aces.wxi must have ACEs")
 
         folder_permissions = wxs_tree.findall(".//w:CreateFolder/w:Permission", ns)
         for permission in folder_permissions:
@@ -548,6 +572,175 @@ class DeployManifestTests(unittest.TestCase):
             for script in ("preremove.sh", "preremove-server.sh"):
                 pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertIn("|| true", pre_txt)
+
+    def test_wix_generator_handles_dollar_sid_types_order_and_service_dacls(self) -> None:
+        import subprocess
+        import tempfile
+
+        gen_src = (ROOT / "deploy/packaging/wix/generate-services-wxi.mjs").read_text("utf-8")
+        for match in re.finditer(r"`([^`\\]|\\.)*`", gen_src):
+            self.assertNotIn("<", match.group(0), "avoid XML tags inside JS template literals (Semgrep)")
+
+        ns = {"util": "http://wixtoolset.org/schemas/v4/wxs/util"}
+        custom_brand = """
+schema = "grdr.brand.v1alpha1"
+[identity]
+product_name = "Acme$Guard"
+short_name = "Acme"
+publisher = "Acme$(Corp)"
+[os_identity]
+windows_daemon_service = "acme-daemon"
+windows_engine_service = "acme-engine"
+windows_uplink_service = "acme-uplink"
+windows_proxy_service = "acme-proxy"
+windows_program_dir = "Acme$Dir"
+windows_data_dir = "acme"
+windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+"""
+        custom_services = {
+            "schema": "grdr.windows.services.v1alpha1",
+            "wsl_plugin": {
+                "name": "acme-wsl",
+                "dll_name": "acme-wsl.dll",
+                "registry_key": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins\AcmeGuard",
+            },
+            "services": [
+                {
+                    "role": "proxy",
+                    "var_prefix": "Proxy",
+                    "brand_key": "windows_proxy_service",
+                    "feature": "Proxy",
+                    "display_name": "Proxy",
+                    "description": "Proxy $(Bin)",
+                    "account_kind": "network_service",
+                    "start_type": "demand",
+                    "sid_type": "none",
+                    "dir_acls": {"DataDir": "read"},
+                    "service_dacl": {
+                        "allow_system": False,
+                        "allow_administrators": True,
+                        "allow_service_sid_query": True,
+                        "allow_daemon_service_sid": False,
+                    },
+                },
+                {
+                    "role": "uplink",
+                    "var_prefix": "Uplink",
+                    "brand_key": "windows_uplink_service",
+                    "feature": "Core",
+                    "display_name": "Uplink",
+                    "description": "Uplink",
+                    "account_kind": "local_service",
+                    "start_type": "demand",
+                    "sid_type": "restricted",
+                    "dir_acls": {"DataDir": "read"},
+                    "service_dacl": {
+                        "allow_system": False,
+                        "allow_administrators": False,
+                        "allow_service_sid_query": True,
+                        "allow_daemon_service_sid": True,
+                    },
+                },
+                {
+                    "role": "engine",
+                    "var_prefix": "Engine",
+                    "brand_key": "windows_engine_service",
+                    "feature": "Core",
+                    "display_name": "Engine",
+                    "description": "Engine",
+                    "account_kind": "local_service",
+                    "start_type": "demand",
+                    "sid_type": "none",
+                    "dir_acls": {"StateDir": "read"},
+                    "service_dacl": {
+                        "allow_system": True,
+                        "allow_administrators": True,
+                        "allow_service_sid_query": False,
+                        "allow_daemon_service_sid": True,
+                    },
+                },
+                {
+                    "role": "daemon",
+                    "var_prefix": "Daemon",
+                    "brand_key": "windows_daemon_service",
+                    "feature": "Core",
+                    "display_name": "Daemon",
+                    "description": "Daemon",
+                    "account_kind": "local_system",
+                    "start_type": "auto",
+                    "sid_type": "none",
+                    "dir_acls": {"DataDir": "generic_all"},
+                    "service_dacl": {
+                        "allow_system": True,
+                        "allow_administrators": True,
+                        "allow_service_sid_query": False,
+                        "allow_daemon_service_sid": True,
+                    },
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            brand_path = tmp / "brand.toml"
+            services_path = tmp / "services.json"
+            out_dir = tmp / "out"
+            brand_path.write_text(custom_brand, encoding="utf-8")
+            services_path.write_text(json.dumps(custom_services), encoding="utf-8")
+            subprocess.run(
+                [
+                    "node",
+                    str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--brand",
+                    str(brand_path),
+                    "--services",
+                    str(services_path),
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            wxi_text = (out_dir / "grdr-services.wxi").read_text("utf-8")
+            self.assertIn('<?define ProductName = "Acme$$Guard" ?>', wxi_text)
+            self.assertIn('<?define Manufacturer = "Acme$$(Corp)" ?>', wxi_text)
+            self.assertIn('<?define WindowsProgramDir = "Acme$$Dir" ?>', wxi_text)
+            self.assertIn('<?define ProxyDescription = "Proxy $$(Bin)" ?>', wxi_text)
+
+            core_data = ET.parse(out_dir / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in core_data],
+                [("NT SERVICE", "acme-uplink"), (None, "SYSTEM")],
+            )
+            core_state = ET.parse(out_dir / "core-statedir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in core_state],
+                [(None, r"NT AUTHORITY\LocalService")],
+            )
+            proxy_data = ET.parse(out_dir / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in proxy_data],
+                [(None, r"NT AUTHORITY\NetworkService")],
+            )
+
+            uplink_aces = ET.parse(out_dir / "uplink-service-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User"), el.get("ServiceQueryConfig"), el.get("GenericAll")) for el in uplink_aces],
+                [
+                    ("NT SERVICE", "acme-uplink", "yes", None),
+                    ("NT SERVICE", "acme-daemon", None, "yes"),
+                ],
+            )
+            proxy_svc_aces = ET.parse(out_dir / "proxy-service-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in proxy_svc_aces],
+                [(None, "Administrators"), ("NT SERVICE", "acme-proxy")],
+            )
+            daemon_aces = ET.parse(out_dir / "daemon-service-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in daemon_aces],
+                [(None, "SYSTEM"), (None, "Administrators"), ("NT SERVICE", "acme-daemon")],
+            )
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (

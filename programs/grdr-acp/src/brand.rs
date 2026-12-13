@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Zero-dep reader for `contracts/interface/brand/brand.toml` in `grdr-acp`.
+//! Brand metadata helpers for `grdr-acp` backed by `grdr-wire`.
 
 use std::sync::OnceLock;
 
-const EMBEDDED_BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
+use grdr_wire::data_dirs::brand_data_dirs;
+use grdr_wire::windows_identity::{DeclaredWindowsIdentities, declared_scm_probe_names};
+
 static BRAND_CACHE: OnceLock<AcpBrandConfig> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,87 +20,35 @@ pub(crate) struct AcpBrandConfig {
 
 impl AcpBrandConfig {
     pub(crate) fn embedded() -> &'static Self {
-        BRAND_CACHE.get_or_init(|| Self::from_toml_str(EMBEDDED_BRAND_TOML))
-    }
-
-    fn from_toml_str(raw: &str) -> Self {
-        let mut cfg = Self {
-            namespace: "grdr".to_string(),
-            short_name: "Guardrails".to_string(),
-            windows_data_dir: "grdr".to_string(),
-            windows_daemon_service: "grdr-daemon".to_string(),
-        };
-        let mut section = "";
-        for line in raw.lines() {
-            let trimmed = strip_toml_comment(line).trim();
-            if trimmed.is_empty() {
-                continue;
+        BRAND_CACHE.get_or_init(|| {
+            let dirs = brand_data_dirs();
+            let ids = DeclaredWindowsIdentities::embedded().ok();
+            let namespace = dirs
+                .as_ref()
+                .map_or_else(|| "grdr".to_owned(), |d| d.namespace.clone());
+            let windows_data_dir = dirs
+                .as_ref()
+                .map(|d| d.windows_data_dir.clone())
+                .or_else(|| ids.map(|i| i.windows_data_dir.clone()))
+                .unwrap_or_else(|| "grdr".to_owned());
+            let short_name = ids
+                .map(|i| i.short_name.clone())
+                .unwrap_or_else(|| "Guardrails".to_owned());
+            let windows_daemon_service = ids
+                .and_then(|i| i.daemon())
+                .map(|d| d.service_name.clone())
+                .unwrap_or_else(|| "grdr-daemon".to_owned());
+            Self {
+                namespace,
+                short_name,
+                windows_data_dir,
+                windows_daemon_service,
             }
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                section = trimmed.trim_start_matches('[').trim_end_matches(']').trim();
-                continue;
-            }
-            let Some((k, v)) = trimmed.split_once('=') else {
-                continue;
-            };
-            let Some(val) = unquote_toml_str(v.trim()) else {
-                continue;
-            };
-            match (section, k.trim()) {
-                ("identity", "namespace") if !val.is_empty() => cfg.namespace = val,
-                ("identity", "short_name") if !val.is_empty() => cfg.short_name = val,
-                ("os_identity", "windows_data_dir") if !val.is_empty() => {
-                    cfg.windows_data_dir = val;
-                }
-                ("os_identity", "windows_daemon_service") if !val.is_empty() => {
-                    cfg.windows_daemon_service = val;
-                }
-                _ => {}
-            }
-        }
-        cfg
+        })
     }
 
     #[cfg(windows)]
     pub(crate) fn windows_scm_services(&self) -> Vec<String> {
-        vec![
-            self.windows_daemon_service.clone(),
-            self.short_name.clone(),
-            format!("{}Handover", self.short_name),
-        ]
+        declared_scm_probe_names().unwrap_or_else(|_| vec![self.windows_daemon_service.clone()])
     }
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    for (idx, b) in line.bytes().enumerate() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if b == b'\\' && in_double {
-            escaped = true;
-            continue;
-        }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-        } else if b == b'"' && !in_single {
-            in_double = !in_double;
-        } else if b == b'#' && !in_single && !in_double {
-            return line.get(..idx).unwrap_or(line);
-        }
-    }
-    line
-}
-
-fn unquote_toml_str(raw: &str) -> Option<String> {
-    if ((raw.starts_with('"') && raw.ends_with('"'))
-        || (raw.starts_with('\'') && raw.ends_with('\'')))
-        && raw.len() >= 2
-    {
-        return raw.get(1..raw.len().saturating_sub(1)).map(str::to_owned);
-    }
-    None
 }

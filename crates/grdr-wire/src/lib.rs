@@ -50,6 +50,10 @@ pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
 pub mod windows_identity;
+pub use grdr_schema::{
+    BrandDisplayStrings, BrandWindowsIdentity, load_embedded_brand_display,
+    load_embedded_brand_windows, parse_brand_display_toml, parse_brand_windows_toml,
+};
 pub mod tls_fips {
     pub use grdr_crypto::{
         FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,

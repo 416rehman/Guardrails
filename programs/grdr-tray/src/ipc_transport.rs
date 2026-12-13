@@ -36,26 +36,9 @@ pub fn default_data_dir(profile: Profile) -> PathBuf {
     {
         return PathBuf::from(env_dir);
     }
-    #[cfg(windows)]
-    {
-        if profile != Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join("Guardrails").join("data");
-        }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
-    }
-    #[cfg(not(windows))]
-    {
-        if profile != Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home).join(".local/state/guardrails/data");
-        }
-        PathBuf::from("/var/lib/guardrails")
-    }
+    grdr_wire::data_dirs::data_dirs(profile)
+        .map(|dirs| dirs.data_dir)
+        .unwrap_or_default()
 }
 
 #[must_use]
@@ -412,4 +395,17 @@ fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, Tray
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_default_data_dir_uses_wire_brand_path() {
+        let expected = grdr_wire::data_dirs::data_dirs(Profile::Protected)
+            .expect("data_dirs")
+            .data_dir;
+        assert_eq!(default_data_dir(Profile::Protected), expected);
+    }
 }

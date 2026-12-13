@@ -30,6 +30,19 @@ pub enum CallerOrigin {
     AgentLineage,
 }
 
+#[derive(Clone, Debug)]
+pub struct TermKit {
+    pub color: bool,
+}
+
+/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
+/// did not apply the mode asked for.
+#[derive(Debug)]
+pub enum ModeApplyError {
+    Unreachable(String),
+    Refused(String),
+}
+
 impl CallerOrigin {
     /// Who is calling, by the one shared agent-lineage rule.
     #[must_use]
@@ -40,11 +53,6 @@ impl CallerOrigin {
             Self::HumanTerminal
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct TermKit {
-    pub color: bool,
 }
 
 impl ExitStatusCode {
@@ -181,14 +189,6 @@ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
         InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
         InstallProfile::User => grdr_wire::peer_auth::Profile::User,
     }
-}
-
-/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
-/// did not apply the mode asked for.
-#[derive(Debug)]
-pub enum ModeApplyError {
-    Unreachable(String),
-    Refused(String),
 }
 
 /// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The

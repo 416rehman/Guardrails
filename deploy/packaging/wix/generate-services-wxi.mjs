@@ -24,6 +24,7 @@ const VALID_ACCOUNT_KINDS = new Set([
 const VALID_SID_TYPES = new Set(["none", "unrestricted", "restricted"]);
 const VALID_START_TYPES = new Set(["auto", "demand", "disabled"]);
 const VALID_DIR_ACLS = new Set(["generic_all", "read"]);
+const REGISTRY_HKLM_PREFIX = /^HKLM\\/i;
 
 function xmlAttr(value) {
   return String(value)
@@ -33,15 +34,41 @@ function xmlAttr(value) {
     .replace(/"/g, "&quot;");
 }
 
+function xmlAttrs(attrs) {
+  return Object.entries(attrs)
+    .filter(([, value]) => value !== undefined && value !== null)
+    .map(([name, value]) => " " + name + '="' + xmlAttr(value) + '"')
+    .join("");
+}
+
+function xmlElement(tag, attrs, indent = "      ") {
+  return indent + "<" + tag + xmlAttrs(attrs) + " />";
+}
+
+function xmlInclude(lines) {
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<Include" + xmlAttrs({ xmlns: WIX_NS, "xmlns:util": UTIL_NS }) + ">",
+    ...lines,
+    "</Include>",
+    "",
+  ].join("\n");
+}
+
 function wixDefineValue(value) {
-  const escapedDollar = String(value).replace(/\$/g, "$$");
+  // WiX preprocessor expands $(...) unless '$' is doubled as '$$'.
+  const escapedDollar = String(value).replace(/\$/g, () => "$$");
   if (escapedDollar.includes('"')) {
     if (escapedDollar.includes("'")) {
       throw new Error(`WiX define value cannot contain both single and double quotes: ${value}`);
     }
-    return `'${escapedDollar}'`;
+    return "'" + escapedDollar + "'";
   }
-  return `"${escapedDollar}"`;
+  return '"' + escapedDollar + '"';
+}
+
+function wixDefine(name, value) {
+  return "  <?define " + name + " = " + wixDefineValue(value) + " ?>";
 }
 
 function stripTomlComment(line) {
@@ -70,8 +97,8 @@ function stripTomlComment(line) {
   return line;
 }
 
-function parseOsIdentityToml(raw) {
-  const result = {};
+function parseBrandToml(raw) {
+  const sections = { identity: {}, display: {}, os_identity: {} };
   let section = "";
   for (const rawLine of raw.split(/\r?\n/)) {
     const trimmed = stripTomlComment(rawLine).trim();
@@ -80,18 +107,19 @@ function parseOsIdentityToml(raw) {
       section = trimmed.slice(1, -1).trim();
       continue;
     }
-    if (section !== "os_identity") continue;
+    const target = sections[section];
+    if (!target) continue;
     const eq = trimmed.indexOf("=");
     if (eq === -1) continue;
     const key = trimmed.slice(0, eq).trim();
     const rhs = trimmed.slice(eq + 1).trim();
     if (rhs.startsWith('"') && rhs.endsWith('"')) {
-      result[key] = JSON.parse(rhs);
+      target[key] = JSON.parse(rhs);
     } else if (rhs.startsWith("'") && rhs.endsWith("'")) {
-      result[key] = rhs.slice(1, -1);
+      target[key] = rhs.slice(1, -1);
     }
   }
-  return result;
+  return sections;
 }
 
 function resolveAccount(accountKind, serviceName) {
@@ -103,51 +131,154 @@ function resolveAccount(accountKind, serviceName) {
     case "network_service":
       return "NT AUTHORITY\\NetworkService";
     case "virtual_service":
-      return `NT SERVICE\\${serviceName}`;
+      return "NT SERVICE\\" + serviceName;
     default:
       throw new Error(`unsupported account_kind \`${accountKind}\` for \`${serviceName}\``);
   }
 }
 
-function permissionExForDir(serviceName, accountKind, access) {
-  const userAttr =
-    accountKind === "local_system" || accountKind === "virtual_service"
-      ? `Domain="NT SERVICE" User="${xmlAttr(serviceName)}"`
-      : `User="${xmlAttr(resolveAccount(accountKind, serviceName))}"`;
+function dirPrincipalAttrs(serviceName, accountKind, sidType) {
+  if (accountKind === "virtual_service" || sidType !== "none") {
+    return { Domain: "NT SERVICE", User: serviceName };
+  }
+  if (accountKind === "local_system") {
+    return { User: "SYSTEM" };
+  }
+  return { User: resolveAccount(accountKind, serviceName) };
+}
+
+function permissionExForDir(serviceName, accountKind, sidType, access) {
+  const principal = dirPrincipalAttrs(serviceName, accountKind, sidType);
   if (access === "generic_all") {
-    return `      <util:PermissionEx ${userAttr} GenericAll="yes" />`;
+    return xmlElement("util:PermissionEx", { ...principal, GenericAll: "yes" });
   }
   if (access === "read") {
-    return (
-      `      <util:PermissionEx ${userAttr} ` +
-      'Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ' +
-      'ReadPermission="yes" Synchronize="yes" />'
-    );
+    return xmlElement("util:PermissionEx", {
+      ...principal,
+      Read: "yes",
+      ReadAttributes: "yes",
+      ReadExtendedAttributes: "yes",
+      ReadPermission: "yes",
+      Synchronize: "yes",
+    });
   }
   throw new Error(`unsupported dir ACL \`${access}\` for \`${serviceName}\``);
 }
 
-export function generateIncludes(brandPath, servicesPath, outDir) {
-  const osId = parseOsIdentityToml(readFileSync(brandPath, "utf8"));
-  const decl = JSON.parse(readFileSync(servicesPath, "utf8"));
-  const windowsDataDir = osId.windows_data_dir;
-  if (!windowsDataDir) {
-    throw new Error("brand.toml missing os_identity.windows_data_dir");
+function serviceAcesFor(serviceName, daemonServiceName, dacl) {
+  const aces = [];
+  if (dacl.allow_system) {
+    aces.push(xmlElement("util:PermissionEx", { User: "SYSTEM", GenericAll: "yes" }));
   }
+  if (dacl.allow_administrators) {
+    aces.push(xmlElement("util:PermissionEx", { User: "Administrators", GenericAll: "yes" }));
+  }
+  if (dacl.allow_service_sid_query) {
+    aces.push(
+      xmlElement("util:PermissionEx", {
+        Domain: "NT SERVICE",
+        User: serviceName,
+        ServiceQueryConfig: "yes",
+        ServiceQueryStatus: "yes",
+        ServiceInterrogate: "yes",
+        ServiceEnumerateDependents: "yes",
+        ReadPermission: "yes",
+      })
+    );
+  }
+  if (dacl.allow_daemon_service_sid) {
+    if (!daemonServiceName) {
+      throw new Error("grdr-services.json must define a daemon service before allow_daemon_service_sid");
+    }
+    aces.push(
+      xmlElement("util:PermissionEx", {
+        Domain: "NT SERVICE",
+        User: daemonServiceName,
+        GenericAll: "yes",
+      })
+    );
+  }
+  return aces;
+}
+
+function stripHklmRoot(registryKey) {
+  return String(registryKey).replace(REGISTRY_HKLM_PREFIX, "");
+}
+
+function requireBrandField(obj, sectionName, key) {
+  const value = obj?.[key];
+  if (!value) {
+    throw new Error(`brand.toml missing ${sectionName}.${key}`);
+  }
+  return value;
+}
+
+export function generateIncludes(brandPath, servicesPath, outDir) {
+  const brand = parseBrandToml(readFileSync(brandPath, "utf8"));
+  const identity = brand.identity;
+  const display = brand.display;
+  const osId = brand.os_identity;
+  const decl = JSON.parse(readFileSync(servicesPath, "utf8"));
+
+  const productName = identity.product_name || display.name;
+  if (!productName) {
+    throw new Error("brand.toml missing identity.product_name");
+  }
+  const productShortName = requireBrandField(identity, "identity", "short_name");
+  const manufacturer = identity.publisher || display.vendor;
+  if (!manufacturer) {
+    throw new Error("brand.toml missing identity.publisher");
+  }
+  const windowsProgramDir = requireBrandField(osId, "os_identity", "windows_program_dir");
+  const windowsDataDir = requireBrandField(osId, "os_identity", "windows_data_dir");
+  const windowsMsiUpgradeCode = requireBrandField(osId, "os_identity", "windows_msi_upgrade_code");
+
+  const compactProductId = productName.replace(/[^A-Za-z0-9]/g, "");
+  const windowsProductRegistryKey = osId.windows_product_registry_key
+    ? stripHklmRoot(osId.windows_product_registry_key)
+    : "SOFTWARE\\" + compactProductId;
+  const windowsTrayRunName = osId.windows_tray_run_name || compactProductId + "Tray";
+  const wslPlugin = decl.wsl_plugin ?? {};
+  const windowsWslPluginDll = wslPlugin.dll_name;
+  const windowsWslPluginRegistryKey = wslPlugin.registry_key
+    ? stripHklmRoot(wslPlugin.registry_key)
+    : null;
+  if (!windowsWslPluginDll || !windowsWslPluginRegistryKey) {
+    throw new Error("grdr-services.json must define wsl_plugin.dll_name and wsl_plugin.registry_key");
+  }
+
   const services = decl.services;
   if (!Array.isArray(services) || services.length === 0) {
     throw new Error("grdr-services.json must define a non-empty services list");
   }
 
+  const daemonSvc = services.find((svc) => svc.role === "daemon");
+  if (!daemonSvc) {
+    throw new Error("grdr-services.json must define a daemon service");
+  }
+  const daemonServiceName = requireBrandField(osId, "os_identity", daemonSvc.brand_key);
+
   const defines = [
-    `  <?define WindowsDataDir = ${wixDefineValue(windowsDataDir)} ?>`,
+    wixDefine("ProductName", productName),
+    wixDefine("ProductShortName", productShortName),
+    wixDefine("Manufacturer", manufacturer),
+    wixDefine("WindowsMsiUpgradeCode", windowsMsiUpgradeCode),
+    wixDefine("WindowsProgramDir", windowsProgramDir),
+    wixDefine("WindowsDataDir", windowsDataDir),
+    wixDefine("WindowsProductRegistryKey", windowsProductRegistryKey),
+    wixDefine("WindowsWslPluginRegistryKey", windowsWslPluginRegistryKey),
+    wixDefine("WindowsWslPluginDll", windowsWslPluginDll),
+    wixDefine("WindowsTrayRunName", windowsTrayRunName),
   ];
   const coreDataDirAces = [];
   const coreStateDirAces = [];
   const proxyDataDirAces = [];
-  const daemonServiceAces = [];
-  const workerServiceAces = [];
-  let daemonServiceName = null;
+  const filesAndBodies = {
+    "grdr-services.wxi": defines,
+    "core-datadir-aces.wxi": coreDataDirAces,
+    "core-statedir-aces.wxi": coreStateDirAces,
+    "proxy-datadir-aces.wxi": proxyDataDirAces,
+  };
   const resolvedRoles = new Set();
 
   for (const svc of services) {
@@ -160,14 +291,15 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
       sid_type: sidType,
       feature,
     } = svc;
-    const serviceName = osId[brandKey];
+    if (!role || !/^[a-z0-9-]+$/.test(role)) {
+      throw new Error(`invalid role \`${role}\` in grdr-services.json`);
+    }
     if (resolvedRoles.has(role)) {
       throw new Error(`duplicate role \`${role}\` in grdr-services.json`);
     }
     resolvedRoles.add(role);
-    if (!serviceName) {
-      throw new Error(`brand.toml missing os_identity.${brandKey}`);
-    }
+
+    const serviceName = requireBrandField(osId, "os_identity", brandKey);
     if (!VALID_ACCOUNT_KINDS.has(accountKind)) {
       throw new Error(`invalid account_kind \`${accountKind}\``);
     }
@@ -180,25 +312,22 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
 
     const account = resolveAccount(accountKind, serviceName);
     const msiArgs = (svc.msi_args ?? svc.args ?? []).join(" ");
-    if (role === "daemon") {
-      daemonServiceName = serviceName;
-    }
 
     defines.push(
-      `  <?define ${prefix}ServiceName = ${wixDefineValue(serviceName)} ?>`,
-      `  <?define ${prefix}DisplayName = ${wixDefineValue(svc.display_name)} ?>`,
-      `  <?define ${prefix}Description = ${wixDefineValue(svc.description)} ?>`,
-      `  <?define ${prefix}Account = ${wixDefineValue(account)} ?>`,
-      `  <?define ${prefix}StartType = ${wixDefineValue(startType)} ?>`,
-      `  <?define ${prefix}SidType = ${wixDefineValue(sidType)} ?>`,
-      `  <?define ${prefix}MsiArgs = ${wixDefineValue(msiArgs)} ?>`
+      wixDefine(prefix + "ServiceName", serviceName),
+      wixDefine(prefix + "DisplayName", svc.display_name),
+      wixDefine(prefix + "Description", svc.description),
+      wixDefine(prefix + "Account", account),
+      wixDefine(prefix + "StartType", startType),
+      wixDefine(prefix + "SidType", sidType),
+      wixDefine(prefix + "MsiArgs", msiArgs)
     );
 
     for (const [dirId, access] of Object.entries(svc.dir_acls ?? {})) {
       if (!VALID_DIR_ACLS.has(access)) {
         throw new Error(`invalid dir ACL \`${access}\` on \`${role}.${dirId}\``);
       }
-      const ace = permissionExForDir(serviceName, accountKind, access);
+      const ace = permissionExForDir(serviceName, accountKind, sidType, access);
       if (feature === "Core" && dirId === "DataDir") {
         coreDataDirAces.push(ace);
       } else if (feature === "Core" && dirId === "StateDir") {
@@ -210,60 +339,18 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
       }
     }
 
-    const dacl = svc.service_dacl ?? {};
-    if (role === "daemon") {
-      if (dacl.allow_system) {
-        daemonServiceAces.push('      <util:PermissionEx User="SYSTEM" GenericAll="yes" />');
-      }
-      if (dacl.allow_administrators) {
-        daemonServiceAces.push('      <util:PermissionEx User="Administrators" GenericAll="yes" />');
-      }
-      if (dacl.allow_service_sid_query) {
-        daemonServiceAces.push(
-          `      <util:PermissionEx Domain="NT SERVICE" User="${xmlAttr(serviceName)}" ` +
-            'ServiceQueryConfig="yes" ServiceQueryStatus="yes" ServiceInterrogate="yes" ' +
-            'ServiceEnumerateDependents="yes" ReadPermission="yes" />'
-        );
-      }
-    } else if (workerServiceAces.length === 0) {
-      if (dacl.allow_system) {
-        workerServiceAces.push('      <util:PermissionEx User="SYSTEM" GenericAll="yes" />');
-      }
-      if (dacl.allow_administrators) {
-        workerServiceAces.push('      <util:PermissionEx User="Administrators" GenericAll="yes" />');
-      }
-      if (dacl.allow_daemon_service_sid) {
-        if (!daemonServiceName) {
-          throw new Error("daemon must appear before workers in grdr-services.json");
-        }
-        workerServiceAces.push(
-          `      <util:PermissionEx Domain="NT SERVICE" User="${xmlAttr(daemonServiceName)}" ` +
-            'GenericAll="yes" />'
-        );
-      }
-    }
+    filesAndBodies[role + "-service-aces.wxi"] = serviceAcesFor(
+      serviceName,
+      daemonServiceName,
+      svc.service_dacl ?? {}
+    );
   }
 
   mkdirSync(outDir, { recursive: true });
-  const filesAndBodies = {
-    "grdr-services.wxi": defines,
-    "core-datadir-aces.wxi": coreDataDirAces,
-    "core-statedir-aces.wxi": coreStateDirAces,
-    "proxy-datadir-aces.wxi": proxyDataDirAces,
-    "daemon-service-aces.wxi": daemonServiceAces,
-    "worker-service-aces.wxi": workerServiceAces,
-  };
   const written = [];
   for (const [filename, lines] of Object.entries(filesAndBodies)) {
-    const content = [
-      '<?xml version="1.0" encoding="utf-8"?>',
-      `<Include xmlns="${WIX_NS}" xmlns:util="${UTIL_NS}">`,
-      ...lines,
-      "</Include>",
-      "",
-    ].join("\n");
     const target = join(outDir, filename);
-    writeFileSync(target, content, "utf8");
+    writeFileSync(target, xmlInclude(lines), "utf8");
     written.push(target);
   }
   return written;

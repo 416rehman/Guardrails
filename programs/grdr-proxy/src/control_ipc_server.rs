@@ -13,9 +13,10 @@ use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
 #[cfg(unix)]
 use grdr_os_clock::{Clock, SystemClock};
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use grdr_os_service::pipe_dacl::{
-    NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile, build_named_pipe_dacl,
+    AppContainerClients, NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile,
+    build_declared_protected_pipe_dacl, build_named_pipe_dacl,
 };
 use grdr_wire::frame::{WireFrame, WirePayload, embedded_max_frame_bytes};
 use grdr_wire::messages::{
@@ -421,6 +422,20 @@ fn build_windows_control_security(
     pipe_name: &str,
     profile: Profile,
 ) -> Result<(String, Vec<String>), ProxyError> {
+    let current_sid = grdr_peer_os::win_peer::current_process_sid()
+        .map_err(|e| ProxyError::Transport(format!("current SID lookup failed: {e}")))?;
+    let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+        .map_err(ProxyError::Transport)?;
+    build_windows_control_security_for_token(pipe_name, profile, &current_sid, identities)
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_control_security_for_token(
+    pipe_name: &str,
+    profile: Profile,
+    current_sid: &str,
+    identities: &grdr_wire::windows_identity::DeclaredWindowsIdentities,
+) -> Result<(String, Vec<String>), ProxyError> {
     let rights = [
         NamedPipeAccessRight::FileReadData,
         NamedPipeAccessRight::FileWriteData,
@@ -428,29 +443,29 @@ fn build_windows_control_security(
         NamedPipeAccessRight::ReadControl,
         NamedPipeAccessRight::Synchronize,
     ];
-    let current_sid = grdr_peer_os::win_peer::current_process_sid()
-        .map_err(|e| ProxyError::Transport(format!("current SID lookup failed: {e}")))?;
-    let (dacl, allowed) = if profile == Profile::Protected {
-        (
-            PipeSecurityProfile::ProtectedService {
-                service_sid: current_sid.clone(),
-                mandatory_label: PipeMandatoryLabel::High,
-                app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
-            },
-            grdr_wire::windows_identity::protected_daemon_expected_sids()
-                .map_err(ProxyError::Transport)?,
+    if profile == Profile::Protected {
+        if !identities.proxy_token_matches(current_sid) {
+            return Err(ProxyError::PolicyDenied(format!(
+                "proxy process token `{current_sid}` does not match declared Protected identity"
+            )));
+        }
+        let spec = build_declared_protected_pipe_dacl(
+            pipe_name,
+            current_sid,
+            PipeMandatoryLabel::High,
+            AppContainerClients::Refused,
+            &rights,
+            identities,
         )
-    } else {
-        (
-            PipeSecurityProfile::UserSession {
-                user_sid: current_sid.clone(),
-            },
-            vec![current_sid],
-        )
+        .map_err(|e| ProxyError::Transport(format!("control pipe DACL: {e}")))?;
+        return Ok((spec.sddl, identities.daemon_pipe_owner_sids()));
+    }
+    let dacl = PipeSecurityProfile::UserSession {
+        user_sid: current_sid.to_owned(),
     };
     let spec = build_named_pipe_dacl(pipe_name, &dacl, &rights)
         .map_err(|e| ProxyError::Transport(format!("control pipe DACL: {e}")))?;
-    Ok((spec.sddl, allowed))
+    Ok((spec.sddl, vec![current_sid.to_owned()]))
 }
 
 fn build_server_policy(
@@ -475,5 +490,119 @@ fn build_server_policy(
         require_start_time_before_connect: true,
         require_open_as_self_pipe_check: cfg!(windows),
         require_kernel_peer_token: cfg!(unix),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_schema::WindowsServiceRole;
+    use grdr_wire::windows_identity::{
+        DeclaredWindowsIdentities, SID_LOCAL_SERVICE, SID_LOCAL_SYSTEM, SID_NETWORK_SERVICE,
+        SID_TRUSTED_INSTALLER, derive_windows_service_sid,
+    };
+
+    #[test]
+    fn protected_control_security_allows_only_declared_proxy_or_daemon_identity() {
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded");
+        let proxy_sid = &embedded
+            .service(WindowsServiceRole::Proxy)
+            .expect("proxy")
+            .account_sid;
+        let engine_sid = &embedded
+            .service(WindowsServiceRole::Engine)
+            .expect("engine")
+            .account_sid;
+        let spooler_sid = derive_windows_service_sid("Spooler").unwrap();
+
+        let (sddl_proxy, allowed_proxy) = build_windows_control_security_for_token(
+            r"\\.\pipe\grdr-proxy-control",
+            Profile::Protected,
+            proxy_sid,
+            embedded,
+        )
+        .expect("declared proxy SID accepted");
+        assert!(sddl_proxy.contains(&format!("(A;;GA;;;{proxy_sid})")));
+        assert!(sddl_proxy.contains("(A;;GA;;;SY)"));
+        assert_eq!(allowed_proxy, vec![SID_LOCAL_SYSTEM.to_owned()]);
+
+        let (sddl_daemon, _) = build_windows_control_security_for_token(
+            r"\\.\pipe\grdr-proxy-control",
+            Profile::Protected,
+            SID_LOCAL_SYSTEM,
+            embedded,
+        )
+        .expect("declared daemon inheritance accepted");
+        assert!(sddl_daemon.contains(&format!("(A;;GA;;;{SID_LOCAL_SYSTEM})")));
+
+        for rejected in [
+            engine_sid.as_str(),
+            spooler_sid.as_str(),
+            SID_TRUSTED_INSTALLER,
+            SID_LOCAL_SERVICE,
+            SID_NETWORK_SERVICE,
+            "S-1-5-21-1-2-3-1001",
+        ] {
+            assert!(
+                build_windows_control_security_for_token(
+                    r"\\.\pipe\grdr-proxy-control",
+                    Profile::Protected,
+                    rejected,
+                    embedded,
+                )
+                .is_err(),
+                "expected unexpected token `{rejected}` to fail closed"
+            );
+        }
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_service",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            },
+            {
+              "role": "proxy",
+              "brand_key": "windows_proxy_service",
+              "account_kind": "virtual_service",
+              "start_type": "demand",
+              "sid_type": "restricted",
+              "network": "loopback_and_policy_upstreams",
+              "outbound_network": true
+            }
+          ]
+        }"#;
+        let ids = DeclaredWindowsIdentities::from_manifests(brand, custom).expect("custom");
+        assert!(
+            build_windows_control_security_for_token(
+                r"\\.\pipe\grdr-proxy-control",
+                Profile::Protected,
+                SID_LOCAL_SYSTEM,
+                &ids,
+            )
+            .is_err(),
+            "undeclared LocalSystem must be rejected"
+        );
+        let custom_proxy = &ids
+            .service(WindowsServiceRole::Proxy)
+            .expect("proxy")
+            .account_sid;
+        let (custom_sddl, custom_allowed) = build_windows_control_security_for_token(
+            r"\\.\pipe\grdr-proxy-control",
+            Profile::Protected,
+            custom_proxy,
+            &ids,
+        )
+        .expect("custom proxy accepted");
+        assert!(!custom_sddl.contains(";;;SY)"));
+        assert!(!custom_sddl.contains(SID_LOCAL_SYSTEM));
+        assert_eq!(custom_allowed, vec![SID_LOCAL_SERVICE.to_owned()]);
     }
 }

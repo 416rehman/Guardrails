@@ -46,21 +46,6 @@ pub struct DeclaredWindowsIdentities {
     trusted_service_sids: Vec<String>,
 }
 
-fn push_unique(target: &mut Vec<String>, sid: String) {
-    if !target.contains(&sid) {
-        target.push(sid);
-    }
-}
-
-fn account_sid_for(account_kind: WindowsAccountKind, service_sid: &str) -> String {
-    match account_kind {
-        WindowsAccountKind::LocalSystem => SID_LOCAL_SYSTEM.to_owned(),
-        WindowsAccountKind::LocalService => SID_LOCAL_SERVICE.to_owned(),
-        WindowsAccountKind::NetworkService => SID_NETWORK_SERVICE.to_owned(),
-        WindowsAccountKind::VirtualService => service_sid.to_owned(),
-    }
-}
-
 impl DeclaredWindowsIdentities {
     /// Returns the cached declared Windows identities from embedded manifests.
     pub fn embedded() -> Result<&'static Self, String> {
@@ -116,9 +101,21 @@ impl DeclaredWindowsIdentities {
     /// Returns the declared daemon service entry.
     #[must_use]
     pub fn daemon(&self) -> Option<&DeclaredWindowsService> {
-        self.services
-            .iter()
-            .find(|svc| svc.role == WindowsServiceRole::Daemon)
+        self.service(WindowsServiceRole::Daemon)
+    }
+
+    /// Returns the declared service entry for `role`, if present.
+    #[must_use]
+    pub fn service(&self, role: WindowsServiceRole) -> Option<&DeclaredWindowsService> {
+        self.services.iter().find(|svc| svc.role == role)
+    }
+
+    /// Returns true when `token_user_sid` matches either the declared proxy or daemon account SID.
+    #[must_use]
+    pub fn proxy_token_matches(&self, token_user_sid: &str) -> bool {
+        self.service(WindowsServiceRole::Proxy)
+            .is_some_and(|proxy| proxy.account_sid == token_user_sid)
+            || self.daemon_token_matches(token_user_sid)
     }
 
     /// Returns the exact account SID expected on the daemon process token and pipe owner.
@@ -158,12 +155,7 @@ impl DeclaredWindowsIdentities {
     /// Returns true if `sid_or_sddl` is a service identity or SDDL alias declared by this model.
     #[must_use]
     pub fn is_trusted_service_sid(&self, sid_or_sddl: &str) -> bool {
-        let normalized = match sid_or_sddl {
-            SDDL_ALIAS_SYSTEM => SID_LOCAL_SYSTEM,
-            SDDL_ALIAS_LOCAL_SERVICE => SID_LOCAL_SERVICE,
-            SDDL_ALIAS_NETWORK_SERVICE => SID_NETWORK_SERVICE,
-            other => other,
-        };
+        let normalized = normalize_sddl_sid(sid_or_sddl);
         self.trusted_service_sids
             .iter()
             .any(|allowed| allowed == normalized)
@@ -185,15 +177,37 @@ impl DeclaredWindowsIdentities {
     /// `LocalService`, `NetworkService`, or any `S-1-5-80-*`).
     #[must_use]
     pub fn is_windows_service_account_class(sid_or_sddl: &str) -> bool {
+        let normalized = normalize_sddl_sid(sid_or_sddl);
         matches!(
-            sid_or_sddl,
-            SID_LOCAL_SYSTEM
-                | SID_LOCAL_SERVICE
-                | SID_NETWORK_SERVICE
-                | SDDL_ALIAS_SYSTEM
-                | SDDL_ALIAS_LOCAL_SERVICE
-                | SDDL_ALIAS_NETWORK_SERVICE
-        ) || sid_or_sddl.starts_with(SERVICE_SID_PREFIX)
+            normalized,
+            SID_LOCAL_SYSTEM | SID_LOCAL_SERVICE | SID_NETWORK_SERVICE
+        ) || normalized.starts_with(SERVICE_SID_PREFIX)
+    }
+}
+
+/// Normalizes SDDL built-in service aliases (`SY`, `LS`, `NS`) to canonical SIDs.
+#[must_use]
+pub fn normalize_sddl_sid(sid_or_sddl: &str) -> &str {
+    match sid_or_sddl {
+        SDDL_ALIAS_SYSTEM => SID_LOCAL_SYSTEM,
+        SDDL_ALIAS_LOCAL_SERVICE => SID_LOCAL_SERVICE,
+        SDDL_ALIAS_NETWORK_SERVICE => SID_NETWORK_SERVICE,
+        other => other,
+    }
+}
+
+fn push_unique(target: &mut Vec<String>, sid: String) {
+    if !target.contains(&sid) {
+        target.push(sid);
+    }
+}
+
+fn account_sid_for(account_kind: WindowsAccountKind, service_sid: &str) -> String {
+    match account_kind {
+        WindowsAccountKind::LocalSystem => SID_LOCAL_SYSTEM.to_owned(),
+        WindowsAccountKind::LocalService => SID_LOCAL_SERVICE.to_owned(),
+        WindowsAccountKind::NetworkService => SID_NETWORK_SERVICE.to_owned(),
+        WindowsAccountKind::VirtualService => service_sid.to_owned(),
     }
 }
 
@@ -276,5 +290,56 @@ mod tests {
         assert!(ids.is_trusted_service_sid(SDDL_ALIAS_NETWORK_SERVICE));
         assert!(!ids.is_trusted_service_sid(SID_LOCAL_SERVICE));
         assert!(!ids.is_trusted_service_sid(SDDL_ALIAS_LOCAL_SERVICE));
+    }
+
+    #[test]
+    fn proxy_token_matches_only_declared_proxy_or_daemon_account_sid() {
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded");
+        let proxy_sid = &embedded
+            .service(WindowsServiceRole::Proxy)
+            .expect("proxy")
+            .account_sid;
+        let engine_sid = &embedded
+            .service(WindowsServiceRole::Engine)
+            .expect("engine")
+            .account_sid;
+        assert!(embedded.proxy_token_matches(proxy_sid));
+        assert!(embedded.proxy_token_matches(SID_LOCAL_SYSTEM));
+        assert!(!embedded.proxy_token_matches(engine_sid));
+        assert!(!embedded.proxy_token_matches(SID_TRUSTED_INSTALLER));
+        assert!(!embedded.proxy_token_matches(SID_LOCAL_SERVICE));
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_service",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            },
+            {
+              "role": "proxy",
+              "brand_key": "windows_proxy_service",
+              "account_kind": "virtual_service",
+              "start_type": "demand",
+              "sid_type": "restricted",
+              "network": "loopback_and_policy_upstreams",
+              "outbound_network": true
+            }
+          ]
+        }"#;
+        let ids = DeclaredWindowsIdentities::from_manifests(brand, custom).expect("custom");
+        let custom_proxy = &ids
+            .service(WindowsServiceRole::Proxy)
+            .expect("proxy")
+            .account_sid;
+        assert!(ids.proxy_token_matches(custom_proxy));
+        assert!(ids.proxy_token_matches(SID_LOCAL_SERVICE));
+        assert!(!ids.proxy_token_matches(SID_LOCAL_SYSTEM));
     }
 }
