@@ -150,8 +150,9 @@ pub use win_amsi_host::{AmsiLineageWriter, AmsiPipeServer};
 pub use win_amsi_sys::{AmsiAccept, AmsiClientOutcome};
 pub use win_containment::{
     AclJournalEntry, AppContainerProvisioned, WinJobObjectHandle, WinRestrictedTokenHandle,
-    WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
-    restore_deny_aces, resume_suspended_process,
+    WinSecurityCapabilitiesHandle, apply_deny_aces, apply_engine_process_mitigations,
+    apply_worker_dir_acls, lower_current_process_integrity_to_low, provision_app_container,
+    remove_app_container, restore_deny_aces, restore_worker_dir_acls, resume_suspended_process,
 };
 pub use win_dev_drive::{EnumeratedVolume, WindowsDriveKind, enumerate_windows_volumes};
 pub use win_etw::{

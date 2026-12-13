@@ -13,7 +13,7 @@ use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::create_private_dir_all;
-use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+use grdr_sandbox_engine::spawn::{ContainedCommand, prepare_contained_spawn};
 use grdr_sandbox_engine::worker::engine_worker_spec;
 use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_wire::install_layout::UpdateAuthorityKind;
@@ -68,9 +68,13 @@ pub(crate) struct UpdaterSpecConfig<'a> {
 
 /// A child command ready to start, with the checked binary handle it must be started from and,
 /// for the engine, the containment that must be attached to it and outlive it.
+pub(crate) enum ChildLaunchSpec {
+    Contained(Box<ContainedCommand>),
+    Raw(Command),
+}
+
 pub(crate) struct PreparedChild {
-    pub(crate) command: Command,
-    pub(crate) containment: Option<ContainedLaunch>,
+    pub(crate) launch: ChildLaunchSpec,
     pub(crate) binary: VerifiedBinary,
 }
 
@@ -110,10 +114,9 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
             prepare_contained_spawn(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
                 |err| SupervisorError::ChildError(format!("sandbox prepare failed: {err}")),
             )?;
-        binary.name_process(&mut contained.command);
+        binary.name_contained(&mut contained);
         return Ok(PreparedChild {
-            command: contained.command,
-            containment: Some(contained.launch),
+            launch: ChildLaunchSpec::Contained(Box::new(contained)),
             binary,
         });
     }
@@ -125,8 +128,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
         command.env(k, v);
     }
     Ok(PreparedChild {
-        command,
-        containment: None,
+        launch: ChildLaunchSpec::Raw(command),
         binary,
     })
 }

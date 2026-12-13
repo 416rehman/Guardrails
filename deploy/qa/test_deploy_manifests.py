@@ -374,6 +374,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn('Id="StateDir"', wxs_text)
         for inc in (
             "grdr-services.wxi",
+            "core-installdir-aces.wxi",
             "core-datadir-aces.wxi",
             "core-statedir-aces.wxi",
             "proxy-datadir-aces.wxi",
@@ -485,6 +486,26 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertNotIn("--data-dir", flat_defines[f"{p}MsiArgs"])
                 self.assertNotIn("[DataDir].", flat_defines[f"{p}MsiArgs"])
             self.assertEqual(flat_defines["DaemonMsiArgs"], "--service --profile protected")
+            self.assertEqual(
+                flat_defines["EngineMsiArgs"],
+                "--service --profile protected --device-id local-endpoint",
+            )
+
+            install_aces = ET.parse(pathlib.Path(tmpdir) / "core-installdir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                {(el.get("Domain"), el.get("User")) for el in install_aces},
+                {
+                    ("NT SERVICE", os_id["windows_daemon_service"]),
+                    ("NT SERVICE", os_id["windows_engine_service"]),
+                    ("NT SERVICE", os_id["windows_uplink_service"]),
+                    ("NT SERVICE", os_id["windows_proxy_service"]),
+                    (None, "ALL APPLICATION PACKAGES"),
+                },
+            )
+            for ace in install_aces:
+                self.assertEqual(ace.get("Read"), "yes")
+                self.assertEqual(ace.get("GenericExecute"), "yes")
+                self.assertEqual(ace.get("Traverse"), "yes")
 
             data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -1690,6 +1711,39 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             }
         ])
         self.assertIn("| `linux-debian-deb` | `grdr_0.1.1_amd64.deb` | `0.1.0 -> 0.1.1` | fresh-install, upgrade, remove-and-purge | **PASS** |", md)
+
+        attempts = 0
+
+        def transient_then_ready(bin_path: pathlib.Path, wd: pathlib.Path, profile: str) -> dict:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise RuntimeError("daemon GRDR-DOC-0022 transient startup")
+            return {"verdict": "ready", "profile": profile, "bin": str(bin_path), "wd": str(wd)}
+
+        converged = ps._wait_doctor_protected(
+            pathlib.Path("grdr"),
+            pathlib.Path("."),
+            "protected",
+            timeout_s=5.0,
+            doctor_fn=transient_then_ready,
+        )
+        self.assertEqual(converged["verdict"], "ready")
+        self.assertEqual(attempts, 3)
+
+        def always_fail(*_args) -> dict:
+            raise RuntimeError("GRDR-WIRE-0024")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            ps._wait_doctor_protected(
+                pathlib.Path("grdr"),
+                pathlib.Path("."),
+                "protected",
+                timeout_s=0.05,
+                diagnostic_fn=lambda: "daemon.err.log tail here",
+                doctor_fn=always_fail,
+            )
+        self.assertIn("daemon.err.log tail here", str(ctx.exception))
 
     def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:
         qa_dir = str(ROOT / "deploy" / "qa")

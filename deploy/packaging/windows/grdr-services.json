@@ -53,7 +53,7 @@
       "description": "Sandboxed endpoint detection and policy rule worker.",
       "binary": "grdr-engine.exe",
       "args": ["--device-id", "local-endpoint"],
-      "msi_args": ["--device-id", "local-endpoint"],
+      "msi_args": ["--service", "--profile", "protected", "--device-id", "local-endpoint"],
       "account_kind": "virtual_service",
       "start_type": "demand",
       "started_by": "daemon",

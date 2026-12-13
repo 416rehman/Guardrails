@@ -51,17 +51,17 @@ use crate::SandboxError;
 use crate::policy::{EnforcedMechanism, PrivilegePolicy, WindowsTokenMode};
 
 #[cfg(windows)]
-const MITIGATION_WIN32K_SYSCALL_DISABLE: u64 = 1u64 << 28;
+pub(crate) const MITIGATION_WIN32K_SYSCALL_DISABLE: u64 = 1u64 << 28;
 #[cfg(windows)]
-const MITIGATION_EXTENSION_POINT_DISABLE: u64 = 1u64 << 32;
+pub(crate) const MITIGATION_EXTENSION_POINT_DISABLE: u64 = 1u64 << 32;
 #[cfg(windows)]
-const MITIGATION_PROHIBIT_DYNAMIC_CODE: u64 = 1u64 << 36;
+pub(crate) const MITIGATION_PROHIBIT_DYNAMIC_CODE: u64 = 1u64 << 36;
 #[cfg(windows)]
-const MITIGATION_IMAGE_LOAD_NO_REMOTE: u64 = 1u64 << 52;
+pub(crate) const MITIGATION_IMAGE_LOAD_NO_REMOTE: u64 = 1u64 << 52;
 #[cfg(windows)]
-const MITIGATION_IMAGE_LOAD_NO_LOW_LABEL: u64 = 1u64 << 56;
+pub(crate) const MITIGATION_IMAGE_LOAD_NO_LOW_LABEL: u64 = 1u64 << 56;
 #[cfg(windows)]
-const MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32: u64 = 1u64 << 60;
+pub(crate) const MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32: u64 = 1u64 << 60;
 
 #[cfg(windows)]
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -96,10 +96,29 @@ pub(crate) struct WinLaunchRequest {
 }
 
 #[cfg(windows)]
-struct ScopedWinHandle(HANDLE);
+pub(crate) struct ScopedWinHandle(pub(crate) HANDLE);
 
 #[cfg(windows)]
-struct ScopedAttrList(Vec<u64>);
+pub(crate) struct ScopedAttrList(Vec<u64>);
+
+#[cfg(windows)]
+impl ScopedWinHandle {
+    pub(crate) fn into_owned_handle(self) -> std::os::windows::io::OwnedHandle {
+        use std::mem::ManuallyDrop;
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        let mut this = ManuallyDrop::new(self);
+        let raw = this.0;
+        this.0 = std::ptr::null_mut();
+        #[allow(
+            unsafe_code,
+            reason = "Transfers validated owned Win32 handle into std OwnedHandle without double-close"
+        )]
+        // SAFETY: `raw` is a unique owned valid HANDLE transferred out of ManuallyDrop.
+        unsafe {
+            OwnedHandle::from_raw_handle(raw as RawHandle)
+        }
+    }
+}
 
 #[cfg(windows)]
 impl Drop for ScopedWinHandle {
@@ -132,7 +151,7 @@ impl Drop for ScopedAttrList {
 
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "read thread-local Win32 last error code")]
-fn last_win32_error() -> u32 {
+pub(crate) fn last_win32_error() -> u32 {
     // SAFETY: GetLastError has no pointer arguments or aliasing constraints.
     unsafe { GetLastError() }
 }
@@ -173,7 +192,7 @@ unsafe fn update_attr(
     unsafe_code,
     reason = "initialize PROC_THREAD_ATTRIBUTE_LIST with mitigations and optional isolation attributes"
 )]
-fn create_process_attr_list(
+pub(crate) fn create_process_attr_list(
     mitigation_flags: &mut u64,
     handle_list: &mut [HANDLE],
     sec_caps: Option<&mut SECURITY_CAPABILITIES>,
@@ -447,6 +466,37 @@ fn spawn_suspended_process(
     stdio: (HANDLE, HANDLE, HANDLE),
     restricted_token: Option<&WinRestrictedTokenHandle>,
 ) -> Result<(ScopedWinHandle, ScopedWinHandle), SandboxError> {
+    spawn_suspended_process_with_pid(
+        app_utf16,
+        cmd_utf16,
+        env_utf16,
+        workdir_utf16,
+        attr_list,
+        handle_list,
+        stdio,
+        restricted_token,
+        0,
+    )
+    .map(|(handles, _pid)| handles)
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "spawn suspended Win32 child with extended attributes and return PID"
+)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_suspended_process_with_pid(
+    app_utf16: &[u16],
+    cmd_utf16: &mut [u16],
+    env_utf16: &[u16],
+    workdir_utf16: Option<&[u16]>,
+    attr_list: LPPROC_THREAD_ATTRIBUTE_LIST,
+    handle_list: &[HANDLE],
+    stdio: (HANDLE, HANDLE, HANDLE),
+    restricted_token: Option<&WinRestrictedTokenHandle>,
+    extra_creation_flags: u32,
+) -> Result<((ScopedWinHandle, ScopedWinHandle), u32), SandboxError> {
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(0);
     si.lpAttributeList = attr_list;
@@ -460,7 +510,10 @@ fn spawn_suspended_process(
         TRUE
     };
     let mut pi = PROCESS_INFORMATION::default();
-    let flags = CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    let flags = CREATE_SUSPENDED
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_UNICODE_ENVIRONMENT
+        | extra_creation_flags;
     let cwd = workdir_utf16.map_or(null(), |w| w.as_ptr());
     // SAFETY: buffers are NUL-terminated UTF-16 and si.lpAttributeList points to live ScopedAttrList.
     let ok = unsafe {
@@ -499,7 +552,10 @@ fn spawn_suspended_process(
             last_win32_error()
         )));
     }
-    Ok((ScopedWinHandle(pi.hProcess), ScopedWinHandle(pi.hThread)))
+    Ok((
+        (ScopedWinHandle(pi.hProcess), ScopedWinHandle(pi.hThread)),
+        pi.dwProcessId,
+    ))
 }
 
 #[cfg(windows)]

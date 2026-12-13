@@ -26,7 +26,7 @@ const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 
 struct ActiveWorkerPermit(Arc<AtomicUsize>);
 
-type ListenerThread = JoinHandle<Result<(), IpcServerError>>;
+pub(crate) type ListenerThread = JoinHandle<Result<(), IpcServerError>>;
 
 impl Drop for ActiveWorkerPermit {
     fn drop(&mut self) {
@@ -160,13 +160,28 @@ pub(crate) fn adopt_service_listener(
     if let Some(listener) = try_adopt_systemd_listener(name)? {
         return Ok(Some(listener));
     }
-    let Some(fd) = grdr_os_service::unix_control::activate_macos_sockets(name)
-        .ok()
-        .and_then(|fds| fds.into_iter().next())
-    else {
-        return Ok(None);
-    };
-    Ok(Some(std::os::unix::net::UnixListener::from(fd)))
+    #[cfg(target_os = "macos")]
+    {
+        match grdr_os_service::unix_control::activate_macos_sockets(name) {
+            Ok(fds) => {
+                if let Some(fd) = fds.into_iter().next() {
+                    return Ok(Some(std::os::unix::net::UnixListener::from(fd)));
+                }
+            }
+            Err(err) => {
+                let detail = err.to_string();
+                // ENOENT / ESRCH occur normally outside launchd or for unconfigured sockets.
+                if !detail.contains("errno 2") && !detail.contains("errno 3") {
+                    tracing::warn!(
+                        socket = name,
+                        error = %detail,
+                        "launchd socket adoption failed; falling back to direct bind"
+                    );
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(target_os = "linux")]

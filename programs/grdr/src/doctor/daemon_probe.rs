@@ -117,12 +117,13 @@ fn probe_decide_listener(profile: Profile, timeout_ms: u64) -> Result<(), IpcCal
         .map_err(IpcCallError::FailClosed)?
         .max_frame_bytes;
     let addr = resolve_service_address(EndpointServiceKind::Decide, profile, None)?;
-    let (ack_dl, _) = compute_deadlines(timeout_ms)?;
+    let (ack_dl, verdict_dl) = compute_deadlines(timeout_ms)?;
     let _chan = connect_and_open(
         EndpointServiceKind::Decide,
         &addr,
         profile,
         ack_dl,
+        verdict_dl,
         max_frame,
     )?;
     Ok(())

@@ -177,6 +177,53 @@ def _isolated_doctor_env(clean_home: Path) -> dict[str, str]:
     return env
 
 
+def _tail_file_lines(path: Path, max_lines: int = 50) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text("utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return f"=== {path} unreadable: {exc} ==="
+    tail = "\n".join(lines[-max_lines:])
+    return f"=== tail {path} ===\n{tail}" if tail else ""
+
+
+def _macos_pkg_diagnostics(daemon_label: str) -> str:
+    parts: list[str] = []
+    proc = _run(["sudo", "launchctl", "print", f"system/{daemon_label}"], check=False, timeout=15)
+    launchctl_out = "\n".join(p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip())
+    if launchctl_out:
+        parts.append(f"=== launchctl print system/{daemon_label} (rc={proc.returncode}) ===\n{launchctl_out}")
+    for log_path in (Path("/Library/Logs/grdr/daemon.log"), Path("/Library/Logs/grdr/daemon.err.log")):
+        chunk = _tail_file_lines(log_path)
+        if chunk:
+            parts.append(chunk)
+    return "\n".join(parts)
+
+
+def _windows_msi_diagnostics(svc: str, data_dir: Path) -> str:
+    parts: list[str] = []
+    proc = _run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Service -Filter \"Name LIKE 'grdr%'\" | "
+            "Select-Object Name,State,StartMode,ProcessId,ExitCode | Format-Table -AutoSize | Out-String",
+        ],
+        check=False,
+        timeout=15,
+    )
+    svc_out = "\n".join(p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip())
+    if svc_out:
+        parts.append(f"=== Win32_Service ({svc}) ===\n{svc_out}")
+    for log_path in sorted(data_dir.glob("**/*.log"))[:4]:
+        chunk = _tail_file_lines(log_path)
+        if chunk:
+            parts.append(chunk)
+    return "\n".join(parts)
+
+
 def _run_doctor_protected(
     grdr_bin: Path,
     work_dir: Path,
@@ -195,6 +242,29 @@ def _run_doctor_protected(
         env=env,
     ).stdout
     return _check_doctor_payload(doc, expected_profile)
+
+
+def _wait_doctor_protected(
+    grdr_bin: Path,
+    work_dir: Path,
+    expected_profile: str = "protected",
+    timeout_s: float = 30.0,
+    diagnostic_fn: Any = None,
+    doctor_fn: Any = _run_doctor_protected,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
+    last_err: Exception | None = None
+    while True:
+        try:
+            return doctor_fn(grdr_bin, work_dir, expected_profile)
+        except (RuntimeError, AssertionError, json.JSONDecodeError) as exc:
+            last_err = exc
+        if time.monotonic() >= deadline:
+            diag = diagnostic_fn() if diagnostic_fn is not None else ""
+            if diag:
+                raise RuntimeError(f"{last_err}\n{diag}") from last_err
+            raise last_err
+        time.sleep(0.5)
 
 
 def _linux_smoke_script(meta: dict[str, Any], kind: str, v_old: str, v_new: str) -> str:
@@ -474,7 +544,12 @@ def run_windows_msi_smoke(
         )
         if reg_version() != v_old:
             raise AssertionError(f"expected MSI DisplayVersion {v_old!r}, got {reg_version()!r}")
-        _run_doctor_protected(grdr_exe, logs, "protected")
+        _wait_doctor_protected(
+            grdr_exe,
+            logs,
+            "protected",
+            diagnostic_fn=lambda: _windows_msi_diagnostics(svc, data_dir),
+        )
 
         msiexec(["/i", str(msi_new), "ADDLOCAL=Core,Proxy,Tray,Desktop"], logs / "upgrade-new.log")
         _wait_until(
@@ -498,7 +573,12 @@ def run_windows_msi_smoke(
             f"Windows service {svc} or grdr-engine did not restart cleanly",
         )
         assert info_after["ProcessId"] != old_pid
-        _run_doctor_protected(grdr_exe, logs, "protected")
+        _wait_doctor_protected(
+            grdr_exe,
+            logs,
+            "protected",
+            diagnostic_fn=lambda: _windows_msi_diagnostics(svc, data_dir),
+        )
 
         msiexec(["/x", str(msi_new)], logs / "uninstall.log")
         _wait_until(
@@ -574,7 +654,12 @@ def run_macos_pkg_smoke(
         )
         if pkg_version(core_pkg_id) != v_old:
             raise AssertionError(f"expected pkg version {v_old!r}, got {pkg_version(core_pkg_id)!r}")
-        _run_doctor_protected(grdr_bin, work_dir, "protected")
+        _wait_doctor_protected(
+            grdr_bin,
+            work_dir,
+            "protected",
+            diagnostic_fn=lambda: _macos_pkg_diagnostics(daemon_label),
+        )
 
         _install_macos_pkg(pkg_new)
         _wait_until(
@@ -592,7 +677,12 @@ def run_macos_pkg_smoke(
             30,
             f"LaunchDaemon {daemon_label} or grdr-engine did not restart cleanly",
         )
-        _run_doctor_protected(grdr_bin, work_dir, "protected")
+        _wait_doctor_protected(
+            grdr_bin,
+            work_dir,
+            "protected",
+            diagnostic_fn=lambda: _macos_pkg_diagnostics(daemon_label),
+        )
 
     _run(["sudo", str(uninstall_sh)], timeout=120)
     if launchd_pid() > 0 or proc_running("grdr-daemon") or proc_running("grdr-engine"):

@@ -27,6 +27,7 @@ mod win_impl {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken,
         OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        QueryFullProcessImageNameW,
     };
 
     use super::{ScmServiceProbe, WindowsPeerClaims, probe_scm_services};
@@ -454,6 +455,34 @@ mod win_impl {
 
     #[allow(
         unsafe_code,
+        reason = "Win32 OpenProcess + QueryFullProcessImageNameW verifies child executable image path"
+    )]
+    pub fn read_process_image_path_by_pid(pid: u32) -> Result<std::path::PathBuf, PeerError> {
+        // SAFETY: opens process with limited query rights; wrapped immediately in ScopedWinHandle.
+        let proc_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_raw.is_null() || proc_raw == INVALID_HANDLE_VALUE {
+            return Err(PeerError::Unverifiable(format!(
+                "OpenProcess({pid}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let _guard = ScopedWinHandle(proc_raw);
+        let mut buf = vec![0u16; 1024];
+        let mut len = u32::try_from(buf.len()).unwrap_or(1024);
+        // SAFETY: `proc_raw` is valid and `buf` holds `len` writable UTF-16 elements.
+        let ok = unsafe { QueryFullProcessImageNameW(proc_raw, 0, buf.as_mut_ptr(), &mut len) };
+        if ok == 0 || len == 0 {
+            return Err(PeerError::Unverifiable(format!(
+                "QueryFullProcessImageNameW({pid}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let slice = buf.get(..usize::try_from(len).unwrap_or(0)).unwrap_or(&[]);
+        Ok(std::path::PathBuf::from(String::from_utf16_lossy(slice)))
+    }
+
+    #[allow(
+        unsafe_code,
         reason = "Opens token of held Windows process handle for elevation and admin group check"
     )]
     pub fn windows_handle_is_elevated_admin(
@@ -615,13 +644,13 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use crate::win_acl::{
-    restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
+    apply_service_workdir_acl, restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
     verify_windows_path_security,
 };
 #[cfg(windows)]
 pub use win_impl::{
-    current_filetime_100ns, current_process_sid, read_windows_pipe_client_pre,
-    read_windows_pipe_server, verify_windows_pipe_client_post_read,
+    current_filetime_100ns, current_process_sid, read_process_image_path_by_pid,
+    read_windows_pipe_client_pre, read_windows_pipe_server, verify_windows_pipe_client_post_read,
     windows_handle_is_elevated_admin, windows_pid_is_elevated_admin,
 };
 
@@ -640,6 +669,22 @@ pub fn current_process_sid() -> Result<String, crate::PeerError> {
 #[cfg(not(windows))]
 pub fn windows_pid_is_elevated_admin(_pid: u32) -> Result<bool, crate::PeerError> {
     Ok(false)
+}
+
+#[cfg(not(windows))]
+pub fn read_process_image_path_by_pid(_pid: u32) -> Result<std::path::PathBuf, crate::PeerError> {
+    Err(crate::PeerError::Unverifiable(
+        "Windows process image path lookup unavailable on non-Windows host".to_string(),
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn apply_service_workdir_acl(
+    _dir: &std::path::Path,
+    _trustee_sid: &str,
+    _protected: bool,
+) -> Result<(), crate::PeerError> {
+    Ok(())
 }
 
 #[cfg(not(windows))]

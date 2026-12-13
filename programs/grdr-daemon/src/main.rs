@@ -97,7 +97,7 @@ pub(crate) use crate::cli_startup::has_protected_override;
 use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
-use crate::ipc_server::{join_listeners, start_listeners};
+use crate::ipc_server::{ListenerThread, join_listeners, start_listeners};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides,
     resolve_effective_update_authority, resolve_worker_bins,
@@ -107,6 +107,11 @@ use crate::sensor_loop::SensorThread;
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_launch::UplinkLauncher;
+
+struct ListenerGroup {
+    stop: Arc<AtomicBool>,
+    listeners: Option<Vec<ListenerThread>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -118,6 +123,38 @@ pub(crate) enum DaemonError {
         "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
     )]
     EngineMissing(String),
+}
+
+impl ListenerGroup {
+    const fn new(stop: Arc<AtomicBool>, listeners: Vec<ListenerThread>) -> Self {
+        Self {
+            stop,
+            listeners: Some(listeners),
+        }
+    }
+
+    fn any_finished(&self) -> bool {
+        self.listeners
+            .as_ref()
+            .is_some_and(|handles| handles.iter().any(std::thread::JoinHandle::is_finished))
+    }
+
+    fn finish(mut self) -> Result<(), DaemonError> {
+        self.stop.store(true, Ordering::SeqCst);
+        match self.listeners.take() {
+            Some(handles) => join_listeners(handles),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for ListenerGroup {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handles) = self.listeners.take() {
+            let _ = join_listeners(handles);
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -246,6 +283,23 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let listeners = ListenerGroup::new(
+        Arc::clone(&stop),
+        start_listeners(
+            profile,
+            &[
+                (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
+                (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
+                (
+                    EndpointServiceKind::SensorIngest,
+                    args.sensor_ingest_endpoint.as_deref(),
+                ),
+            ],
+            &state,
+            &stop,
+        )?,
+    );
     let is_protected = profile == Profile::Protected;
     let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
@@ -343,21 +397,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         });
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let listeners = start_listeners(
-        profile,
-        &[
-            (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
-            (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
-            (
-                EndpointServiceKind::SensorIngest,
-                args.sensor_ingest_endpoint.as_deref(),
-            ),
-        ],
-        &state,
-        &stop,
-    )?;
-
     let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
     proxy_slot.start_or_supervise(&state, now_wall().as_second());
 
@@ -373,8 +412,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let mut hb_seq = 1u64;
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
         let failure = listeners
-            .iter()
-            .any(std::thread::JoinHandle::is_finished)
+            .any_finished()
             .then(|| "IPC listener thread exited unexpectedly".to_owned())
             .or_else(|| sensor.failure());
         if let Some(err) = failure {
@@ -438,7 +476,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     scheduler.finish_checkin();
     scheduler.finish_hook_spool_ingest();
     kill_slot(&state.updater_child);
-    let listener_result = join_listeners(listeners);
+    let listener_result = listeners.finish();
     if let Some(err) = loop_err {
         return Err(err);
     }

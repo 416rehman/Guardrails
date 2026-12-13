@@ -9,7 +9,7 @@
 mod host;
 
 #[cfg(windows)]
-pub use host::{dispatch_service, report_scm_state};
+pub use host::{dispatch_service, dispatch_service_with_args, report_scm_state};
 
 use crate::ServiceError;
 
@@ -56,19 +56,21 @@ mod win_impl {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
+        ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE,
+        GetLastError,
     };
     use windows_sys::Win32::System::Services::{
-        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_HANDLE,
-        SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_PAUSED, SERVICE_QUERY_STATUS,
-        SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS_PROCESS, SERVICE_STOP_PENDING,
-        SERVICE_STOPPED, StartServiceW,
+        CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
+        SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
+        SERVICE_PAUSED, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS,
+        SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
     };
 
     use super::{ScmServiceProbe, to_wide_nul, validate_service_name};
     use crate::ServiceError;
 
     const MAX_DEMAND_START_MS: u64 = 60_000;
+    const MAX_SERVICE_START_ARGS: usize = 64;
 
     struct ScopedScHandle(SC_HANDLE);
 
@@ -123,7 +125,36 @@ mod win_impl {
         reason = "OpenSCManagerW, OpenServiceW, and StartServiceW require Win32 SCM FFI"
     )]
     pub fn demand_start_service(service_name: &str, timeout_ms: u64) -> Result<u32, ServiceError> {
+        demand_start_service_with_args(service_name, &[], timeout_ms)
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "OpenSCManagerW, OpenServiceW, and StartServiceW with argument vector require Win32 SCM FFI"
+    )]
+    pub fn demand_start_service_with_args(
+        service_name: &str,
+        args: &[&str],
+        timeout_ms: u64,
+    ) -> Result<u32, ServiceError> {
         let name = validate_service_name(service_name)?;
+        if args.len() > MAX_SERVICE_START_ARGS {
+            return Err(ServiceError::NotifyFailed(
+                "too many SCM service startup arguments".to_string(),
+            ));
+        }
+        let mut wide_args = Vec::with_capacity(args.len());
+        for arg in args {
+            if arg.contains('\0') {
+                return Err(ServiceError::NotifyFailed(
+                    "SCM service startup argument cannot contain NUL".to_string(),
+                ));
+            }
+            wide_args.push(to_wide_nul(arg));
+        }
+        let arg_ptrs: Vec<windows_sys::core::PCWSTR> =
+            wide_args.iter().map(|buf| buf.as_ptr()).collect();
+
         // SAFETY: opens local SCM cleanly.
         let scm_raw = unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) };
         if scm_raw.is_null() {
@@ -162,8 +193,14 @@ mod win_impl {
             ));
         }
         if initial.state_code == SERVICE_STOPPED {
-            // SAFETY: valid handle opened with SERVICE_START.
-            let ok = unsafe { StartServiceW(svc_raw, 0, null()) };
+            let num_args = u32::try_from(arg_ptrs.len()).unwrap_or(0);
+            let args_ptr = if arg_ptrs.is_empty() {
+                null()
+            } else {
+                arg_ptrs.as_ptr()
+            };
+            // SAFETY: valid handle opened with SERVICE_START; `wide_args` outlives the call.
+            let ok = unsafe { StartServiceW(svc_raw, num_args, args_ptr) };
             if ok == 0 {
                 // SAFETY: GetLastError has no safety preconditions.
                 let err = unsafe { GetLastError() };
@@ -192,6 +229,79 @@ mod win_impl {
             if start.elapsed() >= max_wait {
                 return Err(ServiceError::NotifyFailed(format!(
                     "timed out waiting {} ms for SCM service",
+                    max_wait.as_millis()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "OpenSCManagerW, OpenServiceW, and ControlService require Win32 SCM FFI"
+    )]
+    pub fn stop_service(service_name: &str, timeout_ms: u64) -> Result<(), ServiceError> {
+        let name = validate_service_name(service_name)?;
+        // SAFETY: opens local SCM cleanly.
+        let scm_raw = unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) };
+        if scm_raw.is_null() {
+            return Err(ServiceError::NotifyFailed(format!(
+                "OpenSCManagerW failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let _scm = ScopedScHandle(scm_raw);
+        let wide_name = to_wide_nul(name);
+        // SAFETY: `wide_name` is NUL-terminated UTF-16.
+        let svc_raw = unsafe {
+            OpenServiceW(
+                scm_raw,
+                wide_name.as_ptr(),
+                SERVICE_QUERY_STATUS | SERVICE_STOP,
+            )
+        };
+        if svc_raw.is_null() {
+            // SAFETY: GetLastError has no safety preconditions.
+            let err = unsafe { GetLastError() };
+            if err == ERROR_SERVICE_DOES_NOT_EXIST {
+                return Ok(());
+            }
+            return Err(ServiceError::NotifyFailed(format!(
+                "OpenServiceW(stop) failed with win32 error {err}"
+            )));
+        }
+        let _svc = ScopedScHandle(svc_raw);
+
+        let initial = query_handle_status(svc_raw, name)?;
+        if initial.state_code == SERVICE_STOPPED {
+            return Ok(());
+        }
+        if initial.state_code != SERVICE_STOP_PENDING {
+            let mut svc_status = SERVICE_STATUS::default();
+            // SAFETY: `svc_raw` was opened with `SERVICE_STOP` and `svc_status` is writable stack storage.
+            let ok = unsafe { ControlService(svc_raw, SERVICE_CONTROL_STOP, &mut svc_status) };
+            if ok == 0 {
+                // SAFETY: GetLastError has no safety preconditions.
+                let err = unsafe { GetLastError() };
+                if err == ERROR_SERVICE_NOT_ACTIVE {
+                    return Ok(());
+                }
+                return Err(ServiceError::NotifyFailed(format!(
+                    "ControlService(STOP) failed with win32 error {err}"
+                )));
+            }
+        }
+
+        let start = Instant::now();
+        let max_wait = Duration::from_millis(timeout_ms.clamp(100, MAX_DEMAND_START_MS));
+        loop {
+            let status = query_handle_status(svc_raw, name)?;
+            if status.state_code == SERVICE_STOPPED {
+                return Ok(());
+            }
+            if start.elapsed() >= max_wait {
+                return Err(ServiceError::NotifyFailed(format!(
+                    "timed out waiting {} ms for SCM service stop",
                     max_wait.as_millis()
                 )));
             }
@@ -247,7 +357,9 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::{demand_start_service, query_service_process};
+pub use win_impl::{
+    demand_start_service, demand_start_service_with_args, query_service_process, stop_service,
+};
 
 #[cfg(not(windows))]
 pub fn query_service_process(service_name: &str) -> Result<Option<ScmServiceProbe>, ServiceError> {
@@ -256,11 +368,26 @@ pub fn query_service_process(service_name: &str) -> Result<Option<ScmServiceProb
 }
 
 #[cfg(not(windows))]
-pub fn demand_start_service(service_name: &str, _timeout_ms: u64) -> Result<u32, ServiceError> {
+pub fn demand_start_service(service_name: &str, timeout_ms: u64) -> Result<u32, ServiceError> {
+    demand_start_service_with_args(service_name, &[], timeout_ms)
+}
+
+#[cfg(not(windows))]
+pub fn demand_start_service_with_args(
+    service_name: &str,
+    _args: &[&str],
+    _timeout_ms: u64,
+) -> Result<u32, ServiceError> {
     let name = validate_service_name(service_name)?;
     Err(ServiceError::NotifyFailed(format!(
         "Win32 SCM demand-start unavailable on non-Windows host for '{name}'"
     )))
+}
+
+#[cfg(not(windows))]
+pub fn stop_service(service_name: &str, _timeout_ms: u64) -> Result<(), ServiceError> {
+    let _ = validate_service_name(service_name)?;
+    Ok(())
 }
 
 #[cfg(not(windows))]

@@ -50,7 +50,8 @@
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="Users" Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" Traverse="yes" />
+          <Permission User="Users" Read="yes" GenericExecute="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" Traverse="yes" />
+          <?include $(var.GeneratedWxiDir)\core-installdir-aces.wxi ?>
         </CreateFolder>
       </Component>
 

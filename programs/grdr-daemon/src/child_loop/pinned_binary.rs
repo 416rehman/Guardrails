@@ -76,6 +76,16 @@ impl VerifiedBinary {
     #[cfg(not(unix))]
     pub(crate) fn name_process(&self, _cmd: &mut Command) {}
 
+    /// Passes the install path as `argv[0]` on Unix contained workers.
+    pub(crate) fn name_contained(&self, cmd: &mut grdr_sandbox_engine::spawn::ContainedCommand) {
+        #[cfg(unix)]
+        if let Some(unix_cmd) = cmd.unix_command_mut() {
+            self.name_process(unix_cmd);
+        }
+        #[cfg(not(unix))]
+        let _ = cmd;
+    }
+
     /// Starts `cmd` while this handle is held and stops the process again if the path, or the
     /// image the process runs, is no longer the checked file afterwards.
     pub(crate) fn spawn(&self, cmd: &mut Command) -> Result<Child, String> {
@@ -83,15 +93,42 @@ impl VerifiedBinary {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn child binary {}: {e}", redact_path_label(&self.path)))?;
-        let confirmed = self
-            .confirm_unchanged()
-            .and_then(|()| self.confirm_running_image(&mut child));
+        let confirmed = self.confirm_unchanged().and_then(|()| {
+            self.confirm_running_pid(child.id(), || matches!(child.try_wait(), Ok(Some(_))))
+        });
         if let Err(err) = confirmed {
             let _ = child.kill();
             let _ = child.wait();
             return Err(err);
         }
         Ok(child)
+    }
+
+    /// Starts a contained worker while this handle is held and verifies the running binary.
+    pub(crate) fn spawn_contained(
+        &self,
+        cmd: grdr_sandbox_engine::spawn::ContainedCommand,
+        stdio: grdr_sandbox_engine::spawn::ContainedStdio,
+    ) -> Result<
+        (
+            grdr_sandbox_engine::spawn::ContainedChild,
+            grdr_sandbox_engine::spawn::ContainedLaunch,
+        ),
+        String,
+    > {
+        self.confirm_unchanged()?;
+        let (mut child, launch) = cmd
+            .spawn_contained(stdio)
+            .map_err(|e| format!("spawn child binary {}: {e}", redact_path_label(&self.path)))?;
+        let confirmed = self.confirm_unchanged().and_then(|()| {
+            self.confirm_running_pid(child.id(), || matches!(child.try_wait(), Ok(Some(_))))
+        });
+        if let Err(err) = confirmed {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+        Ok((child, launch))
     }
 
     /// Checks that the path still names the checked file.
@@ -124,7 +161,11 @@ impl VerifiedBinary {
     /// helper, which execs the checked file once it has entered the profile; the check waits for
     /// that exec for at most `endpoint.sandbox.helper_exec_wait_ms`.
     #[cfg(unix)]
-    fn confirm_running_image(&self, child: &mut Child) -> Result<(), String> {
+    fn confirm_running_pid(
+        &self,
+        pid: u32,
+        has_exited: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
         let held = self.held_metadata()?;
         let wait = grdr_sandbox_engine::limits::helper_exec_wait();
         let poll = wait
@@ -133,13 +174,13 @@ impl VerifiedBinary {
             .max(std::time::Duration::from_millis(1));
         let started = std::time::Instant::now();
         loop {
-            match running_image(child.id()) {
+            match running_image(pid) {
                 Ok(running) if same_file(&held, &running) => return Ok(()),
                 Ok(running) if is_launch_helper(&running) && started.elapsed() < wait => {
                     std::thread::sleep(poll);
                 }
                 Ok(_) => return Err(self.replaced()),
-                Err(_) if matches!(child.try_wait(), Ok(Some(_))) => return Ok(()),
+                Err(_) if has_exited() => return Ok(()),
                 Err(e) => {
                     return Err(format!(
                         "GRDR-DAEM-0015: cannot read the image of started {}: {e}",
@@ -158,7 +199,11 @@ impl VerifiedBinary {
         clippy::unused_self,
         reason = "the same check is a real comparison on Unix"
     )]
-    fn confirm_running_image(&self, _child: &mut Child) -> Result<(), String> {
+    fn confirm_running_pid(
+        &self,
+        _pid: u32,
+        _has_exited: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
         Ok(())
     }
 

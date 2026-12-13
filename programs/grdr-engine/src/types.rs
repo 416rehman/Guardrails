@@ -71,16 +71,22 @@ pub(crate) enum EngineError {
 pub(crate) struct Args {
     #[arg(long)]
     pub(crate) self_test: bool,
-    #[arg(long, default_value_t = DEFAULT_MAX_ENGINE_SESSIONS)]
+    #[arg(long)]
+    pub(crate) service: bool,
+    #[arg(long, overrides_with = "max_sessions", default_value_t = DEFAULT_MAX_ENGINE_SESSIONS)]
     pub(crate) max_sessions: usize,
-    #[arg(long, default_value = "local-endpoint")]
+    #[arg(long, overrides_with = "device_id", default_value = "local-endpoint")]
     pub(crate) device_id: String,
-    #[arg(long)]
+    #[arg(long, overrides_with = "infer_bin")]
     pub(crate) infer_bin: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, overrides_with = "profile")]
     pub(crate) profile: Option<String>,
-    #[arg(long)]
+    #[arg(long, overrides_with = "detect_mode")]
     pub(crate) detect_mode: Option<String>,
+    #[arg(long, overrides_with = "pipe")]
+    pub(crate) pipe: Option<String>,
+    #[arg(long, overrides_with = "work_dir")]
+    pub(crate) work_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
