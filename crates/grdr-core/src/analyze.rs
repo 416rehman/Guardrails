@@ -37,6 +37,7 @@ mod path_rules;
 mod risk;
 pub mod types;
 
+use std::borrow::Cow;
 use std::fmt;
 
 use grdr_model::{ActionAttempt, ActionClass, CommandParseStatus, DataClass};
@@ -347,9 +348,14 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
         &mut risk_score,
     );
 
+    let corpus_slashed: Cow<'_, str> = if inspect_corpus.contains('\\') {
+        Cow::Owned(inspect_corpus.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(inspect_corpus.as_str())
+    };
     apply_pattern_risk(
         &raw_lower,
-        &inspect_corpus,
+        &corpus_slashed,
         action_class,
         &mut risk_tags,
         &mut risk_score,

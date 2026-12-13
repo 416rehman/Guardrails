@@ -113,9 +113,9 @@ impl PathRulePatterns {
     fn matches(&self, lower_path: &str, segment_contains: bool) -> bool {
         let contains_hit = self.contains.iter().any(|n| {
             if segment_contains {
-                grdr_fastpath::contains_segment_icase(lower_path, n)
+                grdr_fastpath::contains_segment_icase_lowered(lower_path, n)
             } else {
-                grdr_fastpath::contains_path_pattern(lower_path, n)
+                grdr_fastpath::contains_path_pattern_lowered(lower_path, n)
             }
         });
         if self.exact.iter().any(|p| lower_path == p)

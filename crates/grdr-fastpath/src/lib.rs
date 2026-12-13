@@ -10,6 +10,7 @@ mod catalogue_generated;
 pub mod codec;
 pub mod host;
 pub mod manifest;
+mod match_norm;
 pub mod scanner;
 mod scanner_json;
 
@@ -31,6 +32,13 @@ pub use host::{
     REQ_USER_IDENTITY, evaluate_floor_with_host,
 };
 pub use manifest::{FailsafeRuleRow, FastpathTablesManifest};
+pub use match_norm::{
+    contains_norm_icase, contains_norm_icase_lowered, contains_path_pattern,
+    contains_path_pattern_lowered, contains_segment_icase, contains_segment_icase_bytes,
+    contains_segment_icase_lowered, is_uri_scheme_slash, split_uri_scheme_root,
+    starts_with_norm_icase, target_matches_contain_needle, target_matches_contain_needle_lowered,
+};
+pub(crate) use match_norm::{contains_norm_icase_bytes, is_dir_stem_needle_bytes};
 pub use scanner::{
     FLAG_BACKTICK, FLAG_BYPASS_PERMISSION, FLAG_CONTROL_PATH, FLAG_CRED_PATH, FLAG_ENCODED_CMD,
     FLAG_GRDR_DISABLE, FLAG_HOOKS_DISABLED, FLAG_MALFORMED_QUOTES, FLAG_PIPE_SHELL,
@@ -170,258 +178,6 @@ fn evaluate_entries_in_scope<'a>(
         }
     }
     best
-}
-
-pub(crate) fn norm_byte(byte: u8) -> u8 {
-    if byte == b'\\' {
-        b'/'
-    } else {
-        byte.to_ascii_lowercase()
-    }
-}
-
-pub fn starts_with_norm_icase(haystack: &str, prefix: &str) -> bool {
-    let h = haystack.as_bytes();
-    let p = prefix.as_bytes();
-    if h.len() < p.len() {
-        return false;
-    }
-    h.iter()
-        .zip(p.iter())
-        .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
-}
-
-pub fn contains_norm_icase(haystack: &str, needle: &str) -> bool {
-    contains_norm_icase_bytes(haystack.as_bytes(), needle.as_bytes())
-}
-
-fn contains_norm_match(h: &[u8], n: &[u8], boundary: impl Fn(&[u8], usize) -> bool) -> bool {
-    if n.is_empty() {
-        return true;
-    }
-    if h.len() < n.len() {
-        return false;
-    }
-    h.windows(n.len()).enumerate().any(|(idx, window)| {
-        boundary(h, idx)
-            && window
-                .iter()
-                .zip(n.iter())
-                .all(|(x, y)| norm_byte(*x) == norm_byte(*y))
-    })
-}
-
-fn is_after_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
-    idx.checked_sub(1)
-        .is_some_and(|prev_idx| is_uri_scheme_slash(h, prev_idx))
-}
-
-pub(crate) fn contains_norm_icase_bytes(h: &[u8], n: &[u8]) -> bool {
-    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
-    contains_norm_match(h, n, |bytes, idx| {
-        !leading_slash || idx == 0 || !is_uri_scheme_slash(bytes, idx)
-    })
-}
-
-pub fn contains_path_pattern(lower_path: &str, needle: &str) -> bool {
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    if is_dir_stem_needle_bytes(n) {
-        return contains_segment_icase(lower_path, needle);
-    }
-    if n.first().is_some_and(|&b| b == b'/' || b == b'\\') {
-        return contains_norm_icase(lower_path, needle);
-    }
-    if n.iter().any(|&b| b == b'/' || b == b'\\') {
-        if n.last() == Some(&b'_') {
-            return contains_norm_match(lower_path.as_bytes(), n, |bytes, idx| {
-                is_segment_left_boundary(bytes, idx, false)
-            });
-        }
-        return contains_segment_icase(lower_path, needle);
-    }
-    contains_norm_match(lower_path.as_bytes(), n, |bytes, idx| {
-        !is_after_uri_scheme_slash(bytes, idx)
-    })
-}
-
-fn is_non_file_scheme(scheme: &[u8]) -> bool {
-    scheme.len() > 1
-        && scheme.first().is_some_and(u8::is_ascii_alphabetic)
-        && scheme.iter().all(|&b| is_scheme_byte(b))
-        && !scheme.eq_ignore_ascii_case(b"file")
-}
-
-pub fn split_uri_scheme_root(slashed: &str) -> Option<(&str, &str)> {
-    let bytes = slashed.as_bytes();
-    let colon_idx = bytes.iter().position(|&b| b == b':')?;
-    let scheme = bytes.get(..colon_idx)?;
-    if !is_non_file_scheme(scheme) {
-        return None;
-    }
-    let root_end = colon_idx.checked_add(3)?;
-    let after_colon = bytes.get(colon_idx..root_end)?;
-    if after_colon != b"://" {
-        return None;
-    }
-    let root = slashed.get(..root_end)?;
-    let rest = slashed.get(root_end..)?;
-    Some((root, rest))
-}
-
-fn dir_stem_prefix(n: &[u8]) -> Option<&[u8]> {
-    let (&last, prefix) = n.split_last()?;
-    (n.len() > 1
-        && matches!(last, b'/' | b'\\')
-        && prefix
-            .last()
-            .is_some_and(|&prev| !prev.is_ascii_whitespace() && !matches!(prev, b'/' | b'\\')))
-    .then_some(prefix)
-}
-
-fn strip_dir_trailing_slash(n: &[u8]) -> &[u8] {
-    dir_stem_prefix(n).unwrap_or(n)
-}
-
-fn is_command_boundary(byte: u8) -> bool {
-    byte.is_ascii_whitespace()
-        || matches!(
-            byte,
-            b'\''
-                | b'"'
-                | b'='
-                | b':'
-                | b';'
-                | b'('
-                | b'{'
-                | b'<'
-                | b'>'
-                | b'|'
-                | b','
-                | b'&'
-                | b'~'
-                | b'`'
-        )
-}
-
-fn is_scheme_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
-}
-
-pub fn is_uri_scheme_slash(h: &[u8], idx: usize) -> bool {
-    let Some(head) = h.get(..idx) else {
-        return false;
-    };
-    let Some(before_slash) = head
-        .strip_suffix(b":/")
-        .or_else(|| head.strip_suffix(b":\\"))
-    else {
-        return false;
-    };
-    let scheme_len = before_slash
-        .iter()
-        .rev()
-        .take_while(|&&b| is_scheme_byte(b))
-        .count();
-    if scheme_len <= 1 {
-        return false;
-    }
-    let Some(scheme_start) = before_slash.len().checked_sub(scheme_len) else {
-        return false;
-    };
-    let Some(scheme) = before_slash.get(scheme_start..) else {
-        return false;
-    };
-    if !is_non_file_scheme(scheme) {
-        return false;
-    }
-    match scheme_start.checked_sub(1) {
-        None => true,
-        Some(prev) => before_slash
-            .get(prev)
-            .is_some_and(|&b| is_command_boundary(b)),
-    }
-}
-
-fn is_segment_left_boundary(h: &[u8], idx: usize, leading_slash: bool) -> bool {
-    if leading_slash {
-        return idx == 0 || !is_uri_scheme_slash(h, idx);
-    }
-    let Some(prev_idx) = idx.checked_sub(1) else {
-        return true;
-    };
-    let Some(&prev) = h.get(prev_idx) else {
-        return true;
-    };
-    if prev == b'/' || prev == b'\\' {
-        return !is_uri_scheme_slash(h, prev_idx);
-    }
-    is_command_boundary(prev)
-}
-
-fn is_segment_right_boundary(h: &[u8], end: usize) -> bool {
-    let Some(&next) = h.get(end) else {
-        return true;
-    };
-    next == b'/'
-        || next == b'\\'
-        || next.is_ascii_whitespace()
-        || matches!(
-            next,
-            b'\''
-                | b'"'
-                | b';'
-                | b')'
-                | b'}'
-                | b'>'
-                | b'|'
-                | b','
-                | b'&'
-                | b':'
-                | b'?'
-                | b'#'
-                | b'`'
-        )
-}
-
-pub fn contains_segment_icase(haystack: &str, needle: &str) -> bool {
-    contains_segment_icase_bytes(haystack.as_bytes(), needle.as_bytes())
-}
-
-pub fn contains_segment_icase_bytes(h: &[u8], raw_n: &[u8]) -> bool {
-    let n = strip_dir_trailing_slash(raw_n);
-    let leading_slash = n.first().is_some_and(|&b| b == b'/' || b == b'\\');
-    contains_norm_match(h, n, |bytes, idx| {
-        idx.checked_add(n.len()).is_some_and(|end| {
-            is_segment_left_boundary(bytes, idx, leading_slash)
-                && is_segment_right_boundary(bytes, end)
-        })
-    })
-}
-
-pub(crate) fn is_dir_stem_needle_bytes(bytes: &[u8]) -> bool {
-    dir_stem_prefix(bytes).is_some()
-}
-
-fn is_segment_needle(rule_id: &str, needle: &str) -> bool {
-    rule_id == crate::manifest::AGENT_CONTROL_RULE_ID
-        || is_dir_stem_needle_bytes(needle.as_bytes())
-        || crate::catalogue_generated::AGENT_CONTROL_FLOOR_NEEDLES
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(needle))
-}
-
-pub fn target_matches_contain_needle(rule_id: &str, target: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if is_segment_needle(rule_id, needle) {
-        contains_segment_icase(target, needle)
-    } else {
-        contains_norm_icase(target, needle)
-    }
 }
 
 #[cfg(test)]
@@ -1274,6 +1030,13 @@ mod tests {
                 "authority-positioned URI matched AGENTS.md: {authority_uri}"
             );
             assert!(
+                !contains_segment_icase_lowered(
+                    &authority_uri.replace('\\', "/").to_ascii_lowercase(),
+                    "AGENTS.md"
+                ),
+                "lowered segment matched AGENTS.md: {authority_uri}"
+            );
+            assert!(
                 evaluate_failsafe(FastActionClass::FileWrite, authority_uri).is_none(),
                 "failsafe denied authority-positioned URI {authority_uri}"
             );
@@ -1282,5 +1045,38 @@ mod tests {
                 "failsafe denied NetRequest URI {authority_uri}"
             );
         }
+
+        for (haystack, needle, expected) in [
+            (r"C:\ws\.CLAUDE\settings.json", ".claude/", true),
+            (r"C:\ws\.CLAUDE\settings.json", "foo\\bar", false),
+            ("https://etc/grdr/cfg.toml", "/etc/grdr/", false),
+            ("https://example.com/etc/grdr/cfg.toml", "/etc/grdr/", true),
+            ("/home/dev/.ssh/id_rsa", ".ssh/id_", true),
+            ("/home/dev/my.ssh/id_rsa", ".ssh/id_", false),
+            ("/home/dev/cert.pem", ".pem", true),
+            ("/repo/AGENTS.md", "AGENTS.md", true),
+        ] {
+            let lowered = haystack.replace('\\', "/").to_ascii_lowercase();
+            assert_eq!(
+                contains_path_pattern(haystack, needle),
+                expected,
+                "unlowered {haystack} vs {needle}"
+            );
+            assert_eq!(
+                contains_path_pattern_lowered(&lowered, needle),
+                expected,
+                "lowered {haystack} vs {needle}"
+            );
+        }
+        assert!(contains_segment_icase("/repo/AGENTS.md", "AGENTS.md"));
+        assert!(contains_segment_icase_lowered(
+            "/repo/agents.md",
+            "AGENTS.md"
+        ));
+        assert!(!contains_segment_icase("/repo/my-AGENTS.md", "AGENTS.md"));
+        assert!(!contains_segment_icase_lowered(
+            "/repo/my-agents.md",
+            "AGENTS.md"
+        ));
     }
 }
