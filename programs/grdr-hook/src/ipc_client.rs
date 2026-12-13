@@ -448,6 +448,7 @@ fn build_bounded_decide_request(
             emitted_mono_ms: now_mono,
             tool_name: input.tool_name.clone(),
             raw_payload: input.raw_payload.clone().into_bytes(),
+            ..Default::default()
         }),
     );
     encode_proto_payload(&frame, frame_cap).map_err(|_| {

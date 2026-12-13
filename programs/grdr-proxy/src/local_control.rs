@@ -21,7 +21,7 @@ use crate::router::ProxyGatewayState;
 use crate::sr39::{EgressState, RouteUpstream, SessionRegistration};
 use crate::tls_bundle::{TrustBundle, export_trust_bundle};
 use crate::tls_ca::TlsInterceptionMode;
-use crate::{ProxyDecisionClient, ProxyError, TenantHeaderPolicy};
+use crate::{ProxyDecisionClient, ProxyError, SessionPrincipal, TenantHeaderPolicy};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlRouteSpec {
@@ -50,6 +50,8 @@ pub struct ControlSessionSpec {
     pub expected_phantom_tokens: BTreeMap<String, String>,
     #[serde(default)]
     pub routes: Vec<ControlRouteSpec>,
+    #[serde(default)]
+    pub session_owner: Option<SessionPrincipal>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +229,14 @@ pub async fn apply_local_control_update<C: ProxyDecisionClient>(
                 routes.insert(r.route_id, parsed);
             }
             let session_id = spec.session_id.clone();
+            if let Some(ref owner) = spec.session_owner
+                && let Some(ref sid) = owner.windows_sid
+                && sid.trim().is_empty()
+            {
+                return Err(ProxyError::Sr39Rejected(
+                    "session_owner.windows_sid cannot be blank".into(),
+                ));
+            }
             let reg = SessionRegistration {
                 session_id: spec.session_id,
                 spiffe_id: spec.spiffe_id,
@@ -245,6 +255,7 @@ pub async fn apply_local_control_update<C: ProxyDecisionClient>(
                 lifecycle: AgentLifecycle::Active,
                 expected_phantom_tokens: spec.expected_phantom_tokens,
                 routes,
+                session_owner: spec.session_owner,
             };
             state.registry.lock().await.register_session(reg)?;
             Ok(format!("registered session `{session_id}`"))
@@ -476,4 +487,77 @@ pub async fn poll_daemon_local_once<C: ProxyDecisionClient>(
 ) -> Result<usize, ProxyError> {
     let payload = client.fetch_local_control_payload().await?;
     apply_local_control_payload(state, &payload).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::{ProxyDecideFuture, ProxyDecisionClient, ProxyError};
+
+    use super::*;
+
+    struct DummyClient;
+    impl ProxyDecisionClient for DummyClient {
+        fn decide<'a>(&'a self, _attempt: &'a grdr_model::ActionAttempt) -> ProxyDecideFuture<'a> {
+            Box::pin(async { Err(ProxyError::DaemonDegraded("dummy".into())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn register_session_preserves_session_owner_and_rejects_blank_windows_sid() {
+        let state = Arc::new(
+            ProxyGatewayState::new(DummyClient, 0, crate::egress::EgressGuardConfig::default())
+                .expect("proxy state"),
+        );
+
+        let valid_spec = ControlSessionSpec {
+            session_id: "sess-attr".into(),
+            spiffe_id: "spiffe://guardrails.local/agent/codex/s1".into(),
+            device_id: "dev-1".into(),
+            agent_name: "codex".into(),
+            caller_program: "grdr-proxy".into(),
+            instance_token: crate::sr39::InstanceTokenRegistry::issue_token()
+                .expect("issue test token"),
+            attribution_grade: 4,
+            has_session_container: true,
+            expected_phantom_tokens: BTreeMap::new(),
+            routes: Vec::new(),
+            session_owner: Some(SessionPrincipal {
+                uid: Some(1000),
+                windows_sid: None,
+            }),
+        };
+        apply_local_control_update(
+            &state,
+            ProxyControlUpdate::RegisterSession(valid_spec.clone()),
+        )
+        .await
+        .expect("valid session_owner must register");
+        let reg_guard = state.registry.lock().await;
+        assert_eq!(
+            reg_guard.session_owner("sess-attr"),
+            Some(&SessionPrincipal {
+                uid: Some(1000),
+                windows_sid: None,
+            })
+        );
+        drop(reg_guard);
+
+        let blank_sid = ControlSessionSpec {
+            session_id: "sess-blank-sid".into(),
+            instance_token: crate::sr39::InstanceTokenRegistry::issue_token()
+                .expect("issue test token"),
+            session_owner: Some(SessionPrincipal {
+                uid: None,
+                windows_sid: Some("   ".into()),
+            }),
+            ..valid_spec
+        };
+        let err =
+            apply_local_control_update(&state, ProxyControlUpdate::RegisterSession(blank_sid))
+                .await
+                .expect_err("blank windows_sid must fail closed");
+        assert!(matches!(err, ProxyError::Sr39Rejected(_)), "{err}");
+    }
 }

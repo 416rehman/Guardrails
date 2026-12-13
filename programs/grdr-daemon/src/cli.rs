@@ -39,6 +39,12 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) proxy_bin: Option<PathBuf>,
     #[arg(long)]
+    pub(crate) proxy_http_port: Option<u16>,
+    #[arg(long)]
+    pub(crate) proxy_tunnel_port: Option<u16>,
+    #[arg(long)]
+    pub(crate) proxy_control_endpoint: Option<String>,
+    #[arg(long)]
     pub(crate) infer_bin: Option<PathBuf>,
     #[arg(long)]
     pub(crate) server: Option<String>,

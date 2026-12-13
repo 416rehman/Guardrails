@@ -28,7 +28,7 @@ use crate::ipc_transport::{
     resolve_service_address, verify_unix_server_path_post, verify_unix_server_path_pre,
     wire_verdict_to_receipt,
 };
-use crate::{ProxyDecideFuture, ProxyDecisionClient, ProxyError};
+use crate::{ProxyDecideFuture, ProxyDecisionClient, ProxyError, SessionPrincipal};
 
 const DEFAULT_ACK_TIMEOUT_MS: u64 = 500;
 const MAX_VERDICT_BUDGET_MS: u64 = 2_000;
@@ -135,7 +135,16 @@ impl IpcProxyDecisionClient {
 
 impl ProxyDecisionClient for IpcProxyDecisionClient {
     fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> ProxyDecideFuture<'a> {
+        self.decide_with_owner(attempt, None)
+    }
+
+    fn decide_with_owner<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+        session_owner: Option<&'a SessionPrincipal>,
+    ) -> ProxyDecideFuture<'a> {
         let owned = attempt.clone();
+        let owner = session_owner.cloned();
         let profile = self.profile;
         let endpoint = self.endpoint_override.clone();
         let state_dir = self.state_dir.clone();
@@ -144,6 +153,7 @@ impl ProxyDecisionClient for IpcProxyDecisionClient {
             tokio::task::spawn_blocking(move || {
                 evaluate_decide_or_floor(
                     &owned,
+                    owner.as_ref(),
                     profile,
                     endpoint.as_deref(),
                     &state_dir,
@@ -158,6 +168,7 @@ impl ProxyDecisionClient for IpcProxyDecisionClient {
 
 fn evaluate_decide_or_floor(
     attempt: &ActionAttempt,
+    session_owner: Option<&SessionPrincipal>,
     profile: Profile,
     endpoint_override: Option<&str>,
     state_dir: &Path,
@@ -166,7 +177,14 @@ fn evaluate_decide_or_floor(
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::DaemonDegraded(format!("wall clock unavailable: {e}")))?;
-    match send_decide_attempt(attempt, profile, endpoint_override, timeout_ms, now) {
+    match send_decide_attempt(
+        attempt,
+        session_owner,
+        profile,
+        endpoint_override,
+        timeout_ms,
+        now,
+    ) {
         Ok(receipt) => Ok(receipt),
         Err(RoundError::Unreachable(daemon_err)) => {
             let protected = profile == Profile::Protected;
@@ -193,6 +211,7 @@ fn evaluate_decide_or_floor(
 
 fn send_decide_attempt(
     attempt: &ActionAttempt,
+    session_owner: Option<&SessionPrincipal>,
     profile: Profile,
     endpoint_override: Option<&str>,
     timeout_ms: u64,
@@ -212,7 +231,7 @@ fn send_decide_attempt(
         max_frame_bytes,
     )?;
 
-    let frame = build_decide_request_frame(attempt, max_frame_bytes)?;
+    let frame = build_decide_request_frame(attempt, session_owner, max_frame_bytes)?;
     chan.send_frame(frame)
         .map_err(|err| RoundError::FailClosed(format!("post-auth send DecideRequest: {err}")))?;
     let verdict = await_verdict(&mut chan, &attempt.id, ack_deadline, verdict_deadline)?;
