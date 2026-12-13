@@ -123,7 +123,14 @@ pub fn evaluate_signed_floor_fallback(
         &input.target,
     );
     if let Some(rule) = matched {
-        let product = &crate::brand::HookBrandConfig::embedded().product_name;
+        let product = crate::brand::HookBrandConfig::embedded()
+            .product_name
+            .trim();
+        let prefix = if product.is_empty() {
+            String::new()
+        } else {
+            format!("{product} ")
+        };
         let wire_verdict = match rule.verdict {
             FastVerdict::Allow => WireVerdict::Allow,
             FastVerdict::StepUp => WireVerdict::Ask,
@@ -134,7 +141,7 @@ pub fn evaluate_signed_floor_fallback(
             verdict: wire_verdict,
             rule_id: rule.rule_id.clone(),
             reason: format!(
-                "{product} offline rule {} ({daemon_err}; run grdr doctor)",
+                "{prefix}offline rule {} ({daemon_err}; run grdr doctor)",
                 rule.rule_id
             ),
             receipt_id: String::new(),

@@ -162,10 +162,41 @@ pub(crate) fn build_protected_spool_entry_sddl_for(
     Ok(sddl)
 }
 
+fn is_trusted_spool_dir_owner(
+    owner_sid: &str,
+    owner_token: Option<&str>,
+    caller_sid: &str,
+) -> bool {
+    let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
+        return false;
+    };
+    is_trusted_spool_dir_owner_for(owner_sid, owner_token, caller_sid, identities)
+}
+
+fn is_trusted_spool_dir_owner_for(
+    owner_sid: &str,
+    owner_token: Option<&str>,
+    caller_sid: &str,
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    if owner_sid == SID_TRUSTED_INSTALLER
+        || owner_token == Some(SID_TRUSTED_INSTALLER)
+        || is_broad_sddl_trustee(owner_sid)
+        || owner_token.is_some_and(is_broad_sddl_trustee)
+    {
+        return false;
+    }
+    owner_sid == caller_sid
+        || is_trusted_guardrails_service_principal_for(owner_sid, identities)
+        || owner_token
+            .is_some_and(|tok| is_trusted_guardrails_service_principal_for(tok, identities))
+}
+
 pub(crate) fn set_windows_dropbox_dir_acl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
-    if sec.owner_sid != caller_sid && !is_trusted_guardrails_service_principal(&sec.owner_sid) {
+    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     let trustee_sid = (sec.owner_sid == caller_sid
@@ -183,7 +214,8 @@ pub(crate) fn set_windows_protected_spool_acl(
 ) -> Result<(), PeerError> {
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
-    if sec.owner_sid != caller_sid && !is_trusted_guardrails_service_principal(&sec.owner_sid) {
+    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     let ace_flags = if is_dir { "OICI" } else { "" };
@@ -202,10 +234,7 @@ pub(crate) fn verify_windows_dropbox_dir_acl(
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    let owner_ok = sec.owner_sid == caller_sid
-        || is_trusted_guardrails_service_principal(&sec.owner_sid)
-        || owner_token.is_some_and(is_trusted_guardrails_service_principal);
-    if !owner_ok || is_broad_sddl_trustee(&sec.owner_sid) {
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     validate_dropbox_dir_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, Some(&caller_sid))
@@ -215,10 +244,7 @@ pub(crate) fn verify_windows_bucket_dir_acl(handle: BorrowedHandle<'_>) -> Resul
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    let owner_ok = sec.owner_sid == caller_sid
-        || is_trusted_guardrails_service_principal(&sec.owner_sid)
-        || owner_token.is_some_and(is_trusted_guardrails_service_principal);
-    if !owner_ok || is_broad_sddl_trustee(&sec.owner_sid) {
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     validate_dropbox_claim_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, owner_token)
@@ -448,6 +474,26 @@ mod tests {
                 .ok()
                 .and_then(|ids| ids.daemon().map(|d| d.service_sid.clone()))
         );
+
+        let embedded = DeclaredWindowsIdentities::embedded().unwrap();
+        assert!(!is_trusted_spool_dir_owner_for(
+            SID_TRUSTED_INSTALLER,
+            Some(SID_TRUSTED_INSTALLER),
+            SID_TRUSTED_INSTALLER,
+            embedded,
+        ));
+        assert!(!is_trusted_spool_dir_owner_for(
+            user_owner,
+            Some(SID_TRUSTED_INSTALLER),
+            user_owner,
+            embedded,
+        ));
+        assert!(is_trusted_spool_dir_owner_for(
+            user_owner,
+            Some(user_owner),
+            user_owner,
+            embedded,
+        ));
 
         let dir_with_ti =
             format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{SID_TRUSTED_INSTALLER})");

@@ -7,13 +7,10 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use grdr_wire::data_dirs::{brand_data_dirs, parse_brand_data_dirs_toml, state_dir};
+use grdr_wire::data_dirs::{brand_data_dirs, state_dir};
+use grdr_wire::load_embedded_brand_display;
 use grdr_wire::peer_auth::Profile;
 use grdr_wire::windows_identity::{DeclaredWindowsIdentities, declared_scm_probe_names};
-use grdr_wire::{
-    load_embedded_brand_display, load_embedded_brand_windows, parse_brand_display_toml,
-    parse_brand_windows_toml,
-};
 
 static BRAND_CACHE: OnceLock<HookBrandConfig> = OnceLock::new();
 
@@ -32,67 +29,40 @@ impl HookBrandConfig {
         BRAND_CACHE.get_or_init(|| {
             let display = load_embedded_brand_display().ok();
             let dirs = brand_data_dirs();
-            let windows = load_embedded_brand_windows().ok();
             let ids = DeclaredWindowsIdentities::embedded().ok();
             Self {
                 namespace: display
                     .as_ref()
                     .map(|d| d.namespace.clone())
                     .or_else(|| dirs.as_ref().map(|d| d.namespace.clone()))
-                    .unwrap_or_else(|| "grdr".to_owned()),
+                    .unwrap_or_default(),
                 product_name: display
                     .as_ref()
                     .map(|d| d.product_name.clone())
-                    .unwrap_or_else(|| "Guardrails ADR".to_owned()),
+                    .unwrap_or_default(),
                 short_name: display
                     .as_ref()
                     .map(|d| d.short_name.clone())
                     .or_else(|| ids.map(|i| i.short_name.clone()))
-                    .unwrap_or_else(|| "Guardrails".to_owned()),
+                    .unwrap_or_default(),
                 windows_data_dir: dirs
                     .as_ref()
                     .map(|d| d.windows_data_dir.clone())
                     .or_else(|| ids.map(|i| i.windows_data_dir.clone()))
-                    .unwrap_or_else(|| "grdr".to_owned()),
+                    .unwrap_or_default(),
                 windows_daemon_service: ids
                     .and_then(|i| i.daemon())
                     .map(|d| d.service_name.clone())
-                    .or_else(|| windows.map(|w| w.daemon_service))
-                    .unwrap_or_else(|| "grdr-daemon".to_owned()),
+                    .unwrap_or_default(),
             }
         })
     }
 
     #[must_use]
-    pub fn from_toml_str(raw: &str) -> Self {
-        let display = parse_brand_display_toml(raw).ok();
-        let dirs = parse_brand_data_dirs_toml(raw);
-        let windows = parse_brand_windows_toml(raw).ok();
-        Self {
-            namespace: display
-                .as_ref()
-                .map(|d| d.namespace.clone())
-                .or_else(|| dirs.as_ref().map(|d| d.namespace.clone()))
-                .unwrap_or_else(|| "grdr".to_owned()),
-            product_name: display
-                .as_ref()
-                .map(|d| d.product_name.clone())
-                .unwrap_or_else(|| "Guardrails ADR".to_owned()),
-            short_name: display
-                .as_ref()
-                .map(|d| d.short_name.clone())
-                .unwrap_or_else(|| "Guardrails".to_owned()),
-            windows_data_dir: dirs
-                .map(|d| d.windows_data_dir)
-                .unwrap_or_else(|| "grdr".to_owned()),
-            windows_daemon_service: windows
-                .map(|w| w.daemon_service)
-                .unwrap_or_else(|| "grdr-daemon".to_owned()),
-        }
-    }
-
-    #[must_use]
     pub fn protected_run_dirs(&self) -> Vec<PathBuf> {
+        if self.namespace.is_empty() {
+            return Vec::new();
+        }
         vec![
             PathBuf::from(format!("/run/{}", self.namespace)),
             PathBuf::from(format!("/Library/Application Support/{}", self.namespace)),
@@ -102,6 +72,25 @@ impl HookBrandConfig {
 
     #[must_use]
     pub fn windows_scm_services(&self) -> Vec<String> {
-        declared_scm_probe_names().unwrap_or_else(|_| vec![self.windows_daemon_service.clone()])
+        declared_scm_probe_names().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_hook_brand_loads_from_manifests_and_shared_scm_probes() {
+        let brand = HookBrandConfig::embedded();
+        assert!(!brand.namespace.is_empty());
+        assert!(!brand.product_name.is_empty());
+        assert!(!brand.short_name.is_empty());
+        assert!(!brand.windows_data_dir.is_empty());
+        assert!(!brand.windows_daemon_service.is_empty());
+        assert_eq!(
+            brand.windows_scm_services(),
+            declared_scm_probe_names().expect("declared scm probe names")
+        );
     }
 }
