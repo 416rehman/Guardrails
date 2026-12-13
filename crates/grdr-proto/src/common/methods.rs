@@ -22,6 +22,8 @@ pub struct MethodDescriptor {
     pub path: &'static str,
     pub idempotency: IdempotencyLevel,
     pub scope: &'static str,
+    /// Optional alternate scope accepted for read-only listing across peer roles on the same plane.
+    pub alt_scope: Option<&'static str>,
     pub audit: AuditClass,
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
@@ -39,6 +41,7 @@ macro_rules! rpc {
             path: $path,
             idempotency: $idem,
             scope: $scope,
+            alt_scope: None,
             audit: $audit,
             rate_class: $rate,
             confirm: $confirm,

@@ -3,7 +3,9 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
-//! A gRPC client for the CRI `Version` and `ListContainers` calls over the runtime UNIX socket.
+//! A gRPC client for the CRI `Version`, `ListContainers` and `ListPodSandbox` calls over the
+//! runtime UNIX socket. Each container is joined to its pod sandbox, which carries the pod uid,
+//! the pod's annotations and labels, and the runtime handler (`runc`, `runsc`).
 //! The runtime names itself in `Version`, so what kind it is never rests on the socket's path.
 //! HTTP/2 comes from `h2` and the messages from `prost`; this file adds the socket checks, the
 //! gRPC framing and the bounds of `[endpoint.linux_sensor]`.
@@ -18,11 +20,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::SensorError;
 use crate::cri::{
-    CriLimits, CriRawContainerMeta, CriRuntimeKind, CriWorkloadIdentity, normalize_cri_metadata,
+    CriLimits, CriRawContainerMeta, CriRuntimeKind, CriWorkloadIdentity, POD_ANNOTATIONS,
+    normalize_cri_metadata,
 };
 use crate::cri_proto::{
-    LIST_CONTAINERS_PATH, ListContainersRequest, ListContainersResponse, VERSION_PATH,
-    VersionRequest, VersionResponse,
+    Container, LIST_CONTAINERS_PATH, LIST_POD_SANDBOX_PATH, ListContainersRequest,
+    ListContainersResponse, ListPodSandboxRequest, ListPodSandboxResponse, PodSandbox,
+    VERSION_PATH, VersionRequest, VersionResponse,
 };
 use crate::fs_safe::verify_non_symlink_dir;
 #[cfg(unix)]
@@ -48,6 +52,15 @@ pub struct CriClient {
     socket: PathBuf,
     cluster: String,
     limits: CriLimits,
+    /// A pod label whose value `true` marks an agent pod.
+    agent_pod_label: Option<String>,
+}
+
+/// What one exchange returns: the runtime's name, its containers and its pod sandboxes.
+struct Listing {
+    version: VersionResponse,
+    containers: ListContainersResponse,
+    sandboxes: ListPodSandboxResponse,
 }
 
 struct ExchangeBounds {
@@ -174,7 +187,15 @@ impl CriClient {
             socket,
             cluster: cluster.into(),
             limits,
+            agent_pod_label: None,
         }
+    }
+
+    /// Marks pods that carry `label: "true"` as agent pods, beside the `agents.x-k8s.io` ones.
+    #[must_use]
+    pub fn with_agent_pod_label(mut self, label: Option<String>) -> Self {
+        self.agent_pod_label = label;
+        self
     }
 
     pub fn discover_default_socket() -> Option<PathBuf> {
@@ -202,7 +223,7 @@ impl CriClient {
                 self.socket.display()
             ))
         })?;
-        verify_unix_stream_peer_owner(&stream, "CRI socket peer")?;
+        let _peer_pid = verify_unix_stream_peer_owner(&stream, "CRI socket peer")?;
         stream
             .set_nonblocking(true)
             .map_err(|err| cri_failure(format!("set CRI socket non-blocking: {err}")))?;
@@ -230,38 +251,83 @@ impl CriClient {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let bounds = exchange_bounds()?;
-        let (version, response) =
-            tokio::time::timeout(bounds.timeout, exchange(io, bounds.message_max_bytes))
-                .await
-                .map_err(|_| cri_failure("CRI request timed out"))??;
-        let runtime = runtime_kind(&version.runtime_name)?;
-        if response.containers.len() > bounds.containers_max {
+        let listing = tokio::time::timeout(bounds.timeout, exchange(io, bounds.message_max_bytes))
+            .await
+            .map_err(|_| cri_failure("CRI request timed out"))??;
+        let runtime = runtime_kind(&listing.version.runtime_name)?;
+        if listing.containers.containers.len() > bounds.containers_max
+            || listing.sandboxes.items.len() > bounds.containers_max
+        {
             return Err(cri_failure(format!(
-                "CRI ListContainers response exceeds {} container limit",
+                "CRI listing exceeds {} container limit",
                 bounds.containers_max
             )));
         }
-        response
+        let sandboxes: BTreeMap<String, PodSandbox> = listing
+            .sandboxes
+            .items
+            .into_iter()
+            .map(|sandbox| (sandbox.id.clone(), sandbox))
+            .collect();
+        listing
+            .containers
             .containers
             .into_iter()
             .map(|container| {
-                let raw = CriRawContainerMeta {
-                    runtime,
-                    cluster: self.cluster.clone(),
-                    container_id: container.id,
-                    image_digest: container.image_ref,
-                    runtime_class: String::new(),
-                    cgroup_path: String::new(),
-                    cgroup_inode: 0,
-                    labels: container.labels.into_iter().collect::<BTreeMap<_, _>>(),
-                    annotations: container
-                        .annotations
-                        .into_iter()
-                        .collect::<BTreeMap<_, _>>(),
-                };
+                let raw = self.raw_meta(runtime, container, &sandboxes);
                 normalize_cri_metadata(&raw, &self.limits)
             })
             .collect()
+    }
+
+    /// A container with what its pod sandbox adds: the uid, the runtime handler and the pod
+    /// annotations the sensor reads. The container's own annotations win over the pod's.
+    fn raw_meta(
+        &self,
+        runtime: CriRuntimeKind,
+        container: Container,
+        sandboxes: &BTreeMap<String, PodSandbox>,
+    ) -> CriRawContainerMeta {
+        let sandbox = sandboxes.get(&container.pod_sandbox_id);
+        let mut annotations: BTreeMap<String, String> = sandbox
+            .map(|sandbox| {
+                POD_ANNOTATIONS
+                    .iter()
+                    .filter_map(|key| {
+                        sandbox
+                            .annotations
+                            .get(*key)
+                            .map(|value| ((*key).to_string(), value.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        annotations.extend(container.annotations);
+        let agent_labelled = match (&self.agent_pod_label, sandbox) {
+            (Some(label), Some(sandbox)) => sandbox
+                .labels
+                .get(label)
+                .is_some_and(|value| value == "true"),
+            _ => false,
+        };
+        CriRawContainerMeta {
+            runtime,
+            cluster: self.cluster.clone(),
+            container_id: container.id,
+            image_digest: container.image_ref,
+            runtime_class: sandbox
+                .map(|sandbox| sandbox.runtime_handler.clone())
+                .unwrap_or_default(),
+            cgroup_path: String::new(),
+            cgroup_inode: 0,
+            labels: container.labels.into_iter().collect(),
+            annotations,
+            pod_uid: sandbox
+                .and_then(|sandbox| sandbox.metadata.as_ref())
+                .map(|metadata| metadata.uid.clone())
+                .unwrap_or_default(),
+            agent_labelled,
+        }
     }
 }
 
@@ -337,11 +403,8 @@ async fn unary(
     Ok(payload)
 }
 
-/// Asks the runtime what it is, then lists its containers, on one connection.
-async fn exchange<S>(
-    io: S,
-    message_max_bytes: usize,
-) -> Result<(VersionResponse, ListContainersResponse), SensorError>
+/// Asks the runtime what it is, then lists its containers and pod sandboxes, on one connection.
+async fn exchange<S>(io: S, message_max_bytes: usize) -> Result<Listing, SensorError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -362,14 +425,28 @@ where
     .await?;
     let version = VersionResponse::decode(grpc_message(&version)?)
         .map_err(|err| cri_failure(format!("decode CRI Version: {err}")))?;
-    let listing = unary(
+    let containers = unary(
         &sender,
         LIST_CONTAINERS_PATH,
         &ListContainersRequest {},
         message_max_bytes,
     )
     .await?;
-    Ok((version, decode_list_containers_response(&listing)?))
+    let containers = decode_list_containers_response(&containers)?;
+    let sandboxes = unary(
+        &sender,
+        LIST_POD_SANDBOX_PATH,
+        &ListPodSandboxRequest {},
+        message_max_bytes,
+    )
+    .await?;
+    let sandboxes = ListPodSandboxResponse::decode(grpc_message(&sandboxes)?)
+        .map_err(|err| cri_failure(format!("decode CRI ListPodSandbox: {err}")))?;
+    Ok(Listing {
+        version,
+        containers,
+        sandboxes,
+    })
 }
 
 /// Decodes one gRPC frame holding a `ListContainersResponse`; the entry point the fuzz target uses.
@@ -387,7 +464,7 @@ mod tests {
     use tokio::io::duplex;
 
     use super::*;
-    use crate::cri_proto::Container;
+    use crate::cri_proto::PodSandboxMetadata;
 
     #[test]
     fn the_runtime_kind_is_the_name_the_runtime_gives() {
@@ -415,6 +492,7 @@ mod tests {
     fn agent_container() -> Container {
         Container {
             id: "cont-abcdef012345".into(),
+            pod_sandbox_id: "sandbox-1".into(),
             image_ref: "ghcr.io/grdr/agent@sha256:1234".into(),
             labels: HashMap::from([
                 ("io.kubernetes.pod.namespace".into(), "agents-prod".into()),
@@ -473,6 +551,31 @@ mod tests {
         grpc_frame(&message).expect("frame").to_vec()
     }
 
+    fn sandbox_response(items: Vec<PodSandbox>) -> Vec<u8> {
+        let message = ListPodSandboxResponse { items }.encode_to_vec();
+        grpc_frame(&message).expect("frame").to_vec()
+    }
+
+    fn gvisor_sandbox() -> PodSandbox {
+        PodSandbox {
+            id: "sandbox-1".into(),
+            metadata: Some(PodSandboxMetadata {
+                name: "coder-pod-1".into(),
+                uid: "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6".into(),
+                namespace: "agents-prod".into(),
+            }),
+            labels: HashMap::from([("grdr.internal/agent-sandbox".into(), "true".into())]),
+            annotations: HashMap::from([
+                ("agents.x-k8s.io/session-id".into(), "sess-pod".into()),
+                (
+                    "kubectl.kubernetes.io/last-applied-configuration".into(),
+                    "{}".into(),
+                ),
+            ]),
+            runtime_handler: "runsc".into(),
+        }
+    }
+
     fn version_response(runtime_name: &str) -> Vec<u8> {
         let message = VersionResponse {
             runtime_name: runtime_name.into(),
@@ -489,11 +592,26 @@ mod tests {
             vec![
                 ok(version_response("cri-o")),
                 ok(list_response(vec![agent_container()])),
+                ok(sandbox_response(vec![gvisor_sandbox()])),
             ],
         ));
-        let identities = client().list_containers(client_io).await.expect("list");
+        let identities = client()
+            .with_agent_pod_label(Some("grdr.internal/agent-sandbox".into()))
+            .list_containers(client_io)
+            .await
+            .expect("list");
         server.abort();
         let identity = identities.first().expect("one identity");
+        assert_eq!(identity.pod_uid, "8d7e1f2a-0b3c-4d5e-8f60-718293a4b5c6");
+        assert_eq!(
+            identity.runtime_class, "runsc",
+            "the sandbox's runtime handler"
+        );
+        assert_eq!(
+            identity.agent_session_id, "sess-pod",
+            "pod annotations come from the sandbox"
+        );
+        assert!(identity.agent);
         assert_eq!(identity.namespace, "agents-prod");
         assert_eq!(identity.pod, "coder-pod-1");
         assert_eq!(identity.container_id, "cont-abcdef012345");

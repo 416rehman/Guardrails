@@ -47,6 +47,10 @@ pub enum SupervisorError {
     LinkFailed { role: &'static str, reason: String },
     #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
     LimitsUnavailable(String),
+    #[error(
+        "GRDR-DAEM-0018: the request to {role} is larger than one message may be ({detail}); it is refused whole, never shortened"
+    )]
+    TooLarge { role: &'static str, detail: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,10 +226,17 @@ impl SupervisedChild {
         };
         let stream = ProtoIpcStream::with_timeouts(
             DuplexPipe::new(child_stdout, child_stdin),
-            budget.frame_io,
-            budget.frame_io,
+            budget.startup_handshake,
+            budget.startup_handshake,
         );
-        let channel = match open_child_channel(spec.role, stream) {
+        let channel = match open_child_channel(spec.role, stream).and_then(|mut ch| {
+            ch.stream_mut()
+                .set_timeouts(budget.frame_io, budget.frame_io)
+                .map_err(|err| {
+                    SupervisorError::ChildError(format!("{}: {err}", spec.role.name()))
+                })?;
+            Ok(ch)
+        }) {
             Ok(channel) => channel,
             Err(err) => {
                 let _ = child.kill();

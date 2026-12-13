@@ -76,7 +76,9 @@ impl SlotActivationManager {
             journal_signer,
             journal,
         };
-        atomic_write_bytes(&mgr.slot_binary_path(UpdateSlot::SlotA), initial_bytes)?;
+        if authority == UpdateAuthority::SelfManaged {
+            atomic_write_bytes(&mgr.slot_binary_path(UpdateSlot::SlotA), initial_bytes)?;
+        }
         mgr.persist()?;
         Ok(mgr)
     }
@@ -102,7 +104,7 @@ impl SlotActivationManager {
             journal_signer,
             journal,
         };
-        mgr.verify_active_binary_on_disk(false)?;
+        mgr.verify_active_binary_on_disk(authority != UpdateAuthority::SelfManaged)?;
         Ok(mgr)
     }
 

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use grdr_crypto::SigningKeypair;
 use grdr_os_service::ladder::{CrashLoopLadder, FloorRuleUnion, LadderRung};
-use grdr_store_local::fs_hardening::{atomic_write_private, read_bounded_nofollow};
+use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, read_bounded_nofollow};
 use grdr_wire::floor_bin::{FloorRuleRecord, MAX_FLOOR_BYTES, verify_and_decode_floor_table};
 use jiff::Timestamp;
 
@@ -68,7 +68,7 @@ pub(crate) fn persist_ladder_state(
         .map(String::as_str)
         .collect();
     let bytes = encode_ladder_binary(ladder.rung(), &rule_ids, crash_epochs_s)?;
-    atomic_write_private(path, &bytes)
+    atomic_write_private_in_verified_dir(path, &bytes)
 }
 
 fn encode_ladder_binary(

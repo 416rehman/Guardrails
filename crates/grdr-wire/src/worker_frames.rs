@@ -44,6 +44,9 @@ pub struct EngineForwardFrame {
     pub eligible_grant_ids: Vec<String>,
     #[prost(btree_map = "string, string", tag = "15")]
     pub attributes: BTreeMap<String, String>,
+    /// `Restricted`: caller working directory, used to resolve relative targets.
+    #[prost(string, tag = "16")]
+    pub cwd: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

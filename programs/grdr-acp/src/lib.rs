@@ -7,8 +7,6 @@
 
 pub mod acs_hmac;
 pub mod adapters;
-#[cfg(windows)]
-mod brand;
 pub mod conductor;
 pub mod conductor_caps;
 pub mod conductor_fs;

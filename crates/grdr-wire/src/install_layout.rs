@@ -46,6 +46,16 @@ pub struct InstallLayout {
 }
 
 impl UpdateAuthorityKind {
+    /// Stable lowercase token used in `install.toml` and `grdr-updater --authority`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::SelfManaged => "self",
+            Self::Image => "image",
+        }
+    }
+
     /// Parse a normalized `update_authority` string from config or install metadata.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -71,6 +81,22 @@ impl InstallLayout {
         self.system_bin_dirs.iter().any(|dir| dir == exe_dir)
             || exe_dir.starts_with(&self.slots_dir)
     }
+
+    /// Whether `exe_dir` follows a `<prefix>/bin` install layout or canonical system/slot dir.
+    pub fn is_installed_exe_dir(&self, exe_dir: &Path) -> bool {
+        self.is_system_or_slot_exe_dir(exe_dir) || is_prefix_bin_dir(self.platform, exe_dir)
+    }
+}
+
+fn is_prefix_bin_dir(platform: PlatformKind, exe_dir: &Path) -> bool {
+    exe_dir.parent().is_some()
+        && exe_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name == "bin"
+                    || (platform == PlatformKind::Windows && name.eq_ignore_ascii_case("bin"))
+            })
 }
 
 /// Load brand directory segments from the embedded `brand.toml`.
@@ -166,7 +192,7 @@ pub fn worker_search_dirs(
         }
     }
 
-    if exe_dir.file_name() == Some(OsStr::new("bin"))
+    if is_prefix_bin_dir(layout.platform, exe_dir)
         && let Some(prefix) = exe_dir.parent()
     {
         match layout.platform {
@@ -192,11 +218,32 @@ pub fn resolve_update_authority(
     layout: &InstallLayout,
     state_dir: Option<&Path>,
 ) -> UpdateAuthorityKind {
+    resolve_update_authority_for(layout, None, None, state_dir)
+}
+
+/// Read `update_authority` across state directory, optional user data directory, canonical install
+/// config paths, and package prefix `etc`/`share` metadata adjacent to `exe_path`.
+pub fn resolve_update_authority_for(
+    layout: &InstallLayout,
+    user_data_dir: Option<&Path>,
+    exe_path: Option<&Path>,
+    state_dir: Option<&Path>,
+) -> UpdateAuthorityKind {
     let mut candidates = Vec::new();
     if let Some(dir) = state_dir {
-        candidates.push(dir.join("install.toml"));
+        push_unique_dir(&mut candidates, dir.join("install.toml"));
     }
-    candidates.extend(layout.install_config_paths.iter().cloned());
+    if let Some(dir) = user_data_dir {
+        push_unique_dir(&mut candidates, dir.join("install.toml"));
+    }
+    for path in &layout.install_config_paths {
+        push_unique_dir(&mut candidates, path.clone());
+    }
+    if let Some(exe) = exe_path {
+        for path in prefix_install_config_paths(exe, &layout.namespace) {
+            push_unique_dir(&mut candidates, path);
+        }
+    }
 
     for path in candidates {
         if let Some(raw) = read_bounded_regular_file(&path, MAX_INSTALL_META_BYTES)
@@ -206,6 +253,42 @@ pub fn resolve_update_authority(
         }
     }
     UpdateAuthorityKind::default_for(layout.platform)
+}
+
+/// Return prefix-relative `install.toml` candidates (`etc/<ns>/install.toml`, `share/<ns>/install.toml`)
+/// for an executable living under `<prefix>/bin/`.
+pub fn prefix_install_config_paths(exe_path: &Path, namespace: &str) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    let roots = {
+        let mut list = vec![exe_path.to_path_buf()];
+        if let Ok(resolved) = fs::canonicalize(exe_path)
+            && resolved != exe_path
+        {
+            list.push(resolved);
+        }
+        list
+    };
+    #[cfg(not(unix))]
+    let roots = [exe_path.to_path_buf()];
+    let mut out = Vec::new();
+    for root_exe in roots {
+        let Some(exe_dir) = root_exe.parent() else {
+            continue;
+        };
+        if exe_dir.file_name() == Some(OsStr::new("bin"))
+            && let Some(prefix) = exe_dir.parent()
+        {
+            push_unique_dir(
+                &mut out,
+                prefix.join("etc").join(namespace).join("install.toml"),
+            );
+            push_unique_dir(
+                &mut out,
+                prefix.join("share").join(namespace).join("install.toml"),
+            );
+        }
+    }
+    out
 }
 
 /// Resolve the active slot token (`a`/`slot_a` or `b`/`slot_b`) under `slots_dir`.
@@ -529,5 +612,76 @@ mod tests {
             parse_active_slot_from_journal_json(json).as_deref(),
             Some("b")
         );
+    }
+
+    #[test]
+    fn resolve_update_authority_for_honors_prefix_and_user_data_override() {
+        let base = std::env::temp_dir().join(format!("grdr-layout-auth-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let prefix = base.join("opt").join("grdr");
+        let bin_dir = prefix.join("bin");
+        let share_dir = prefix.join("share").join("grdr");
+        let user_data = base
+            .join("Library")
+            .join("Application Support")
+            .join("grdr");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        fs::create_dir_all(&share_dir).expect("share dir");
+        fs::create_dir_all(&user_data).expect("user data dir");
+
+        let exe = bin_dir.join("grdr-daemon");
+        fs::write(&exe, b"bin").expect("exe");
+        fs::write(
+            share_dir.join("install.toml"),
+            "profile = \"user\"\nupdate_authority = \"managed\"\n",
+        )
+        .expect("share install.toml");
+
+        let layout = InstallLayout {
+            platform: PlatformKind::MacOs,
+            namespace: "grdr".to_owned(),
+            system_bin_dirs: Vec::new(),
+            libexec_dir: base.join("missing-libexec"),
+            slots_dir: base.join("missing-slots"),
+            install_config_paths: Vec::new(),
+        };
+        assert_eq!(
+            resolve_update_authority_for(&layout, Some(&user_data), Some(&exe), None),
+            UpdateAuthorityKind::Managed
+        );
+
+        fs::write(
+            user_data.join("install.toml"),
+            "update_authority = \"image\"\n",
+        )
+        .expect("user install.toml");
+        assert_eq!(
+            resolve_update_authority_for(&layout, Some(&user_data), Some(&exe), None),
+            UpdateAuthorityKind::Image
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_exe_dirs_distinguish_install_and_build_layouts() {
+        let linux = install_layout_for(PlatformKind::Linux, &test_names());
+        assert!(linux.is_installed_exe_dir(Path::new("/usr/bin")));
+        assert!(linux.is_installed_exe_dir(Path::new("/opt/grdr/slots/slot_a")));
+        assert!(linux.is_installed_exe_dir(Path::new("/home/ada/.local/share/grdr/bin")));
+        assert!(linux.is_installed_exe_dir(Path::new("/tmp/prefix/bin")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/release")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug/deps")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_exe_dirs_distinguish_install_and_build_layouts() {
+        let win = install_layout_for(PlatformKind::Windows, &test_names());
+        assert!(win.is_installed_exe_dir(Path::new(r"C:\Program Files\Guardrails ADR")));
+        assert!(win.is_installed_exe_dir(Path::new(r"C:\Users\ada\AppData\Local\grdr\bin")));
+        assert!(!win.is_installed_exe_dir(Path::new(r"E:\guardrails-build\debug")));
     }
 }

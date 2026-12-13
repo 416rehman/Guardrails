@@ -5,6 +5,12 @@
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
+#[cfg(windows)]
+mod fs_open_win;
+mod hook_spool_claim;
+#[cfg(windows)]
+mod hook_spool_claim_win;
+pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
@@ -34,6 +40,8 @@ mod unix_peer_hold;
 pub mod win_account_domain;
 #[cfg(windows)]
 mod win_acl;
+#[cfg(any(windows, test))]
+mod win_acl_sddl;
 #[cfg(windows)]
 mod win_cmdline;
 #[cfg(windows)]
@@ -43,6 +51,8 @@ mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
+#[cfg(windows)]
+mod win_spool_acl;
 #[cfg(windows)]
 mod win_tcb;
 #[cfg(windows)]

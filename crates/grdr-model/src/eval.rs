@@ -7,12 +7,12 @@ use jiff::Timestamp;
 
 use crate::api::TrustedKeyInfo;
 use crate::domain::{ActionClass, SignatureStatus};
-use crate::policy::PolicyPack;
+use crate::policy::{PolicyPack, PolicyRule};
 use crate::signing::verify_pack;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::eval_rules::essentials_rules;
+pub use crate::eval_rules::{essentials_rules, essentials_rules_with};
 pub use grdr_crypto::{SigningKeypair, sha256_hex};
 
 const PACK_ESSENTIALS_ID: &str = "pack-essentials-slice0";
@@ -155,6 +155,12 @@ fn validate_policy_pack_structure(pack: &PolicyPack) -> Result<(), crate::CodedE
 
 /// Legacy transitional slice-0 pack preserved until Post-Wave callers load packs purely from signed store (#133).
 pub fn essentials_pack() -> PolicyPack {
+    essentials_pack_with_rules(essentials_rules())
+}
+
+/// The Essentials pack around `rules`, so a generator can render it with freshly derived lists.
+#[must_use]
+pub fn essentials_pack_with_rules(rules: Vec<PolicyRule>) -> PolicyPack {
     PolicyPack {
         id: PACK_ESSENTIALS_ID.into(),
         name: "Essentials".into(),
@@ -163,7 +169,7 @@ pub fn essentials_pack() -> PolicyPack {
                 .into(),
         version: PACK_ESSENTIALS_VERSION.into(),
         channel: "schema-policy".into(),
-        rules: essentials_rules(),
+        rules,
         key_id: None,
         signature: None,
     }
@@ -244,6 +250,33 @@ fn split_lexical_root(slash: &str) -> Option<(String, &str)> {
         }
     }
     Some((String::new(), slash))
+}
+
+/// Resolves a relative path `target` against the caller's absolute working directory, keeping
+/// the directory's separator style. `None` when `target` is already rooted or `cwd` is not
+/// absolute, so the caller keeps the target as given. Neither value is trimmed: a file name may
+/// start or end with a space, and the tool opens it as written.
+pub fn resolve_against_cwd(cwd: &str, target: &str) -> Option<String> {
+    let target_slash = target.replace('\\', "/");
+    let (target_root, _) = split_lexical_root(&target_slash)?;
+    if target_slash.is_empty() || !target_root.is_empty() {
+        return None;
+    }
+    let cwd_slash = cwd.replace('\\', "/");
+    let (cwd_root, _) = split_lexical_root(&cwd_slash)?;
+    // `~` is not a resolved directory and `C:` alone is drive-relative.
+    if cwd_root.is_empty() || cwd_root.starts_with('~') || cwd_root.ends_with(':') {
+        return None;
+    }
+    let joined = normalize_lexical_grant_path(&format!(
+        "{}/{target_slash}",
+        cwd_slash.trim_end_matches('/')
+    ))?;
+    Some(if cwd.contains('\\') && !cwd.contains('/') {
+        joined.replace('/', "\\")
+    } else {
+        joined
+    })
 }
 
 pub(crate) fn normalize_lexical_grant_path(path: &str) -> Option<String> {
@@ -389,5 +422,33 @@ mod tests {
         tampered.rules[0].mode = Mode::Off;
         let tampered_json = serde_json::to_string(&tampered).unwrap();
         assert!(parse_verified_policy_pack_json(&tampered_json, &keys).is_err());
+    }
+
+    #[test]
+    fn resolve_against_cwd_joins_relative_targets_only() {
+        assert_eq!(
+            resolve_against_cwd("/work/repo", "../.ssh/id_rsa").as_deref(),
+            Some("/work/.ssh/id_rsa")
+        );
+        assert_eq!(
+            resolve_against_cwd("/work/repo", "./src/main.rs").as_deref(),
+            Some("/work/repo/src/main.rs")
+        );
+        assert_eq!(
+            resolve_against_cwd(r"C:\Users\dev\repo", r"..\.aws\credentials").as_deref(),
+            Some(r"C:\Users\dev\.aws\credentials")
+        );
+        assert_eq!(resolve_against_cwd("/work/repo", "/etc/passwd"), None);
+        assert_eq!(resolve_against_cwd("/work/repo", "~/.ssh/id_rsa"), None);
+        assert_eq!(resolve_against_cwd("", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("repo", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("~/repo", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("C:", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("/", "../../etc/passwd"), None);
+        assert_eq!(
+            resolve_against_cwd("/work/repo", "notes.txt ").as_deref(),
+            Some("/work/repo/notes.txt ")
+        );
+        assert_eq!(resolve_against_cwd(" /work/repo", "notes.txt"), None);
     }
 }

@@ -17,10 +17,11 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (71 registered crates).
+Generated automatically from `contracts/architecture.toml` (73 registered crates).
 
 | Layer | Crate |
 | --- | --- |
+| `0` | `grdr-kit-schema` |
 | `0` | `grdr-proto` |
 | `0` | `grdr-schema` |
 | `1` | `grdr-compat` |
@@ -89,6 +90,7 @@ Generated automatically from `contracts/architecture.toml` (71 registered crates
 | `4` | `grdr-uplink` |
 | `4` | `grdr-wsl-guest` |
 | `4` | `grdr-wsl-plugin` |
+| `tool` | `grdr-cabi-testkit` |
 | `tool` | `grdr-conformance` |
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |

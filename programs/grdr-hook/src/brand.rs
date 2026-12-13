@@ -2,12 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Zero-dep reader for `contracts/interface/brand/brand.toml` in `grdr-hook`.
+//! Brand metadata helpers for `grdr-hook` backed by `grdr-wire` and `grdr-schema`.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-const EMBEDDED_BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
+use grdr_wire::data_dirs::{brand_data_dirs, state_dir};
+use grdr_wire::load_embedded_brand_display;
+use grdr_wire::peer_auth::Profile;
+use grdr_wire::windows_identity::{DeclaredWindowsIdentities, declared_scm_probe_names};
 
 static BRAND_CACHE: OnceLock<HookBrandConfig> = OnceLock::new();
 
@@ -23,100 +26,71 @@ pub struct HookBrandConfig {
 impl HookBrandConfig {
     #[must_use]
     pub fn embedded() -> &'static Self {
-        BRAND_CACHE.get_or_init(|| Self::from_toml_str(EMBEDDED_BRAND_TOML))
-    }
-
-    #[must_use]
-    pub fn from_toml_str(raw: &str) -> Self {
-        let mut cfg = Self {
-            namespace: "grdr".to_string(),
-            product_name: "Guardrails ADR".to_string(),
-            short_name: "Guardrails".to_string(),
-            windows_data_dir: "grdr".to_string(),
-            windows_daemon_service: "grdr-daemon".to_string(),
-        };
-        let mut section = "";
-        for line in raw.lines() {
-            let trimmed = strip_toml_comment(line).trim();
-            if trimmed.is_empty() {
-                continue;
+        BRAND_CACHE.get_or_init(|| {
+            let display = load_embedded_brand_display().ok();
+            let dirs = brand_data_dirs();
+            let ids = DeclaredWindowsIdentities::embedded().ok();
+            Self {
+                namespace: display
+                    .as_ref()
+                    .map(|d| d.namespace.clone())
+                    .or_else(|| dirs.as_ref().map(|d| d.namespace.clone()))
+                    .unwrap_or_default(),
+                product_name: display
+                    .as_ref()
+                    .map(|d| d.product_name.clone())
+                    .unwrap_or_default(),
+                short_name: display
+                    .as_ref()
+                    .map(|d| d.short_name.clone())
+                    .or_else(|| ids.map(|i| i.short_name.clone()))
+                    .unwrap_or_default(),
+                windows_data_dir: dirs
+                    .as_ref()
+                    .map(|d| d.windows_data_dir.clone())
+                    .or_else(|| ids.map(|i| i.windows_data_dir.clone()))
+                    .unwrap_or_default(),
+                windows_daemon_service: ids
+                    .and_then(|i| i.daemon())
+                    .map(|d| d.service_name.clone())
+                    .unwrap_or_default(),
             }
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                section = trimmed.trim_start_matches('[').trim_end_matches(']').trim();
-                continue;
-            }
-            let Some((key_raw, val_raw)) = trimmed.split_once('=') else {
-                continue;
-            };
-            let key = key_raw.trim();
-            let Some(val) = unquote_toml_str(val_raw.trim()) else {
-                continue;
-            };
-            match (section, key) {
-                ("identity", "namespace") if !val.is_empty() => cfg.namespace = val,
-                ("identity", "product_name") if !val.is_empty() => cfg.product_name = val,
-                ("identity", "short_name") if !val.is_empty() => cfg.short_name = val,
-                ("os_identity", "windows_data_dir") if !val.is_empty() => {
-                    cfg.windows_data_dir = val;
-                }
-                ("os_identity", "windows_daemon_service") if !val.is_empty() => {
-                    cfg.windows_daemon_service = val;
-                }
-                _ => {}
-            }
-        }
-        cfg
+        })
     }
 
     #[must_use]
     pub fn protected_run_dirs(&self) -> Vec<PathBuf> {
+        if self.namespace.is_empty() {
+            return Vec::new();
+        }
         vec![
             PathBuf::from(format!("/run/{}", self.namespace)),
             PathBuf::from(format!("/Library/Application Support/{}", self.namespace)),
-            grdr_wire::data_dirs::state_dir(grdr_wire::peer_auth::Profile::Protected),
+            state_dir(Profile::Protected),
         ]
     }
 
     #[must_use]
     pub fn windows_scm_services(&self) -> Vec<String> {
-        vec![
-            self.windows_daemon_service.clone(),
-            self.short_name.clone(),
-            format!("{}Handover", self.short_name),
-        ]
+        declared_scm_probe_names().unwrap_or_default()
     }
 }
 
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    for (idx, b) in line.bytes().enumerate() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if b == b'\\' && in_double {
-            escaped = true;
-            continue;
-        }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-        } else if b == b'"' && !in_single {
-            in_double = !in_double;
-        } else if b == b'#' && !in_single && !in_double {
-            return line.get(..idx).unwrap_or(line);
-        }
-    }
-    line
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn unquote_toml_str(raw: &str) -> Option<String> {
-    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
-        return raw.get(1..raw.len().saturating_sub(1)).map(str::to_owned);
+    #[test]
+    fn embedded_hook_brand_loads_from_manifests_and_shared_scm_probes() {
+        let brand = HookBrandConfig::embedded();
+        assert!(!brand.namespace.is_empty());
+        assert!(!brand.product_name.is_empty());
+        assert!(!brand.short_name.is_empty());
+        assert!(!brand.windows_data_dir.is_empty());
+        assert!(!brand.windows_daemon_service.is_empty());
+        assert_eq!(
+            brand.windows_scm_services(),
+            declared_scm_probe_names().expect("declared scm probe names")
+        );
     }
-    if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
-        return raw.get(1..raw.len().saturating_sub(1)).map(str::to_owned);
-    }
-    None
 }

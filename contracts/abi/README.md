@@ -12,7 +12,7 @@ Integrators calling Guardrails from C, C++, Go or another language through forei
 - `grdr_sensor_macos.h` and `grdr_sensor_macos.abi.json`: the interface the macOS Swift extensions call in [`grdr-sensor-macos`](../../crates/grdr-sensor-macos/) (`grdr_macos_*`), imported through `platform/macos/Bridge/module.modulemap`.
 - `grdr_fastpath.h` and `grdr_fastpath.abi.json`: the allocation-free floor check and host-profile check exported by [`grdr-fastpath-ffi`](../../crates/grdr-fastpath-ffi/) (`grdr_fastpath_eval_rules`, `grdr_fastpath_assess_host_profile`, and their constants, enums and structs).
 
-Each file is generated from the Rust crates so the checked-in headers and struct layouts cannot drift from the compiled code. Do not edit these files by hand.
+Each file is generated from the Rust crates by [`grdr-cabi-testkit`](../../crates/grdr-cabi-testkit/) so the checked-in headers and struct layouts cannot drift from the compiled code. New C surfaces (such as the telemetry kit's `grdr_kit.h`) use [`grdr-cabi-testkit`](../../crates/grdr-cabi-testkit/) in the same way. Do not edit these files by hand.
 
 ## Use it
 
@@ -38,5 +38,6 @@ The ABI descriptions use schema `grdr.abi.v1alpha1` on 64-bit targets and can ch
 
 ## Related
 
+- [`grdr-cabi-testkit`](../../crates/grdr-cabi-testkit/): the shared C header and ABI JSON generator.
 - [`grdr-ffi`](../../crates/grdr-ffi/): the JSON decision engine library.
 - [`grdr-fastpath-ffi`](../../crates/grdr-fastpath-ffi/): the fast floor-check library.

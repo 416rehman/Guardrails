@@ -61,10 +61,10 @@ export function ConnectSection() {
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
 
   const [keyLabel, setKeyLabel] = useState("Finance Pilot");
-  const [keyWave, setKeyWave] = useState("wave-1");
-  const [keyProfile, setKeyProfile] = useState("standard");
-  const [keyMaxUses, setKeyMaxUses] = useState("50");
-  const [keyTtlDays, setKeyTtlDays] = useState("30");
+  const [keyWave, setKeyWave] = useState("");
+  const [keyProfile, setKeyProfile] = useState("");
+  const [keyMaxUses, setKeyMaxUses] = useState("");
+  const [keyTtlDays, setKeyTtlDays] = useState("");
   const [issueState, setIssueState] = useState<IssueKeyState>({ kind: "idle" });
 
   const [mdmFormat, setMdmFormat] = useState<MdmFormat>("intune_win32");
@@ -81,10 +81,20 @@ export function ConnectSection() {
     try {
       const next = await api.getConnectConfig();
       setLoadState({ kind: "ready", config: next });
-      setKeyWave((prev) =>
-        prev === "wave-1" && next.deployment_keys.length > 0
-          ? `wave-${next.deployment_keys.length + 1}`
-          : prev,
+      const defaultWave = next.default_key_wave ?? "";
+      setKeyWave((prev) => {
+        if (prev) return prev;
+        if (next.deployment_keys.length > 0 && defaultWave.startsWith("wave-")) {
+          return `wave-${next.deployment_keys.length + 1}`;
+        }
+        return defaultWave;
+      });
+      setKeyProfile((prev) => prev || next.default_key_profile || next.deployment_key_profile_options?.[0]?.value || "");
+      setKeyMaxUses((prev) =>
+        prev || (next.default_key_max_uses && next.default_key_max_uses > 0 ? String(next.default_key_max_uses) : ""),
+      );
+      setKeyTtlDays((prev) =>
+        prev || (next.default_key_ttl_days && next.default_key_ttl_days > 0 ? String(next.default_key_ttl_days) : ""),
       );
       setSelectedKeyId((prev) => {
         if (prev && next.deployment_keys.some((k) => k.id === prev)) return prev;
@@ -463,6 +473,7 @@ export function ConnectSection() {
 
       <ConnectWaveKeysSection
         keys={config.deployment_keys}
+        profileOptions={config.deployment_key_profile_options ?? []}
         keyLabel={keyLabel}
         onChangeKeyLabel={setKeyLabel}
         keyWave={keyWave}
