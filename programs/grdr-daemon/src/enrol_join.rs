@@ -404,6 +404,11 @@ fn leave_locally(
 fn shed_lingering_org_policy(state: &DaemonState) -> Result<(), Refusal> {
     if has_non_local_policy_for_standalone(state) {
         shed_org_policy_for_standalone(state).map_err(|e| (CODE_STATE, e))?;
+    } else {
+        let order = state.bundle_order();
+        state
+            .resend_pending_in_order(&order)
+            .map_err(|e| (CODE_STATE, e))?;
     }
     Ok(())
 }

@@ -150,9 +150,10 @@ pub(crate) fn apply_server_terms(
             ) {
                 return Err("rolling back the released join failed".to_owned());
             }
-            if !matches!(now_record, Some(DeviceLifecycleState::Enrolled { .. }))
-                && has_non_local_policy_for_standalone(state)
-            {
+            if matches!(now_record, Some(DeviceLifecycleState::Enrolled { .. })) {
+                return apply_server_terms(state);
+            }
+            if has_non_local_policy_for_standalone(state) {
                 shed_org_policy_for_standalone(state)?;
             }
             mark_applied(state, &terms);
@@ -434,11 +435,12 @@ fn advance_join(state: &DaemonState, admission: DeviceAdmission) {
         return;
     };
     if admission == DeviceAdmission::Released {
-        if guard
-            .join
-            .as_ref()
-            .is_some_and(|attempt| !matches!(attempt.progress, JoinProgress::Joining { .. }))
-        {
+        if guard.join.as_ref().is_some_and(|attempt| {
+            matches!(
+                attempt.progress,
+                JoinProgress::Pending { .. } | JoinProgress::Joined { .. }
+            )
+        }) {
             guard.join = None;
         }
         return;
@@ -495,14 +497,17 @@ pub(crate) fn fail_join(
     };
     let rollback_res = rollback_join(state, started_at);
     let remove_res = remove_enrolment_key(&data_dir);
-    if let Err(err) = rollback_res.and(remove_res) {
+    if let Err(err) = rollback_res.as_ref().and(remove_res.as_ref()) {
         tracing::warn!(error = %err, "restoring the record after a failed join failed");
-    } else if !matches!(
-        current_record(state),
-        Ok(Some(
-            DeviceLifecycleState::Enrolled { .. } | DeviceLifecycleState::Enrolling { .. }
-        ))
-    ) && has_non_local_policy_for_standalone(state)
+    }
+    if rollback_res.is_ok()
+        && !matches!(
+            current_record(state),
+            Ok(Some(
+                DeviceLifecycleState::Enrolled { .. } | DeviceLifecycleState::Enrolling { .. }
+            ))
+        )
+        && has_non_local_policy_for_standalone(state)
         && let Err(err) = shed_org_policy_for_standalone(state)
     {
         tracing::warn!(error = %err, "shedding org policy after failed join failed");

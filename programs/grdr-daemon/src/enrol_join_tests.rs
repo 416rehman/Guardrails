@@ -1313,3 +1313,43 @@ fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_fail
         &fixture.state
     ));
 }
+
+#[test]
+fn rejoin_released_after_enrolled_transitions_to_standalone_and_sheds_org_policy() {
+    let fixture = Fixture::new("rejoin-released-enrolled");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_kill = grdr_model::KillSwitchState::Killed {
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "*".into(),
+        reason: "org kill".into(),
+        issued_at: now,
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_kill);
+
+    assert!(!refused(&fixture.join(SERVER)));
+    fixture.server_says(DeviceAdmission::Released);
+    drive(&fixture.state);
+
+    assert!(matches!(
+        fixture.progress(),
+        Some(JoinProgress::Failed {
+            ref code,
+            server_admitted: false,
+            ..
+        }) if code == CODE_JOIN_REFUSED
+    ));
+    assert!(
+        matches!(
+            fixture.record(),
+            Some(DeviceLifecycleState::Standalone { ref local_org_id, .. }) if local_org_id == LOCAL_ORG_ID
+        ),
+        "releasing during a re-join from Enrolled must settle to Standalone"
+    );
+    assert!(matches!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Applied(ref held) if held.admission == DeviceAdmission::Released
+    ));
+    assert!(!fixture.key_file().exists());
+    assert_org_state_shed_and_local_kept(&fixture);
+}

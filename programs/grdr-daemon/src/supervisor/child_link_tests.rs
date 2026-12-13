@@ -3309,3 +3309,109 @@ fn uplink_launch_retires_joining_uplink_even_when_trust_sync_is_deferred() {
     uplink_proc.thread.join().expect("uplink thread");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn forced_leave_retry_when_standalone_pushes_unconfirmed_standalone_bundle_to_engine() {
+    use grdr_model::enrolment::{
+        CaptureLevel, DeviceAdmission, DeviceLifecycleState, FleetTrust, LOCAL_ORG_ID,
+    };
+    use grdr_model::enrolment_join::LeaveRequest;
+    use grdr_model::{KillScope, KillSwitchState};
+    use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
+
+    let (base, state) = test_state("forced-leave-retry-engine");
+    let older = state.inner.lock().expect("state").epoch;
+    let engine_budget = LinkBudget {
+        pending_max: 1,
+        required_max: 1,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        engine_budget,
+    );
+
+    let now = jiff::Timestamp::now();
+    let enrolled = DeviceLifecycleState::Enrolled {
+        server_url: "https://fleet.example.test".into(),
+        profile: grdr_model::InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        server_org_id: "org-a".into(),
+        readers: Vec::new(),
+        locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        joined_at: now,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::new(FleetTrust::default()),
+    };
+    crate::enrol_files::write_record(&state, &enrolled).expect("seed enrolled");
+    {
+        let mut guard = state.inner.lock().expect("state");
+        guard.kill_switch = KillSwitchState::Killed {
+            scope: KillScope::Organisation,
+            target_id: "*".into(),
+            reason: "org kill".into(),
+            issued_at: now,
+        };
+        guard.fleet = crate::state::FleetEnrollment::Enrolled;
+    }
+
+    let held = hold_a_decision(&link, older);
+    let command = {
+        let link = link.clone();
+        std::thread::spawn(move || link.send_control_request("snapshot_export", Vec::new()))
+    };
+    wait_for_pending(&link, 2);
+
+    let leave_payload = serde_json::to_vec(&LeaveRequest { force: true }).expect("leave payload");
+    let send_leave = || {
+        crate::local_dispatch::dispatch_with_access(
+            &LocalRequestFrame {
+                request_id: "leave-retry-engine".into(),
+                kind: LocalCommandKind::Leave as i32,
+                argument: String::new(),
+                payload: leave_payload.clone(),
+                limit: 0,
+            },
+            &state,
+            crate::types::LocalAccess::Privileged,
+            &crate::dir_guard::default_principal(),
+        )
+    };
+
+    let first = send_leave();
+    assert!(!first.ok);
+    assert_eq!(first.error_code, ENGINE_UPDATE_PENDING);
+    assert!(matches!(
+        crate::enrol_files::current_record(&state),
+        Ok(Some(DeviceLifecycleState::Standalone { .. }))
+    ));
+    assert!(engine_owes_bundle(&state));
+
+    let _ = engine.release.try_send(());
+    held.join().expect("held");
+    command.join().expect("command").expect("answered");
+
+    let second = send_leave();
+    assert!(second.ok, "{second:?}");
+    let pushed = engine
+        .bundle_frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("standalone bundle delivered on forced-leave retry");
+    assert!(!pushed.kill_switch_active);
+    assert!(!engine_owes_bundle(&state));
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
