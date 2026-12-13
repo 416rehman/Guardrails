@@ -126,8 +126,7 @@ pub(crate) fn apply_server_terms(
     let next = match current.map(|record| next_record(record, &terms, history)) {
         Some(Next::Write(record)) => *record,
         Some(Next::Rollback) => {
-            let attempt = joining_attempt(state);
-            if let Some(attempt) = attempt {
+            if let Some(attempt) = joining_attempt(state) {
                 fail_join(
                     state,
                     attempt,
@@ -135,6 +134,26 @@ pub(crate) fn apply_server_terms(
                     "the server released this machine before it finished joining",
                     false,
                 );
+            } else if let Some(started_at) = joining {
+                rollback_join(state, started_at)?;
+                if let Err(err) = remove_enrolment_key(&data_dir) {
+                    tracing::warn!(error = %err, "the used enrolment key could not be removed");
+                }
+                clear_pending_join(state);
+                clear_enrolment_auth(state);
+            }
+            let now_record = current_record(state)?;
+            if matches!(
+                now_record,
+                Some(DeviceLifecycleState::Enrolling { started_at, .. })
+                    if Some(started_at) == joining
+            ) {
+                return Err("rolling back the released join failed".to_owned());
+            }
+            if !matches!(now_record, Some(DeviceLifecycleState::Enrolled { .. }))
+                && has_non_local_policy_for_standalone(state)
+            {
+                shed_org_policy_for_standalone(state)?;
             }
             mark_applied(state, &terms);
             return Ok(None);
@@ -191,13 +210,7 @@ pub(crate) fn has_non_local_policy_for_standalone(state: &DaemonState) -> bool {
         .grants
         .iter()
         .any(|grant| !is_local_grant(&guard.local_grant_owners, grant));
-    let has_org_kill_switch = matches!(
-        guard.kill_switch,
-        KillSwitchState::Frozen {
-            scope: grdr_model::KillScope::Session | grdr_model::KillScope::Organisation,
-            ..
-        } | KillSwitchState::Killed { .. }
-    );
+    let has_org_kill_switch = guard.kill_switch != KillSwitchState::Inactive;
     let has_non_local_floor_rule = guard.floor.doc.rules.iter().any(|rule| {
         !essentials.rules.iter().any(|e| e.id == rule.rule_id)
             && !guard
@@ -384,6 +397,17 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
                 fleet_trust,
             }))
         }
+    }
+}
+
+fn clear_pending_join(state: &DaemonState) {
+    if let Ok(mut guard) = state.inner.lock()
+        && matches!(
+            guard.join.as_ref().map(|attempt| &attempt.progress),
+            Some(JoinProgress::Pending { .. })
+        )
+    {
+        guard.join = None;
     }
 }
 

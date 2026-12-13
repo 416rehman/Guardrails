@@ -311,8 +311,13 @@ fn leave(state: &DaemonState, request: LeaveRequest) -> Result<DeviceLifecycleSt
             let rollback_res = rollback_join(state, started_at);
             let remove_res = remove_enrolment_key(&data_dir);
             clear_enrolment_auth(state);
-            rollback_res.and(remove_res).map_err(|e| (CODE_STATE, e))?;
-            let current = current_record(state).ok().flatten();
+            if let Err(err) = rollback_res.and(remove_res) {
+                if request.force {
+                    return leave_locally(state, &data_dir);
+                }
+                return Err((CODE_STATE, err));
+            }
+            let current = current_record(state).map_err(|e| (CODE_STATE, e))?;
             if !matches!(current, Some(DeviceLifecycleState::Enrolled { .. })) {
                 shed_lingering_org_policy(state)?;
             }
@@ -382,13 +387,7 @@ fn leave_locally(
     let record = standalone(state);
     let persist = (|| -> Result<(), Refusal> {
         write_record(state, &record).map_err(|e| (CODE_STATE, e))?;
-        let remove_res = remove_enrolment_key(data_dir);
-        clear_enrolment_auth(state);
-        if let Ok(mut guard) = state.inner.lock() {
-            guard.join = None;
-            guard.server_enrolment = ServerEnrolment::Unknown;
-        }
-        remove_res.map_err(|e| (CODE_STATE, e))
+        clear_stale_join_state(state, data_dir)
     })();
     let push = state
         .push_bundle_in_order(&order)
@@ -410,17 +409,11 @@ fn shed_lingering_org_policy(state: &DaemonState) -> Result<(), Refusal> {
 }
 
 fn clear_stale_join_state(state: &DaemonState, data_dir: &std::path::Path) -> Result<(), Refusal> {
-    let has_join_or_terms = state.inner.lock().ok().is_some_and(|guard| {
-        guard.join.is_some() || !matches!(guard.server_enrolment, ServerEnrolment::Unknown)
-    });
-    if has_join_or_terms {
-        let remove_res = remove_enrolment_key(data_dir);
-        clear_enrolment_auth(state);
-        if let Ok(mut guard) = state.inner.lock() {
-            guard.join = None;
-            guard.server_enrolment = ServerEnrolment::Unknown;
-        }
-        remove_res.map_err(|e| (CODE_STATE, e))?;
+    clear_enrolment_auth(state);
+    remove_enrolment_key(data_dir).map_err(|e| (CODE_STATE, e))?;
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.join = None;
+        guard.server_enrolment = ServerEnrolment::Unknown;
     }
     Ok(())
 }

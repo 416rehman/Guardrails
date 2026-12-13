@@ -2692,6 +2692,15 @@ fn stage_trusted_test_bin_as(
     let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
     let dst = bin_dir.join(target_name);
     std::fs::copy(src, &dst)?;
+    #[cfg(windows)]
+    if target_name.starts_with("grdr-") {
+        // Trigger first-run OS image validation on the copied binary before daemon enforces the 1.5s child handshake budget.
+        let _ = Command::new(&dst)
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

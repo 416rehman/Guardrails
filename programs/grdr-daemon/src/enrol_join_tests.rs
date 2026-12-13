@@ -1145,3 +1145,171 @@ fn forced_leave_when_already_standalone_sheds_lingering_org_policy() {
     );
     assert_org_state_shed_and_local_kept(&fixture);
 }
+
+#[test]
+fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
+    let fixture = Fixture::new("device-freeze-standalone");
+    let now = crate::state::now_wall();
+    let standalone_local = DeviceLifecycleState::Standalone {
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_id: LOCAL_ORG_ID.into(),
+        history_preserved_entries: 0,
+        updated_at: now,
+    };
+    fixture.seed(&standalone_local);
+    {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        guard.kill_switch = grdr_model::KillSwitchState::Frozen {
+            scope: grdr_model::KillScope::Device,
+            target_id: "*".into(),
+            reason: "device freeze".into(),
+            issued_at: now,
+            expires_at: now
+                .checked_add(jiff::SignedDuration::from_hours(1))
+                .expect("exp"),
+        };
+    }
+    assert!(
+        crate::enrol_settle::has_non_local_policy_for_standalone(&fixture.state),
+        "device-scoped freeze must be treated as non-local policy"
+    );
+    let forced = fixture.leave(true);
+    assert!(!refused(&forced), "{}", forced.message);
+    assert_eq!(
+        fixture.state.inner.lock().expect("lock").kill_switch,
+        grdr_model::KillSwitchState::Inactive
+    );
+    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+        &fixture.state
+    ));
+}
+
+#[test]
+fn forced_leave_retry_cleans_leftover_enrolment_key_after_standalone_write() {
+    let fixture = Fixture::new("leave-retry-key-removal");
+    fixture.seed(&enrolled_record(SERVER));
+    let now = crate::state::now_wall();
+    let org_freeze = grdr_model::KillSwitchState::Frozen {
+        scope: grdr_model::KillScope::Device,
+        target_id: "*".into(),
+        reason: "device freeze".into(),
+        issued_at: now,
+        expires_at: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("exp"),
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_freeze);
+    {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        guard.join = Some(JoinAttempt {
+            progress: JoinProgress::Pending {
+                attempt: 1,
+                server_url: SERVER.into(),
+            },
+            started_at: now,
+            deadline_ms: 0,
+            next_checkin_ms: 0,
+        });
+        guard.server_enrolment = ServerEnrolment::Applied(terms(DeviceAdmission::Admitted));
+    }
+    std::fs::create_dir_all(fixture.base.join("data")).expect("data dir");
+    std::fs::create_dir(&fixture.key_file()).expect("block key removal with dir");
+
+    let first = fixture.leave(true);
+    assert!(refused(&first), "blocking key removal must fail leave");
+    assert_eq!(first.error_code, CODE_STATE);
+    assert!(matches!(
+        fixture.record(),
+        Some(DeviceLifecycleState::Standalone { .. })
+    ));
+    {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        assert!(guard.join.is_some());
+        assert!(matches!(
+            guard.server_enrolment,
+            ServerEnrolment::Applied(_)
+        ));
+        guard.join = None;
+        guard.server_enrolment = ServerEnrolment::Unknown;
+    }
+
+    std::fs::remove_dir(&fixture.key_file()).expect("remove blocking dir");
+    crate::enrol_files::write_enrolment_key(
+        &fixture.base.join("data"),
+        crate::dir_guard::DirTrust::UserOwned,
+        &crate::uplink_transport::EnrolmentAuth {
+            server_url: Some(SERVER.into()),
+            deployment_id: Some("dep-test".into()),
+            enroll_token: Some(KEY.into()),
+        },
+    )
+    .expect("write leftover key");
+    assert!(fixture.key_file().exists());
+
+    let retried = fixture.leave(true);
+    assert!(!refused(&retried), "{}", retried.message);
+    assert!(!fixture.key_file().exists());
+    assert_org_state_shed_and_local_kept(&fixture);
+}
+
+#[test]
+fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_failure() {
+    let fixture = Fixture::new("released-enrolling-retry");
+    let now = crate::state::now_wall();
+    let enrolling = DeviceLifecycleState::Enrolling {
+        server_url: SERVER.into(),
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        started_at: now,
+        deadline: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("deadline"),
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        previous: None,
+        fleet_trust: Box::new(fleet_trust()),
+    };
+    fixture.seed(&enrolling);
+    fixture.restart();
+    let org_freeze = grdr_model::KillSwitchState::Frozen {
+        scope: grdr_model::KillScope::Device,
+        target_id: "*".into(),
+        reason: "device freeze".into(),
+        issued_at: now,
+        expires_at: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("exp"),
+    };
+    seed_mixed_org_and_local_policy(&fixture, org_freeze);
+    fixture.server_says(DeviceAdmission::Released);
+
+    let epoch_path = epoch_counter_path(&fixture);
+    let saved_epoch = std::fs::read(&epoch_path).expect("read epoch");
+    std::fs::write(&epoch_path, b"corrupt\n").expect("corrupt epoch");
+
+    let failed = crate::enrol_settle::apply_server_terms(&fixture.state);
+    assert!(failed.is_err(), "shedding failure must surface error");
+    assert!(
+        fixture.record().is_none(),
+        "released enrolling record without prior record must roll back to None"
+    );
+    assert!(matches!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Unapplied(_)
+    ));
+    assert_org_policy_retained(&fixture);
+
+    std::fs::write(&epoch_path, saved_epoch).expect("restore epoch");
+    drive(&fixture.state);
+    assert!(matches!(
+        fixture.state.inner.lock().expect("lock").server_enrolment,
+        ServerEnrolment::Applied(_)
+    ));
+    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+        &fixture.state
+    ));
+}
