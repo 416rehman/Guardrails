@@ -286,14 +286,15 @@ impl AppState {
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
                 actor,
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "Privacy profile `{}` applied ({}d activity ceiling){notice_note}",
                     summary.privacy_profile, summary.activity_days
-                ),
+                )),
                 target: "compliance-retention".to_owned(),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
@@ -336,14 +337,15 @@ impl AppState {
                 timestamp: now,
                 kind: "onboarding.profile.updated".to_owned(),
                 actor: auth.principal_id.clone(),
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "First-run profile set to {profile} (confirmed={}, step_up={})",
                     req.confirm_protection, req.step_up_enabled
-                ),
+                )),
                 target: "first-run".to_owned(),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         let out = build_first_run_state(&guard);
         drop(guard);
         self.emit_live(

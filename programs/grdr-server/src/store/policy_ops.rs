@@ -20,6 +20,7 @@ pub(crate) const CODE_POLICY_SUBJECT_REQUIRED: &str = "GRDR-POL-0012";
 pub(crate) struct PolicyWriter<'a> {
     pub(super) principal: &'a str,
     pub(super) source: PolicyAuditSource,
+    pub(super) auth: Option<&'a AuthContext>,
 }
 
 impl<'a> PolicyWriter<'a> {
@@ -33,7 +34,21 @@ impl<'a> PolicyWriter<'a> {
         Ok(Self {
             principal: &auth.principal_id,
             source,
+            auth: Some(auth),
         })
+    }
+
+    pub(super) fn with_confirm_note(&self, summary: impl Into<String>) -> String {
+        match self.auth {
+            Some(auth) => auth.with_confirm_note(summary),
+            None => summary.into(),
+        }
+    }
+
+    pub(super) fn mark_confirm_audit_recorded(&self) {
+        if let Some(auth) = self.auth {
+            auth.mark_confirm_audit_recorded();
+        }
     }
 
     #[cfg(test)]
@@ -41,6 +56,7 @@ impl<'a> PolicyWriter<'a> {
         Self {
             principal,
             source: PolicyAuditSource::Api,
+            auth: None,
         }
     }
 }

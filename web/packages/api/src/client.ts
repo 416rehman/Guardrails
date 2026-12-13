@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
+import {
+  CONNECT_PATHS,
+  connectConfirmedPost,
+  connectGet,
+  connectPasskeyPost,
+  connectPost,
+  type StepUpProofHeaders,
+} from "./connect";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
 import {
@@ -124,18 +131,22 @@ export const api = {
   updatePrivacyConfig: async (body: {
     identity_mode?: IdentityMode;
     user_risk_scoring?: boolean;
-    step_up?: boolean;
-    step_up_token?: string;
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
+    previewNonce?: string;
   }): Promise<OrgPrivacyConfig> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.updatePrivacyConfig,
-      {
-        identityMode: body.identity_mode,
-        userRiskScoring: body.user_risk_scoring,
-      },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
+    const payload = {
+      identityMode: body.identity_mode,
+      userRiskScoring: body.user_risk_scoring,
+    };
+    const res = body.passkey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.updatePrivacyConfig, payload, {
+          previewNonce: body.previewNonce,
+        })
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.updatePrivacyConfig, payload, "confirmed", {
+          stepUpProof: body.step_up_proof,
+          previewNonce: body.previewNonce,
+        });
     return normPrivacyConfig(rec(res.config ?? res));
   },
 
@@ -290,8 +301,11 @@ export const api = {
     return normRule(rec(res.rule ?? res));
   },
 
-  deleteRule: async (id: string, typedText?: string): Promise<void> => {
-    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id }, "confirmed", { typedText });
+  deleteRule: async (id: string, typedText?: string, previewNonce?: string): Promise<void> => {
+    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id }, "confirmed", {
+      typedText,
+      previewNonce,
+    });
   },
 
   updateRuleMode: async (id: string, mode: Mode, replayConfirmed = false): Promise<PolicyRule> => {
@@ -477,9 +491,20 @@ export const api = {
       }),
     ),
 
-  revokeDeploymentKey: async (id: string, typedText?: string): Promise<DeploymentKey> =>
+  revokeDeploymentKey: async (
+    id: string,
+    typedText?: string,
+    previewNonce?: string,
+  ): Promise<DeploymentKey> =>
     normDeploymentKey(
-      rec((await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id }, "confirmed", { typedText })).key),
+      rec(
+        (
+          await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id }, "confirmed", {
+            typedText,
+            previewNonce,
+          })
+        ).key,
+      ),
     ),
 
   renderMdmConfig: async (body: {

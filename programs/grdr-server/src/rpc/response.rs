@@ -70,20 +70,21 @@ pub async fn list_approvals(State(state): State<AppState>, request: Request<Body
 }
 
 pub async fn decide_approval(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
         state,
         request,
-        |state, req: DecideApprovalRequest| async move {
+        |state, auth, req: DecideApprovalRequest| async move {
             let approval = state
-                .decide_approval(
+                .decide_approval_as(
                     &req.id,
                     DecideApprovalInput {
                         approve: req.approve,
                         scope: req.scope.and_then(proto_to_grant_scope),
                         note: req.note,
-                        actor: req.actor,
+                        actor: Some(auth.principal_id.clone()),
                     },
+                    &auth,
                 )
                 .await?;
             state.bump_revision(CollectionKind::Approvals);
@@ -233,11 +234,11 @@ pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Bod
 }
 
 pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         state,
         request,
-        |state, req: SetKillSwitchRequest| async move {
+        |state, auth, req: SetKillSwitchRequest| async move {
             let action = proto_to_kill_action(req.action).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -255,13 +256,16 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
                 )
             })?;
             let ks = state
-                .set_kill_switch(KillSwitchInput {
-                    action,
-                    scope,
-                    target_id: req.target_id,
-                    reason: req.reason,
-                    duration_minutes: req.duration_minutes,
-                })
+                .set_kill_switch_as(
+                    &auth,
+                    KillSwitchInput {
+                        action,
+                        scope,
+                        target_id: req.target_id,
+                        reason: req.reason,
+                        duration_minutes: req.duration_minutes,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::KillSwitch);
             state.bump_revision(CollectionKind::AuditEvents);

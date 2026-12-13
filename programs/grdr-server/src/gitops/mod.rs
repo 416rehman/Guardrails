@@ -74,7 +74,12 @@ pub async fn enforce_gitops_lock_middleware(
 }
 
 pub fn api_error_json_response(err: &ApiError) -> Response {
-    encode_connect_error(WireEncoding::Json, "rest-gitops", err)
+    let mut resp = encode_connect_error(WireEncoding::Json, "rest-gitops", err);
+    if err.is_pre_execution_abort() {
+        resp.extensions_mut()
+            .insert(crate::routes::rest::authz::PreExecutionRejection);
+    }
+    resp
 }
 
 fn change_response(change: types::PolicyChangeRecord) -> Response {

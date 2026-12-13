@@ -163,17 +163,19 @@ impl AppState {
         job_id: &str,
     ) -> Result<JobRecord, ApiError> {
         let job = OperationJournal::new(&self.kv, &self.limits).cancel(&auth.tenant_id, job_id)?;
+        let summary = auth.with_confirm_note(format!(
+            "Cancelled a {} operation in organisation {}",
+            job.kind, auth.tenant_id
+        ));
         self.audit_endpoint(
             CANCEL_AUDIT_KIND,
             &auth.principal_id,
             &format!("operations/{job_id}"),
-            &format!(
-                "Cancelled a {} operation in organisation {}",
-                job.kind, auth.tenant_id
-            ),
+            &summary,
         )
         .await
         .map_err(ApiError::from_coded)?;
+        auth.mark_confirm_audit_recorded();
         Ok(job)
     }
 }

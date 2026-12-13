@@ -75,16 +75,12 @@ impl AppState {
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
                 let (matrix, overall) = compute_compat_matrix(op, &trimmed)?;
                 op.target_upgrade_version = trimmed.clone();
-                let confirm_suffix = auth
-                    .confirmation
-                    .audit_note()
-                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.upgrade.preflight".to_owned(),
-                    summary: format!(
-                        "Ran upgrade preflight for v{trimmed} (compatible={overall}){confirm_suffix}"
-                    ),
+                    summary: auth.with_confirm_note(format!(
+                        "Ran upgrade preflight for v{trimmed} (compatible={overall})"
+                    )),
                     target: trimmed.clone(),
                 };
                 Ok(((matrix, overall), spec))
@@ -163,10 +159,10 @@ impl AppState {
                 let audit = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.target.probe".to_owned(),
-                    summary: format!(
+                    summary: auth.with_confirm_note(format!(
                         "Probed target {}: circuit={} status={:?}",
                         spec.id, slot.circuit_state, slot.status
-                    ),
+                    )),
                     target: spec.id.to_owned(),
                 };
                 Ok((slot.clone(), audit))
@@ -338,17 +334,13 @@ impl AppState {
                 };
                 op.drills.insert(0, rec.clone());
                 op.drills.truncate(max_drills);
-                let confirm_suffix = auth
-                    .confirmation
-                    .audit_note()
-                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.drill.backup".to_owned(),
-                    summary: format!(
-                        "Completed backup metadata drill {} ({} records, status={:?}){confirm_suffix}",
+                    summary: auth.with_confirm_note(format!(
+                        "Completed backup metadata drill {} ({} records, status={:?})",
                         rec.drill_id, rec.record_count, rec.status
-                    ),
+                    )),
                     target: rec.drill_id.clone(),
                 };
                 Ok((rec, spec))

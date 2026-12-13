@@ -100,10 +100,13 @@ impl AppState {
             now,
             "compliance.hold.proposed",
             actor,
-            format!("Proposed legal hold {hold_id} for {target_ref} (0/2 quorum)"),
+            auth.with_confirm_note(format!(
+                "Proposed legal hold {hold_id} for {target_ref} (0/2 quorum)"
+            )),
             hold_id.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
             hold_id,
@@ -209,17 +212,18 @@ impl AppState {
                 now,
                 "compliance.hold.approval_recorded",
                 auth.principal_id.clone(),
-                format!(
+                auth.with_confirm_note(format!(
                     "Approval {}/2 recorded for legal hold {} (proof={})",
                     approvers.len(),
                     pending.hold_id,
                     evidence
                         .last()
                         .map_or("step-up-verified", |e| e.proof_ref.as_str())
-                ),
+                )),
                 pending.hold_id.clone(),
             );
             self.persist_store(&guard)?;
+            auth.mark_confirm_audit_recorded();
             return Ok(LegalHoldEntry {
                 hold_id: pending.hold_id,
                 matter_ref: pending.matter_ref,
@@ -312,15 +316,16 @@ impl AppState {
             now,
             "compliance.hold.created",
             approver_pair,
-            format!(
+            auth.with_confirm_note(format!(
                 "Activated legal hold {} on {} [quorum: {}]",
                 hold.hold_id,
                 pending.target_ref,
                 evidence_list.join(", ")
-            ),
+            )),
             hold.hold_id.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
             hold_id: hold.hold_id,

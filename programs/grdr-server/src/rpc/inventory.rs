@@ -328,13 +328,16 @@ pub async fn create_deployment_key(
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
             let out = state
-                .create_deployment_key(ModelCreateKeyReq {
-                    label: req.label,
-                    wave: req.wave,
-                    install_profile: req.install_profile,
-                    max_uses: req.max_uses,
-                    ttl_days: req.ttl_days,
-                })
+                .create_deployment_key_as(
+                    &auth,
+                    ModelCreateKeyReq {
+                        label: req.label,
+                        wave: req.wave,
+                        install_profile: req.install_profile,
+                        max_uses: req.max_uses,
+                        ttl_days: req.ttl_days,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -360,7 +363,7 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state.revoke_deployment_key_as(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((

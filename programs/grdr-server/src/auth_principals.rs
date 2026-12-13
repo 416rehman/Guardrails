@@ -13,21 +13,24 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT,
-    OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
+    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, ConfirmAuditFlag,
+    DEFAULT_TENANT, OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig,
+    VerifiedConfirmEvidence, constant_time_eq,
 };
 
 impl ConfirmAssertion {
     pub(crate) fn nonce(&self) -> Option<&str> {
         match self {
-            Self::ServerConfirmed { nonce, .. } => Some(nonce.as_str()),
+            Self::NonceSubmitted { nonce, .. } => Some(nonce.as_str()),
+            Self::ServerConfirmed { evidence, .. } => evidence.nonce_id.as_deref(),
             _ => None,
         }
     }
 
     pub(crate) fn typed_name(&self) -> Option<&str> {
         match self {
-            Self::ServerConfirmed { typed_name, .. } => typed_name.as_deref(),
+            Self::NonceSubmitted { typed_name, .. } => typed_name.as_deref(),
+            Self::ServerConfirmed { evidence, .. } => evidence.typed_name.as_deref(),
             _ => None,
         }
     }
@@ -35,44 +38,82 @@ impl ConfirmAssertion {
     pub(crate) fn proof_ref(&self) -> Option<&str> {
         match self {
             Self::StepUpProof { proof_ref }
-            | Self::ServerConfirmed {
+            | Self::NonceSubmitted {
                 step_up_ref: Some(proof_ref),
                 ..
             } => Some(proof_ref.as_str()),
+            Self::ServerConfirmed { evidence, .. } => evidence.proof_ref.as_deref(),
+            #[cfg(test)]
             Self::StepUpVerified => Some("step-up-verified"),
             _ => None,
         }
     }
 
+    pub(crate) fn has_registered_approval_key(&self) -> bool {
+        matches!(
+            self,
+            Self::ApprovalKeyRegistered { .. }
+                | Self::NonceSubmitted {
+                    approval_key_registered: true,
+                    ..
+                }
+                | Self::ServerConfirmed {
+                    approval_key_registered: true,
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn with_step_up_proof(self, proof_ref: String) -> Self {
         match self {
-            Self::ServerConfirmed {
+            Self::NonceSubmitted {
                 nonce,
                 typed_name,
                 approval_key_registered,
                 ..
-            } => Self::ServerConfirmed {
+            } => Self::NonceSubmitted {
                 nonce,
                 typed_name,
                 step_up_ref: Some(proof_ref),
                 approval_key_registered,
             },
+            Self::ServerConfirmed {
+                mut evidence,
+                approval_key_registered,
+                audit_recorded,
+            } => {
+                evidence.proof_ref = Some(proof_ref);
+                Self::ServerConfirmed {
+                    evidence,
+                    approval_key_registered,
+                    audit_recorded,
+                }
+            }
             _ => Self::StepUpProof { proof_ref },
         }
     }
 
     pub(crate) fn with_approval_key_registered(self) -> Self {
         match self {
-            Self::ServerConfirmed {
+            Self::NonceSubmitted {
                 nonce,
                 typed_name,
                 step_up_ref,
                 ..
-            } => Self::ServerConfirmed {
+            } => Self::NonceSubmitted {
                 nonce,
                 typed_name,
                 step_up_ref,
                 approval_key_registered: true,
+            },
+            Self::ServerConfirmed {
+                evidence,
+                audit_recorded,
+                ..
+            } => Self::ServerConfirmed {
+                evidence,
+                approval_key_registered: true,
+                audit_recorded,
             },
             Self::None
             | Self::ConfirmedIntent
@@ -84,24 +125,41 @@ impl ConfirmAssertion {
         }
     }
 
+    pub(crate) fn into_server_confirmed(self, mut evidence: VerifiedConfirmEvidence) -> Self {
+        let approval_key_registered = self.has_registered_approval_key();
+        if evidence.proof_ref.is_none()
+            && let Some(proof) = self.proof_ref()
+        {
+            evidence.proof_ref = Some(proof.to_owned());
+        }
+        Self::ServerConfirmed {
+            evidence,
+            approval_key_registered,
+            audit_recorded: ConfirmAuditFlag::default(),
+        }
+    }
+
+    pub(crate) fn mark_audit_recorded(&self) {
+        if let Self::ServerConfirmed { audit_recorded, .. } = self {
+            audit_recorded
+                .0
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn was_audit_recorded(&self) -> bool {
+        matches!(
+            self,
+            Self::ServerConfirmed { audit_recorded, .. }
+                if audit_recorded.0.load(std::sync::atomic::Ordering::SeqCst)
+        )
+    }
+
     pub(crate) fn audit_note(&self) -> Option<String> {
         match self {
-            Self::ServerConfirmed {
-                nonce,
-                typed_name,
-                step_up_ref,
-                ..
-            } => {
-                let mut parts = vec![format!("nonce={nonce}")];
-                if let Some(typed) = typed_name {
-                    parts.push(format!("typed={typed}"));
-                }
-                if let Some(proof) = step_up_ref {
-                    parts.push(format!("proof={proof}"));
-                }
-                Some(parts.join(" "))
-            }
+            Self::ServerConfirmed { evidence, .. } => Some(evidence.audit_note()),
             Self::StepUpProof { proof_ref } => Some(format!("proof={proof_ref}")),
+            #[cfg(test)]
             Self::StepUpVerified => Some("proof=step-up-verified".to_owned()),
             _ => None,
         }
@@ -239,7 +297,7 @@ pub(crate) fn parse_confirm_assertion(
         } else {
             None
         };
-        return ConfirmAssertion::ServerConfirmed {
+        return ConfirmAssertion::NonceSubmitted {
             nonce,
             typed_name,
             step_up_ref,

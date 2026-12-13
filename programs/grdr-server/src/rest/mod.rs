@@ -3,6 +3,7 @@
 
 mod access_audit;
 pub mod authz;
+mod authz_confirm;
 pub mod collections;
 pub mod collections_ops;
 pub mod endpoints;
@@ -81,7 +82,10 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
 pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = attach_v1_layers(
         route_table::mount_plane(EndpointPlane::Operator).route_layer(
-            middleware::from_fn_with_state(auth_state.app.clone(), authz::rest_confirm_middleware),
+            middleware::from_fn_with_state(
+                auth_state.app.clone(),
+                authz::operator_confirm_middleware,
+            ),
         ),
         &auth_state,
     )
@@ -138,7 +142,7 @@ async fn if_match_middleware(
     if let Err(err) =
         crate::rpc::contract::if_match_holds(&app, &auth.tenant_id, collection, request.headers())
     {
-        return crate::routes::gitops::api_error_json_response(&err);
+        return authz::reject_pre_execution(&err);
     }
     let response = next.run(request).await;
     if response.status().is_success()
@@ -287,7 +291,11 @@ async fn idempotency_middleware(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let too_large = resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
-    let recorded = if status.is_server_error() || too_large {
+    let pre_execution_rejected = resp_parts
+        .extensions
+        .get::<authz::PreExecutionRejection>()
+        .is_some();
+    let recorded = if status.is_server_error() || pre_execution_rejected || too_large {
         let freed = cache.abort(&auth.tenant_id, &composite).await;
         if too_large {
             Err(())

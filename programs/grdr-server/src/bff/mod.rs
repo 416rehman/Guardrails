@@ -16,7 +16,7 @@ mod pending;
 mod saml;
 mod session;
 #[cfg(test)]
-pub(crate) mod soft_passkey;
+pub(crate) mod soft_passkey_tests;
 #[cfg(test)]
 mod tests;
 

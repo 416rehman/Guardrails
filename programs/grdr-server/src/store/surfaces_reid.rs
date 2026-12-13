@@ -65,10 +65,13 @@ impl AppState {
             now,
             "privacy.reidentification.requested",
             requester,
-            format!("Requested two-approver re-identification for {pseudonym}"),
+            auth.with_confirm_note(format!(
+                "Requested two-approver re-identification for {pseudonym}"
+            )),
             rec.request_id.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         Ok(reid_to_proto(&rec))
     }
 
@@ -214,15 +217,16 @@ impl AppState {
             now,
             "privacy.reidentification.approved",
             audit_actor,
-            format!(
+            auth.with_confirm_note(format!(
                 "Approval {}/2 recorded for {} [quorum: {}]",
                 updated_rec.approvers.len(),
                 updated_rec.pseudonym_id,
                 evidence_list.join(", ")
-            ),
+            )),
             updated_rec.request_id.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         Ok(reid_to_proto(&updated_rec))
     }
 }

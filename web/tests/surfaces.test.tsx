@@ -8,10 +8,8 @@ import {
   fetchBffSession,
   fetchLiveEventsUrl,
   getApiToken,
-  getStepUpToken,
   setApiToken,
   setPendingCsrfToken,
-  setStepUpToken,
 } from "@grdr/api";
 import { CONSOLE_ROUTES } from "@grdr/i18n";
 import { App } from "@grdr/console";
@@ -397,7 +395,6 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
 
   afterEach(() => {
     setApiToken("");
-    setStepUpToken("");
     setPendingCsrfToken(undefined);
     vi.restoreAllMocks();
   });
@@ -533,21 +530,17 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     expect(within(screen.getByRole("main")).getByRole("button", { name: "Add devices" })).toBeTruthy();
   });
 
-  it("keeps bearer and step-up tokens in memory without writing to Web Storage", () => {
+  it("keeps bearer tokens in memory without writing to Web Storage", () => {
     window.sessionStorage.clear();
     window.localStorage.clear();
     setApiToken("  operator-in-memory-token  ");
-    setStepUpToken("  step-up-in-memory  ");
 
     expect(getApiToken()).toBe("operator-in-memory-token");
-    expect(getStepUpToken()).toBe("step-up-in-memory");
     expect(window.sessionStorage.length).toBe(0);
     expect(window.localStorage.length).toBe(0);
 
     setApiToken("");
-    setStepUpToken("");
     expect(getApiToken()).toBe("");
-    expect(getStepUpToken()).toBe("");
   });
 
   it("selects /bff/live for BFF sessions and IssueLiveTicket otherwise", async () => {

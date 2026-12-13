@@ -101,11 +101,12 @@ impl GitopsStore {
         let mut next = self
             .binding_from_request(app_state, &req, &auth.principal_id, bundle_version)
             .await?;
+        let summary = auth.with_confirm_note(format!("GitOps binding set to {:?}", next.source));
         let intent = append_operator_audit_entry(
             app_state,
             &auth.principal_id,
             "policy.gitops.binding.created",
-            &format!("GitOps binding set to {:?}", next.source),
+            &summary,
         )
         .await?;
         match self.op_kv.put(NS_BINDING, BINDING_KEY, expect, &next) {
@@ -199,7 +200,7 @@ impl GitopsStore {
                 "AgentSession cannot reconcile GitOps bundles.",
             ));
         }
-        if !auth.confirmation.is_confirmed() {
+        if !auth.confirmation.is_server_confirmed() {
             return Err(failed_precondition(
                 "CONFIRMATION_REQUIRED",
                 "Explicit confirmation is required to reconcile a GitOps bundle.",
@@ -245,6 +246,10 @@ impl GitopsStore {
             GitopsSourceKind::Terraform => PolicyAuditSource::Terraform,
             GitopsSourceKind::None => return Err(not_bound()),
         };
+        let operator_summary = auth.with_confirm_note(format!(
+            "Reconciled GitOps bundle {}@{}",
+            bundle.repo_url, bundle.commit
+        ));
         apply_packs_to_store(
             app_state,
             bundle.packs,
@@ -254,10 +259,7 @@ impl GitopsStore {
                 source,
                 source_ref: Some(&bundle.commit),
                 change_id: &bundle.commit,
-                operator_summary: &format!(
-                    "Reconciled GitOps bundle {}@{}",
-                    bundle.repo_url, bundle.commit
-                ),
+                operator_summary: &operator_summary,
                 tenant_summary: &format!(
                     "Policy packs reconciled from the GitOps source {}@{}",
                     bundle.repo_url, bundle.commit

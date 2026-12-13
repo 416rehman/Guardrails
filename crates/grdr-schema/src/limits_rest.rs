@@ -7,6 +7,7 @@ use crate::limits_parse::{SectionMap, req_u32, req_u64, req_usize};
 use crate::limits_types::{LimitsError, ServerIngestLimits, ServerMcpLimits, ServerRestLimits};
 
 const SECTION: &str = "server.rest";
+const MCP_SECTION: &str = "server.mcp";
 
 pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, LimitsError> {
     Ok(ServerRestLimits {
@@ -272,8 +273,6 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
     }
     Ok(())
 }
-
-const MCP_SECTION: &str = "server.mcp";
 
 pub(crate) fn parse_mcp(sections: &SectionMap<'_>) -> Result<ServerMcpLimits, LimitsError> {
     Ok(ServerMcpLimits {

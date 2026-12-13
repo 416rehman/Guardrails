@@ -48,7 +48,7 @@ struct Change<'a> {
     stored: Option<&'a StoredGrant>,
     next: SupportGrantRecord,
     kind: String,
-    actor: &'a str,
+    auth: &'a AuthContext,
     notice: Option<&'static str>,
     effect: CommitEffect,
 }
@@ -72,7 +72,10 @@ impl AppState {
     /// returns `Ok(None)` without leaving partial records.
     async fn try_commit(&self, change: Change<'_>) -> Result<Option<SupportGrantRecord>, ApiError> {
         let verb = change.kind.rsplit('.').next().unwrap_or("");
-        let text = summary(change.actor, verb, &change.next);
+        let text =
+            change
+                .auth
+                .with_confirm_note(summary(&change.auth.principal_id, verb, &change.next));
         match change.effect {
             CommitEffect::FailClosed => self.commit_fail_closed(change, text).await,
             CommitEffect::MustStand => self.commit_narrowing(change, text).await,
@@ -85,8 +88,9 @@ impl AppState {
         text: String,
     ) -> Result<Option<SupportGrantRecord>, ApiError> {
         let grant = &change.next;
+        let actor = change.auth.principal_id.as_str();
         let operator = self
-            .record_operator_audit(change.actor, &change.kind, &text, &grant.id)
+            .record_operator_audit(actor, &change.kind, &text, &grant.id)
             .await?;
         if let Some(verb) = change.notice
             && let Err(err) = self.raise_break_glass_notice(grant, verb).await
@@ -132,7 +136,7 @@ impl AppState {
         let copy = org_audit_entry(
             operator.recorded_at,
             &change.kind,
-            change.actor,
+            actor,
             &grant.id,
             format!("{text}; operator record {}", operator.id),
         );
@@ -149,7 +153,7 @@ impl AppState {
                 self.queue_pending_org_audit(
                     &grant.org_id,
                     &change.kind,
-                    change.actor,
+                    actor,
                     &grant.id,
                     text,
                     &operator,
@@ -157,6 +161,7 @@ impl AppState {
             }
             return Err(err.into());
         }
+        change.auth.mark_confirm_audit_recorded();
         self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
         Ok(Some(change.next))
     }
@@ -169,6 +174,7 @@ impl AppState {
         text: String,
     ) {
         let grant = &written.record;
+        let actor = change.auth.principal_id.as_str();
         let previous = change.stored.map(|s| &s.record);
         if restore_grant(&self.operator_kv, written, previous).is_ok() {
             self.undo_fail_closed_prefix(grant, change.notice, operator)
@@ -181,7 +187,7 @@ impl AppState {
         self.queue_pending_org_audit(
             &grant.org_id,
             &change.kind,
-            change.actor,
+            actor,
             &grant.id,
             text,
             operator,
@@ -218,12 +224,13 @@ impl AppState {
             .record_narrowing_support(
                 &grant.org_id,
                 &change.kind,
-                change.actor,
+                &change.auth.principal_id,
                 &grant.id,
                 text.clone(),
                 Timestamp::now(),
             )
             .await;
+        change.auth.mark_confirm_audit_recorded();
         if both_logged {
             self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
         }
@@ -236,7 +243,7 @@ impl AppState {
     pub(super) async fn decide_grant(
         &self,
         grant_id: &str,
-        actor: &str,
+        auth: &AuthContext,
         mut plan: impl FnMut(&SupportGrantRecord, Timestamp) -> Result<Option<Planned>, ApiError>,
     ) -> Result<SupportGrantRecord, ApiError> {
         let attempts = self.limits.server.operator.support_decision_attempts;
@@ -252,7 +259,7 @@ impl AppState {
                 stored: Some(&stored),
                 next,
                 kind: planned.kind,
-                actor,
+                auth,
                 notice: planned.notice,
                 effect: planned.effect,
             };
@@ -346,7 +353,7 @@ impl AppState {
                     stored: None,
                     next: candidate,
                     kind,
-                    actor: &auth.principal_id,
+                    auth,
                     notice,
                     effect: CommitEffect::FailClosed,
                 })
@@ -371,7 +378,7 @@ impl AppState {
         let auth = call.auth;
         require_named_operator(auth)?;
         let opened = self
-            .decide_grant(grant_id, &auth.principal_id, |grant, now| {
+            .decide_grant(grant_id, auth, |grant, now| {
                 if grant.kind != GrantKind::BreakGlass || !grant.is_pending(now) {
                     return Err(conflict(
                         "Only a pending break-glass request can be opened.",
@@ -437,7 +444,7 @@ impl AppState {
         let auth = call.auth;
         require_named_operator(auth)?;
         let ended = self
-            .decide_grant(grant_id, &auth.principal_id, |grant, now| {
+            .decide_grant(grant_id, auth, |grant, now| {
                 if only.is_some_and(|kind| kind != grant.kind) {
                     return Err(conflict(
                         "Only break-glass grants are ended this way.",

@@ -84,8 +84,15 @@ impl GitopsStore {
             &diff.effective_hash_before,
             &diff.effective_hash_after,
         )?;
-        self.create_operation(auth, req.reason, change, hash, diff.effective_hash_before)
-            .await
+        self.create_operation(
+            app_state,
+            auth,
+            req.reason,
+            change,
+            hash,
+            diff.effective_hash_before,
+        )
+        .await
     }
 
     pub async fn request_binding_change(
@@ -105,7 +112,7 @@ impl GitopsStore {
             binding: req.binding,
         };
         let hash = lock_change_hash(&change, &before, &before)?;
-        self.create_operation(auth, req.reason, change, hash, before)
+        self.create_operation(app_state, auth, req.reason, change, hash, before)
             .await
     }
 
@@ -121,12 +128,17 @@ impl GitopsStore {
 
     async fn create_operation(
         &self,
+        app_state: &AppState,
         auth: &AuthContext,
         reason: String,
         change: LockChange,
         diff_hash: String,
         effective_hash_before: String,
     ) -> Result<GitopsOperation, ApiError> {
+        let audit_kind = match &change {
+            LockChange::EditPolicy { .. } => "policy.gitops.edit_anyway.requested",
+            LockChange::ReplaceBinding { .. } => "policy.gitops.binding_change.requested",
+        };
         let mut op = GitopsOperation {
             id: format!("gop_{}", Uuid::now_v7().simple()),
             version: 0,
@@ -140,9 +152,25 @@ impl GitopsStore {
             attestations: Vec::new(),
             created_unix: Timestamp::now().as_second(),
         };
+        let summary = auth.with_confirm_note(format!(
+            "Requested GitOps operation {} ({}): {}",
+            op.id, audit_kind, op.reason
+        ));
+        let intent = app_state
+            .record_operator_audit(&auth.principal_id, audit_kind, &summary, &op.id)
+            .await
+            .map_err(ApiError::from_coded)?;
         let _gate = self.op_kv.lock().await;
-        op.version = self.op_kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op)?;
-        Ok(op)
+        match self.op_kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op) {
+            Ok(version) => {
+                op.version = version;
+                Ok(op)
+            }
+            Err(err) => {
+                app_state.record_operator_abort(&intent).await;
+                Err(err.into())
+            }
+        }
     }
 
     /// Issues the calling operator a fresh challenge for one operation. A new challenge replaces
@@ -272,7 +300,7 @@ impl GitopsStore {
             });
         }
 
-        let outcome = self.apply_operation(app_state, &op).await;
+        let outcome = self.apply_operation(app_state, auth, &op).await;
         match outcome {
             Ok(binding) => {
                 op.state = GitopsOperationState::Applied;
@@ -322,6 +350,7 @@ impl GitopsStore {
     async fn apply_operation(
         &self,
         app_state: &AppState,
+        auth: &AuthContext,
         op: &GitopsOperation,
     ) -> Result<GitopsBinding, ApiError> {
         let approvers = vec![op.requested_by.clone(), other_approver(op)];
@@ -342,6 +371,8 @@ impl GitopsStore {
                 let existing = self.load_binding()?.ok_or_else(|| {
                     failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
                 })?;
+                let operator_summary =
+                    auth.with_confirm_note(format!("GitOps EditAnyway bypass: {}", op.reason));
                 apply_packs_to_store(
                     app_state,
                     candidates,
@@ -351,7 +382,7 @@ impl GitopsStore {
                         source: grdr_model::PolicyAuditSource::Api,
                         source_ref: None,
                         change_id: &op.id,
-                        operator_summary: &format!("GitOps EditAnyway bypass: {}", op.reason),
+                        operator_summary: &operator_summary,
                         tenant_summary: "Policy packs edited outside the GitOps source with two-operator approval",
                         bypass: true,
                     },
@@ -392,11 +423,15 @@ impl GitopsStore {
                     )
                     .await?;
                 next.edit_anyway_approvers = approvers.clone();
+                let summary = auth.with_confirm_note(format!(
+                    "GitOps binding changed to {:?}: {}",
+                    next.source, op.reason
+                ));
                 let intent = append_operator_audit_entry(
                     app_state,
                     &approvers.join(","),
                     "policy.gitops.binding.changed",
-                    &format!("GitOps binding changed to {:?}: {}", next.source, op.reason),
+                    &summary,
                 )
                 .await?;
                 match self.op_kv.put(

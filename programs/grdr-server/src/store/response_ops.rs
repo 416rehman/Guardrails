@@ -13,6 +13,8 @@ use grdr_model::{
 };
 use grdr_proto::common::CollectionKind;
 
+use crate::auth::AuthContext;
+
 use super::AppState;
 
 impl AppState {
@@ -21,8 +23,32 @@ impl AppState {
         approval_id: &str,
         input: DecideApprovalInput,
     ) -> Result<ApprovalRequest, CodedError> {
+        self.decide_approval_with_auth(approval_id, input, None)
+            .await
+    }
+
+    pub(crate) async fn decide_approval_as(
+        &self,
+        approval_id: &str,
+        mut input: DecideApprovalInput,
+        auth: &AuthContext,
+    ) -> Result<ApprovalRequest, CodedError> {
+        input.actor = Some(auth.principal_id.clone());
+        self.decide_approval_with_auth(approval_id, input, Some(auth))
+            .await
+    }
+
+    async fn decide_approval_with_auth(
+        &self,
+        approval_id: &str,
+        input: DecideApprovalInput,
+        auth: Option<&AuthContext>,
+    ) -> Result<ApprovalRequest, CodedError> {
         let now = Timestamp::now();
-        let actor = input.actor.unwrap_or_else(|| "console-operator".into());
+        let actor = auth
+            .map(|a| a.principal_id.clone())
+            .or(input.actor)
+            .unwrap_or_else(|| "console-operator".into());
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
 
@@ -114,6 +140,16 @@ impl AppState {
                         CodedError::new(CODE_NOT_FOUND, "Approval missing", "Retry.")
                     })?;
 
+                let base_summary = format!(
+                    "{} `{}` for {}",
+                    if input.approve { "Approved" } else { "Denied" },
+                    decided.target,
+                    decided.agent_name
+                );
+                let summary = match auth {
+                    Some(ctx) => ctx.with_confirm_note(base_summary),
+                    None => base_summary,
+                };
                 guard.audit.insert(
                     0,
                     AuditEntry {
@@ -126,17 +162,15 @@ impl AppState {
                             "approval.denied".into()
                         },
                         actor,
-                        summary: format!(
-                            "{} `{}` for {}",
-                            if input.approve { "Approved" } else { "Denied" },
-                            decided.target,
-                            decided.agent_name
-                        ),
+                        summary,
                         target: decided.id.clone(),
                     },
                 );
 
                 self.persist_store(&guard)?;
+                if let Some(ctx) = auth {
+                    ctx.mark_confirm_audit_recorded();
+                }
                 decided
             };
 
@@ -203,11 +237,23 @@ impl AppState {
         Ok(finding)
     }
 
-    pub async fn set_kill_switch(
+    pub(crate) async fn set_kill_switch_as(
         &self,
+        auth: &AuthContext,
+        input: KillSwitchInput,
+    ) -> Result<KillSwitchState, CodedError> {
+        self.set_kill_switch_with_auth(Some(auth), input).await
+    }
+
+    async fn set_kill_switch_with_auth(
+        &self,
+        auth: Option<&AuthContext>,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let now = Timestamp::now();
+        let actor = auth
+            .map(|a| a.principal_id.clone())
+            .unwrap_or_else(|| "console-operator".into());
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -228,6 +274,11 @@ impl AppState {
                 issued_at: now,
             },
         };
+        let base_summary = format!("Updated kill switch state: {next:?}");
+        let summary = match auth {
+            Some(ctx) => ctx.with_confirm_note(base_summary),
+            None => base_summary,
+        };
 
         {
             let mut guard = self.inner.write().await;
@@ -239,12 +290,15 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),
-                    actor: "console-operator".into(),
-                    summary: format!("Updated kill switch state: {next:?}"),
+                    actor,
+                    summary,
                     target: "kill-switch".into(),
                 },
             );
             self.persist_store(&guard)?;
+            if let Some(ctx) = auth {
+                ctx.mark_confirm_audit_recorded();
+            }
         }
 
         self.emit_live(
@@ -257,57 +311,29 @@ impl AppState {
         Ok(next)
     }
 
-    pub(crate) async fn latest_tenant_audit_id(&self) -> Option<String> {
-        let guard = self.inner.read().await;
-        guard.audit.first().map(|entry| entry.id.clone())
-    }
-
-    pub(crate) async fn record_confirmation_audit(
+    /// Records a fallback audit entry when a confirmed tenant call succeeded without emitting one.
+    pub(crate) async fn record_confirmed_action_audit(
         &self,
         principal_id: &str,
         method: &str,
-        before_audit_id: Option<&str>,
         evidence_note: &str,
     ) -> Result<(), CodedError> {
         let now = Timestamp::now();
-        let mut guard = self.inner.write().await;
-        let handler_recorded =
-            guard.audit.first().map(|entry| entry.id.as_str()) != before_audit_id;
-        let updated_entry = if handler_recorded {
-            let Some(mut next) = guard.audit.first().cloned() else {
-                return Ok(());
-            };
-            if next.actor == "console-operator" || next.actor.is_empty() {
-                next.actor = principal_id.to_owned();
-            }
-            let tag = format!("[confirm: {evidence_note}]");
-            if !next.summary.contains("[confirm:") {
-                next.summary.push(' ');
-                next.summary.push_str(&tag);
-            }
-            next
-        } else {
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "action.confirmed".into(),
-                actor: principal_id.to_owned(),
-                summary: format!("{method} confirmed [confirm: {evidence_note}]"),
-                target: method.to_owned(),
-            }
+        let entry = AuditEntry {
+            policy_change: None,
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: now,
+            kind: "action.confirmed".into(),
+            actor: principal_id.to_owned(),
+            summary: format!("{method} confirmed [confirm: {evidence_note}]"),
+            target: method.to_owned(),
         };
+        let mut guard = self.inner.write().await;
         if let Some(storage) = &self.storage {
-            storage.upsert_audit_entry(&updated_entry)?;
+            storage.upsert_audit_entry(&entry)?;
         }
-        if handler_recorded {
-            if let Some(slot) = guard.audit.first_mut() {
-                *slot = updated_entry;
-            }
-        } else {
-            guard.audit.insert(0, updated_entry);
-            guard.audit.truncate(super::MAX_RETAINED_EVENTS);
-        }
+        guard.audit.insert(0, entry);
+        guard.audit.truncate(super::MAX_RETAINED_EVENTS);
         self.observe_live_feed(&guard);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())

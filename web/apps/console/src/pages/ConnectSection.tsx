@@ -57,6 +57,7 @@ type CopyState =
 
 export function ConnectSection() {
   const [loadState, setLoadState] = useState<ConnectLoadState>({ kind: "loading" });
+  const [revokeError, setRevokeError] = useState<string | undefined>();
   const [platform, setPlatform] = useState<string>("macos");
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
 
@@ -195,20 +196,16 @@ export function ConnectSection() {
     }
   }
 
-  async function handleRevokeKey(id: string, typedText?: string) {
-    setLoadState((prev) =>
-      prev.kind === "ready" ? { kind: "ready", config: prev.config } : prev,
-    );
+  async function handleRevokeKey(id: string, typedText?: string): Promise<boolean> {
+    setRevokeError(undefined);
     try {
       await api.revokeDeploymentKey(id, typedText);
       await loadConfig();
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed revoking deployment key.";
-      setLoadState((prev) =>
-        prev.kind === "ready"
-          ? { kind: "ready", config: prev.config, actionError: message }
-          : { kind: "error", message },
-      );
+      setRevokeError(message);
+      return false;
     }
   }
 
@@ -486,7 +483,8 @@ export function ConnectSection() {
         onChangeKeyTtlDays={setKeyTtlDays}
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
-        onRevokeKey={(id, typedText) => void handleRevokeKey(id, typedText)}
+        onRevokeKey={handleRevokeKey}
+        revokeError={revokeError}
       />
 
       <ConnectMdmAndIntegrations

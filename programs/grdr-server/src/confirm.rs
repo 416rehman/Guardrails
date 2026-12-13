@@ -11,6 +11,7 @@ use grdr_crypto::{encode_lower_hex, sha256_digest};
 use grdr_proto::common::{ConfirmClass, ErrorClass, MethodDescriptor};
 use jiff::Timestamp;
 
+pub(crate) use crate::auth::VerifiedConfirmEvidence;
 use crate::auth::{AuthContext, constant_time_eq, random_csprng_hex};
 use crate::confirm_targets::{
     ConfirmNonceRecord, ConfirmPreviewOut, ConfirmRequirement, confirm_class_wire, confirm_kv_key,
@@ -47,36 +48,9 @@ pub(crate) trait ConfirmRequestTarget {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VerifiedConfirmEvidence {
-    pub confirm_class: String,
-    pub nonce_id: Option<String>,
-    pub request_digest: String,
-    pub typed_name: Option<String>,
-    pub proof_ref: Option<String>,
-}
-
 pub(crate) enum ConfirmGateOutcome {
     Proceed(Option<VerifiedConfirmEvidence>),
     Preview(ConfirmPreviewOut),
-}
-
-impl VerifiedConfirmEvidence {
-    pub(crate) fn audit_note(&self) -> String {
-        let short_dig: String = self.request_digest.chars().take(12).collect();
-        let mut parts = vec![format!("class={}", self.confirm_class)];
-        if let Some(nonce) = &self.nonce_id {
-            parts.push(format!("nonce={nonce}"));
-        }
-        if let Some(typed) = &self.typed_name {
-            parts.push(format!("typed={typed}"));
-        }
-        if let Some(proof) = &self.proof_ref {
-            parts.push(format!("proof={proof}"));
-        }
-        parts.push(format!("digest={short_dig}"));
-        parts.join(" ")
-    }
 }
 
 pub(crate) fn is_preview_request(headers: &HeaderMap) -> bool {
@@ -104,7 +78,11 @@ fn validation_err(
     })
 }
 
-fn confirm_required_err(req: ConfirmRequirement, method: &str, class: ConfirmClass) -> ApiError {
+pub(crate) fn confirm_required_err(
+    req: ConfirmRequirement,
+    method: &str,
+    class: ConfirmClass,
+) -> ApiError {
     validation_err(
         req.grdr_code,
         req.reason,
@@ -150,7 +128,10 @@ pub(crate) fn precheck_rpc_confirmation(
     if !req.is_required() {
         return Ok(());
     }
-    if req.requires_quorum_passkey() && !auth.confirmation.is_step_up() {
+    if req.requires_quorum_passkey()
+        && !is_preview_request(headers)
+        && !auth.confirmation.is_step_up()
+    {
         return Err(confirm_required_err(req, desc.method, desc.confirm));
     }
     if req.requires_nonce() && !is_preview_request(headers) {
@@ -208,17 +189,13 @@ pub(crate) fn enforce_rpc_confirmation<Req: ConfirmRequestTarget>(
         if !auth.confirmation.is_step_up() {
             return Err(confirm_required_err(requirement, desc.method, class));
         }
-        let proof_ref = auth
-            .confirmation
-            .proof_ref()
-            .unwrap_or("step-up-verified")
-            .to_owned();
+        let proof_ref = auth.confirmation.proof_ref().map(ToOwned::to_owned);
         return Ok(ConfirmGateOutcome::Proceed(Some(VerifiedConfirmEvidence {
             confirm_class: confirm_class_wire(class).to_owned(),
             nonce_id: None,
             request_digest,
             typed_name: None,
-            proof_ref: Some(proof_ref),
+            proof_ref,
         })));
     }
 

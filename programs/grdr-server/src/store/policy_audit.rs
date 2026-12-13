@@ -68,11 +68,12 @@ impl AppState {
             .id
             .clone();
         let id = format!("aud_{}", Uuid::now_v7().simple());
+        let summary = event.writer.with_confirm_note(event.summary);
         let entry = AuditEntry {
             timestamp: Timestamp::now(),
             kind: event.kind.into(),
             actor: event.writer.principal.to_owned(),
-            summary: event.summary,
+            summary,
             target,
             policy_change: Some(Box::new(PolicyAuditChange {
                 change_id: id.clone(),
@@ -98,6 +99,7 @@ impl AppState {
             }
             return Err(err);
         }
+        event.writer.mark_confirm_audit_recorded();
         if let Some(slot_ref) = data.packs.get_mut(slot) {
             *slot_ref = pack;
         }

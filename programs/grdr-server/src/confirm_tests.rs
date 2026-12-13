@@ -16,8 +16,13 @@ use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
 use grdr_proto::api::inventory::{
     CreateDeploymentKeyRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
 };
+use grdr_proto::api::operator::ResetTargetBreakerRequest;
+use grdr_proto::api::operator_support::{
+    ApproveBreakGlassRequest, EndSupportAccessRequest, RequestSupportAccessRequest,
+    RevokeBreakGlassRequest,
+};
 use grdr_proto::api::policy::DeleteRuleRequest;
-use grdr_proto::api::response::SetKillSwitchRequest;
+use grdr_proto::api::response::{DecideApprovalRequest, SetKillSwitchRequest};
 use grdr_proto::api::surfaces::{
     ApproveLegalHoldRequest, ApproveReidentificationRequest, CreateLegalHoldRequest,
     RequestReidentificationRequest, UpdateCompliancePolicyRequest,
@@ -32,7 +37,7 @@ use tower::ServiceExt as _;
 use crate::auth::{
     AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
 };
-use crate::bff::soft_passkey::SoftPasskey;
+use crate::bff::soft_passkey_tests::SoftPasskey;
 use crate::bff::{Account, Bff};
 use crate::confirm::{
     CODE_CONFIRM_CONSEQUENCE_REQUIRED, CODE_CONFIRM_NONCE_INVALID, CODE_CONFIRM_PROPOSE_REQUIRED,
@@ -569,7 +574,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         tenant_id: "org-default".into(),
         plane: AuthPlane::Console,
         scopes: vec!["*".into()],
-        confirmation: ConfirmAssertion::ServerConfirmed {
+        confirmation: ConfirmAssertion::NonceSubmitted {
             nonce: reid_nonce.clone(),
             typed_name: None,
             step_up_ref: None,
@@ -1442,5 +1447,630 @@ async fn every_non_none_confirm_class_rpc_refuses_bare_header_at_single_enforcem
     assert!(
         checked >= 15,
         "expected at least 15 non-None confirm RPCs, checked {checked}"
+    );
+}
+
+#[tokio::test]
+async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() {
+    let mut sec = confirm_security();
+    sec.principal_tokens.insert(
+        "tenant-b-tok".into(),
+        PrincipalIdentity {
+            principal_id: "mallory@beta.example".into(),
+            tenant_id: "org-beta".into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["*".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (console, operator) = routers(state, sec);
+
+    // Quorum preview succeeds without step-up proofs (nonce: null, confirm_class: "quorum").
+    let approve_body = serde_json::to_vec(&ApproveLegalHoldRequest {
+        hold_id: "hold-preview-1".into(),
+        note: None,
+    })
+    .unwrap();
+    let hold_preview = rpc_preview(&console, ADMIN_TOK, APPROVE_HOLD, &approve_body).await;
+    assert_eq!(hold_preview.confirm_class, "quorum");
+    assert!(hold_preview.nonce.is_none());
+    assert!(!hold_preview.summary.is_empty());
+
+    // Console nonce is rejected on OperatorService, and Operator nonce is rejected on Console.
+    let create_key_bytes = serde_json::to_vec(&CreateDeploymentKeyRequest {
+        label: "iso-test".into(),
+        wave: "w1".into(),
+        install_profile: "standard".into(),
+        max_uses: 2,
+        ttl_days: 7,
+    })
+    .unwrap();
+    let console_preview = rpc_preview(&console, ADMIN_TOK, CREATE_KEY, &create_key_bytes).await;
+    let console_nonce = console_preview.nonce.unwrap();
+
+    let stage_bytes = serde_json::to_vec(&json!({
+        "maxBodyBytes": 2097152,
+        "note": "iso"
+    }))
+    .unwrap();
+    let (st_c_on_op, _, body_c_on_op) = send_raw(
+        &operator,
+        Method::POST,
+        STAGE_REV,
+        &[
+            ("authorization", &format!("Bearer {OP_TOK}")),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, &console_nonce),
+        ],
+        stage_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_c_on_op, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(error_code(&body_c_on_op), CODE_CONFIRM_NONCE_INVALID);
+
+    let op_preview = rpc_preview(&operator, OP_TOK, STAGE_REV, &stage_bytes).await;
+    let op_nonce = op_preview.nonce.unwrap();
+    let (st_op_on_c, _, body_op_on_c) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_KEY,
+        &[
+            ("authorization", &format!("Bearer {ADMIN_TOK}")),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, &op_nonce),
+        ],
+        create_key_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_op_on_c, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(error_code(&body_op_on_c), CODE_CONFIRM_NONCE_INVALID);
+
+    // Cross-tenant nonce rejection: tenant B nonce rejected when used by tenant A (and vice versa).
+    let (st_cross_tenant, _, body_cross) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_KEY,
+        &[
+            ("authorization", "Bearer tenant-b-tok"),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, &console_nonce),
+        ],
+        create_key_bytes,
+    )
+    .await;
+    assert_eq!(st_cross_tenant, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(error_code(&body_cross), CODE_CONFIRM_NONCE_INVALID);
+}
+
+#[tokio::test]
+async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (console, _) = routers(state, confirm_security());
+    let auth = format!("Bearer {ADMIN_TOK}");
+
+    // 1. Expired/bad nonce (GRDR-AUTH-0011) must abort Idempotency-Key so corrected retry runs.
+    let key_bytes = serde_json::to_vec(&CreateDeploymentKeyRequest {
+        label: "idem-key-abort".into(),
+        wave: "w1".into(),
+        install_profile: "standard".into(),
+        max_uses: 3,
+        ttl_days: 7,
+    })
+    .unwrap();
+    let (st_bad_nonce, _, body_bad_nonce) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_KEY,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-abort-consequence"),
+            (NONCE_HEADER, "cn_0000000000000000"),
+        ],
+        key_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_bad_nonce, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(error_code(&body_bad_nonce), CODE_CONFIRM_NONCE_INVALID);
+
+    let key_preview = rpc_preview(&console, ADMIN_TOK, CREATE_KEY, &key_bytes).await;
+    let key_nonce = key_preview.nonce.unwrap();
+    let (st_ok, _, body_ok) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_KEY,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-abort-consequence"),
+            (NONCE_HEADER, &key_nonce),
+        ],
+        key_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "{body_ok}");
+
+    // Retrying with the same consumed nonce + same Idempotency-Key replays stored result.
+    let (st_replay, hdr_replay, body_replay) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_KEY,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-abort-consequence"),
+            (NONCE_HEADER, &key_nonce),
+        ],
+        key_bytes,
+    )
+    .await;
+    assert_eq!(st_replay, StatusCode::OK, "{body_replay}");
+    assert_eq!(hdr_replay.get("idempotent-replay").unwrap(), "true");
+
+    // 2. Mistyped typed confirmation (GRDR-AUTH-0012) must abort Idempotency-Key so corrected retry runs.
+    let del_bytes = serde_json::to_vec(&DeleteRuleRequest {
+        id: "rule-not-found-typed".into(),
+    })
+    .unwrap();
+    let del_preview = rpc_preview(&console, ADMIN_TOK, DELETE_RULE, &del_bytes).await;
+    let del_nonce = del_preview.nonce.unwrap();
+
+    let (st_mistyped, _, body_mistyped) = send_raw(
+        &console,
+        Method::POST,
+        DELETE_RULE,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-abort-typed"),
+            (NONCE_HEADER, &del_nonce),
+            (TYPED_HEADER, "wrong-phrase"),
+        ],
+        del_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_mistyped, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(error_code(&body_mistyped), CODE_CONFIRM_TYPED_MISMATCH);
+
+    let del_preview2 = rpc_preview(&console, ADMIN_TOK, DELETE_RULE, &del_bytes).await;
+    let del_nonce2 = del_preview2.nonce.unwrap();
+    let (st_fixed, _, _) = send_raw(
+        &console,
+        Method::POST,
+        DELETE_RULE,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-abort-typed"),
+            (NONCE_HEADER, &del_nonce2),
+            (TYPED_HEADER, "rule-not-found-typed"),
+        ],
+        del_bytes,
+    )
+    .await;
+    // Handler executes past confirmation (NotFound because rule id doesn't exist, not cached 412!).
+    assert_eq!(st_fixed, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
+    const OP_A_TOK: &str = "op-a-tok";
+    const OP_HOST: &str = "operator.example.test";
+    const OP_ORIGIN: &str = "https://operator.example.test";
+    let mut sec = confirm_security();
+    sec.principal_tokens.insert(
+        OP_A_TOK.into(),
+        PrincipalIdentity {
+            principal_id: "op-a@acme.example".into(),
+            tenant_id: crate::bff::OPERATOR_TENANT.into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:read".into(), "operator:write".into()],
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let operator_bff = Arc::new(
+        Bff::new(
+            state.clone(),
+            AuthPlane::Operator,
+            OP_ORIGIN.parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let operator = routes::build_operator_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig {
+            bff: Some(operator_bff.clone()),
+            ..sec
+        },
+    );
+
+    // 1. ResetTargetBreaker via Operator bearer + preview nonce.
+    let breaker_body = serde_json::to_vec(&ResetTargetBreakerRequest {
+        target_id: "target-relational".into(),
+    })
+    .unwrap();
+    let breaker_pre = rpc_preview(
+        &operator,
+        OP_A_TOK,
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        &breaker_body,
+    )
+    .await;
+    let (st_brk, _, out_brk) = send_raw(
+        &operator,
+        Method::POST,
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        &[
+            ("authorization", &format!("Bearer {OP_A_TOK}")),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, breaker_pre.nonce.as_deref().unwrap()),
+        ],
+        breaker_body,
+    )
+    .await;
+    assert_eq!(st_brk, StatusCode::OK, "ResetTargetBreaker: {out_brk}");
+
+    // 2. Support access & break-glass RPCs via Operator BFF session + passkey + preview nonce.
+    async fn op_session(
+        bff: &Arc<Bff>,
+        app: &Router,
+        principal: &str,
+        scopes: &[&str],
+    ) -> (String, String, SoftPasskey) {
+        let set_cookie = bff
+            .issue(Account {
+                id: principal.to_owned(),
+                tenant: crate::bff::OPERATOR_TENANT.to_owned(),
+                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            })
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let cookie = set_cookie.split(';').next().unwrap().to_owned();
+        let (st, _, sess) = send_raw(
+            app,
+            Method::GET,
+            "/bff/session",
+            &[
+                ("host", OP_HOST),
+                ("cookie", &cookie),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "op bff session failed: {sess}");
+        let csrf = sess["csrf_token"].as_str().unwrap().to_owned();
+        let cred = SoftPasskey::generate();
+        let client = BffTestClient {
+            app,
+            host: OP_HOST,
+            origin: OP_ORIGIN,
+            cookie: &cookie,
+            csrf: &csrf,
+        };
+        bff_register_passkey(&client, &format!("key-{principal}"), &cred).await;
+        (cookie, csrf, cred)
+    }
+
+    async fn op_bff_confirmed(
+        app: &Router,
+        cookie: &str,
+        csrf: &str,
+        cred: &mut SoftPasskey,
+        path: &str,
+        body: &[u8],
+    ) -> Value {
+        let client = BffTestClient {
+            app,
+            host: OP_HOST,
+            origin: OP_ORIGIN,
+            cookie,
+            csrf,
+        };
+        let (st_pre, hdrs_pre, pre_val) = send_raw(
+            app,
+            Method::POST,
+            path,
+            &[
+                ("host", OP_HOST),
+                ("origin", OP_ORIGIN),
+                ("cookie", cookie),
+                ("sec-fetch-site", "same-origin"),
+                ("x-grdr-csrf", csrf),
+                ("content-type", "application/json"),
+                ("connect-protocol-version", "1"),
+                (PREVIEW_HEADER, "true"),
+            ],
+            body.to_vec(),
+        )
+        .await;
+        assert_eq!(
+            st_pre,
+            StatusCode::OK,
+            "preview failed on {path}: {pre_val}"
+        );
+        assert_eq!(hdrs_pre[header::CACHE_CONTROL], "no-store");
+        let preview: ConfirmPreviewOut = serde_json::from_value(pre_val).unwrap();
+        let nonce = preview.nonce.expect("consequence nonce");
+        let pk_proof = bff_passkey_proof(&client, path, body, cred).await;
+        let (st, _, out) = send_raw(
+            app,
+            Method::POST,
+            path,
+            &[
+                ("host", OP_HOST),
+                ("origin", OP_ORIGIN),
+                ("cookie", cookie),
+                ("sec-fetch-site", "same-origin"),
+                ("x-grdr-csrf", csrf),
+                ("content-type", "application/json"),
+                ("connect-protocol-version", "1"),
+                (NONCE_HEADER, &nonce),
+                ("x-grdr-passkey-proof", &pk_proof),
+            ],
+            body.to_vec(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{path} failed: {out}");
+        out
+    }
+
+    let (c_a, csrf_a, mut cred_a) = op_session(
+        &operator_bff,
+        &operator,
+        "op-a@acme.example",
+        &["operator:support", "operator:break_glass"],
+    )
+    .await;
+    let (c_b, csrf_b, mut cred_b) = op_session(
+        &operator_bff,
+        &operator,
+        "op-b@acme.example",
+        &["operator:support", "operator:break_glass"],
+    )
+    .await;
+
+    let req_support = serde_json::to_vec(&RequestSupportAccessRequest {
+        org_id: "org-default".into(),
+        kind: "break_glass".into(),
+        ticket_ref: "INC-582-A".into(),
+        reason: "Audit check".into(),
+        duration_hours: 0,
+    })
+    .unwrap();
+    let req_out = op_bff_confirmed(
+        &operator,
+        &c_a,
+        &csrf_a,
+        &mut cred_a,
+        "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
+        &req_support,
+    )
+    .await;
+    let grant_id = req_out["grant"]["grantId"].as_str().unwrap().to_owned();
+
+    let approve_bg = serde_json::to_vec(&ApproveBreakGlassRequest {
+        grant_id: grant_id.clone(),
+    })
+    .unwrap();
+    op_bff_confirmed(
+        &operator,
+        &c_b,
+        &csrf_b,
+        &mut cred_b,
+        "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
+        &approve_bg,
+    )
+    .await;
+
+    let end_bg = serde_json::to_vec(&EndSupportAccessRequest {
+        grant_id: grant_id.clone(),
+    })
+    .unwrap();
+    op_bff_confirmed(
+        &operator,
+        &c_a,
+        &csrf_a,
+        &mut cred_a,
+        "/grdr.operator.v1alpha1.OperatorService/EndSupportAccess",
+        &end_bg,
+    )
+    .await;
+
+    let req_support2 = serde_json::to_vec(&RequestSupportAccessRequest {
+        org_id: "org-default".into(),
+        kind: "break_glass".into(),
+        ticket_ref: "INC-582-B".into(),
+        reason: "Revoke audit check".into(),
+        duration_hours: 0,
+    })
+    .unwrap();
+    let req_out2 = op_bff_confirmed(
+        &operator,
+        &c_a,
+        &csrf_a,
+        &mut cred_a,
+        "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
+        &req_support2,
+    )
+    .await;
+    let grant_id2 = req_out2["grant"]["grantId"].as_str().unwrap().to_owned();
+    op_bff_confirmed(
+        &operator,
+        &c_b,
+        &csrf_b,
+        &mut cred_b,
+        "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
+        &serde_json::to_vec(&ApproveBreakGlassRequest {
+            grant_id: grant_id2.clone(),
+        })
+        .unwrap(),
+    )
+    .await;
+    op_bff_confirmed(
+        &operator,
+        &c_b,
+        &csrf_b,
+        &mut cred_b,
+        "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
+        &serde_json::to_vec(&RevokeBreakGlassRequest {
+            grant_id: grant_id2,
+        })
+        .unwrap(),
+    )
+    .await;
+
+    let ledger = state
+        .operator_realm
+        .verified_ledger(&state.operator_kv)
+        .unwrap();
+    for expected_kind in [
+        "operator.target.probe",
+        "support.break_glass.requested",
+        "support.break_glass.opened",
+        "support.break_glass.revoked",
+    ] {
+        let matching: Vec<_> = ledger
+            .entries()
+            .iter()
+            .filter(|e| e.kind == expected_kind)
+            .collect();
+        assert!(!matching.is_empty(), "missing `{expected_kind}` in ledger");
+        for entry in matching {
+            assert!(
+                entry.summary.contains("[confirm:")
+                    && entry.summary.contains("class=consequence")
+                    && entry.summary.contains("nonce=")
+                    && entry.summary.contains("digest="),
+                "`{expected_kind}` summary missing confirmation evidence: {}",
+                entry.summary
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_audit_entries() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (console, _) = routers(state.clone(), confirm_security());
+    let auth = format!("Bearer {ADMIN_TOK}");
+
+    // Seed a pending approval via VerdictService/Evaluate.
+    let (st_eval, _, eval_val) = send_raw(
+        &console,
+        Method::POST,
+        "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ],
+        serde_json::to_vec(&json!({
+            "sessionId": "sess-decide-582",
+            "deviceId": "dev-582",
+            "deviceName": "ws-582",
+            "agentName": "claude-code",
+            "actionClass": "ACTION_CLASS_FILE_READ",
+            "target": "/home/user/.ssh/id_rsa"
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st_eval, StatusCode::OK, "{eval_val}");
+
+    let (_, _, list_val) = send_raw(
+        &console,
+        Method::POST,
+        "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ],
+        serde_json::to_vec(&json!({ "filter": "session_id = sess-decide-582" })).unwrap(),
+    )
+    .await;
+    let app_id = list_val["approvals"][0]["id"].as_str().unwrap().to_owned();
+
+    // Insert a concurrent unrelated audit row right before DecideApproval.
+    {
+        let mut g = state.inner.write().await;
+        g.audit.insert(
+            0,
+            grdr_model::AuditEntry {
+                id: "aud_concurrent_noise".into(),
+                timestamp: Timestamp::now(),
+                kind: "concurrent.event".into(),
+                actor: "concurrent-worker".into(),
+                summary: "Concurrent background event".into(),
+                target: "background".into(),
+                policy_change: None,
+            },
+        );
+    }
+
+    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+    let decide_bytes = serde_json::to_vec(&DecideApprovalRequest {
+        id: app_id.clone(),
+        approve: true,
+        scope: None,
+        note: Some("verified principal".into()),
+        actor: Some("spoofed-principal@evil.example".into()),
+    })
+    .unwrap();
+    let preview = rpc_preview(&console, ADMIN_TOK, decide_path, &decide_bytes).await;
+    let nonce = preview.nonce.unwrap();
+    let (st_dec, _, dec_val) = send_raw(
+        &console,
+        Method::POST,
+        decide_path,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, &nonce),
+        ],
+        decide_bytes,
+    )
+    .await;
+    assert_eq!(st_dec, StatusCode::OK, "{dec_val}");
+
+    let g = state.inner.read().await;
+    let decided_entry = g
+        .audit
+        .iter()
+        .find(|a| a.kind == "approval.granted" && a.target == app_id)
+        .expect("approval.granted audit entry");
+    assert_eq!(decided_entry.actor, "alice@acme.example");
+    assert!(
+        decided_entry.summary.contains("[confirm:")
+            && decided_entry.summary.contains(&format!("nonce={nonce}")),
+        "approval.decided missing confirmation evidence: {}",
+        decided_entry.summary
+    );
+
+    let concurrent = g
+        .audit
+        .iter()
+        .find(|a| a.id == "aud_concurrent_noise")
+        .expect("concurrent entry preserved");
+    assert!(
+        !concurrent.summary.contains("[confirm:"),
+        "concurrent audit entry must never receive confirmation tag: {}",
+        concurrent.summary
     );
 }

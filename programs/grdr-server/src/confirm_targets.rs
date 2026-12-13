@@ -55,7 +55,7 @@ use grdr_proto::api::tenancy::{
     GetPrivacyConfigRequest, GetUserRequest, ListUsersRequest, UpdatePrivacyConfigRequest,
 };
 use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
-use grdr_proto::canonical::operator::{ApplyRuntimeRevisionRequest, ListOperatorAuditRequest};
+use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
 use serde::{Deserialize, Serialize};
 
@@ -260,16 +260,6 @@ impl ConfirmRequestTarget for RevokeDeploymentKeyRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         Some(self.id.trim().to_owned()).filter(|s| !s.is_empty())
-    }
-}
-
-impl ConfirmRequestTarget for ApplyRuntimeRevisionRequest {
-    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        format!("Apply runtime revision {}", self.revision_id)
-    }
-
-    fn expected_typed_name(&self) -> Option<String> {
-        Some(self.revision_id.trim().to_owned()).filter(|s| !s.is_empty())
     }
 }
 

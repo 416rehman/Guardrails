@@ -12,7 +12,7 @@ use crate::store::{AppState, StorageBackend};
 use super::binding_verify::{BUNDLE_SIGNING_DOMAIN, bundle_signing_payload};
 use super::diff::compute_effective_hash;
 use super::lock_ops::ATTEST_DOMAIN;
-use super::tests::{both_apps, ci_key, git_binding_body, operator_key, send_req};
+use super::tests::{both_apps, ci_key, git_binding_body, operator_key, send_req, send_req_with};
 use super::types::GitopsBundle;
 
 fn idem(label: &str) -> String {
@@ -599,4 +599,107 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
         "built-in operator without step-up approval key cannot challenge lock operation: {bi_chal_body}"
     );
     assert_eq!(reason(&bi_chal_body), "STEP_UP_KEY_NOT_REGISTERED");
+}
+
+#[tokio::test]
+async fn operator_rest_gitops_mutations_require_nonce_and_record_confirmation_evidence() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, op_app) = both_apps(state.clone());
+
+    let (st_bind, bound) = send_req(
+        &op_app,
+        "PUT",
+        "/v1/gitops-binding",
+        "op-alice",
+        Some("idem-b4-bind"),
+        Some(git_binding_body()),
+    )
+    .await;
+    assert_eq!(st_bind, StatusCode::OK, "{bound}");
+
+    let (st_export, exported) =
+        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    assert_eq!(st_export, StatusCode::OK, "{exported}");
+    let signed_bundle = ci_signed(&exported, 1);
+
+    // Bare confirmation with StepUpVerified principal must be refused without preview nonce (B1).
+    let (st_bypass, _) = send_req_with(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some("idem-b4-bypass"),
+        Some(json!({ "bundle": signed_bundle.clone() })),
+        &[("x-grdr-confirm", "confirmed".to_owned())],
+    )
+    .await;
+    assert_eq!(st_bypass, StatusCode::PRECONDITION_FAILED);
+
+    let (st_rec, reconciled) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some("idem-b4-reconcile"),
+        Some(json!({ "bundle": signed_bundle })),
+    )
+    .await;
+    assert_eq!(st_rec, StatusCode::OK, "{reconciled}");
+
+    let (st_edit, edit_op) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some("idem-b4-edit-anyway"),
+        Some(json!({
+            "reason": "emergency change",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "ask"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_edit, StatusCode::OK, "{edit_op}");
+
+    let (st_chg, chg_op) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:change",
+        "op-alice",
+        Some("idem-b4-binding-change"),
+        Some(json!({
+            "reason": "rotate source",
+            "binding": { "source": "none" }
+        })),
+    )
+    .await;
+    assert_eq!(st_chg, StatusCode::OK, "{chg_op}");
+
+    let ledger = state
+        .operator_realm
+        .verified_ledger(&state.operator_kv)
+        .unwrap();
+    for expected_kind in [
+        "policy.gitops.binding.created",
+        "policy.gitops.applied",
+        "policy.gitops.edit_anyway.requested",
+        "policy.gitops.binding_change.requested",
+    ] {
+        let entry = ledger
+            .entries()
+            .iter()
+            .find(|e| e.kind == expected_kind)
+            .unwrap_or_else(|| panic!("missing operator ledger entry `{expected_kind}`"));
+        assert!(
+            entry.summary.contains("[confirm:")
+                && entry.summary.contains("class=consequence")
+                && entry.summary.contains("nonce=")
+                && entry.summary.contains("digest="),
+            "operator audit `{expected_kind}` missing confirmation evidence: {}",
+            entry.summary
+        );
+    }
 }

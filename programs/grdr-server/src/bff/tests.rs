@@ -809,7 +809,7 @@ pub(super) mod security_audit_e2e {
         AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
     };
     use crate::bff::passkey_proof::Action;
-    use crate::bff::soft_passkey::SoftPasskey;
+    use crate::bff::soft_passkey_tests::SoftPasskey;
     use crate::bff::{Bff, CSRF_HEADER, Error, FETCH_SITE, oidc, saml};
     use crate::routes;
     use crate::step_up::{

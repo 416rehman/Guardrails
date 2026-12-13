@@ -7,12 +7,19 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use grdr_crypto::{hmac_sha256, verify_bytes};
+use grdr_crypto::{SigningKeypair, hmac_sha256, sha256_digest, sha256_hex, verify_bytes};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::bff::soft_passkey_tests::SoftPasskey;
+use crate::bff::{Account, Bff};
+use crate::confirm::{
+    CODE_CONFIRM_CONSEQUENCE_REQUIRED, CODE_CONFIRM_NONCE_INVALID, CODE_CONFIRM_TYPED_MISMATCH,
+    NONCE_HEADER, PREVIEW_HEADER, TYPED_HEADER,
+};
 use crate::routes;
+use crate::step_up::{CHALLENGE_HEADER, PROOF_HEADER, ProofScope, STEP_UP_DOMAIN, proof_payload};
 use crate::store::{AppState, StorageBackend};
 
 use super::idempotency::{IdempotencyCache, IdempotencyLookup};
@@ -877,4 +884,591 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
             .as_str()
             .is_some_and(|s| !s.is_empty())
     );
+}
+
+#[tokio::test]
+async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_hardening() {
+    let signer = SigningKeypair::from_seed(sha256_digest(b"rest-alice-stepup"));
+    let mut principal_tokens = BTreeMap::new();
+    principal_tokens.insert(
+        "human-admin".into(),
+        PrincipalIdentity {
+            principal_id: "alice".into(),
+            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["*".into()],
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    let mut step_up_public_keys = BTreeMap::new();
+    step_up_public_keys.insert("alice".into(), signer.public_key_b64());
+    let security = ServerSecurityConfig {
+        api_token: Some("rest-tok".into()),
+        principal_tokens,
+        step_up_public_keys,
+        ..Default::default()
+    };
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_console_router_with_security(state.clone(), None, security.clone());
+
+    let create_rule_body = serde_json::to_vec(&json!({
+        "title": "REST hardening test rule",
+        "mode": "watch",
+        "matcher": { "action_classes": [1], "target_prefixes": [], "target_contains": ["rest-582"], "agents": [] },
+        "reason_template": "REST test"
+    }))
+    .unwrap();
+
+    // B1: StepUpVerified + Ed25519 X-Grdr-Step-Up-Proof without X-Grdr-Confirm-Nonce must be refused.
+    let (st_chal, chal_bytes) = {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/step-up:challenge")
+                    .header(header::AUTHORIZATION, "Bearer human-admin")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let st = r.status();
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (st, serde_json::from_slice::<Value>(&b).unwrap())
+    };
+    assert_eq!(st_chal, StatusCode::OK, "{chal_bytes}");
+    let chal = chal_bytes["challenge"]["challenge"].as_str().unwrap();
+    let body_sha = sha256_hex(&create_rule_body);
+    let sig = signer.sign_bytes(
+        STEP_UP_DOMAIN,
+        &proof_payload(
+            "alice",
+            chal,
+            ProofScope {
+                method: "POST",
+                path: "/v1/rules",
+                if_match: "",
+                body_sha256: &body_sha,
+            },
+        ),
+    );
+    let st_stepup_bypass = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/rules")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("idempotency-key", "idem-rest-b1-rule")
+                .header(CHALLENGE_HEADER, chal)
+                .header(PROOF_HEADER, sig)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_rule_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(st_stepup_bypass.status(), StatusCode::PRECONDITION_FAILED);
+    let bypass_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(st_stepup_bypass.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        bypass_json["details"][1]["debug"]["code"],
+        CODE_CONFIRM_CONSEQUENCE_REQUIRED
+    );
+
+    // B1 (Typed REST): PUT /v1/kill-switch, DELETE /v1/rules/{id}, DELETE /v1/deployment-keys/{id}
+    // all refuse StepUpVerified when X-Grdr-Confirm-Nonce/Typed are absent.
+    for (method, uri, body) in [
+        (
+            axum::http::Method::PUT,
+            "/v1/kill-switch",
+            serde_json::to_vec(
+                &json!({"action": 2, "scope": 3, "targetId": "*", "reason": "test"}),
+            )
+            .unwrap(),
+        ),
+        (
+            axum::http::Method::DELETE,
+            "/v1/rules/nonexistent",
+            Vec::new(),
+        ),
+        (
+            axum::http::Method::DELETE,
+            "/v1/deployment-keys/key-nonexistent",
+            Vec::new(),
+        ),
+    ] {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, "Bearer human-admin")
+            .header("idempotency-key", format!("idem-b1-typed-{uri}"))
+            .header("x-grdr-confirm", "confirmed");
+        if !body.is_empty() {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+        }
+        let resp = app
+            .clone()
+            .oneshot(b.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::PRECONDITION_FAILED,
+            "{uri} was not refused without typed confirmation"
+        );
+    }
+
+    // B1 (BFF passkey proof without X-Grdr-Confirm-Nonce): also refused.
+    let bff = std::sync::Arc::new(
+        Bff::new(
+            state.clone(),
+            AuthPlane::Console,
+            "https://console.example.test".parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let mut bff_sec = security.clone();
+    bff_sec.bff = Some(bff.clone());
+    let bff_app = routes::build_console_router_with_security(state.clone(), None, bff_sec);
+    let set_cookie = bff
+        .issue(Account {
+            id: "alice".into(),
+            tenant: crate::auth::DEFAULT_TENANT.into(),
+            scopes: vec!["*".into()],
+        })
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let cookie = set_cookie.split(';').next().unwrap().to_owned();
+    let sess_resp = bff_app
+        .clone()
+        .oneshot(
+            Request::get("/bff/session")
+                .header("host", "console.example.test")
+                .header("cookie", &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sess_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(sess_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let csrf = sess_json["csrf_token"].as_str().unwrap().to_owned();
+    let mut passkey = SoftPasskey::generate();
+    let reg_start = bff_app
+        .clone()
+        .oneshot(
+            Request::post("/auth/webauthn/register/start")
+                .header("host", "console.example.test")
+                .header("origin", "https://console.example.test")
+                .header("cookie", &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-grdr-csrf", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({"label": "rest-pk"})).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let reg_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(reg_start.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let reg_att = passkey.registration_json(
+        reg_json["options"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap(),
+        "console.example.test",
+        "https://console.example.test",
+    );
+    let reg_fin = bff_app
+        .clone()
+        .oneshot(
+            Request::post("/auth/webauthn/register/finish")
+                .header("host", "console.example.test")
+                .header("origin", "https://console.example.test")
+                .header("cookie", &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-grdr-csrf", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id": reg_json["id"], "credential": reg_att }))
+                        .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_fin.status(), StatusCode::NO_CONTENT);
+    let pk_start = bff_app
+        .clone()
+        .oneshot(
+            Request::post("/auth/webauthn/step-up/start")
+                .header("host", "console.example.test")
+                .header("origin", "https://console.example.test")
+                .header("cookie", &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-grdr-csrf", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "method": "POST",
+                        "path": "/v1/rules",
+                        "if_match": "",
+                        "content_type": "application/json",
+                        "body_sha256": body_sha,
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let pk_start_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(pk_start.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let pk_assert = passkey.assertion_json(
+        pk_start_json["options"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap(),
+        "console.example.test",
+        "https://console.example.test",
+    );
+    let pk_fin = bff_app
+        .clone()
+        .oneshot(
+            Request::post("/auth/webauthn/step-up/finish")
+                .header("host", "console.example.test")
+                .header("origin", "https://console.example.test")
+                .header("cookie", &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-grdr-csrf", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "id": pk_start_json["id"], "credential": pk_assert }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let pk_fin_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(pk_fin.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let pk_proof = pk_fin_json["proof"].as_str().unwrap();
+    let pk_bypass = bff_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/rules")
+                .header("host", "console.example.test")
+                .header("origin", "https://console.example.test")
+                .header("cookie", &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-grdr-csrf", &csrf)
+                .header("idempotency-key", "idem-b1-pk-bypass")
+                .header("x-grdr-passkey-proof", pk_proof)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_rule_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pk_bypass.status(), StatusCode::PRECONDITION_FAILED);
+
+    // B2: PUT /v1/kill-switch numeric {"action":3,"scope":3,...} resolves expected_typed_name == "release",
+    // rejects "fleet-kill" with GRDR-AUTH-0012, and executes Release when typed "release".
+    let engage_body = serde_json::to_vec(
+        &json!({"action": "kill", "scope": "organisation", "targetId": "*", "reason": "drill"}),
+    )
+    .unwrap();
+    let engage_resp = oneshot_confirmed(
+        &app,
+        axum::http::Method::PUT,
+        "/v1/kill-switch",
+        "human-admin",
+        &[
+            ("idempotency-key", "idem-b2-engage"),
+            ("content-type", "application/json"),
+        ],
+        &engage_body,
+    )
+    .await;
+    assert_eq!(engage_resp.status(), StatusCode::OK);
+
+    let release_numeric_body =
+        serde_json::to_vec(&json!({"action": 3, "scope": 3, "targetId": "*", "reason": "done"}))
+            .unwrap();
+    let rel_preview = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/kill-switch")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(PREVIEW_HEADER, "true")
+                .body(Body::from(release_numeric_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rel_preview.status(), StatusCode::OK);
+    let rel_preview_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(rel_preview.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rel_preview_json["expected_typed_name"], "release");
+    let rel_nonce = rel_preview_json["nonce"].as_str().unwrap().to_owned();
+
+    // B2 + B3: Wrong phrase "fleet-kill" fails with GRDR-AUTH-0012 AND aborts idem-b2-release.
+    let rel_wrong = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/kill-switch")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", "idem-b2-release")
+                .header(NONCE_HEADER, &rel_nonce)
+                .header(TYPED_HEADER, "fleet-kill")
+                .body(Body::from(release_numeric_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rel_wrong.status(), StatusCode::PRECONDITION_FAILED);
+    let wrong_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(rel_wrong.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        wrong_json["details"][1]["debug"]["code"],
+        CODE_CONFIRM_TYPED_MISMATCH
+    );
+
+    // Retry with same Idempotency-Key + fresh nonce + "release" executes cleanly!
+    let rel_ok = oneshot_confirmed(
+        &app,
+        axum::http::Method::PUT,
+        "/v1/kill-switch",
+        "human-admin",
+        &[
+            ("idempotency-key", "idem-b2-release"),
+            ("content-type", "application/json"),
+        ],
+        &release_numeric_body,
+    )
+    .await;
+    assert_eq!(rel_ok.status(), StatusCode::OK);
+
+    // Reusing same Idempotency-Key after success replays cached 200 without re-consuming nonce.
+    let rel_replay = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/kill-switch")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", "idem-b2-release")
+                .header(NONCE_HEADER, "cn_consumed_or_stale")
+                .body(Body::from(release_numeric_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rel_replay.status(), StatusCode::OK);
+    assert_eq!(
+        rel_replay.headers().get("idempotent-replay").unwrap(),
+        "true"
+    );
+
+    // B3: Expired/invalid nonce (GRDR-AUTH-0011) must also abort Idempotency-Key so retry works.
+    let wh_create = oneshot_confirmed(
+        &app,
+        axum::http::Method::POST,
+        "/v1/webhook-endpoints",
+        "human-admin",
+        &[
+            ("idempotency-key", "idem-b3-wh-create"),
+            ("content-type", "application/json"),
+        ],
+        &serde_json::to_vec(&json!({
+            "url": "https://hooks.example.com/b3",
+            "topics": ["finding.opened"],
+            "signingAlgorithm": "hmac_sha256"
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(wh_create.status(), StatusCode::OK);
+    let wh_val: Value = serde_json::from_slice(
+        &axum::body::to_bytes(wh_create.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let ep_id = wh_val["endpoint"]["id"].as_str().unwrap().to_owned();
+    let patch_uri = format!("/v1/webhook-endpoints/{ep_id}");
+    let patch_body =
+        serde_json::to_vec(&json!({ "topics": ["finding.opened", "rule.updated"] })).unwrap();
+
+    let bad_nonce_resp = app
+        .clone()
+        .oneshot(
+            Request::patch(&patch_uri)
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("idempotency-key", "idem-b3-wh-patch")
+                .header(NONCE_HEADER, "cn_bad_0011")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(patch_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_nonce_resp.status(), StatusCode::PRECONDITION_FAILED);
+    let bad_nonce_val: Value = serde_json::from_slice(
+        &axum::body::to_bytes(bad_nonce_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        bad_nonce_val["details"][1]["debug"]["code"],
+        CODE_CONFIRM_NONCE_INVALID
+    );
+
+    let patch_ok = oneshot_confirmed(
+        &app,
+        axum::http::Method::PATCH,
+        &patch_uri,
+        "human-admin",
+        &[
+            ("idempotency-key", "idem-b3-wh-patch"),
+            ("content-type", "application/json"),
+        ],
+        &patch_body,
+    )
+    .await;
+    assert_eq!(patch_ok.status(), StatusCode::OK);
+
+    // B5 (REST fallback): PATCH /v1/webhook-endpoints/{id} recorded action.confirmed in audit trail.
+    {
+        let g = state.inner.read().await;
+        let fallback_entry = g
+            .audit
+            .iter()
+            .find(|e| e.kind == "action.confirmed" && e.target.contains(&ep_id))
+            .expect("REST fallback action.confirmed entry");
+        assert_eq!(fallback_entry.actor, "alice");
+        assert!(fallback_entry.summary.contains("[confirm:"));
+        assert!(fallback_entry.summary.contains("class=consequence"));
+    }
+
+    // H2: Whitespace path param DELETE /v1/rules/%20%20 preview refused (TYPED_TARGET_MISSING).
+    let ws_preview = app
+        .clone()
+        .oneshot(
+            Request::delete("/v1/rules/%20%20")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(PREVIEW_HEADER, "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ws_preview.status(), StatusCode::BAD_REQUEST);
+    let ws_val: Value = serde_json::from_slice(
+        &axum::body::to_bytes(ws_preview.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        ws_val["details"][0]["debug"]["reason"],
+        "TYPED_TARGET_MISSING"
+    );
+
+    // H2: AssuranceRule::None REST endpoints refuse preview requests cleanly.
+    for (method, uri, body) in [
+        (
+            axum::http::Method::POST,
+            "/v1/webhook-endpoints",
+            b"{}".to_vec(),
+        ),
+        (
+            axum::http::Method::POST,
+            &format!("/v1/webhook-endpoints/{ep_id}:send-test"),
+            Vec::new(),
+        ),
+        (axum::http::Method::PATCH, "/v1/findings/f1", b"{}".to_vec()),
+        (axum::http::Method::POST, "/v1/guard", b"{}".to_vec()),
+        (
+            axum::http::Method::POST,
+            "/v1/rules/r1:replay",
+            b"{}".to_vec(),
+        ),
+        (
+            axum::http::Method::POST,
+            "/v1/policy-changes/pc1:check",
+            Vec::new(),
+        ),
+        (
+            axum::http::Method::POST,
+            "/v1/policy-changes/pc1:simulate",
+            Vec::new(),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, "Bearer human-admin")
+                    .header(PREVIEW_HEADER, "true")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "None endpoint {uri} allowed preview unexpectedly"
+        );
+        let err_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            err_val["details"][0]["debug"]["reason"],
+            "CONFIRM_PREVIEW_NOT_REQUIRED"
+        );
+    }
 }

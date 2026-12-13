@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use axum::http::Method;
-use grdr_proto::common::{AuditClass, MethodDescriptor, find_method};
+use grdr_proto::common::{AuditClass, ConfirmClass, MethodDescriptor, find_method};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -73,6 +73,15 @@ pub enum EtagSource {
     Keys,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestConfirmRule {
+    None,
+    Consequence,
+    Typed,
+    Propose,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EndpointPlane {
@@ -81,10 +90,6 @@ pub enum EndpointPlane {
     #[default]
     Console,
     Operator,
-}
-
-fn console_only() -> Vec<EndpointPlane> {
-    vec![EndpointPlane::Console]
 }
 
 // grdr:allow-s4 deserialized REST endpoint manifest schema flags
@@ -117,6 +122,8 @@ pub struct EndpointSpec {
     pub traffic_class: Option<TrafficClass>,
     #[serde(default)]
     pub rpc_method: Option<String>,
+    #[serde(default)]
+    pub confirm: Option<RestConfirmRule>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +145,21 @@ impl std::fmt::Display for EndpointManifestError {
 }
 
 impl std::error::Error for EndpointManifestError {}
+
+fn console_only() -> Vec<EndpointPlane> {
+    vec![EndpointPlane::Console]
+}
+
+impl RestConfirmRule {
+    pub const fn to_confirm_class(self) -> ConfirmClass {
+        match self {
+            Self::None => ConfirmClass::None,
+            Self::Consequence => ConfirmClass::Consequence,
+            Self::Typed => ConfirmClass::Typed,
+            Self::Propose => ConfirmClass::Propose,
+        }
+    }
+}
 
 impl TerraformBinding {
     fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
@@ -204,6 +226,16 @@ impl EndpointSpec {
 
     pub fn method_descriptor(&self) -> Option<&'static MethodDescriptor> {
         self.rpc_method.as_deref().and_then(find_method)
+    }
+
+    pub fn confirm_class(&self) -> ConfirmClass {
+        if let Some(rule) = self.confirm {
+            return rule.to_confirm_class();
+        }
+        self.method_descriptor()
+            .map(|d| d.confirm)
+            .filter(|c| !matches!(c, ConfirmClass::Unspecified))
+            .unwrap_or(ConfirmClass::None)
     }
 
     pub fn path_param_values(&self, request_path: &str) -> Map<String, Value> {
@@ -294,6 +326,17 @@ impl EndpointSpec {
                     self.operation_id
                 )));
             }
+        }
+        if let Some(rule) = self.confirm
+            && desc.confirm != ConfirmClass::Unspecified
+            && rule.to_confirm_class() != desc.confirm
+        {
+            return Err(EndpointManifestError(format!(
+                "endpoint `{}` confirm {:?} conflicts with rpc_method `{rpc_path}` {:?}",
+                self.operation_id,
+                rule.to_confirm_class(),
+                desc.confirm
+            )));
         }
         Ok(())
     }
@@ -408,6 +451,16 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), endpoints.len(), "operation ids are unique");
+        for ep in endpoints.iter().filter(|e| e.method != EndpointMethod::Get) {
+            assert!(
+                ep.confirm.is_some()
+                    || ep
+                        .method_descriptor()
+                        .is_some_and(|d| d.confirm != ConfirmClass::Unspecified),
+                "mutating endpoint `{}` must declare an explicit confirmation class",
+                ep.operation_id
+            );
+        }
         let mut routes: Vec<(EndpointMethod, &str)> = endpoints
             .iter()
             .map(|e| (e.method, e.path.as_str()))

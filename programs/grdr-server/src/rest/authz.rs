@@ -12,9 +12,10 @@ use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_proto::common::{ConfirmClass, ErrorClass};
 use jiff::Timestamp;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthPlane};
 use crate::confirm::{
-    NONCE_HEADER, is_preview_request, issue_preview_at, verify_and_consume_nonce_at,
+    NONCE_HEADER, confirm_required_err, is_preview_request, issue_preview_at,
+    verify_and_consume_nonce_at,
 };
 use crate::confirm_targets::{canonicalize_json_bytes, confirm_requirement, preview_json_response};
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, ConnectCode};
@@ -23,6 +24,14 @@ use crate::routes::rest::endpoints::find_endpoint;
 use crate::store::AppState;
 
 use super::super::gitops::GitopsStore;
+use super::authz_confirm::{authorize_confirmed_spec, resolve_rest_confirm_spec};
+use super::endpoints::EndpointPlane;
+
+const TRANSFER_SPONSOR_PATH: &str = "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor";
+
+/// Marker response extension indicating a pre-execution confirmation or `If-Match` refusal.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreExecutionRejection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaneRule {
@@ -41,7 +50,6 @@ pub enum AssuranceRule {
     None,
     Confirmed,
     Typed,
-    StepUp,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +84,30 @@ impl RestPolicy {
 }
 
 pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {
+    authorize_rest_caller(auth, policy, false)?;
+    match policy.assurance {
+        AssuranceRule::None => {}
+        AssuranceRule::Confirmed => {
+            if !auth.confirmation.is_server_confirmed() {
+                let req = confirm_requirement(ConfirmClass::Consequence);
+                return Err(confirm_required_err(req, "REST", ConfirmClass::Consequence));
+            }
+        }
+        AssuranceRule::Typed => {
+            if !auth.confirmation.is_typed_confirmed() {
+                let req = confirm_requirement(ConfirmClass::Typed);
+                return Err(confirm_required_err(req, "REST", ConfirmClass::Typed));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn authorize_rest_caller(
+    auth: &AuthContext,
+    policy: RestPolicy,
+    org_tenant: bool,
+) -> Result<(), ApiError> {
     if policy.plane == PlaneRule::OperatorOnly && auth.plane != AuthPlane::Operator {
         return Err(permission_err(
             "GRDR-AUTH-0403",
@@ -91,6 +123,9 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             "Operator Plane credentials cannot access tenant Console REST APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",
         ));
+    }
+    if org_tenant {
+        crate::device_auth::require_tenant_console(auth)?;
     }
     if policy.actor == ActorRule::HumanOnly && GitopsStore::is_agent_lineage(auth) {
         return Err(permission_err(
@@ -110,32 +145,64 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             "Authenticate with a principal carrying the required scope.",
         ));
     }
-    if policy.assurance == AssuranceRule::StepUp {
-        crate::step_up::require_step_up(auth)?;
-    }
-    if policy.assurance != AssuranceRule::None && !auth.confirmation.is_confirmed() {
-        let class = match policy.assurance {
-            AssuranceRule::Typed => ConfirmClass::Typed,
-            _ => ConfirmClass::Consequence,
-        };
-        let req = confirm_requirement(class);
-        return Err(ApiError::new(ApiErrorInner {
-            code: ConnectCode::FailedPrecondition,
-            grdr_code: req.grdr_code.into(),
-            reason: req.reason.into(),
-            class: ErrorClass::Validation,
-            message: "Server-issued confirmation required for this action.".into(),
-            fix: req.fix.into(),
-            metadata: BTreeMap::new(),
-        }));
-    }
     Ok(())
 }
 
-/// Validates and consumes server-issued confirmation nonces for mutating REST `/v1` and
-/// federation endpoints without trusting bare confirmation headers.
+pub(crate) fn reject_pre_execution(err: &ApiError) -> Response {
+    let mut resp = api_error_json_response(err);
+    resp.extensions_mut().insert(PreExecutionRejection);
+    resp
+}
+
+fn preview_not_required_err(method_key: &str) -> ApiError {
+    ApiError::invalid_argument(
+        CODE_API_BAD_REQUEST,
+        "CONFIRM_PREVIEW_NOT_REQUIRED",
+        format!("{method_key} does not require confirmation preview."),
+        "Submit the request without X-Grdr-Confirm-Preview.",
+    )
+}
+
+async fn read_confirm_body(
+    request: Request<Body>,
+    max_bytes: usize,
+) -> Result<(axum::http::request::Parts, axum::body::Bytes), Response> {
+    let (parts, body) = request.into_parts();
+    match to_bytes(body, max_bytes).await {
+        Ok(b) => Ok((parts, b)),
+        Err(_) => Err(reject_pre_execution(&ApiError::new(ApiErrorInner {
+            code: ConnectCode::InvalidArgument,
+            grdr_code: CODE_API_BAD_REQUEST.into(),
+            reason: "BODY_TOO_LARGE".into(),
+            class: ErrorClass::Validation,
+            message: "Request body exceeds maximum size.".into(),
+            fix: "Send a smaller request payload.".into(),
+            metadata: BTreeMap::new(),
+        }))),
+    }
+}
+
+/// Validates confirmation headers on Console REST `/v1` and federation endpoints.
 pub(crate) async fn rest_confirm_middleware(
     State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    enforce_listener_confirm(state, EndpointPlane::Console, request, next).await
+}
+
+/// Validates confirmation headers on Operator Plane REST `/v1` endpoints.
+pub(crate) async fn operator_confirm_middleware(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    enforce_listener_confirm(state, EndpointPlane::Operator, request, next).await
+}
+
+async fn enforce_listener_confirm(
+    state: AppState,
+    listener_plane: EndpointPlane,
     request: Request<Body>,
     next: Next,
 ) -> Response {
@@ -149,157 +216,189 @@ pub(crate) async fn rest_confirm_middleware(
 
     let preview = is_preview_request(request.headers());
     let has_nonce = request.headers().contains_key(NONCE_HEADER);
-    if !preview && !has_nonce {
-        return next.run(request).await;
-    }
+    let uri_path = request.uri().path().to_owned();
+    let method_key = format!("REST:{method}:{uri_path}");
 
     let Some(auth) = request.extensions().get::<AuthContext>().cloned() else {
-        return api_error_json_response(&ApiError::unauthenticated(
+        return reject_pre_execution(&ApiError::unauthenticated(
             "Authentication required before confirmation.",
             "Include a valid credential.",
         ));
     };
 
-    let uri_path = request.uri().path().to_owned();
-    if !uri_path.starts_with("/grdr.") && find_endpoint(&method, &uri_path).is_none() {
-        return next.run(request).await;
-    }
-    let (mut parts, body) = request.into_parts();
-    let max_bytes = state.limits.server.rest.max_body_bytes;
-    let raw_bytes = match to_bytes(body, max_bytes).await {
-        Ok(b) => b,
-        Err(_) => {
-            return api_error_json_response(&ApiError::new(ApiErrorInner {
-                code: ConnectCode::InvalidArgument,
-                grdr_code: CODE_API_BAD_REQUEST.into(),
-                reason: "BODY_TOO_LARGE".into(),
-                class: ErrorClass::Validation,
-                message: "Request body exceeds maximum size.".into(),
-                fix: "Send a smaller request payload.".into(),
-                metadata: BTreeMap::new(),
-            }));
-        }
-    };
-    let canonical = canonicalize_json_bytes(&raw_bytes);
-    let (class, expected_typed) = resolve_rest_confirm_spec(&method, &uri_path, &raw_bytes);
-    let method_key = format!("REST:{method}:{uri_path}");
-
-    if preview {
-        let summary = format!("Confirm {method} {uri_path}");
-        return match issue_preview_at(
+    if uri_path.starts_with("/grdr.") {
+        return handle_federation_confirm(
             &state,
             &auth,
-            class,
+            &uri_path,
             &method_key,
+            preview,
+            has_nonce,
+            request,
+            next,
+        )
+        .await;
+    }
+
+    let Some(spec) = find_endpoint(&method, &uri_path) else {
+        return next.run(request).await;
+    };
+    if !spec.has_plane(listener_plane) {
+        return next.run(request).await;
+    }
+    let configured_class = spec.confirm_class();
+    if configured_class == ConfirmClass::None {
+        if preview {
+            return reject_pre_execution(&preview_not_required_err(&method_key));
+        }
+        return next.run(request).await;
+    }
+    if let Err(err) = authorize_confirmed_spec(spec, &auth) {
+        return reject_pre_execution(&err);
+    }
+
+    let (parts, raw_bytes) =
+        match read_confirm_body(request, state.limits.server.rest.max_body_bytes).await {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+    let (class, expected_typed, summary) = resolve_rest_confirm_spec(spec, &uri_path, &raw_bytes);
+    enforce_rest_confirmation(
+        &state,
+        &auth,
+        class,
+        expected_typed,
+        summary,
+        &method_key,
+        preview,
+        parts,
+        raw_bytes,
+        next,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_federation_confirm(
+    state: &AppState,
+    auth: &AuthContext,
+    uri_path: &str,
+    method_key: &str,
+    preview: bool,
+    has_nonce: bool,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if uri_path != TRANSFER_SPONSOR_PATH {
+        if preview {
+            return reject_pre_execution(&preview_not_required_err(method_key));
+        }
+        return next.run(request).await;
+    }
+    let (parts, raw_bytes) =
+        match read_confirm_body(request, state.limits.server.rest.max_body_bytes).await {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+    let is_accept = serde_json::from_slice::<serde_json::Value>(&raw_bytes)
+        .ok()
+        .and_then(|v| {
+            v.get("action")
+                .and_then(|a| a.as_str())
+                .map(|s| s == "accept")
+        })
+        .unwrap_or(false);
+    if !is_accept {
+        if preview {
+            return reject_pre_execution(&preview_not_required_err(method_key));
+        }
+        return next
+            .run(Request::from_parts(parts, Body::from(raw_bytes)))
+            .await;
+    }
+    if !preview && !has_nonce {
+        return next
+            .run(Request::from_parts(parts, Body::from(raw_bytes)))
+            .await;
+    }
+    enforce_rest_confirmation(
+        state,
+        auth,
+        ConfirmClass::Consequence,
+        None,
+        "Accept sponsor transfer".to_owned(),
+        method_key,
+        preview,
+        parts,
+        raw_bytes,
+        next,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enforce_rest_confirmation(
+    state: &AppState,
+    auth: &AuthContext,
+    class: ConfirmClass,
+    expected_typed: Option<String>,
+    summary: String,
+    method_key: &str,
+    preview: bool,
+    mut parts: axum::http::request::Parts,
+    raw_bytes: axum::body::Bytes,
+    next: Next,
+) -> Response {
+    let canonical = canonicalize_json_bytes(&raw_bytes);
+    let now_sec = Timestamp::now().as_second();
+    if preview {
+        return match issue_preview_at(
+            state,
+            auth,
+            class,
+            method_key,
             &canonical,
             expected_typed,
             summary,
-            Timestamp::now().as_second(),
+            now_sec,
         ) {
             Ok(out) => preview_json_response(&out),
-            Err(err) => api_error_json_response(&err),
+            Err(err) => reject_pre_execution(&err),
         };
     }
 
     let requirement = confirm_requirement(class);
     match verify_and_consume_nonce_at(
-        &state,
-        &auth,
+        state,
+        auth,
         class,
         requirement,
-        &method_key,
+        method_key,
         &canonical,
         expected_typed,
-        Timestamp::now().as_second(),
+        now_sec,
     ) {
         Ok(evidence) => {
             let mut updated_auth = auth.clone();
-            if let Some(nonce) = &evidence.nonce_id {
-                let proof = updated_auth.confirmation.proof_ref().map(ToOwned::to_owned);
-                updated_auth.confirmation = ConfirmAssertion::ServerConfirmed {
-                    nonce: nonce.clone(),
-                    typed_name: evidence.typed_name.clone(),
-                    step_up_ref: proof,
-                    approval_key_registered: false,
-                };
-            }
-            let before_audit_id = if updated_auth.plane == AuthPlane::Console {
-                state.latest_tenant_audit_id().await
-            } else {
-                None
-            };
-            parts.extensions.insert(updated_auth);
+            let note = evidence.audit_note();
+            updated_auth.confirmation = updated_auth.confirmation.into_server_confirmed(evidence);
+            parts.extensions.insert(updated_auth.clone());
             let resp = next
                 .run(Request::from_parts(parts, Body::from(raw_bytes)))
                 .await;
-            if resp.status().is_success() && auth.plane == AuthPlane::Console {
-                let note = evidence.audit_note();
-                let _ = state
-                    .record_confirmation_audit(
-                        &auth.principal_id,
-                        &method_key,
-                        before_audit_id.as_deref(),
-                        &note,
-                    )
-                    .await;
+            if resp.status().is_success()
+                && updated_auth.plane == AuthPlane::Console
+                && !updated_auth.confirmation.was_audit_recorded()
+                && let Err(err) = state
+                    .record_confirmed_action_audit(&updated_auth.principal_id, method_key, &note)
+                    .await
+            {
+                return api_error_json_response(&err.into());
             }
             resp
         }
-        Err(err) => api_error_json_response(&err),
+        Err(err) => reject_pre_execution(&err),
     }
-}
-
-fn resolve_rest_confirm_spec(
-    method: &Method,
-    uri_path: &str,
-    raw_bytes: &[u8],
-) -> (ConfirmClass, Option<String>) {
-    let Some(spec) = find_endpoint(method, uri_path) else {
-        return (ConfirmClass::Consequence, None);
-    };
-    let params = spec.path_param_values(uri_path);
-    match spec.operation_id.as_str() {
-        "put_kill_switch" => {
-            let is_release = serde_json::from_slice::<serde_json::Value>(raw_bytes)
-                .ok()
-                .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_owned))
-                .is_some_and(|a| {
-                    let lower = a.to_ascii_lowercase();
-                    lower == "release" || lower == "kill_action_release"
-                });
-            return (
-                ConfirmClass::Typed,
-                Some(if is_release { "release" } else { "fleet-kill" }.to_owned()),
-            );
-        }
-        "delete_rule" | "delete_deployment_key" => {
-            let target = params
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            return (ConfirmClass::Typed, target);
-        }
-        _ => {}
-    }
-    let class = spec
-        .method_descriptor()
-        .map_or(ConfirmClass::Consequence, |d| d.confirm);
-    let class = if matches!(class, ConfirmClass::Unspecified | ConfirmClass::None) {
-        ConfirmClass::Consequence
-    } else {
-        class
-    };
-    if class != ConfirmClass::Typed {
-        return (class, None);
-    }
-    for key in ["id", "device_id", "revision_id"] {
-        if let Some(serde_json::Value::String(value)) = params.get(key) {
-            return (ConfirmClass::Typed, Some(value.clone()));
-        }
-    }
-    (class, None)
 }
 
 pub fn authorize_org_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {

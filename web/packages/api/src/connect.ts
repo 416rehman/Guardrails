@@ -5,7 +5,6 @@ const BFF_LIVE_PATH = "/bff/live";
 export const JSON_CONTENT_TYPE = "application/json";
 
 let apiToken = "";
-let stepUpToken = "";
 let pendingSession: Promise<string> | undefined;
 
 export function setPendingCsrfToken(token?: string): void {
@@ -134,15 +133,12 @@ export function setApiToken(token: string): void {
   apiToken = token.trim();
 }
 
-export function getStepUpToken(): string {
-  return stepUpToken;
-}
+export type ConfirmAssertion = "confirmed" | "quorum";
 
-export function setStepUpToken(token: string): void {
-  stepUpToken = token.trim();
+export interface StepUpProofHeaders {
+  challenge: string;
+  proof: string;
 }
-
-export type ConfirmAssertion = "confirmed" | "step-up" | "quorum";
 
 export interface ConfirmPreview {
   nonce?: string;
@@ -156,8 +152,10 @@ export interface ConfirmPreview {
 
 export interface ConfirmPostOptions {
   typedText?: string;
-  stepUpToken?: string;
+  stepUpProof?: StepUpProofHeaders;
   quorum?: boolean;
+  previewNonce?: string;
+  onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
 }
 
 export function connectLiveUrl(): string {
@@ -328,9 +326,16 @@ export async function connectPasskeyPost<T>(
   }
   const confirmHeaders: Record<string, string> = {};
   if (!opts?.quorum) {
-    const preview = await previewAction(path, body);
-    if (preview.nonce) {
-      confirmHeaders["X-Grdr-Confirm-Nonce"] = preview.nonce;
+    if (opts?.previewNonce) {
+      confirmHeaders["X-Grdr-Confirm-Nonce"] = opts.previewNonce;
+    } else {
+      const preview = await previewAction(path, body);
+      if (opts?.onPreview && (await opts.onPreview(preview)) === false) {
+        throw new Error("Confirmation cancelled.");
+      }
+      if (preview.nonce) {
+        confirmHeaders["X-Grdr-Confirm-Nonce"] = preview.nonce;
+      }
     }
   }
   const typedText = opts?.typedText?.trim();
@@ -366,28 +371,29 @@ export async function connectConfirmedPost<T>(
   path: string,
   body: unknown = {},
   confirm: ConfirmAssertion = "confirmed",
-  stepUpOrOpts?: string | ConfirmPostOptions,
+  opts: ConfirmPostOptions = {},
 ): Promise<T> {
-  const opts: ConfirmPostOptions =
-    typeof stepUpOrOpts === "string"
-      ? { stepUpToken: stepUpOrOpts }
-      : (stepUpOrOpts ?? {});
   const headers: Record<string, string> = {};
   if (confirm !== "quorum" && !opts.quorum) {
-    const preview = await previewAction(path, body);
-    if (preview.nonce) {
-      headers["X-Grdr-Confirm-Nonce"] = preview.nonce;
+    if (opts.previewNonce) {
+      headers["X-Grdr-Confirm-Nonce"] = opts.previewNonce;
+    } else {
+      const preview = await previewAction(path, body);
+      if (opts.onPreview && (await opts.onPreview(preview)) === false) {
+        throw new Error("Confirmation cancelled.");
+      }
+      if (preview.nonce) {
+        headers["X-Grdr-Confirm-Nonce"] = preview.nonce;
+      }
     }
   }
   const typedText = opts.typedText?.trim();
   if (typedText) {
     headers["X-Grdr-Confirm-Typed"] = typedText;
   }
-  if (confirm === "step-up" || opts.stepUpToken) {
-    const resolved = opts.stepUpToken?.trim() || getStepUpToken();
-    if (resolved) {
-      headers["X-Grdr-Step-Up"] = resolved;
-    }
+  if (opts.stepUpProof) {
+    headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
+    headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
   }
   return connectPost<T>(path, body, headers);
 }

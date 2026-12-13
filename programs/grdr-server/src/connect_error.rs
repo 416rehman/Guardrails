@@ -154,6 +154,36 @@ impl ApiError {
         )
     }
 
+    /// Pre-execution confirmation, step-up, or `If-Match` precondition rejections must not poison `Idempotency-Key`.
+    pub fn is_pre_execution_abort(&self) -> bool {
+        matches!(
+            self.0.reason.as_str(),
+            "CONFIRMATION_REQUIRED"
+                | "CONFIRMATION_NONCE_REQUIRED"
+                | "TYPED_CONFIRMATION_REQUIRED"
+                | "PROPOSE_CONFIRMATION_REQUIRED"
+                | "QUORUM_PASSKEY_REQUIRED"
+                | "CONFIRMATION_NONCE_INVALID"
+                | "TYPED_CONFIRMATION_MISMATCH"
+                | "CONFIRM_PREVIEW_NOT_REQUIRED"
+                | "TYPED_TARGET_MISSING"
+                | "STEP_UP_REQUIRED"
+                | "STEP_UP_KEY_NOT_REGISTERED"
+                | "STEP_UP_CHALLENGE_REQUIRED"
+                | "STEP_UP_PROOF_INVALID"
+                | "ETAG_MISMATCH"
+                | "PRECONDITION_UNSUPPORTED"
+        ) || matches!(
+            self.0.grdr_code.as_str(),
+            "GRDR-AUTH-0007"
+                | "GRDR-AUTH-0008"
+                | "GRDR-AUTH-0009"
+                | "GRDR-AUTH-0010"
+                | "GRDR-AUTH-0011"
+                | "GRDR-AUTH-0012"
+        )
+    }
+
     pub fn invalid_argument(
         grdr_code: impl Into<String>,
         reason: impl Into<String>,

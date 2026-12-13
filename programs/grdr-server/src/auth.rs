@@ -41,6 +41,20 @@ pub enum AuthPlane {
     Device,
 }
 
+/// Server-verified confirmation evidence recorded when a nonce, typed phrase, or step-up proof passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedConfirmEvidence {
+    pub confirm_class: String,
+    pub nonce_id: Option<String>,
+    pub request_digest: String,
+    pub typed_name: Option<String>,
+    pub proof_ref: Option<String>,
+}
+
+/// Per-request shared marker tracking whether a confirmed handler already emitted a tagged audit record.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ConfirmAuditFlag(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
 /// Explicit confirmation / proof assertion attached to a request context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAssertion {
@@ -52,16 +66,23 @@ pub enum ConfirmAssertion {
     ApprovalKeyRegistered {
         confirmed: bool,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     StepUpVerified,
     StepUpProof {
         proof_ref: String,
     },
-    ServerConfirmed {
+    /// Request carried `X-Grdr-Confirm-Nonce` in headers prior to server verification.
+    NonceSubmitted {
         nonce: String,
         typed_name: Option<String>,
         step_up_ref: Option<String>,
         approval_key_registered: bool,
+    },
+    /// Confirmation verified and consumed by the server for this exact request.
+    ServerConfirmed {
+        evidence: VerifiedConfirmEvidence,
+        approval_key_registered: bool,
+        audit_recorded: ConfirmAuditFlag,
     },
 }
 
@@ -173,28 +194,77 @@ impl fmt::Debug for SecretToken {
     }
 }
 
+impl PartialEq for ConfirmAuditFlag {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ConfirmAuditFlag {}
+
+impl VerifiedConfirmEvidence {
+    pub(crate) fn audit_note(&self) -> String {
+        let short_dig: String = self.request_digest.chars().take(12).collect();
+        let mut parts = vec![format!("class={}", self.confirm_class)];
+        if let Some(nonce) = &self.nonce_id {
+            parts.push(format!("nonce={nonce}"));
+        }
+        if let Some(typed) = &self.typed_name {
+            parts.push(format!("typed={typed}"));
+        }
+        if let Some(proof) = &self.proof_ref {
+            parts.push(format!("proof={proof}"));
+        }
+        parts.push(format!("digest={short_dig}"));
+        parts.join(" ")
+    }
+}
+
 impl ConfirmAssertion {
-    pub fn is_confirmed(&self) -> bool {
+    pub fn is_server_confirmed(&self) -> bool {
+        matches!(self, Self::ServerConfirmed { .. })
+    }
+
+    pub fn is_typed_confirmed(&self) -> bool {
         matches!(
             self,
-            Self::StepUpVerified | Self::StepUpProof { .. } | Self::ServerConfirmed { .. }
+            Self::ServerConfirmed { evidence, .. }
+                if evidence.typed_name.as_deref().is_some_and(|t| !t.trim().is_empty())
         )
     }
 
     pub fn is_step_up(&self) -> bool {
-        matches!(
-            self,
-            Self::StepUpVerified
-                | Self::StepUpProof { .. }
-                | Self::ServerConfirmed {
-                    step_up_ref: Some(_),
-                    ..
-                }
-        )
+        match self {
+            #[cfg(test)]
+            Self::StepUpVerified => true,
+            Self::StepUpProof { .. } => true,
+            Self::NonceSubmitted {
+                step_up_ref: Some(_),
+                ..
+            } => true,
+            Self::ServerConfirmed { evidence, .. } => evidence.proof_ref.is_some(),
+            _ => false,
+        }
     }
 }
 
 impl AuthContext {
+    pub(crate) fn with_confirm_note(&self, summary: impl Into<String>) -> String {
+        let mut out = summary.into();
+        if let Some(note) = self.confirmation.audit_note()
+            && !out.contains("[confirm:")
+        {
+            out.push_str(" [confirm: ");
+            out.push_str(&note);
+            out.push(']');
+        }
+        out
+    }
+
+    pub(crate) fn mark_confirm_audit_recorded(&self) {
+        self.confirmation.mark_audit_recorded();
+    }
+
     pub fn allows_scope(&self, required: &str) -> bool {
         if required.is_empty() {
             return true;

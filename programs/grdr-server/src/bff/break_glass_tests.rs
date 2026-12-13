@@ -12,7 +12,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 
 use super::browser_support_tests::{BrowserPerson, browser, send};
-use super::soft_passkey::SoftPasskey;
+use super::soft_passkey_tests::SoftPasskey;
 use super::{Account, Bff, FETCH_SITE, OPERATOR_TENANT};
 use crate::auth::{
     AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, ServerSecurityConfig,

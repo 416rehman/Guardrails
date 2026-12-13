@@ -21,9 +21,10 @@ export type ConfirmDialogState =
       action: "apply" | "rollback";
       revisionId?: string;
       summary: string;
+      previewSummary?: string;
+      previewNonce?: string;
       rollbackReason: string;
       requiresStepUp: boolean;
-      stepUpToken: string;
       submitting: boolean;
       error?: string;
     };
@@ -71,7 +72,7 @@ export function OperatorRuntimeConfirmDialog({
               }}
             />
           </HStack>
-          <Text size="sm" color="secondary">{dialog.summary}</Text>
+          <Text size="sm" color="secondary">{dialog.previewSummary ?? dialog.summary}</Text>
           {dialog.error && (
             <Banner status="error" title={dialog.error} collapsible={false} role="alert" />
           )}
@@ -87,21 +88,9 @@ export function OperatorRuntimeConfirmDialog({
           {!usesPasskey && dialog.requiresStepUp && (
             <Banner
               status="warning"
-              title="Fresh step-up credential required"
-              description="This transition relaxes privacy or capture safeguards and requires explicit step-up verification."
+              title="Fresh step-up verification required"
+              description="This transition relaxes privacy or capture safeguards. Confirm in a passkey browser session or run grdrctl --step-up with your registered Ed25519 key."
               collapsible={false}
-            />
-          )}
-          {!usesPasskey && (
-            <TextInput
-              label={dialog.requiresStepUp ? "Step-up verification token (required)" : "Step-up verification token (optional)"}
-              type="password"
-              placeholder="Enter step-up verification token"
-              value={dialog.stepUpToken}
-              onChange={(val) => onChange({ ...dialog, stepUpToken: val })}
-              data-agent-secret="true"
-              autoComplete="off"
-              width="100%"
             />
           )}
           <HStack justify="end" gap={2}>
@@ -127,7 +116,7 @@ export function OperatorRuntimeConfirmDialog({
               isDisabled={
                 dialog.submitting ||
                 (dialog.action === "rollback" && dialog.rollbackReason.trim() === "") ||
-                (!usesPasskey && dialog.requiresStepUp && dialog.stepUpToken.trim() === "")
+                (!usesPasskey && dialog.requiresStepUp)
               }
               onClick={onConfirm}
             />
