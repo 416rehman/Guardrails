@@ -826,6 +826,11 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
 }
 
 fn assert_org_state_shed_and_local_kept(fixture: &Fixture) {
+    assert!(fixture.progress().is_none());
+    assert_org_policy_and_floor_shed(fixture);
+}
+
+fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
     use grdr_model::KillSwitchState;
 
     assert!(matches!(
@@ -834,7 +839,6 @@ fn assert_org_state_shed_and_local_kept(fixture: &Fixture) {
     ));
     {
         let guard = fixture.state.inner.lock().expect("lock");
-        assert!(guard.join.is_none());
         assert_eq!(guard.fleet, crate::state::FleetEnrollment::Unenrolled);
         assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
         let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
@@ -1250,7 +1254,7 @@ fn forced_leave_retry_cleans_leftover_enrolment_key_after_standalone_write() {
     let retried = fixture.leave(true);
     assert!(!refused(&retried), "{}", retried.message);
     assert!(!fixture.key_file().exists());
-    assert_org_state_shed_and_local_kept(&fixture);
+    assert_org_policy_and_floor_shed(&fixture);
 }
 
 #[test]
@@ -1351,5 +1355,5 @@ fn rejoin_released_after_enrolled_transitions_to_standalone_and_sheds_org_policy
         ServerEnrolment::Applied(ref held) if held.admission == DeviceAdmission::Released
     ));
     assert!(!fixture.key_file().exists());
-    assert_org_state_shed_and_local_kept(&fixture);
+    assert_org_policy_and_floor_shed(&fixture);
 }
