@@ -445,6 +445,7 @@ pub(crate) fn call_decide_ipc(
             emitted_mono_ms,
             tool_name: attempt.skill_used.clone().unwrap_or_default(),
             raw_payload,
+            ..Default::default()
         }),
     );
     encode_proto_payload(&frame, max_frame)

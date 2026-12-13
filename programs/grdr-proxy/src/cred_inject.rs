@@ -361,6 +361,7 @@ mod tests {
             lifecycle: AgentLifecycle::Active,
             expected_phantom_tokens: expected,
             routes: BTreeMap::new(),
+            session_owner: None,
         };
 
         // Smuggled phantom token in second x-api-key header sent to evil.example must trigger misuse.

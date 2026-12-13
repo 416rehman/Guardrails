@@ -1,0 +1,32 @@
+[package]
+name = "grdr-keys-pkcs11"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+readme = "README.md"
+
+[package.metadata.grdr]
+layer = 4
+privilege = "privileged"
+surface = "internal"
+renders = "none"
+
+[dependencies]
+base64 = { workspace = true }
+clap = { workspace = true }
+cryptoki = "0.12.1"
+grdr-crypto = { workspace = true }
+grdr-keys = { workspace = true }
+grdr-peer-os = { workspace = true }
+grdr-ports = { workspace = true }
+grdr-schema = { workspace = true }
+grdr-wire = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr-ports-testkit = { workspace = true }
+jiff = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

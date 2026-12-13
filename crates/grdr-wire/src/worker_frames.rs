@@ -6,7 +6,20 @@
 
 use std::collections::BTreeMap;
 
+use grdr_model::ProvenanceSource;
+
 use crate::messages::{WireActionClass, WireControlPoint, WireVerdict};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum WireProvenanceSource {
+    Unspecified = 0,
+    Unverified = 1,
+    Claimed = 2,
+    Observed = 3,
+    Mediated = 4,
+    Reconciled = 5,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct EngineForwardFrame {
@@ -47,6 +60,9 @@ pub struct EngineForwardFrame {
     /// `Restricted`: caller working directory, used to resolve relative targets.
     #[prost(string, tag = "16")]
     pub cwd: String,
+    // grdr:allow-s4 prost enum wire representation backed by WireProvenanceSource
+    #[prost(enumeration = "WireProvenanceSource", tag = "17")]
+    pub provenance: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -145,4 +161,34 @@ pub struct UpdaterEventFrame {
     /// How the journal key that seals the updater's state is held (`KeyCustodyTier` label).
     #[prost(string, tag = "9")]
     pub journal_key_custody: String,
+}
+
+impl WireProvenanceSource {
+    #[must_use]
+    pub fn from_wire_i32(raw: i32) -> Option<Self> {
+        Self::try_from(raw).ok().filter(|v| *v != Self::Unspecified)
+    }
+
+    #[must_use]
+    pub const fn from_model(src: ProvenanceSource) -> Self {
+        match src {
+            ProvenanceSource::Unverified => Self::Unverified,
+            ProvenanceSource::Claimed => Self::Claimed,
+            ProvenanceSource::Observed => Self::Observed,
+            ProvenanceSource::Mediated => Self::Mediated,
+            ProvenanceSource::Reconciled => Self::Reconciled,
+        }
+    }
+
+    #[must_use]
+    pub const fn to_model(self) -> Option<ProvenanceSource> {
+        match self {
+            Self::Unspecified => None,
+            Self::Unverified => Some(ProvenanceSource::Unverified),
+            Self::Claimed => Some(ProvenanceSource::Claimed),
+            Self::Observed => Some(ProvenanceSource::Observed),
+            Self::Mediated => Some(ProvenanceSource::Mediated),
+            Self::Reconciled => Some(ProvenanceSource::Reconciled),
+        }
+    }
 }
