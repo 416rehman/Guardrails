@@ -403,3 +403,79 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn a_pod_workload_is_kept_only_on_attempts_of_the_node_that_sent_it() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let node = TestEndpoint::named(&state, "k8s-node-a");
+    node.enrol(&app, &state, "node-a").await;
+    let other = TestEndpoint::named(&state, "k8s-node-b");
+    other.enrol(&app, &state, "node-b").await;
+    let now = Timestamp::now();
+    let workload = grdr_model::Workload {
+        cluster: "prod".into(),
+        node: "node-a".into(),
+        namespace: "agents".into(),
+        pod: "coder-0".into(),
+        pod_uid: "8d7e-11".into(),
+        container_id: "0123456789abcdef".into(),
+        ..grdr_model::Workload::default()
+    };
+    let mut attempt = make_attempt(&node.id, "att-pod-1", "sess-pod", now);
+    attempt.control_point = ControlPoint::Sensor;
+    attempt.workload = Some(Box::new(workload.clone()));
+
+    let proof = node.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let accepted = state
+        .ingest_batch(
+            &proof,
+            grdr_model::BatchEventsInput {
+                device_id: node.id.clone(),
+                attempts: vec![attempt.clone()],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.accepted, 1);
+    let stored = state
+        .inner
+        .read()
+        .await
+        .attempts
+        .iter()
+        .find(|a| a.id == "att-pod-1")
+        .and_then(|a| a.workload.clone());
+    assert_eq!(stored.as_deref(), Some(&workload));
+
+    let mut foreign = attempt;
+    foreign.id = "att-pod-2".into();
+    foreign.device_id = other.id.clone();
+    let proof = node.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let refused = state
+        .ingest_batch(
+            &proof,
+            grdr_model::BatchEventsInput {
+                device_id: node.id.clone(),
+                attempts: vec![foreign],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    );
+    assert!(
+        !state
+            .inner
+            .read()
+            .await
+            .attempts
+            .iter()
+            .any(|a| a.id == "att-pod-2"),
+        "a workload on another device's attempt is never stored"
+    );
+}
