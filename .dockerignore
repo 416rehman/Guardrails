@@ -21,6 +21,7 @@
 !deploy/docker/server.toml
 !deploy/packaging/uninstall.toml
 !deploy/packaging/windows/grdr-services.json
+!kernel-object-out
 
 # Console and Operator web build, and the browser extension data the Console imports
 !web
