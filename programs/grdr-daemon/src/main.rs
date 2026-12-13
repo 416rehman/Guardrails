@@ -91,10 +91,11 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
+    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, resolve_engine_bin,
+    retire_slot, supervise_children,
 };
-use crate::cli_args::{Args, DaemonError, notify_systemd_msg, run_self_test, run_state_reset};
+pub(crate) use crate::cli_args::DaemonError;
+use crate::cli_args::{Args, notify_systemd_msg, run_self_test, run_state_reset};
 pub(crate) use crate::cli_startup::has_protected_override;
 use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
@@ -168,8 +169,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     let cli_pinned_keys =
         pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
-
     let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let engine_bin =
+        resolve_engine_bin(args.engine_bin.clone(), install_profile, Some(&state_dir))?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
     crate::dir_guard::ensure_data_dir_for_state(
         &data_dir,
@@ -206,7 +208,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         WorkerOverrides {
             uplink: args.uplink_bin.as_ref(),
             infer: args.infer_bin.as_ref(),
-            engine: args.engine_bin.as_ref(),
+            engine: engine_bin.as_ref(),
             updater: args.updater_bin.as_ref(),
             proxy: args.proxy_bin.as_ref(),
         },
@@ -257,8 +259,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             slot.last_ladder_rung = child.ladder.rung();
             slot.child = Some(child);
         }
-    } else if is_protected {
-        crate::state_health::mark_engine_binary_missing(&state);
     }
 
     if let Some(ref updater_path) = workers.updater {

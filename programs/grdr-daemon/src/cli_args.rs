@@ -21,6 +21,10 @@ pub(crate) enum DaemonError {
     InitFailed(String),
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
+    #[error(
+        "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
+    )]
+    EngineMissing(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
