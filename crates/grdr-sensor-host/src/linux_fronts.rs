@@ -79,7 +79,7 @@ impl SessionLookup {
 }
 
 impl FrontThread {
-    fn spawn(body: impl FnOnce(&AtomicBool) + Send + 'static) -> Self {
+    pub(crate) fn spawn(body: impl FnOnce(&AtomicBool) + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         Self {
