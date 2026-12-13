@@ -38,6 +38,7 @@ grdr-jobs = { workspace = true }
 grdr-lake = { workspace = true }
 grdr-messages = { workspace = true }
 grdr-model = { workspace = true }
+grdr-os-clock = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-proto = { workspace = true }
@@ -76,7 +77,6 @@ zeroize = { workspace = true }
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
-grdr-os-clock = { workspace = true }
 grdr-uplink = { path = "../grdr-uplink" }
 rcgen = { workspace = true }
 

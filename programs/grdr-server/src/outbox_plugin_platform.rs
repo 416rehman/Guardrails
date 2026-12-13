@@ -230,11 +230,10 @@ async fn connect_peer_verified_ipc(
                         .ok_or_else(|| {
                             IntegrationError::PluginTransport("current uid unavailable".into())
                         })?;
-                    let peer_hold = grdr_peer_os::unix_peer::read_unix_socket_peer(
-                        link.borrowed_fd(),
-                        grdr_peer_os::unix_peer::UnixConnectStamp::default(),
-                    )
-                    .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+                    let stamp = unix_connect_stamp()?;
+                    let peer_hold =
+                        grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
+                            .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
                     if peer_hold.claims.uid != my_uid {
                         return Err(IntegrationError::PluginTransport(
                             "unix peer uid mismatch".into(),
@@ -293,6 +292,27 @@ async fn connect_peer_verified_ipc(
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn unix_connect_stamp() -> Result<grdr_peer_os::unix_peer::UnixConnectStamp, IntegrationError> {
+    use grdr_os_clock::{Clock as _, SystemClock};
+
+    let clock = SystemClock::new();
+    let boot_uptime = clock
+        .boot_uptime()
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+    let boot_uptime_ms = u64::try_from(boot_uptime.as_millis())
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+    let wall_now = clock
+        .now_wall()
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+    let wall_unix_us = u64::try_from(wall_now.as_microsecond())
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+    Ok(grdr_peer_os::unix_peer::UnixConnectStamp {
+        boot_uptime_ms,
+        wall_unix_us,
+    })
 }
 
 #[cfg(windows)]

@@ -2736,6 +2736,7 @@ dependencies = [
  "grdr-export",
  "grdr-ipc-os",
  "grdr-model",
+ "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
