@@ -115,17 +115,29 @@ pub(crate) fn validate_decide_control_point(
 ) -> Result<(), String> {
     let cp = WireControlPoint::from_wire_i32(req.control_point);
     let sibling_candidates: &[&str] = match cp {
-        Some(WireControlPoint::Hook | WireControlPoint::PostHook) => return Ok(()),
+        Some(WireControlPoint::Hook | WireControlPoint::PostHook | WireControlPoint::Connector) => {
+            return Ok(());
+        }
         Some(WireControlPoint::Sensor | WireControlPoint::Unspecified) | None => {
             return Err(
                 "GRDR-DAEM-0004: sensor or unspecified decisions require the dedicated sensor path"
                     .into(),
             );
         }
-        Some(WireControlPoint::McpBroker) => &["grdr-mcp"],
+        Some(WireControlPoint::McpBroker) => {
+            if !crate::decision_outcome::proxy_payload_is_mediated(req) {
+                return Ok(());
+            }
+            &["grdr-mcp"]
+        }
+        Some(WireControlPoint::Gateway) => {
+            if !crate::decision_outcome::proxy_payload_is_mediated(req) {
+                return Ok(());
+            }
+            &["grdr-acp"]
+        }
         Some(WireControlPoint::Proxy) => &["grdr-proxy"],
         Some(WireControlPoint::Sandbox) => &["grdr-run"],
-        Some(WireControlPoint::Gateway) => &["grdr-acp"],
         Some(WireControlPoint::Browser) => &["grdr-browser", "grdr"],
     };
 
@@ -751,7 +763,11 @@ mod tests {
             exes,
         });
 
-        for cp in [WireControlPoint::Hook, WireControlPoint::PostHook] {
+        for cp in [
+            WireControlPoint::Hook,
+            WireControlPoint::PostHook,
+            WireControlPoint::Connector,
+        ] {
             let req = DecideRequestFrame {
                 control_point: cp as i32,
                 ..Default::default()
@@ -761,10 +777,9 @@ mod tests {
         for cp in [
             WireControlPoint::Unspecified,
             WireControlPoint::Sensor,
-            WireControlPoint::Gateway,
             WireControlPoint::Sandbox,
             WireControlPoint::Proxy,
-            WireControlPoint::McpBroker,
+            WireControlPoint::Browser,
         ] {
             let req = DecideRequestFrame {
                 control_point: cp as i32,
@@ -772,6 +787,38 @@ mod tests {
             };
             let err = validate_decide_control_point(&guard, &req, &caller).unwrap_err();
             assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
+        }
+        for (wire_cp, model_cp) in [
+            (WireControlPoint::Gateway, grdr_model::ControlPoint::Gateway),
+            (
+                WireControlPoint::McpBroker,
+                grdr_model::ControlPoint::McpBroker,
+            ),
+        ] {
+            let mediated_attempt = grdr_model::ActionAttempt {
+                session_id: "sess-mediated-spoof".into(),
+                control_point: model_cp,
+                provenance: grdr_model::ProvenanceSource::Mediated,
+                ..Default::default()
+            };
+            let mediated_req = DecideRequestFrame {
+                session_id: "sess-mediated-spoof".into(),
+                control_point: wire_cp as i32,
+                raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
+                ..Default::default()
+            };
+            let err = validate_decide_control_point(&guard, &mediated_req, &caller).unwrap_err();
+            assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
+
+            let unmediated_req = DecideRequestFrame {
+                control_point: wire_cp as i32,
+                ..Default::default()
+            };
+            assert!(validate_decide_control_point(&guard, &unmediated_req, &caller).is_ok());
+            assert_eq!(
+                crate::decision_outcome::effective_control_point(&unmediated_req),
+                WireControlPoint::Hook
+            );
         }
 
         drop(guard);
@@ -1001,7 +1048,7 @@ mod tests {
         let bad_cp_resp = eval(
             &parent_caller,
             &DecideRequestFrame {
-                control_point: WireControlPoint::Gateway as i32,
+                control_point: WireControlPoint::Sandbox as i32,
                 ..parent_req
             },
         );

@@ -6,7 +6,20 @@
 
 use std::collections::BTreeMap;
 
+use grdr_model::ProvenanceSource;
+
 use crate::messages::{WireActionClass, WireControlPoint, WireVerdict};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum WireProvenanceSource {
+    Unspecified = 0,
+    Unverified = 1,
+    Claimed = 2,
+    Observed = 3,
+    Mediated = 4,
+    Reconciled = 5,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct EngineForwardFrame {
@@ -47,23 +60,26 @@ pub struct EngineForwardFrame {
     /// `Restricted`: caller working directory, used to resolve relative targets.
     #[prost(string, tag = "16")]
     pub cwd: String,
-    #[prost(string, tag = "17")]
-    pub resolved_root_session: String,
+    // grdr:allow-s4 prost enum wire representation backed by WireProvenanceSource
+    #[prost(enumeration = "WireProvenanceSource", tag = "17")]
+    pub provenance: i32,
     #[prost(string, tag = "18")]
-    pub claimed_session_id: String,
+    pub resolved_root_session: String,
     #[prost(string, tag = "19")]
-    pub parent_session_id: String,
+    pub claimed_session_id: String,
     #[prost(string, tag = "20")]
+    pub parent_session_id: String,
+    #[prost(string, tag = "21")]
     pub caller_principal: String,
-    #[prost(uint32, optional, tag = "21")]
-    pub os_logon_session_id: Option<u32>,
     #[prost(uint32, optional, tag = "22")]
+    pub os_logon_session_id: Option<u32>,
+    #[prost(uint32, optional, tag = "23")]
     pub peer_pid: Option<u32>,
-    #[prost(uint64, optional, tag = "23")]
+    #[prost(uint64, optional, tag = "24")]
     pub peer_started_at_ticks: Option<u64>,
-    #[prost(string, tag = "24")]
+    #[prost(string, tag = "25")]
     pub peer_boot_id: String,
-    #[prost(bool, tag = "25")]
+    #[prost(bool, tag = "26")]
     pub session_claim_mismatch: bool,
 }
 
@@ -160,4 +176,34 @@ pub struct UpdaterEventFrame {
     pub error_code: String,
     #[prost(string, tag = "8")]
     pub detail: String,
+}
+
+impl WireProvenanceSource {
+    #[must_use]
+    pub fn from_wire_i32(raw: i32) -> Option<Self> {
+        Self::try_from(raw).ok().filter(|v| *v != Self::Unspecified)
+    }
+
+    #[must_use]
+    pub const fn from_model(src: ProvenanceSource) -> Self {
+        match src {
+            ProvenanceSource::Unverified => Self::Unverified,
+            ProvenanceSource::Claimed => Self::Claimed,
+            ProvenanceSource::Observed => Self::Observed,
+            ProvenanceSource::Mediated => Self::Mediated,
+            ProvenanceSource::Reconciled => Self::Reconciled,
+        }
+    }
+
+    #[must_use]
+    pub const fn to_model(self) -> Option<ProvenanceSource> {
+        match self {
+            Self::Unspecified => None,
+            Self::Unverified => Some(ProvenanceSource::Unverified),
+            Self::Claimed => Some(ProvenanceSource::Claimed),
+            Self::Observed => Some(ProvenanceSource::Observed),
+            Self::Mediated => Some(ProvenanceSource::Mediated),
+            Self::Reconciled => Some(ProvenanceSource::Reconciled),
+        }
+    }
 }

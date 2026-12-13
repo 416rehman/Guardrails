@@ -191,7 +191,7 @@ impl OnlineKeySet {
 
     fn unwrap_kek(&self, port: &dyn KeyPort) -> Result<AesKey, KeyError> {
         if self.kek.backend != port.backend() || self.kek.key_ref != port.key_ref() {
-            return Err(crate::foreign_key());
+            return Err(crate::foreign_key_error());
         }
         let binding_org = deployment_binding_org(&self.deployment_id);
         let binding = RootBinding {

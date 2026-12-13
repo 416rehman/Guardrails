@@ -275,6 +275,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: String::new(),
             raw_payload: Vec::new(),
+            ..Default::default()
         }
     }
 

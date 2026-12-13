@@ -25,7 +25,7 @@ use grdr_store_local::{PersistedDaemonSnapshot, StoredReceiptOwner, StoredSessio
 use grdr_wire::limits::EmbeddedLimits;
 use jiff::Timestamp;
 
-use crate::types::{CallerPrincipal, Containment, DaemonData, ReceiptOwner};
+use crate::types::{CallerPrincipal, Containment, DaemonData, DecisionOrigin, ReceiptOwner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionOwnerLimits {
@@ -147,6 +147,11 @@ impl SessionOwners {
             .is_some_and(|owner| caller.may_use_grants_of(&owner.principal))
     }
 
+    #[must_use]
+    pub(crate) fn principal_of(&self, session_id: &str) -> Option<&CallerPrincipal> {
+        self.owners.get(session_id).map(|owner| &owner.principal)
+    }
+
     /// Claims refused since start because every claim in the way guarded an active fleet Grant.
     pub(crate) const fn refused_claims(&self) -> u64 {
         self.refused_claims
@@ -250,6 +255,83 @@ pub(crate) fn has_fleet_grant(
 
 /// The session and Receipt owners kept in `snap`, bounded by the configured limits and by the
 /// Receipts the snapshot still holds.
+pub(crate) fn parse_carried_proxy_principal(
+    req: &grdr_wire::messages::DecideRequestFrame,
+) -> Result<Option<CallerPrincipal>, ()> {
+    if req.session_owner_uid.is_none() && req.session_owner_windows_sid.is_none() {
+        return Ok(None);
+    }
+    if let Some(ref sid) = req.session_owner_windows_sid {
+        let trimmed = sid.trim();
+        if trimmed.is_empty()
+            || trimmed != sid
+            || trimmed == "S-1-5-7"
+            || trimmed == "S-1-5-32-546"
+            || trimmed.ends_with("-501")
+        {
+            return Err(());
+        }
+    }
+    Ok(Some(CallerPrincipal {
+        uid: req.session_owner_uid,
+        windows_sid: req.session_owner_windows_sid.clone(),
+        containment: Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
+    }))
+}
+
+pub(crate) fn resolve_grant_caller(
+    guard: &DaemonData,
+    req: &grdr_wire::messages::DecideRequestFrame,
+    origin: DecisionOrigin,
+    peer_caller: Option<&CallerPrincipal>,
+) -> Option<CallerPrincipal> {
+    if origin != DecisionOrigin::SupervisedProxy {
+        return peer_caller.cloned();
+    }
+    if !crate::decision::proxy_payload_is_mediated(req) {
+        return None;
+    }
+    let carried = parse_carried_proxy_principal(req).ok()?;
+    let peer_containment = peer_caller.map_or(Containment::Standard, |p| p.containment);
+    let session_owner = guard.session_owners.principal_of(&req.session_id);
+    match (guard.install_profile, carried) {
+        (grdr_model::InstallProfile::Protected, None) => None,
+        (grdr_model::InstallProfile::Protected, Some(attr)) => {
+            if let Some(so) = session_owner {
+                attr.same_account(so).then(|| so.clone())
+            } else {
+                Some(CallerPrincipal {
+                    containment: peer_containment,
+                    ..attr
+                })
+            }
+        }
+        (grdr_model::InstallProfile::User, Some(attr)) => {
+            if !peer_caller.is_some_and(|p| p.same_account(&attr)) {
+                return None;
+            }
+            if let Some(so) = session_owner {
+                attr.same_account(so).then(|| so.clone())
+            } else {
+                Some(CallerPrincipal {
+                    containment: peer_containment,
+                    ..attr
+                })
+            }
+        }
+        (grdr_model::InstallProfile::User, None) => {
+            let peer = peer_caller?;
+            if session_owner.is_some_and(|so| !peer.may_use_grants_of(so)) {
+                return None;
+            }
+            Some(peer.clone())
+        }
+    }
+}
+
 pub(crate) fn restore_owners(
     snap: Option<&PersistedDaemonSnapshot>,
 ) -> Result<(SessionOwners, Vec<ReceiptOwner>), String> {

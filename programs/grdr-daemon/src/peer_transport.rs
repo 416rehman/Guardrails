@@ -106,6 +106,7 @@ pub fn authenticate_accepted_stream(
     auth: &AuthContext,
     digest: &str,
     epoch: u64,
+    state: &crate::state::DaemonState,
 ) -> Result<
     (
         AuthenticatedChannel<PlatformChannelStream>,
@@ -187,6 +188,7 @@ pub fn authenticate_accepted_stream(
                 proc_hold,
             ))
         }),
+        state,
     );
     Ok((chan, info))
 }
@@ -291,6 +293,7 @@ pub fn authenticate_accepted_stream(
     auth: &AuthContext,
     digest: &str,
     epoch: u64,
+    state: &crate::state::DaemonState,
 ) -> Result<
     (
         AuthenticatedChannel<PlatformChannelStream>,
@@ -353,6 +356,7 @@ pub fn authenticate_accepted_stream(
         expected_started_at_ticks,
         None,
         grdr_peer_os::peer_hold::PeerProcessHold::from_unix(peer_hold).map(std::sync::Arc::new),
+        state,
     );
     Ok((chan, info))
 }

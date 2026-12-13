@@ -7,10 +7,10 @@
 use std::collections::BTreeMap;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, Finding, FindingClass, FindingLifecycle,
-    FindingSeverity, Grant, KillSwitchState,
+    ActionAttempt, ActionClass, Finding, FindingClass, FindingLifecycle, FindingSeverity, Grant,
+    KillSwitchState,
 };
-use grdr_wire::messages::{DecideRequestFrame, WireControlPoint};
+use grdr_wire::messages::DecideRequestFrame;
 use jiff::Timestamp;
 
 use crate::catalogue_guard::{CatalogueAgentSpec, agent_claim_matches_observed};
@@ -137,9 +137,9 @@ pub(crate) fn build_grant_attempt(
     action_class: ActionClass,
     now: Timestamp,
 ) -> ActionAttempt {
-    let control_point = WireControlPoint::from_wire_i32(req.control_point)
-        .and_then(WireControlPoint::to_model)
-        .unwrap_or(ControlPoint::Hook);
+    let claimed = resolved.map(|r| r.claimed_session_id.as_deref().unwrap_or(""));
+    let control_point =
+        crate::decision_outcome::effective_model_control_point_for_session(req, claimed);
     let resolved_target = grdr_wire::messages::decision_target(
         action_class,
         &req.target,

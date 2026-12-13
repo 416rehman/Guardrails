@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
+    ActionClass, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
     sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};
@@ -19,8 +19,7 @@ use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encod
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
-    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireControlPoint,
-    WireVerdict,
+    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -232,6 +231,7 @@ pub(crate) fn build_signed_receipt(
         grant_id,
         None,
         None,
+        crate::decision_outcome::effective_model_control_point(req),
         now,
     )
 }
@@ -249,6 +249,7 @@ pub(crate) fn build_signed_receipt_with_lineage(
     grant_id: Option<String>,
     claimed_session_id: Option<String>,
     root_session_id: Option<String>,
+    control_point: grdr_model::ControlPoint,
     now: Timestamp,
 ) -> Result<DecisionReceipt, String> {
     let model_verdict = match verdict {
@@ -274,9 +275,7 @@ pub(crate) fn build_signed_receipt_with_lineage(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: WireControlPoint::from_wire_i32(req.control_point)
-            .and_then(WireControlPoint::to_model)
-            .unwrap_or(ControlPoint::Hook),
+        control_point,
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -420,6 +419,10 @@ pub(crate) fn record_decision_audit_with_lineage(
     let redacted_reason = scrub_p8_text(&out.reason);
     let claimed_session = resolved.and_then(|r| r.claimed_session_id.clone());
     let root_session = resolved.map(|r| r.root_session_id.clone());
+    let control_point = crate::decision_outcome::effective_model_control_point_for_session(
+        req,
+        resolved.map(|r| r.claimed_session_id.as_deref().unwrap_or("")),
+    );
     let signed = build_signed_receipt_with_lineage(
         &guard.signing_key,
         &guard.device_id,
@@ -432,6 +435,7 @@ pub(crate) fn record_decision_audit_with_lineage(
         out.consumed_grant_ids.first().cloned(),
         claimed_session.clone(),
         root_session.clone(),
+        control_point,
         now,
     )?;
     guard
@@ -518,7 +522,7 @@ pub(crate) fn record_decision_audit_with_lineage(
 mod tests {
     use super::*;
     use grdr_model::{ApprovalGrade, Grant, GrantScope, InstallProfile};
-    use grdr_wire::messages::EngineResultFrame;
+    use grdr_wire::messages::{EngineResultFrame, WireControlPoint};
 
     use crate::decision_outcome::resolve_outcome;
     use crate::dir_guard::default_principal;
@@ -612,6 +616,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: "Bash".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
 
         // 1. Nonexistent grant_id claimed by engine must fail closed and enforce floor.
@@ -701,6 +706,7 @@ mod tests {
             emitted_mono_ms: 20,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         assert!(
             verify_matching_active_grant(
@@ -905,6 +911,7 @@ mod tests {
             emitted_mono_ms: 15,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         {
             let mut guard = state.inner.lock().expect("lock for consume");
@@ -1079,6 +1086,7 @@ mod tests {
                 emitted_mono_ms: 10,
                 tool_name: "Read".to_owned(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             };
             let outcome = resolve_outcome(
                 &mut guard,

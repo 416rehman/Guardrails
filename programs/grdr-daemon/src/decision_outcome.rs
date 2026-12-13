@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_fastpath::FastVerdict;
+use grdr_model::{ControlPoint, ProvenanceSource};
 use grdr_wire::messages::{
-    DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireVerdict,
+    DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireControlPoint, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -199,9 +200,11 @@ pub(crate) fn resolve_outcome_with_lineage(
             approval: None,
         },
         Err(EngineMiss::Unavailable(err_reason)) => {
+            let claimed = resolved.map(|r| r.claimed_session_id.as_deref().unwrap_or(""));
+            let effective_cp = effective_control_point_for_session(req, claimed);
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
-                req.control_point,
+                effective_cp as i32,
                 &req.agent,
                 &req.target,
                 &req.command_line,
@@ -233,4 +236,200 @@ pub(crate) fn resolve_outcome_with_lineage(
             }
         }
     }
+}
+
+pub(crate) fn validate_control_point_for_origin(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> Result<(), String> {
+    if (req.session_owner_uid.is_some() || req.session_owner_windows_sid.is_some())
+        && origin != DecisionOrigin::SupervisedProxy
+    {
+        return Err(
+            "GRDR-DAEM-0004: session owner attribution requires the daemon-supervised proxy peer"
+                .into(),
+        );
+    }
+    if crate::session_owners::parse_carried_proxy_principal(req).is_err() {
+        return Err("GRDR-DAEM-0004: invalid session owner attribution".into());
+    }
+    let control_point = req.control_point;
+    if control_point == WireControlPoint::Sensor as i32
+        && !matches!(
+            origin,
+            DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor
+        )
+    {
+        return Err("GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into());
+    }
+    if control_point == WireControlPoint::Proxy as i32 && origin != DecisionOrigin::SupervisedProxy
+    {
+        return Err(
+            "GRDR-DAEM-0022: proxy decisions require the daemon-supervised proxy peer".into(),
+        );
+    }
+    if origin == DecisionOrigin::SupervisedProxy
+        && !matches!(
+            WireControlPoint::try_from(control_point),
+            Ok(WireControlPoint::Proxy
+                | WireControlPoint::McpBroker
+                | WireControlPoint::Gateway
+                | WireControlPoint::Connector)
+        )
+    {
+        return Err(
+            "GRDR-DAEM-0022: supervised proxy peer may only request proxy, gateway, broker, or connector control points"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn parse_proxy_attempt_with_provenance(
+    req: &DecideRequestFrame,
+    provenance: ProvenanceSource,
+    claimed_session_id: Option<&str>,
+) -> Option<grdr_model::ActionAttempt> {
+    if req.raw_payload.is_empty() {
+        return None;
+    }
+    let expected_cp =
+        WireControlPoint::from_wire_i32(req.control_point).and_then(WireControlPoint::to_model)?;
+    if !matches!(
+        expected_cp,
+        ControlPoint::Proxy | ControlPoint::McpBroker | ControlPoint::Gateway
+    ) {
+        return None;
+    }
+    let attempt = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload).ok()?;
+    let cp_matches = attempt.control_point == expected_cp
+        || (provenance == ProvenanceSource::Claimed
+            && attempt.control_point == ControlPoint::Connector);
+    let expected_session = claimed_session_id.unwrap_or(req.session_id.as_str());
+    (attempt.provenance == provenance && cp_matches && attempt.session_id == expected_session)
+        .then_some(attempt)
+}
+
+fn parse_mediated_proxy_attempt(
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> Option<grdr_model::ActionAttempt> {
+    parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated, claimed_session_id)
+}
+
+pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
+    parse_mediated_proxy_attempt(req, None).is_some()
+}
+
+fn proxy_payload_is_claimed(req: &DecideRequestFrame, claimed_session_id: Option<&str>) -> bool {
+    parse_proxy_attempt_with_provenance(req, ProvenanceSource::Claimed, claimed_session_id)
+        .is_some()
+}
+
+pub(crate) fn effective_control_point(req: &DecideRequestFrame) -> WireControlPoint {
+    effective_control_point_for_session(req, None)
+}
+
+pub(crate) fn effective_control_point_for_session(
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> WireControlPoint {
+    let parsed =
+        WireControlPoint::from_wire_i32(req.control_point).unwrap_or(WireControlPoint::Hook);
+    if matches!(
+        parsed,
+        WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway
+    ) && parse_mediated_proxy_attempt(req, claimed_session_id).is_none()
+    {
+        return if proxy_payload_is_claimed(req, claimed_session_id) {
+            WireControlPoint::Connector
+        } else {
+            WireControlPoint::Hook
+        };
+    }
+    parsed
+}
+
+#[cfg(test)]
+pub(crate) fn effective_model_control_point(req: &DecideRequestFrame) -> ControlPoint {
+    effective_control_point(req)
+        .to_model()
+        .unwrap_or(ControlPoint::Hook)
+}
+
+pub(crate) fn effective_model_control_point_for_session(
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> ControlPoint {
+    effective_control_point_for_session(req, claimed_session_id)
+        .to_model()
+        .unwrap_or(ControlPoint::Hook)
+}
+
+pub(crate) fn verified_provenance_for_request(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> ProvenanceSource {
+    if matches!(
+        origin,
+        DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor
+    ) {
+        return ProvenanceSource::Observed;
+    }
+    match WireControlPoint::from_wire_i32(req.control_point) {
+        Some(WireControlPoint::Hook | WireControlPoint::PostHook | WireControlPoint::Connector) => {
+            ProvenanceSource::Claimed
+        }
+        Some(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway) => {
+            if proxy_payload_is_mediated(req) {
+                ProvenanceSource::Mediated
+            } else if proxy_payload_is_claimed(req, None) {
+                ProvenanceSource::Claimed
+            } else {
+                ProvenanceSource::Unverified
+            }
+        }
+        _ => ProvenanceSource::Unverified,
+    }
+}
+
+pub(crate) fn origin_may_spend_grants(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
+    match origin {
+        DecisionOrigin::Interactive => true,
+        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(req),
+        DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => false,
+    }
+}
+
+pub(crate) fn extract_trusted_proxy_attributes(
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+) -> BTreeMap<String, String> {
+    const ALLOWED_KEYS: &[&str] = &[
+        "content.secret",
+        "content.secret.rule",
+        "cloud.verified",
+        "cloud.provider",
+        "cloud.account",
+        "cloud.project",
+        "tenant.verified",
+        "tenant.provider",
+        "tenant.id",
+        "github.owner",
+    ];
+    let mut out = BTreeMap::new();
+    if origin != DecisionOrigin::SupervisedProxy
+        || req.control_point != WireControlPoint::Proxy as i32
+    {
+        return out;
+    }
+    let Some(attempt) = parse_mediated_proxy_attempt(req, None) else {
+        return out;
+    };
+    for (k, v) in attempt.attributes {
+        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
+            out.insert(k, v);
+        }
+    }
+    out
 }

@@ -60,6 +60,7 @@ pub(crate) fn decide_request_frame(
             emitted_mono_ms,
             tool_name: String::new(),
             raw_payload: Vec::new(),
+            ..Default::default()
         }),
     )
 }

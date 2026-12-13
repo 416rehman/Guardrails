@@ -19,7 +19,7 @@ pub use crate::decision_target::{decision_target, resolved_decision_target};
 pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
-    UpdaterCommandFrame, UpdaterEventFrame,
+    UpdaterCommandFrame, UpdaterEventFrame, WireProvenanceSource,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
@@ -34,6 +34,7 @@ pub enum WireControlPoint {
     Sensor = 6,
     Browser = 7,
     Gateway = 8,
+    Connector = 9,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
@@ -222,6 +223,12 @@ pub struct DecideRequestFrame {
     /// `Restricted`: bounded raw hook stdin payload for daemon-side inspection.
     #[prost(bytes = "vec", tag = "14")]
     pub raw_payload: Vec<u8>,
+    /// `LogSafe`: optional POSIX user id attributed by the supervised proxy.
+    #[prost(optional, uint32, tag = "15")]
+    pub session_owner_uid: Option<u32>,
+    /// `LogSafe`: optional Windows security id attributed by the supervised proxy.
+    #[prost(optional, string, tag = "16")]
+    pub session_owner_windows_sid: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -436,6 +443,7 @@ impl WireControlPoint {
             Self::Sensor => Some(ControlPoint::Sensor),
             Self::Browser => Some(ControlPoint::Browser),
             Self::Gateway => Some(ControlPoint::Gateway),
+            Self::Connector => Some(ControlPoint::Connector),
         }
     }
 }
