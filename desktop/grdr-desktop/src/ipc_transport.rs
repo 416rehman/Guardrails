@@ -48,11 +48,15 @@ pub fn detect_hostname() -> String {
 pub fn detect_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
-            .into_iter()
-            .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
-        {
+        let scm_hit = grdr_wire::windows_identity::declared_scm_probe_names().is_ok_and(|names| {
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            grdr_peer_os::win_peer::probe_scm_services(&refs)
+                .into_iter()
+                .any(|p| p.is_some())
+        });
+        let data_hit = grdr_wire::data_dirs::data_dirs(Profile::Protected)
+            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
+        if scm_hit || data_hit {
             return InstallProfile::Protected;
         }
     }
@@ -230,7 +234,11 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let scm_names = grdr_wire::windows_identity::declared_scm_probe_names()?;
+    #[cfg(windows)]
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| format!("local daemon unreachable ({e})"))?;
@@ -250,7 +258,7 @@ pub fn send_local_command(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| format!("read Windows peer claims: {e}"))?;
@@ -334,11 +342,7 @@ pub fn send_local_command(
 fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, String> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()
@@ -371,4 +375,44 @@ fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, Stri
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_client_policy_uses_declared_daemon_sids_only() {
+        let policy = client_identity_policy(Profile::Protected).expect("protected policy");
+        #[cfg(windows)]
+        {
+            let expected = grdr_wire::windows_identity::protected_daemon_expected_sids()
+                .expect("declared daemon sids");
+            assert_eq!(policy.expected_windows_sids, expected);
+            assert!(
+                !policy
+                    .expected_windows_sids
+                    .contains(&"S-1-5-19".to_owned())
+            );
+            assert!(
+                !policy
+                    .expected_windows_sids
+                    .contains(&"S-1-5-20".to_owned())
+            );
+        }
+        #[cfg(not(windows))]
+        assert!(policy.expected_windows_sids.is_empty());
+    }
+
+    #[test]
+    fn protected_windows_probe_uses_declared_brand_data_dir_and_scm_names() {
+        let dirs = grdr_wire::data_dirs::data_dirs(Profile::Protected).expect("data_dirs");
+        #[cfg(windows)]
+        assert_eq!(dirs.data_dir, PathBuf::from(r"C:\ProgramData\grdr"));
+        #[cfg(not(windows))]
+        assert!(dirs.data_dir.to_string_lossy().contains("grdr"));
+        let scm_names =
+            grdr_wire::windows_identity::declared_scm_probe_names().expect("scm probe names");
+        assert_eq!(scm_names.first().map(String::as_str), Some("grdr-daemon"));
+    }
 }
