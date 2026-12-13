@@ -25,6 +25,7 @@ const VALID_SID_TYPES = new Set(["none", "unrestricted", "restricted"]);
 const VALID_START_TYPES = new Set(["auto", "demand", "disabled"]);
 const VALID_DIR_ACLS = new Set(["generic_all", "read"]);
 const REGISTRY_HKLM_PREFIX = /^HKLM\\/i;
+const BRAND_KEY_RE = /^[A-Za-z0-9_-]+$/;
 
 function xmlAttr(value) {
   return String(value)
@@ -98,7 +99,11 @@ function stripTomlComment(line) {
 }
 
 function parseBrandToml(raw) {
-  const sections = { identity: {}, display: {}, os_identity: {} };
+  const sections = new Map([
+    ["identity", new Map()],
+    ["display", new Map()],
+    ["os_identity", new Map()],
+  ]);
   let section = "";
   for (const rawLine of raw.split(/\r?\n/)) {
     const trimmed = stripTomlComment(rawLine).trim();
@@ -107,16 +112,17 @@ function parseBrandToml(raw) {
       section = trimmed.slice(1, -1).trim();
       continue;
     }
-    const target = sections[section];
+    const target = sections.get(section);
     if (!target) continue;
     const eq = trimmed.indexOf("=");
     if (eq === -1) continue;
     const key = trimmed.slice(0, eq).trim();
+    if (!BRAND_KEY_RE.test(key)) continue;
     const rhs = trimmed.slice(eq + 1).trim();
     if (rhs.startsWith('"') && rhs.endsWith('"')) {
-      target[key] = JSON.parse(rhs);
+      target.set(key, JSON.parse(rhs));
     } else if (rhs.startsWith("'") && rhs.endsWith("'")) {
-      target[key] = rhs.slice(1, -1);
+      target.set(key, rhs.slice(1, -1));
     }
   }
   return sections;
@@ -205,8 +211,8 @@ function stripHklmRoot(registryKey) {
   return String(registryKey).replace(REGISTRY_HKLM_PREFIX, "");
 }
 
-function requireBrandField(obj, sectionName, key) {
-  const value = obj?.[key];
+function requireBrandField(sectionMap, sectionName, key) {
+  const value = sectionMap?.get(key);
   if (!value) {
     throw new Error(`brand.toml missing ${sectionName}.${key}`);
   }
@@ -215,17 +221,17 @@ function requireBrandField(obj, sectionName, key) {
 
 export function generateIncludes(brandPath, servicesPath, outDir) {
   const brand = parseBrandToml(readFileSync(brandPath, "utf8"));
-  const identity = brand.identity;
-  const display = brand.display;
-  const osId = brand.os_identity;
+  const identity = brand.get("identity");
+  const display = brand.get("display");
+  const osId = brand.get("os_identity");
   const decl = JSON.parse(readFileSync(servicesPath, "utf8"));
 
-  const productName = identity.product_name || display.name;
+  const productName = identity?.get("product_name") || display?.get("name");
   if (!productName) {
     throw new Error("brand.toml missing identity.product_name");
   }
   const productShortName = requireBrandField(identity, "identity", "short_name");
-  const manufacturer = identity.publisher || display.vendor;
+  const manufacturer = identity?.get("publisher") || display?.get("vendor");
   if (!manufacturer) {
     throw new Error("brand.toml missing identity.publisher");
   }
@@ -234,10 +240,11 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
   const windowsMsiUpgradeCode = requireBrandField(osId, "os_identity", "windows_msi_upgrade_code");
 
   const compactProductId = productName.replace(/[^A-Za-z0-9]/g, "");
-  const windowsProductRegistryKey = osId.windows_product_registry_key
-    ? stripHklmRoot(osId.windows_product_registry_key)
+  const rawProductRegistryKey = osId?.get("windows_product_registry_key");
+  const windowsProductRegistryKey = rawProductRegistryKey
+    ? stripHklmRoot(rawProductRegistryKey)
     : "SOFTWARE\\" + compactProductId;
-  const windowsTrayRunName = osId.windows_tray_run_name || compactProductId + "Tray";
+  const windowsTrayRunName = osId?.get("windows_tray_run_name") || compactProductId + "Tray";
   const wslPlugin = decl.wsl_plugin ?? {};
   const windowsWslPluginDll = wslPlugin.dll_name;
   const windowsWslPluginRegistryKey = wslPlugin.registry_key
@@ -273,12 +280,12 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
   const coreDataDirAces = [];
   const coreStateDirAces = [];
   const proxyDataDirAces = [];
-  const filesAndBodies = {
-    "grdr-services.wxi": defines,
-    "core-datadir-aces.wxi": coreDataDirAces,
-    "core-statedir-aces.wxi": coreStateDirAces,
-    "proxy-datadir-aces.wxi": proxyDataDirAces,
-  };
+  const filesAndBodies = new Map([
+    ["grdr-services.wxi", defines],
+    ["core-datadir-aces.wxi", coreDataDirAces],
+    ["core-statedir-aces.wxi", coreStateDirAces],
+    ["proxy-datadir-aces.wxi", proxyDataDirAces],
+  ]);
   const resolvedRoles = new Set();
 
   for (const svc of services) {
@@ -339,21 +346,27 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
       }
     }
 
-    filesAndBodies[role + "-service-aces.wxi"] = serviceAcesFor(
-      serviceName,
-      daemonServiceName,
-      svc.service_dacl ?? {}
+    filesAndBodies.set(
+      role + "-service-aces.wxi",
+      serviceAcesFor(serviceName, daemonServiceName, svc.service_dacl ?? {})
     );
   }
 
   mkdirSync(outDir, { recursive: true });
   const written = [];
-  for (const [filename, lines] of Object.entries(filesAndBodies)) {
+  for (const [filename, lines] of filesAndBodies.entries()) {
     const target = join(outDir, filename);
     writeFileSync(target, xmlInclude(lines), "utf8");
     written.push(target);
   }
   return written;
+}
+
+function nextCliArg(argv, index, flag) {
+  if (index >= argv.length) {
+    throw new Error(`missing value for ${flag}`);
+  }
+  return resolve(argv[index]);
 }
 
 function parseCliArgs(argv) {
@@ -363,11 +376,11 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--brand") {
-      brand = resolve(argv[++i]);
+      brand = nextCliArg(argv, ++i, arg);
     } else if (arg === "--services") {
-      services = resolve(argv[++i]);
+      services = nextCliArg(argv, ++i, arg);
     } else if (arg === "--out-dir") {
-      outDir = resolve(argv[++i]);
+      outDir = nextCliArg(argv, ++i, arg);
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }

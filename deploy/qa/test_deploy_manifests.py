@@ -584,11 +584,17 @@ class DeployManifestTests(unittest.TestCase):
         ns = {"util": "http://wixtoolset.org/schemas/v4/wxs/util"}
         custom_brand = """
 schema = "grdr.brand.v1alpha1"
+[__proto__]
+polluted = "nope"
 [identity]
+__proto__ = "polluted"
+constructor = "polluted"
+prototype = "polluted"
 product_name = "Acme$Guard"
 short_name = "Acme"
 publisher = "Acme$(Corp)"
 [os_identity]
+__proto__ = "polluted"
 windows_daemon_service = "acme-daemon"
 windows_engine_service = "acme-engine"
 windows_uplink_service = "acme-uplink"
@@ -741,6 +747,24 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 [(el.get("Domain"), el.get("User")) for el in daemon_aces],
                 [(None, "SYSTEM"), (None, "Administrators"), ("NT SERVICE", "acme-daemon")],
             )
+
+            gen_uri = (ROOT / "deploy/packaging/wix/generate-services-wxi.mjs").as_uri()
+            probe = subprocess.run(
+                [
+                    "node",
+                    "--input-type=module",
+                    "-e",
+                    (
+                        f"import {{ generateIncludes }} from {json.dumps(gen_uri)};\n"
+                        f"generateIncludes({json.dumps(str(brand_path))}, {json.dumps(str(services_path))}, {json.dumps(str(out_dir / 'inproc'))});\n"
+                        "if (Object.prototype.polluted !== undefined) throw new Error('prototype polluted');\n"
+                    ),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(probe.returncode, 0)
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (
@@ -1261,10 +1285,17 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("$1$1", win_ps1)
 
     def test_embedded_rust_inputs_are_in_docker_build_context(self) -> None:
-        rules = parse_dockerignore_rules((ROOT / ".dockerignore").read_text("utf-8"))
+        dockerignore_files = (
+            ".dockerignore",
+            ".clusterfuzzlite/Dockerfile.dockerignore",
+        )
+        parsed_rules = {
+            rel: parse_dockerignore_rules((ROOT / rel).read_text("utf-8"))
+            for rel in dockerignore_files
+        }
         include_re = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*,?\s*\)')
         missing_files: list[str] = []
-        excluded_files: list[str] = []
+        excluded_files: dict[str, list[str]] = {rel: [] for rel in dockerignore_files}
         checked = 0
 
         for top in ("crates", "programs"):
@@ -1289,12 +1320,33 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     if not target.is_file():
                         missing_files.append(f"{rel_src} -> {rel_target}")
                         continue
-                    if not dockerignore_includes(rules, rel_target):
-                        excluded_files.append(f"{rel_src} -> {rel_target}")
+                    for rel_ignore, rules in parsed_rules.items():
+                        if not dockerignore_includes(rules, rel_target):
+                            excluded_files[rel_ignore].append(f"{rel_src} -> {rel_target}")
 
         self.assertGreater(checked, 0)
         self.assertEqual(missing_files, [], f"missing embedded targets: {missing_files}")
-        self.assertEqual(excluded_files, [], f"embedded targets excluded by .dockerignore: {excluded_files}")
+        for rel_ignore, entries in excluded_files.items():
+            self.assertEqual(entries, [], f"embedded targets excluded by {rel_ignore}: {entries}")
+
+        cfl_rules = parsed_rules[".clusterfuzzlite/Dockerfile.dockerignore"]
+        for idx, (negated, pat) in enumerate(cfl_rules):
+            if not negated:
+                continue
+            parts = pat.split("/")
+            for depth in range(1, len(parts)):
+                ancestor = "/".join(parts[:depth])
+                for prev_neg, prev_pat in cfl_rules[:idx]:
+                    if not prev_neg and prev_pat == ancestor:
+                        self.fail(
+                            f".clusterfuzzlite/Dockerfile.dockerignore prunes parent {ancestor!r} before !{pat}"
+                        )
+        for excluded in (
+            "deploy/packaging/windows/guardrails.admx",
+            "deploy/packaging/wix/Package.wxs",
+            "docs/ops/hosted-gate.md",
+        ):
+            self.assertFalse(dockerignore_includes(cfl_rules, excluded), f"unexpectedly included: {excluded}")
 
     def test_nfpm_workers_match_daemon_install_layout(self) -> None:
         workers = (
