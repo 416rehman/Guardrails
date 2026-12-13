@@ -145,13 +145,7 @@ fn response_limits() -> Result<EmbeddedLimits, WireError> {
 }
 
 /// A value safe to interpolate into a signature base and a quoted header parameter.
-#[must_use]
-pub fn is_valid_rfc9421_token(value: &str) -> bool {
-    !value.is_empty()
-        && !value
-            .bytes()
-            .any(|b| matches!(b, b'"' | b'\\') || b <= 0x20 || b >= 0x7f)
-}
+pub use grdr_schema::is_valid_rfc9421_token;
 
 /// RFC 9530 `Content-Digest` value (`sha-256=:<base64>:`).
 #[must_use]
