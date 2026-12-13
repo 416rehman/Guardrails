@@ -169,6 +169,7 @@ fn build_session(token: String, routes: BTreeMap<String, RouteUpstream>) -> Sess
         lifecycle: AgentLifecycle::Active,
         expected_phantom_tokens: BTreeMap::new(),
         routes,
+        session_owner: None,
     }
 }
 

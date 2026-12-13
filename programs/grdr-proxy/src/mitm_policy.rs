@@ -214,7 +214,7 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
     }
     attempt.summary = format!("tls.revocation={} {}", revocation.as_str(), attempt.summary);
 
-    let receipt = state.decision_client.decide(&attempt).await?;
+    let receipt = state.decide_action(&attempt).await?;
     let (final_verdict, sig_override) =
         resolve_sigv4_verdict(sigv4_present.as_ref(), receipt.verdict);
     if let Some(rule) = sig_override {
@@ -397,7 +397,7 @@ pub(crate) async fn run_content_and_taint_checks<C: ProxyDecisionClient + 'stati
             provenance: ProvenanceSource::Mediated,
             ..Default::default()
         };
-        let ui_receipt = state.decision_client.decide(&ui_attempt).await?;
+        let ui_receipt = state.decide_action(&ui_attempt).await?;
         if ui_receipt.verdict != Verdict::Allow {
             return Err(ProxyError::PolicyDenied(format!(
                 "GRDR-PROXY-0003: clipboard-write ui.act denied ({:?})",
@@ -570,6 +570,7 @@ mod tests {
             lifecycle: grdr_identity::AgentLifecycle::Active,
             expected_phantom_tokens: Default::default(),
             routes: Default::default(),
+            session_owner: None,
         };
         let now = Timestamp::now();
         run_content_and_taint_checks(
