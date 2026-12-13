@@ -43,6 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -99,6 +100,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -147,11 +149,50 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Verify grdr-kit-schema compiles for wasm32-unknown-unknown
+        run: cargo check --locked --target wasm32-unknown-unknown -p grdr-kit-schema
       - name: Verify contracts/upgrade-path.json matches lifecycle.toml
         run: cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
       - name: Verify FIPS crypto self-test across FIPS-enabled packages on Linux and Windows
         if: matrix.os != 'macos-26'
         run: cargo test -p grdr-crypto -p grdr -p grdr-daemon -p grdr-server -p grdr-updater --locked --features fips
+
+  pkcs11-softhsm:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    name: PKCS#11 helper against SoftHSM2 (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install SoftHSM2
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2
+      # The KeyPort contract, the killed-helper recovery and the refusals, through the
+      # helper against a real PKCS#11 token (design/21 K2, design/20 SoftHSM2 row).
+      - name: Test grdr-keys-pkcs11 against SoftHSM2
+        env:
+          GRDR_TEST_PKCS11_MODULE: /usr/lib/softhsm/libsofthsm2.so
+        run: cargo test -p grdr-keys-pkcs11 --locked -- --include-ignored
 
   postgres-live:
     needs: plan
@@ -297,6 +338,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -491,6 +533,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -533,6 +576,30 @@ jobs:
         run: |
           "$BUF_FOLDER/buf" --version
           "$OPENAPI_FOLDER/protoc-gen-connect-openapi" --version
+      - name: Check grdr.kit protobuf lint
+        env:
+          BUF_FOLDER: ${{ steps.buf.outputs.path }}
+        run: (cd contracts/proto && "$BUF_FOLDER/buf" lint --path grdr/kit)
+      - name: Check protobuf breaking changes
+        if: github.event_name == 'pull_request'
+        env:
+          BUF_FOLDER: ${{ steps.buf.outputs.path }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          merge_base="$(git merge-base HEAD "refs/remotes/origin/${BASE_REF}")"
+          base_dir=".buf-breaking-base.$$"
+          cleanup() { rm -rf "$base_dir"; }
+          trap cleanup EXIT
+          mkdir -p "$base_dir"
+          git archive --format=tar --output="$base_dir/base.tar" "$merge_base" contracts/proto
+          tar -xf "$base_dir/base.tar" -C "$base_dir"
+          (cd "$base_dir/contracts/proto" && "$BUF_FOLDER/buf" build --exclude-source-info -o "../../base.binpb")
+          (cd contracts/proto && "$BUF_FOLDER/buf" breaking --against "../../$base_dir/base.binpb")
+          if [ -n "$(git ls-tree -r --name-only "$merge_base" -- contracts/proto/grdr/kit)" ]; then
+            (cd contracts/proto && "$BUF_FOLDER/buf" breaking --config '{"version":"v2","modules":[{"path":"."}],"breaking":{"use":["FILE"]}}' --against "../../$base_dir/base.binpb" --path grdr/kit)
+          fi
 
   qa-e2e:
     needs: plan

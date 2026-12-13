@@ -158,7 +158,7 @@ groups = []
 home_roots = []
 package_ids = []
 [windows]
-services = []
+services = ["grdr-daemon", "grdr-proxy"]
 service_stop_timeout_ms = 30000
 service_stop_poll_ms = 250
 home_roots = []
@@ -675,7 +675,6 @@ fn delete_device_key_runs_after_tree_cleanup_and_persists_on_step_failure() {
 fn windows_uninstall_waits_for_services_to_stop_before_cleanup_and_device_key_deletion() {
     let mut m = machine(true);
     m.env.platform = PlatformKind::Windows;
-    m.env.manifest = manifest().expect("shipped manifest");
     let protected_dir = m.env.protected.as_ref().unwrap().data_dir.clone();
 
     let mut host = FakeHost::new();
@@ -840,7 +839,6 @@ fn non_windows_os_host_refuses_windows_scm_query() {
 fn windows_uninstall_preserves_device_key_if_msi_removal_fails() {
     let mut m = machine(true);
     m.env.platform = PlatformKind::Windows;
-    m.env.manifest = manifest().expect("shipped manifest");
     let mut host = FakeHost::new();
     host.registry_product_code = Some("{7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101}".to_owned());
     host.msi_exit_code = 1603;
@@ -857,7 +855,6 @@ fn windows_open_handle_in_data_dir_aborts_before_deleting_device_key() {
 
     let mut m = machine(true);
     m.env.platform = PlatformKind::Windows;
-    m.env.manifest = manifest().expect("shipped manifest");
     let locked_path = m
         .env
         .protected

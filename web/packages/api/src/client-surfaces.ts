@@ -20,6 +20,7 @@ import {
   normRetention,
   normReviewCluster,
   normReviewQueue,
+  normSettingSources,
   normTargetHealth,
   normWhyExplanation,
 } from "./normalize-surfaces";
@@ -39,6 +40,7 @@ import type {
   RetentionStateSummary,
   ReviewCluster,
   ReviewQueueResponse,
+  SettingValueSource,
   TargetHealthEntry,
   WhyExplanation,
 } from "./types-surfaces";
@@ -96,7 +98,7 @@ export const surfaceApi = {
     capture_level?: string;
     step_up?: boolean;
     step_up_token?: string;
-  }): Promise<RetentionStateSummary> => {
+  }): Promise<RetentionStateSummary & { setting_sources?: SettingValueSource[] }> => {
     const res = await connectConfirmedPost<Raw>(
       CONNECT_PATHS.updateCompliancePolicy,
       {
@@ -108,7 +110,9 @@ export const surfaceApi = {
       body.step_up ? "step-up" : "confirmed",
       body.step_up_token,
     );
-    return normRetention(rec(res.retention ?? res));
+    const sources = normSettingSources(res.settingSources ?? res.setting_sources);
+    const summary = normRetention(rec(res.retention ?? res));
+    return sources.length > 0 ? { ...summary, setting_sources: sources } : summary;
   },
 
   createLegalHold: async (body: {

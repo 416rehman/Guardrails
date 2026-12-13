@@ -203,6 +203,7 @@ pub async fn setup_protected_mitm_proxy_with_budget(
             lifecycle: AgentLifecycle::Active,
             expected_phantom_tokens: expected_phantom,
             routes,
+            session_owner: None,
         })?;
 
     let ceiling = model_class_ceiling("acct-ant", "api.anthropic.com");

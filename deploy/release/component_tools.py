@@ -17,8 +17,10 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS_REL = "deploy/release/components.toml"
+WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
+WIX_VAR_REF_RE = re.compile(r"\$\(var\.([A-Za-z0-9_]+)\)")
 REQUIRED_COMPONENT_FIELDS = (
     "package",
     "manifest_path",
@@ -393,7 +395,20 @@ def resolve_built_component_paths(
     return results
 
 
-def extract_wix_binaries(path: Path) -> set[str]:
+def load_wix_service_vars(root: Path = ROOT) -> dict[str, str]:
+    services_path = confine_repo_path(root, WINDOWS_SERVICES_REL)
+    if not services_path.is_file():
+        return {}
+    decl = json.loads(services_path.read_text("utf-8"))
+    wsl_plugin = decl.get("wsl_plugin", {})
+    dll_name = wsl_plugin.get("dll_name")
+    if not isinstance(dll_name, str) or not dll_name.strip():
+        raise ValueError(f"{WINDOWS_SERVICES_REL} missing wsl_plugin.dll_name")
+    return {"WindowsWslPluginDll": dll_name.strip()}
+
+
+def extract_wix_binaries(path: Path, wix_vars: dict[str, str] | None = None) -> set[str]:
+    resolved_vars = load_wix_service_vars(ROOT) if wix_vars is None else wix_vars
     tree = ET.parse(path)
     names: set[str] = set()
     for elem in tree.getroot().iter():
@@ -403,6 +418,11 @@ def extract_wix_binaries(path: Path) -> set[str]:
         if "$(var.BinDir)" not in src:
             continue
         leaf = src.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if leaf and resolved_vars:
+            leaf = WIX_VAR_REF_RE.sub(
+                lambda match: resolved_vars.get(match.group(1), match.group(0)),
+                leaf,
+            )
         if leaf:
             names.add(leaf)
     return names
@@ -440,9 +460,10 @@ def check_component_manifest_drift(
         else [confine_repo_path(root, p) for p in drift_cfg.get("nfpm_manifests", [])]
     )
 
+    wix_vars = load_wix_service_vars(root)
     referenced: set[str] = set()
     for wp in w_paths:
-        referenced |= extract_wix_binaries(wp)
+        referenced |= extract_wix_binaries(wp, wix_vars=wix_vars)
     for np in n_paths:
         referenced |= extract_nfpm_binaries(np)
 

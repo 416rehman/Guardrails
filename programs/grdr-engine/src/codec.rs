@@ -16,7 +16,8 @@ use grdr_model::{
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
-    EngineAuthoredRecord, EngineForwardFrame, WireActionClass, WireControlPoint, WireVerdict,
+    EngineAuthoredRecord, EngineForwardFrame, WireActionClass, WireControlPoint,
+    WireProvenanceSource, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -124,13 +125,15 @@ pub(crate) fn build_attempt(
 ) -> Result<ActionAttempt, EngineError> {
     let action_class = decode_action_class(fwd.action_class)?;
     let control_point = decode_control_point(fwd.control_point)?;
-    let resolved_target = grdr_wire::messages::decision_target(
+    let provenance = resolve_forward_provenance(control_point, fwd.provenance)?;
+    let resolved_target = grdr_wire::messages::resolved_decision_target(
         action_class,
         &fwd.target,
         &fwd.command_line,
         &fwd.summary,
+        &fwd.cwd,
     )
-    .to_owned();
+    .into_owned();
     let summary = if !fwd.summary.trim().is_empty() {
         fwd.summary.clone()
     } else if !fwd.tool_name.trim().is_empty() {
@@ -162,7 +165,7 @@ pub(crate) fn build_attempt(
         target: resolved_target,
         summary,
         timestamp: now,
-        provenance: ProvenanceSource::from_verified_source(control_point),
+        provenance,
         attributes: fwd.attributes.clone(),
         ..ActionAttempt::default()
     })
@@ -213,6 +216,41 @@ fn decode_control_point(raw: i32) -> Result<ControlPoint, EngineError> {
     WireControlPoint::from_wire_i32(raw)
         .and_then(WireControlPoint::to_model)
         .ok_or_else(|| EngineError::ProtocolError(format!("invalid WireControlPoint {raw}")))
+}
+
+fn resolve_forward_provenance(
+    control_point: ControlPoint,
+    raw_provenance: i32,
+) -> Result<ProvenanceSource, EngineError> {
+    let requested = match WireProvenanceSource::try_from(raw_provenance) {
+        Ok(WireProvenanceSource::Unspecified) => {
+            return Ok(match control_point {
+                ControlPoint::Sensor => ProvenanceSource::Observed,
+                ControlPoint::Hook | ControlPoint::Connector => ProvenanceSource::Claimed,
+                ControlPoint::Proxy
+                | ControlPoint::McpBroker
+                | ControlPoint::Gateway
+                | ControlPoint::Sandbox
+                | ControlPoint::Browser => ProvenanceSource::Unverified,
+            });
+        }
+        Ok(value) => value.to_model().ok_or_else(|| {
+            EngineError::ProtocolError(format!("invalid WireProvenanceSource {raw_provenance}"))
+        })?,
+        Err(_) => {
+            return Err(EngineError::ProtocolError(format!(
+                "invalid WireProvenanceSource {raw_provenance}"
+            )));
+        }
+    };
+    let ceiling = ProvenanceSource::from_verified_source(control_point);
+    Ok(
+        if requested == ceiling || requested.evidence_grade() < ceiling.evidence_grade() {
+            requested
+        } else {
+            ceiling
+        },
+    )
 }
 
 pub(crate) fn decode_and_verify_packs(
@@ -513,5 +551,59 @@ mod tests {
             overrides.get("grdr.det.core.r02.grdr-control-tamper"),
             Some(&Mode::Off)
         );
+    }
+
+    #[test]
+    fn build_attempt_preserves_explicit_provenance_without_promoting_proxy_claimed() {
+        let now = Timestamp::UNIX_EPOCH;
+        for wire_cp in [
+            WireControlPoint::Proxy,
+            WireControlPoint::McpBroker,
+            WireControlPoint::Gateway,
+        ] {
+            let claimed_fwd = EngineForwardFrame {
+                request_id: "req-claimed".to_owned(),
+                attempt_id: "att-claimed".to_owned(),
+                agent: "claude-code".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::DataFlow as i32,
+                session_id: "sess-1".to_owned(),
+                target: "otlp://traces/json".to_owned(),
+                provenance: WireProvenanceSource::Claimed as i32,
+                ..EngineForwardFrame::default()
+            };
+            let attempt = build_attempt(&claimed_fwd, "dev-1", "host", now).expect("claimed");
+            assert_eq!(attempt.provenance, ProvenanceSource::Claimed);
+
+            let unspecified_fwd = EngineForwardFrame {
+                provenance: WireProvenanceSource::Unspecified as i32,
+                ..claimed_fwd.clone()
+            };
+            let attempt =
+                build_attempt(&unspecified_fwd, "dev-1", "host", now).expect("unspecified");
+            assert_eq!(attempt.provenance, ProvenanceSource::Unverified);
+
+            let mediated_fwd = EngineForwardFrame {
+                provenance: WireProvenanceSource::Mediated as i32,
+                ..claimed_fwd
+            };
+            let attempt = build_attempt(&mediated_fwd, "dev-1", "host", now).expect("mediated");
+            assert_eq!(attempt.provenance, ProvenanceSource::Mediated);
+        }
+
+        let hook_escalation = EngineForwardFrame {
+            request_id: "req-hook".to_owned(),
+            attempt_id: "att-hook".to_owned(),
+            agent: "claude-code".to_owned(),
+            control_point: WireControlPoint::Connector as i32,
+            action_class: WireActionClass::DataFlow as i32,
+            session_id: "sess-1".to_owned(),
+            target: "otlp://traces/json".to_owned(),
+            provenance: WireProvenanceSource::Mediated as i32,
+            ..EngineForwardFrame::default()
+        };
+        let attempt = build_attempt(&hook_escalation, "dev-1", "host", now).expect("connector");
+        assert_eq!(attempt.control_point, ControlPoint::Connector);
+        assert_eq!(attempt.provenance, ProvenanceSource::Claimed);
     }
 }

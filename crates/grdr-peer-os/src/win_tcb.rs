@@ -183,10 +183,11 @@ pub(crate) fn resolve_system32_disk_path(
     Some(format!("{sys_norm}\\{leaf}"))
 }
 
-/// A service account: `SYSTEM`, `LocalService`, `NetworkService` or a service's own SID. A person's
-/// account is never one, and neither is a group such as `Administrators`.
+/// A Windows OS service account: `SYSTEM`, `LocalService`, `NetworkService` or a service's own
+/// SID. Used strictly to classify unopenable OS ancestors during lineage walks, never to grant
+/// Guardrails peer or ACL trust.
 pub(crate) fn is_service_account_sid(sid: &str) -> bool {
-    crate::tcp_peer::is_windows_service_account_sid(sid)
+    grdr_wire::windows_identity::DeclaredWindowsIdentities::is_windows_service_account_class(sid)
 }
 
 /// A process the caller could not open for a query counts as owned by a more privileged account

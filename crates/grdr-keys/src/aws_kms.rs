@@ -17,7 +17,7 @@ use grdr_ports::{
 
 use crate::aws_fault::{classify, key_state_failure, plain_state};
 use crate::cloud::{CloudFault, KmsCall, RotationWait, TransportFault, prove_binding};
-use crate::foreign_key;
+use crate::foreign_key_error;
 
 const ORG_CONTEXT: &str = "grdr:org";
 const VERSION_CONTEXT: &str = "grdr:kek_version";
@@ -158,7 +158,7 @@ impl<A: AwsKmsApi> KeyPort for AwsKms<A> {
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::AwsKms || wrapped.key_ref != self.key_ref {
-            return Err(foreign_key());
+            return Err(foreign_key_error());
         }
         let blob = B64
             .decode(wrapped.ciphertext.as_bytes())
@@ -193,7 +193,8 @@ impl<A: AwsKmsApi> KeyPort for AwsKms<A> {
             return Err(KeyError::unavailable(
                 "AWS KMS started rotating the key but did not finish within \
                  server.keys.kms_rotation_timeout_s.",
-                "The rotation finishes on its own in AWS KMS; rotate again once it has.",
+                "The rotation finishes on its own in AWS KMS; once it finishes, run \
+                 `grdr server keys rotate-root --rewrap-only` instead of starting another rotation.",
             ));
         }
         Ok(after.saturating_add(1))

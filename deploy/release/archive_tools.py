@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import io
 import json
 from pathlib import Path
 import shutil
@@ -56,16 +55,16 @@ def write_deterministic_tar(
     tar_path.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(tar_path, mode="w", format=tarfile.USTAR_FORMAT) as tf:
         for arc_name, src_path, mode in sorted(files, key=lambda item: item[0]):
-            data = src_path.read_bytes()
             info = tarfile.TarInfo(name=f"{top_dir}/{arc_name}")
-            info.size = len(data)
+            info.size = src_path.stat().st_size
             info.mtime = epoch
             info.mode = mode
             info.uid = 0
             info.gid = 0
             info.uname = ""
             info.gname = ""
-            tf.addfile(info, io.BytesIO(data))
+            with src_path.open("rb") as fh:
+                tf.addfile(info, fh)
 
 
 def write_reproducible_archive(
@@ -74,7 +73,11 @@ def write_reproducible_archive(
     top_dir: str,
     files: list[tuple[str, Path, int]],
     source_date_epoch: int,
+    *,
+    zstd_level: int = 19,
 ) -> None:
+    if isinstance(zstd_level, bool) or not isinstance(zstd_level, int) or not (1 <= zstd_level <= 19):
+        raise ValueError(f"zstd_level must be an integer between 1 and 19, got {zstd_level!r}")
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     ordered = sorted(files, key=lambda item: item[0])
     if fmt == "zip":
@@ -91,9 +94,37 @@ def write_reproducible_archive(
         with tempfile.TemporaryDirectory() as tmp:
             tar_tmp = Path(tmp) / f"{top_dir}.tar"
             write_deterministic_tar(tar_tmp, top_dir, ordered, source_date_epoch)
-            _run_zstd(["-q", "-f", "-19", "--threads=1", str(tar_tmp), "-o", str(archive_path)], "compress .tar.zst")
+            _run_zstd(
+                ["-q", "-f", f"-{zstd_level}", "--threads=1", str(tar_tmp), "-o", str(archive_path)],
+                "compress .tar.zst",
+            )
         return
     raise ValueError(f"unsupported reproducible archive format {fmt!r}")
+
+
+def _extract_tar_safely(tf: tarfile.TarFile, dest_dir: Path) -> None:
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(dest_dir, filter="data")
+        return
+    dest_resolved = dest_dir.resolve()
+    for member in tf.getmembers():
+        if member.name.startswith(("/", "\\")) or Path(member.name).is_absolute():
+            raise ValueError(f"tar member uses absolute path: {member.name}")
+        target = (dest_resolved / member.name).resolve()
+        if not target.is_relative_to(dest_resolved):
+            raise ValueError(f"tar member escapes target dir: {member.name}")
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if not member.isreg():
+            raise ValueError(f"tar member uses unsupported file type: {member.name}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        src = tf.extractfile(member)
+        if src is None:
+            raise ValueError(f"tar member unreadable: {member.name}")
+        with src, target.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        target.chmod(member.mode & 0o777)
 
 
 def unpack_archive(archive_path: Path, dest_dir: Path) -> Path:
@@ -113,11 +144,11 @@ def unpack_archive(archive_path: Path, dest_dir: Path) -> Path:
             tar_tmp = Path(tmp) / "unpacked.tar"
             _run_zstd(["-d", "-q", "-f", str(archive_path), "-o", str(tar_tmp)], "decompress .tar.zst")
             with tarfile.open(tar_tmp, mode="r:") as tf:
-                tf.extractall(dest_dir, filter="data")
+                _extract_tar_safely(tf, dest_dir)
         return dest_dir
     if name.endswith(".tar"):
         with tarfile.open(archive_path, mode="r:") as tf:
-            tf.extractall(dest_dir, filter="data")
+            _extract_tar_safely(tf, dest_dir)
         return dest_dir
     raise ValueError(f"unsupported archive extension for unpack: {name}")
 
@@ -348,6 +379,13 @@ def check_release_bundle_completeness(
         raise ValueError(f"unlisted extra files present in release dist directory: {extras}")
 
     required_bundle_files = ["release-manifest.json", "upgrade-path.json", "support-matrix.json"]
+    if any(
+        isinstance(entry, dict)
+        and entry.get("kind") == "user-archive"
+        and entry.get("os") == "linux"
+        for entry in artefacts
+    ):
+        required_bundle_files.append("install.sh")
     if require_signatures:
         required_bundle_files.extend([f"{n}.sigstore.json" for n in list(required_bundle_files)])
     for bname in required_bundle_files:

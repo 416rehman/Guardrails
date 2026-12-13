@@ -161,7 +161,7 @@ pub fn build_launch_plan_with_linux_snapshot(
 ) -> Result<(Command, PreparedLaunchPlan), RunError> {
     validate_launch_request(req)?;
 
-    let effective_strategy = resolve_effective_strategy(req);
+    let effective_strategy = resolve_effective_strategy(req)?;
     let mut allow_env = req.extra_allow_env.clone();
     for key in ["GRDR_SESSION_ID", "GRDR_RUN_STRATEGY", "GRDR_TOOL_CALL_ID"] {
         if !allow_env.iter().any(|existing| existing == key) {
@@ -335,22 +335,27 @@ fn compute_runtime_enforced_level(
     }
 }
 
-fn resolve_effective_strategy(req: &LaunchRequestSpec) -> ContainmentStrategy {
+fn resolve_effective_strategy(req: &LaunchRequestSpec) -> Result<ContainmentStrategy, RunError> {
     if req.strategy != ContainmentStrategy::Delegate {
-        return req.strategy;
+        return Ok(req.strategy);
     }
     if req.host_os == HostOsKind::MacOs {
-        return resolve_macos_delegate_strategy(&req.agent_name, req.agent_has_native_sandbox);
+        return Ok(resolve_macos_delegate_strategy(
+            &req.agent_name,
+            req.agent_has_native_sandbox,
+        ));
     }
-    if AgentCataloguePolicy::embedded()
-        .supports_delegation(&req.agent_name, req.agent_has_native_sandbox)
-    {
-        ContainmentStrategy::Delegate
-    } else if req.agent_has_native_sandbox {
-        ContainmentStrategy::WrapTools
-    } else {
-        ContainmentStrategy::WrapAgent
-    }
+    Ok(
+        if AgentCataloguePolicy::embedded()?
+            .supports_delegation(&req.agent_name, req.agent_has_native_sandbox)
+        {
+            ContainmentStrategy::Delegate
+        } else if req.agent_has_native_sandbox {
+            ContainmentStrategy::WrapTools
+        } else {
+            ContainmentStrategy::WrapAgent
+        },
+    )
 }
 
 fn build_platform_plan(
