@@ -16,8 +16,8 @@ use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, Syste
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalState, ControlPoint, Grant, GrantScope,
-    InstallProfile, KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource,
-    RuleMatch, SigningKeypairExt, Verdict, verify_receipt,
+    KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource, RuleMatch,
+    SigningKeypairExt, Verdict, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
