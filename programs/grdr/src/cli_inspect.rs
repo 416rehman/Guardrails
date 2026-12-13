@@ -103,29 +103,9 @@ pub fn default_data_dir() -> PathBuf {
     {
         return PathBuf::from(env_dir);
     }
-    if let Some(dirs) = grdr_wire::data_dirs::data_dirs(wire_profile) {
-        return dirs.data_dir;
-    }
-    #[cfg(windows)]
-    {
-        if wire_profile != grdr_wire::peer_auth::Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join("grdr").join("data");
-        }
-        PathBuf::from(r"C:\ProgramData\grdr\data")
-    }
-    #[cfg(not(windows))]
-    {
-        if wire_profile != grdr_wire::peer_auth::Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home).join(".local/state/grdr/data");
-        }
-        PathBuf::from("/var/lib/grdr")
-    }
+    grdr_wire::data_dirs::data_dirs(wire_profile)
+        .map(|dirs| dirs.data_dir)
+        .unwrap_or_default()
 }
 
 pub fn load_local_receipts(data_dir: &Path) -> Result<Vec<DecisionReceipt>, String> {

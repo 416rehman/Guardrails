@@ -8,13 +8,18 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import inspect
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
@@ -121,6 +126,9 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn("aarch64-apple-darwin", targets)
         self.assertIn("x86_64-pc-windows-msvc", targets)
         self.assertEqual(matrix["postgresql_major"], 18)
+        self.assertIn("claude-code", matrix["agents_tier1"])
+        self.assertIn("github-copilot", matrix["agents_tier1"])
+        self.assertNotIn("copilot-cli", matrix["agents_tier1"])
 
         hops = rt.compute_upgrade_hops("1.0.0", "1.5.2", lts_versions=["1.3.0"])
         self.assertEqual(hops, ["1.2.0", "1.3.0", "1.5.2"])
@@ -467,6 +475,35 @@ class ReleaseToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "grdr-fake-helper.exe"):
                 ct.check_component_manifest_drift(wix_paths=[bad_wxs])
 
+            unknown_var_wxs = tmp_path / "Package-unknown-var.wxs"
+            unknown_var_wxs.write_text(
+                orig_wxs.replace("$(var.WindowsWslPluginDll)", "$(var.UnknownWslPluginDll)"),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, re.escape("$(var.UnknownWslPluginDll)")):
+                ct.check_component_manifest_drift(wix_paths=[unknown_var_wxs])
+
+            fake_root = tmp_path / "repo"
+            for rel in (
+                "deploy/release/components.toml",
+                "deploy/packaging/wix/Package.wxs",
+                "deploy/packaging/deb/nfpm.yaml",
+                "deploy/packaging/deb/nfpm-server.yaml",
+                "deploy/packaging/rpm/nfpm.yaml",
+                "deploy/packaging/rpm/nfpm-server.yaml",
+                "deploy/packaging/windows/grdr-services.json",
+            ):
+                dst = fake_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
+            self.assertIn("grdr-wsl.dll", ct.check_component_manifest_drift(root=fake_root))
+            svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
+            svc_doc = json.loads(svc_path.read_text("utf-8"))
+            svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"
+            svc_path.write_text(json.dumps(svc_doc), "utf-8")
+            with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
+                ct.check_component_manifest_drift(root=fake_root)
+
     def test_sbom_merges_out_of_workspace_manifest_packages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -635,6 +672,382 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertNotIn(".tar.gz", release_yml)
         self.assertNotIn(".tar.gz", release_py)
         self.assertNotIn("github.com", release_py)
+
+    def test_homebrew_formula_renders_from_manifest_dist_and_brand(self) -> None:
+        brand = ct.load_brand_contract()
+        tpl_path = rt.ROOT / "deploy" / "packaging" / "homebrew" / "grdr.rb.in"
+        tpl = tpl_path.read_text("utf-8")
+        domain = str(brand["identity"]["domain"])
+        for forbidden in ("Guardrails", "grdr", 'sha256 "0', "0.4.2", "github.com", domain):
+            self.assertNotIn(forbidden, tpl, f"template must not hardcode {forbidden!r}")
+
+        arm_sha = "1" * 64
+        x64_sha = "2" * 64
+        arm_url = "https://github.com/416rehman/Guardrails/releases/download/v0.4.2/grdr-0.4.2-aarch64-apple-darwin-user.tar.zst"
+        x64_url = "https://github.com/416rehman/Guardrails/releases/download/v0.4.2/grdr-0.4.2-x86_64-apple-darwin-user.tar.zst"
+        base_manifest = {
+            "schema_version": "grdr.release-manifest.v1",
+            "bundle_version": "0.4.2",
+            "artefacts": [
+                {
+                    "name": "grdr-0.4.2-aarch64-apple-darwin-user.tar.zst",
+                    "kind": "user-archive",
+                    "os": "macos",
+                    "arch": "aarch64",
+                    "uri": arm_url,
+                    "sha256": arm_sha,
+                },
+                {
+                    "name": "grdr-0.4.2-x86_64-apple-darwin-user.tar.zst",
+                    "kind": "user-archive",
+                    "os": "macos",
+                    "arch": "x86_64",
+                    "uri": x64_url,
+                    "sha256": x64_sha,
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_file = tmp_path / "release-manifest.json"
+            manifest_file.write_text(json.dumps(base_manifest), "utf-8")
+            out_file = tmp_path / "tap" / "Formula" / "grdr.rb"
+
+            rc = rt.main(["homebrew-formula", "--manifest", str(manifest_file), "--out", str(out_file)])
+            self.assertEqual(rc, 0)
+            rendered = out_file.read_text("utf-8")
+            self.assertIn("class Grdr < Formula", rendered)
+            self.assertNotIn('version "', rendered)
+            self.assertIn(f'url "{arm_url}"', rendered)
+            self.assertIn(f'sha256 "{arm_sha}"', rendered)
+            self.assertIn(f'url "{x64_url}"', rendered)
+            self.assertIn(f'sha256 "{x64_sha}"', rendered)
+            self.assertIn(f'desc "{brand["identity"]["description"]}"', rendered)
+            self.assertIn(f'homepage "{brand["links"]["homepage"]}"', rendered)
+            self.assertIn('update_authority = "managed"', rendered)
+            self.assertIn('name macos: "homebrew.mxcl.grdr"', rendered)
+            self.assertIn('run [opt_bin/"grdr-daemon", "--profile", "user"]', rendered)
+            self.assertIn("run_at_load true", rendered)
+            self.assertIn("keep_alive successful_exit: false", rendered)
+            self.assertIn('log_path var/"log/grdr/daemon.log"', rendered)
+            self.assertIn('error_log_path var/"log/grdr/daemon.err.log"', rendered)
+            self.assertIn('working_dir "#{Dir.home}/Library/Application Support/grdr"', rendered)
+            self.assertIn("grdr uninstall", rendered)
+            self.assertNotIn("grdr install", rendered)
+            self.assertNotIn(".".join(("io", "guardrails")), rendered)
+
+            for missing_arch in ("aarch64", "x86_64"):
+                broken = {
+                    "schema_version": "grdr.release-manifest.v1",
+                    "bundle_version": "0.4.2",
+                    "artefacts": [a for a in base_manifest["artefacts"] if a["arch"] != missing_arch],
+                }
+                bad_file = tmp_path / f"missing-{missing_arch}.json"
+                bad_file.write_text(json.dumps(broken), "utf-8")
+                with self.assertRaisesRegex(ValueError, missing_arch):
+                    rt.render_homebrew_formula(bad_file)
+
+            alt_brand = tmp_path / "brand.toml"
+            alt_brand.write_text(
+                "\n".join(
+                    [
+                        "[identity]",
+                        'namespace = "acme-shield"',
+                        'product_name = "Acme Shield"',
+                        'description = "Enterprise endpoint guard for agentic workflows"',
+                        "[links]",
+                        'homepage = "https://acme-shield.example"',
+                        "[legal]",
+                        'licence = "Apache-2.0"',
+                    ]
+                )
+                + "\n",
+                "utf-8",
+            )
+            alt_dist = tmp_path / "dist.toml"
+            alt_dist.write_text(
+                "\n".join(
+                    [
+                        "[endpoints]",
+                        'release_origin = "https://downloads.acme-shield.example/releases"',
+                        "[registries]",
+                        'homebrew_tap = "acme/tools"',
+                    ]
+                )
+                + "\n",
+                "utf-8",
+            )
+            alt_manifest = {
+                "schema_version": "grdr.release-manifest.v1",
+                "bundle_version": "0.4.2",
+                "artefacts": [
+                    {
+                        "name": "acme-shield-0.4.2-aarch64-apple-darwin-user.tar.zst",
+                        "kind": "user-archive",
+                        "os": "macos",
+                        "arch": "aarch64",
+                        "uri": "v0.4.2/acme-shield-0.4.2-aarch64-apple-darwin-user.tar.zst",
+                        "sha256": arm_sha,
+                    },
+                    {
+                        "name": "acme-shield-0.4.2-x86_64-apple-darwin-user.tar.zst",
+                        "kind": "user-archive",
+                        "os": "macos",
+                        "arch": "x86_64",
+                        "uri": "v0.4.2/acme-shield-0.4.2-x86_64-apple-darwin-user.tar.zst",
+                        "sha256": x64_sha,
+                    },
+                ],
+            }
+            alt_manifest_file = tmp_path / "alt-manifest.json"
+            alt_manifest_file.write_text(json.dumps(alt_manifest), "utf-8")
+            alt_out = tmp_path / "Formula" / "acme-shield.rb"
+            alt_rendered = rt.render_homebrew_formula(
+                alt_manifest_file, alt_out, dist_path=alt_dist, brand_path=alt_brand
+            )
+            self.assertIn("class AcmeShield < Formula", alt_rendered)
+            self.assertIn('desc "Enterprise endpoint guard for agentic workflows"', alt_rendered)
+            self.assertIn('homepage "https://acme-shield.example"', alt_rendered)
+            self.assertIn(
+                'url "https://downloads.acme-shield.example/releases/v0.4.2/acme-shield-0.4.2-aarch64-apple-darwin-user.tar.zst"',
+                alt_rendered,
+            )
+            self.assertIn('run [opt_bin/"acme-shield-daemon", "--profile", "user"]', alt_rendered)
+            self.assertIn('name macos: "homebrew.mxcl.acme-shield"', alt_rendered)
+            self.assertIn('working_dir "#{Dir.home}/Library/Application Support/acme-shield"', alt_rendered)
+            self.assertIn('log_path var/"log/acme-shield/daemon.log"', alt_rendered)
+            self.assertIn("To start the Acme Shield user daemon", alt_rendered)
+            self.assertIn("acme-shield uninstall", alt_rendered)
+            self.assertEqual(rt.homebrew_tap_github_repo("acme/tools"), "acme/homebrew-tools")
+            self.assertEqual(rt.homebrew_tap_github_repo("416rehman/guardrails"), "416rehman/homebrew-guardrails")
+            self.assertNotIn("Guardrails", alt_rendered)
+            self.assertNotIn("grdr", alt_rendered)
+
+    def test_user_install_render_fills_all_placeholders_and_produces_unit(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        template_text = (rt.ROOT / "deploy" / "packaging" / "user-install" / "install.sh.in").read_text("utf-8")
+        brand_text = (rt.ROOT / "contracts" / "interface" / "brand" / "brand.toml").read_text("utf-8")
+        domain_match = re.search(r'^\s*domain\s*=\s*"([^"]+)"', brand_text, re.MULTILINE)
+        self.assertIsNotNone(domain_match)
+        for forbidden in ("Guardrails", "grdr", "github.com", domain_match.group(1), "daemon.service"):
+            self.assertNotIn(forbidden, template_text, f"template leaked literal {forbidden!r}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "user-install"
+            script_out, unit_out = rt.render_user_install(fixture, out_dir)
+            self.assertEqual(script_out.name, "install.sh")
+            self.assertEqual(unit_out.name, "grdr-daemon.service")
+            script_text = script_out.read_text("utf-8")
+            unit_text = unit_out.read_text("utf-8")
+
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(script_text), [])
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(unit_text), [])
+            self.assertIn("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", script_text)
+            self.assertIn("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", script_text)
+            self.assertIn("grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst", script_text)
+            self.assertIn("grdr-0.4.0-aarch64-unknown-linux-musl-user.tar.zst", script_text)
+            self.assertIn("ExecStart=/usr/bin/env %h/.local/share/grdr/bin/grdr-daemon --profile user", unit_text)
+            self.assertIn("Description=Guardrails ADR User-Profile Endpoint Daemon", unit_text)
+            self.assertNotIn("\r\n", script_text)
+            self.assertNotIn("\r\n", unit_text)
+
+    def test_user_install_refuses_manifest_without_linux_user_archive(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        doc = json.loads(fixture.read_text("utf-8"))
+        doc["artefacts"] = [
+            {
+                "name": "grdr-0.4.0-x86_64-pc-windows-msvc-user.zip",
+                "kind": "user-archive",
+                "os": "windows",
+                "arch": "x86_64",
+                "uri": "https://example.invalid/win.zip",
+                "sha256": "c" * 64,
+                "size_bytes": 512,
+                "platform_signature_present": False,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_manifest = Path(tmp) / "manifest.json"
+            bad_manifest.write_text(json.dumps(doc), "utf-8")
+            with self.assertRaisesRegex(ValueError, "no Linux user-archive"):
+                rt.render_user_install(bad_manifest, Path(tmp) / "out")
+
+    def test_user_install_honors_custom_brand_and_dist_without_code_edits(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        doc = json.loads(fixture.read_text("utf-8"))
+        doc["artefacts"] = [doc["artefacts"][0]]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_path = tmp_path / "manifest.json"
+            manifest_path.write_text(json.dumps(doc), "utf-8")
+
+            brand_copy = tmp_path / "brand.toml"
+            brand_text = (rt.ROOT / "contracts" / "interface" / "brand" / "brand.toml").read_text("utf-8")
+            brand_text = brand_text.replace('namespace = "grdr"', 'namespace = "shield"', 1)
+            brand_text = brand_text.replace('product_name = "Guardrails ADR"', 'product_name = "Shield ADR"', 1)
+            brand_text = brand_text.replace('\nname = "Guardrails ADR"', '\nname = "Shield ADR"', 1)
+            brand_text = brand_text.replace(
+                'linux_systemd_unit_prefix = "grdr"',
+                'linux_systemd_unit_prefix = "shield-agent"',
+                1,
+            )
+            brand_copy.write_text(brand_text, "utf-8")
+
+            dist_copy = tmp_path / "dist.toml"
+            dist_text = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
+            dist_text = dist_text.replace(
+                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
+                'release_origin = "https://downloads.shield.example/releases"',
+                1,
+            )
+            dist_text = dist_text.replace('workflow_repository = "416rehman/Guardrails"', 'workflow_repository = "acme/Shield"', 1)
+            dist_text = dist_text.replace('source_ref = "refs/heads/main"', 'source_ref = "refs/tags/shield-v0.4.0"', 1)
+            dist_copy.write_text(dist_text, "utf-8")
+
+            out_dir = tmp_path / "rendered"
+            script_out, unit_out = rt.render_user_install(
+                manifest_path,
+                out_dir,
+                brand_path=brand_copy,
+                dist_path=dist_copy,
+            )
+            self.assertEqual(unit_out.name, "shield-agent-daemon.service")
+            script_text = script_out.read_text("utf-8")
+            unit_text = unit_out.read_text("utf-8")
+
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(script_text), [])
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(unit_text), [])
+            self.assertIn("DISPLAY_NAME='Shield ADR'", script_text)
+            self.assertIn("NAMESPACE='shield'", script_text)
+            self.assertIn("CLI_BIN='shield'", script_text)
+            self.assertIn("HOOK_BIN='shield-hook'", script_text)
+            self.assertIn("DAEMON_BIN='shield-daemon'", script_text)
+            self.assertIn("SYSTEMD_UNIT_NAME='shield-agent-daemon.service'", script_text)
+            self.assertIn("RELEASE_ORIGIN='https://downloads.shield.example/releases'", script_text)
+            self.assertIn("ARCHIVE_AARCH64=''", script_text)
+            self.assertIn("https://downloads\\.shield\\.example/acme/Shield/\\.github/workflows/release\\.yml@refs/tags/shield-v0\\.4\\.0", script_text)
+            self.assertNotIn("Guardrails ADR", script_text)
+            self.assertNotIn("grdr-daemon.service", script_text)
+            self.assertIn("Description=Shield ADR User-Profile Endpoint Daemon", unit_text)
+            self.assertIn("ExecStart=/usr/bin/env %h/.local/share/shield/bin/shield-daemon --profile user", unit_text)
+
+    def test_user_install_bundle_completeness_requires_install_script_and_sig(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        doc = json.loads(fixture.read_text("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist_dir = tmp_path / "dist"
+            bundle_dir = tmp_path / "bundle"
+            dist_dir.mkdir()
+            bundle_dir.mkdir()
+            for entry in doc["artefacts"]:
+                payload = f"payload-{entry['arch']}".encode("utf-8")
+                entry["sha256"] = hashlib.sha256(payload).hexdigest()
+                entry["size_bytes"] = len(payload)
+                (dist_dir / entry["name"]).write_bytes(payload)
+                (dist_dir / entry["sigstore_bundle"]).write_text("{}", "utf-8")
+            (bundle_dir / "release-manifest.json").write_text(json.dumps(doc), "utf-8")
+            (bundle_dir / "upgrade-path.json").write_text("{}", "utf-8")
+            (bundle_dir / "support-matrix.json").write_text("{}", "utf-8")
+            for bname in ("release-manifest.json", "upgrade-path.json", "support-matrix.json"):
+                (bundle_dir / f"{bname}.sigstore.json").write_text("{}", "utf-8")
+
+            with self.assertRaises(FileNotFoundError):
+                at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist_dir, bundle_dir)
+
+            script_out, _ = rt.render_user_install(bundle_dir / "release-manifest.json", bundle_dir)
+            (bundle_dir / "install.sh.sigstore.json").write_text("{}", "utf-8")
+            uploads = at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist_dir, bundle_dir)
+            self.assertIn(script_out, uploads)
+            self.assertIn(bundle_dir / "install.sh.sigstore.json", uploads)
+
+    def test_write_reproducible_archive_zstd_level_and_streaming(self) -> None:
+        sig = inspect.signature(at.write_reproducible_archive)
+        zstd_param = sig.parameters["zstd_level"]
+        self.assertEqual(zstd_param.kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertEqual(zstd_param.default, 19)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src_a = tmp_path / "src_a" / "alpha"
+            src_b = tmp_path / "src_b" / "beta"
+            src_a.parent.mkdir(parents=True)
+            src_b.parent.mkdir(parents=True)
+            src_a.write_bytes(b"alpha-payload-" * 64)
+            src_b.write_bytes(b"beta-payload-" * 64)
+
+            for bad_level in (0, 20, -1, True, False, "1"):
+                with self.assertRaisesRegex(ValueError, "zstd_level"):
+                    at.write_reproducible_archive(
+                        tmp_path / "bad.tar.zst",
+                        "tar.zst",
+                        "grdr-test",
+                        [("alpha", src_a, 0o755)],
+                        1700000000,
+                        zstd_level=bad_level,  # type: ignore[arg-type]
+                    )
+
+            def fail_read_bytes(self_path: Path) -> bytes:
+                raise AssertionError(f"write_deterministic_tar must stream {self_path}, not read_bytes()")
+
+            tar_one = tmp_path / "one.tar"
+            tar_two = tmp_path / "two.tar"
+            with unittest.mock.patch.object(Path, "read_bytes", fail_read_bytes):
+                at.write_deterministic_tar(
+                    tar_one, "grdr-test", [("beta", src_b, 0o755), ("alpha", src_a, 0o755)], 1700000000
+                )
+                os.utime(src_a, (1700000100, 1700000100))
+                at.write_deterministic_tar(
+                    tar_two, "grdr-test", [("alpha", src_a, 0o755), ("beta", src_b, 0o755)], 1700000000
+                )
+            self.assertEqual(ct.sha256_file(tar_one), ct.sha256_file(tar_two))
+
+            captured_args: list[list[str]] = []
+
+            def fake_run_zstd(args: list[str], failure_label: str) -> None:
+                captured_args.append(list(args))
+                out_idx = args.index("-o") + 1
+                in_path = Path(args[out_idx - 2])
+                out_path = Path(args[out_idx])
+                if failure_label == "compress .tar.zst":
+                    level = next(a for a in args if a.startswith("-") and a[1:].isdigit())
+                    z_lvl = min(9, int(level[1:]))
+                    out_path.write_bytes(zlib.compress(in_path.read_bytes(), level=z_lvl))
+                elif failure_label == "decompress .tar.zst":
+                    out_path.write_bytes(zlib.decompress(in_path.read_bytes()))
+                else:
+                    raise AssertionError(f"unexpected zstd label: {failure_label!r}")
+
+            files = [("alpha", src_a, 0o755), ("beta", src_b, 0o755)]
+            arc_default = tmp_path / "default.tar.zst"
+            arc_fast_1 = tmp_path / "fast1.tar.zst"
+            arc_fast_2 = tmp_path / "fast2.tar.zst"
+            with unittest.mock.patch.object(at, "_run_zstd", side_effect=fake_run_zstd):
+                at.write_reproducible_archive(arc_default, "tar.zst", "grdr-test", files, 1700000000)
+                at.write_reproducible_archive(arc_fast_1, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                at.write_reproducible_archive(arc_fast_2, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                self.assertEqual(ct.sha256_file(arc_fast_1), ct.sha256_file(arc_fast_2))
+                unpacked = tmp_path / "unpacked_mock"
+                at.unpack_archive(arc_fast_1, unpacked)
+
+            self.assertIn("-19", captured_args[0])
+            self.assertIn("--threads=1", captured_args[0])
+            self.assertIn("-1", captured_args[1])
+            self.assertIn("--threads=1", captured_args[1])
+            self.assertEqual((unpacked / "grdr-test" / "alpha").read_bytes(), src_a.read_bytes())
+            self.assertEqual((unpacked / "grdr-test" / "beta").read_bytes(), src_b.read_bytes())
+
+            if shutil.which("zstd") is not None:
+                real_1 = tmp_path / "real1.tar.zst"
+                real_2 = tmp_path / "real2.tar.zst"
+                at.write_reproducible_archive(real_1, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                at.write_reproducible_archive(real_2, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                self.assertEqual(ct.sha256_file(real_1), ct.sha256_file(real_2))
+                unpacked_real = tmp_path / "unpacked_real"
+                at.unpack_archive(real_1, unpacked_real)
+                self.assertEqual((unpacked_real / "grdr-test" / "alpha").read_bytes(), src_a.read_bytes())
+                self.assertEqual((unpacked_real / "grdr-test" / "beta").read_bytes(), src_b.read_bytes())
 
 
 if __name__ == "__main__":

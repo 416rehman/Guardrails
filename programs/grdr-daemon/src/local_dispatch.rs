@@ -176,7 +176,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
         return;
     }
 
-    let verdict = match state.decide_request_with_origin(req, Some(caller), origin) {
+    let verdict = match state.decide_request_with_origin(req, Some(caller), origin, None) {
         Ok(v) => v,
         Err(err) => DecideVerdictFrame {
             retry_token: None,

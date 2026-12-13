@@ -37,6 +37,13 @@ pub(super) fn format_single_term(pred: &FieldPredicate, val: &str, target: L0Tar
                 format!("{f} contains '{esc}'")
             } else if is_starts {
                 format!("{f} startswith '{esc}'")
+            } else if is_ends
+                && f.ends_with("FileName")
+                && let Some(name) = val.strip_prefix(['/', '\\'])
+            {
+                // Defender's *FileName fields hold the bare file name, so a value anchored on a
+                // path separator (`/zed`) is the whole name there.
+                format!("{f} =~ '{}'", escape_kql(name))
             } else if is_ends {
                 format!("{f} endswith '{esc}'")
             } else {

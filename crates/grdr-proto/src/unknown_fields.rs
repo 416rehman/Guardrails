@@ -41,7 +41,10 @@ use crate::canonical::{
     },
     local, operator, provider,
 };
-use crate::common::{ErrorDetail, ErrorInfo, PageInfo, RevisionMeta};
+use crate::common::{
+    ConfigOption, ConfigSchemaOptions, ErrorDetail, ErrorInfo, PageInfo, RevisionMeta,
+    SettingValueSource,
+};
 use crate::descriptor_wire::skip_other_field;
 
 pub use crate::unknown_fields_nested::{
@@ -81,6 +84,9 @@ macro_rules! impl_known_field_tags {
 
 impl_known_field_tags!(
     RevisionMeta => [1, 2],
+    ConfigOption => [1, 2],
+    SettingValueSource => [1, 2, 3],
+    ConfigSchemaOptions => [1, 2, 3, 4, 5, 6, 7, 8],
     ErrorInfo => [1, 2, 3],
     ErrorDetail => [1, 2, 3, 4, 5, 6, 7, 8, 9],
     PageInfo => [1, 2, 3, 4],
@@ -252,7 +258,7 @@ impl_known_field_tags!(
     operator_rpc::TargetHealthEntry => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     operator_rpc::BackupDrillRecord => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     operator_rpc::GetOperatorStateRequest => [],
-    operator_rpc::GetOperatorStateResponse => [1, 2, 3, 4, 5, 6, 7, 8],
+    operator_rpc::GetOperatorStateResponse => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     operator_rpc::StageConfigRevisionRequest => [1, 2, 3, 4, 5, 6],
     operator_rpc::StageConfigRevisionResponse => [1],
     operator_rpc::ApplyConfigRevisionRequest => [1],

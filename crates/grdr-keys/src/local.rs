@@ -7,7 +7,7 @@
 //! `.lock` file and re-reads the file under it, so no rotation overwrites another.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::SystemTime;
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_crypto::{
-    KeyFileScope, domain_sha256_hex, read_verified_key_bytes, write_private_key_bytes,
+    KeyFileScope, PrivateFileCreate, check_private_file_path, domain_sha256_hex,
+    open_private_rw_file, read_verified_key_bytes, write_private_key_bytes,
     write_private_key_bytes_no_clobber,
 };
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
@@ -76,31 +77,65 @@ struct KeyFileVersion {
     key: String,
 }
 
+#[derive(Clone, Copy)]
+enum LockAccess {
+    Exclusive,
+    Shared,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockCreate {
+    CreateIfMissing,
+    ExistingOnly,
+}
+
+#[derive(Clone, Copy)]
+enum OpenMode {
+    CreateIfMissing,
+    ExistingOnly,
+}
+
 impl LocalRootKeys {
     pub fn open(source: LocalRootSource, max_versions: u32) -> Result<Self, KeyError> {
-        let max_file_bytes = max_file_bytes(max_versions);
-        let keys = match &source {
-            LocalRootSource::File(path) => load_or_create(path, max_file_bytes)?,
+        Self::open_with_mode(source, max_versions, OpenMode::CreateIfMissing)
+    }
+
+    /// Opens an existing local root key without creating missing files or directories.
+    pub fn open_existing(source: LocalRootSource, max_versions: u32) -> Result<Self, KeyError> {
+        Self::open_with_mode(source, max_versions, OpenMode::ExistingOnly)
+    }
+
+    fn open_with_mode(
+        source: LocalRootSource,
+        max_versions: u32,
+        mode: OpenMode,
+    ) -> Result<Self, KeyError> {
+        let max_file_bytes = max_root_key_file_bytes(max_versions);
+        let (keys, stamp) = match &source {
+            LocalRootSource::File(path) => match mode {
+                OpenMode::CreateIfMissing => load_or_create_stamped(path, max_file_bytes)?,
+                OpenMode::ExistingOnly => load_existing_stamped(path, max_file_bytes)?,
+            },
             LocalRootSource::Credential(path) => {
-                read_keys(path, max_file_bytes)?.ok_or_else(|| {
+                let stamp = file_stamp(path);
+                let keys = read_keys(path, max_file_bytes)?.ok_or_else(|| {
                     KeyError::invalid(
                         format!("Root key credential {} is missing.", path.display()),
                         "Provide the credential with LoadCredentialEncrypted= in the server unit.",
                     )
-                })?
+                })?;
+                (keys, stamp)
             }
         };
         let key_ref = derive_key_ref(&keys)?;
-        let port = Self {
+        Ok(Self {
             source,
             key_ref,
             max_versions,
             max_file_bytes,
             keys: RwLock::new(keys),
-            seen: Mutex::new(None),
-        };
-        port.remember_stamp();
-        Ok(port)
+            seen: Mutex::new(stamp),
+        })
     }
 
     fn path(&self) -> &Path {
@@ -109,22 +144,17 @@ impl LocalRootKeys {
         }
     }
 
-    fn remember_stamp(&self) {
-        let stamp = file_stamp(self.path());
-        if let Ok(mut seen) = self.seen.lock() {
-            *seen = stamp;
-        }
-    }
-
     /// Picks up versions another process added. Returns `false` without reading when the
     /// file is unchanged since the last read.
     fn reload_if_changed(&self) -> Result<bool, KeyError> {
-        let stamp = file_stamp(self.path());
-        {
-            let seen = self.seen.lock().map_err(|_| poisoned())?;
-            if stamp.is_some() && *seen == stamp {
-                return Ok(false);
-            }
+        let _lock = match &self.source {
+            LocalRootSource::File(path) => Some(open_and_lock_required(path, LockAccess::Shared)?),
+            LocalRootSource::Credential(_) => None,
+        };
+        let mut seen = self.seen.lock().map_err(|_| poisoned())?;
+        let pre_stamp = file_stamp(self.path());
+        if pre_stamp.is_some() && *seen == pre_stamp {
+            return Ok(false);
         }
         let fresh = read_keys(self.path(), self.max_file_bytes)?.ok_or_else(|| {
             KeyError::invalid(
@@ -139,7 +169,7 @@ impl LocalRootKeys {
             ));
         }
         *self.keys.write().map_err(|_| poisoned())? = fresh;
-        *self.seen.lock().map_err(|_| poisoned())? = stamp;
+        *seen = pre_stamp;
         Ok(true)
     }
 
@@ -177,6 +207,7 @@ impl KeyPort for LocalRootKeys {
         binding: &RootBinding<'_>,
         secret: &[u8],
     ) -> Result<WrappedRootSecret, KeyError> {
+        let _ = self.reload_if_changed()?;
         let keys = self.keys.read().map_err(|_| poisoned())?;
         let (version, key) = keys.last_key_value().ok_or_else(empty_key_file)?;
         let token = key.seal(&wrap_aad(binding), secret).map_err(|_| {
@@ -219,7 +250,7 @@ impl KeyPort for LocalRootKeys {
                 "Rotate by re-encrypting the credential with systemd-creds, then restart.",
             ));
         };
-        let _lock = lock_exclusive(path)?;
+        let _lock = open_and_lock_required(path, LockAccess::Exclusive)?;
         let mut disk = read_keys(path, self.max_file_bytes)?.ok_or_else(|| {
             KeyError::invalid(
                 format!("Root key file {} disappeared.", path.display()),
@@ -242,14 +273,16 @@ impl KeyPort for LocalRootKeys {
         let next = current.checked_add(1).ok_or_else(empty_key_file)?;
         disk.insert(next, generate_key()?);
         write_keys(path, &disk, true, self.max_file_bytes)?;
+        let mut seen = self.seen.lock().map_err(|_| poisoned())?;
         *self.keys.write().map_err(|_| poisoned())? = disk;
-        self.remember_stamp();
+        *seen = file_stamp(path);
         Ok(next)
     }
 }
 
 /// Largest key file `max_versions` versions can produce; reads and writes share it.
-fn max_file_bytes(max_versions: u32) -> usize {
+#[must_use]
+pub fn max_root_key_file_bytes(max_versions: u32) -> usize {
     usize::try_from(max_versions)
         .unwrap_or(usize::MAX)
         .saturating_mul(VERSION_ENTRY_BYTES)
@@ -261,40 +294,127 @@ fn wrap_aad(binding: &RootBinding<'_>) -> Vec<u8> {
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !is_regular_non_link(&meta) {
+        return None;
+    }
     Some(FileStamp {
         modified: meta.modified().ok()?,
         len: meta.len(),
     })
 }
 
-/// Exclusive advisory lock on `<key file>.lock`, released when the handle drops.
-fn lock_exclusive(path: &Path) -> Result<File, KeyError> {
+fn lock_file_path(path: &Path) -> PathBuf {
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".");
     lock_path.push(LOCK_SUFFIX);
-    let lock_path = PathBuf::from(lock_path);
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| file_error(&lock_path, &format!("cannot open lock file: {e}")))?;
-    file.lock()
-        .map_err(|e| file_error(&lock_path, &format!("cannot lock: {e}")))?;
-    Ok(file)
+    PathBuf::from(lock_path)
 }
 
-fn load_or_create(path: &Path, max_bytes: usize) -> Result<RootKeys, KeyError> {
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn is_regular_non_link(meta: &std::fs::Metadata) -> bool {
+    !meta.file_type().is_symlink() && !is_reparse_point(meta) && meta.is_file()
+}
+
+fn check_optional_regular_file(path: &Path, kind: &str) -> Result<bool, KeyError> {
+    check_private_file_path(path).map_err(|e| file_error(path, &e.to_string()))?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if is_regular_non_link(&meta) => Ok(true),
+        Ok(_) => Err(file_error(
+            path,
+            &format!("{kind} is a symlink or not a regular file"),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(file_error(path, &err.to_string())),
+    }
+}
+
+fn open_and_lock_required(path: &Path, access: LockAccess) -> Result<File, KeyError> {
+    open_and_lock(path, access, LockCreate::CreateIfMissing)?.ok_or_else(|| {
+        let lock_path = lock_file_path(path);
+        file_error(&lock_path, "lock file handle unavailable")
+    })
+}
+
+/// Advisory lock on `<key file>.lock`, released when the handle drops.
+fn open_and_lock(
+    path: &Path,
+    access: LockAccess,
+    create: LockCreate,
+) -> Result<Option<File>, KeyError> {
+    check_private_file_path(path).map_err(|e| file_error(path, &e.to_string()))?;
+    let lock_path = lock_file_path(path);
+    let mode = match create {
+        LockCreate::CreateIfMissing => PrivateFileCreate::CreateIfMissing,
+        LockCreate::ExistingOnly => PrivateFileCreate::ExistingOnly,
+    };
+    let Some(file) = open_private_rw_file(&lock_path, KeyFileScope::User, mode)
+        .map_err(|e| file_error(&lock_path, &e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    match access {
+        LockAccess::Exclusive => file.lock(),
+        LockAccess::Shared => file.lock_shared(),
+    }
+    .map_err(|e| file_error(&lock_path, &format!("cannot lock: {e}")))?;
+    Ok(Some(file))
+}
+
+fn missing_root_key_error(path: &Path) -> KeyError {
+    KeyError::invalid(
+        format!("Root key file {} does not exist.", path.display()),
+        "Create the deployment keys first or pass --keys-config for the configured back end.",
+    )
+}
+
+fn load_existing_stamped(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(RootKeys, Option<FileStamp>), KeyError> {
+    let _lock = match open_and_lock(path, LockAccess::Shared, LockCreate::ExistingOnly)? {
+        Some(lock) => lock,
+        None => {
+            if !check_optional_regular_file(path, "key file")? {
+                return Err(missing_root_key_error(path));
+            }
+            open_and_lock_required(path, LockAccess::Shared)?
+        }
+    };
+    let stamp = file_stamp(path);
+    let keys = read_keys(path, max_bytes)?.ok_or_else(|| missing_root_key_error(path))?;
+    Ok((keys, stamp))
+}
+
+fn load_or_create_stamped(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(RootKeys, Option<FileStamp>), KeyError> {
+    let _ = check_optional_regular_file(path, "key file")?;
+    let _lock = open_and_lock_required(path, LockAccess::Shared)?;
+    let pre_stamp = file_stamp(path);
     if let Some(keys) = read_keys(path, max_bytes)? {
-        return Ok(keys);
+        return Ok((keys, pre_stamp));
     }
     let mut keys = RootKeys::new();
     keys.insert(1, generate_key()?);
-    if write_keys(path, &keys, false, max_bytes)? {
-        return Ok(keys);
-    }
-    read_keys(path, max_bytes)?.ok_or_else(empty_key_file)
+    let _ = write_keys(path, &keys, false, max_bytes)?;
+    let stamp = file_stamp(path);
+    let keys = read_keys(path, max_bytes)?.ok_or_else(empty_key_file)?;
+    Ok((keys, stamp))
 }
 
 fn read_keys(path: &Path, max_bytes: usize) -> Result<Option<RootKeys>, KeyError> {
@@ -418,23 +538,5 @@ fn poisoned() -> KeyError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_file_bound_covers_the_largest_version_entry() {
-        let mut keys = RootKeys::new();
-        for v in (u32::MAX - 9)..=u32::MAX {
-            keys.insert(v, generate_key().unwrap());
-        }
-        let dir = std::env::temp_dir().join(format!("grdr-keys-bound-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("bound.key");
-        let _ = std::fs::remove_file(&path);
-        assert!(write_keys(&path, &keys, true, max_file_bytes(10)).unwrap());
-        assert_eq!(
-            read_keys(&path, max_file_bytes(10)).unwrap().unwrap().len(),
-            10
-        );
-    }
-}
+#[path = "local_tests.rs"]
+mod tests;

@@ -16,12 +16,14 @@ mod aes_gcm;
 mod asymmetric;
 mod fips;
 pub mod key_file_acl;
+mod key_file_acl_rw;
 #[cfg(windows)]
 mod key_file_acl_win;
 #[cfg(windows)]
 mod key_file_acl_win_sd;
 #[cfg(windows)]
 mod key_file_acl_win_sec;
+pub mod win_sid;
 pub use aead::{AeadKey, open_token, seal_token};
 pub use aes_gcm::{AES_256_KEY_LEN, Aes256GcmKey};
 pub use asymmetric::{
@@ -32,8 +34,13 @@ pub use key_file_acl::{
     KeyFileScope, MAX_KEY_FILE_BYTES, read_verified_key_bytes, verify_key_file_permissions,
     write_private_key_bytes, write_private_key_bytes_no_clobber,
 };
+pub use key_file_acl_rw::{
+    PrivateFileCreate, check_private_file_path, create_private_dir, open_private_rw_file,
+    verify_private_dir_permissions,
+};
 #[cfg(windows)]
 pub use key_file_acl_win_sd::verify_win32_security_descriptor;
+pub use win_sid::derive_windows_service_sid;
 pub use zeroize::Zeroizing;
 pub mod approver;
 #[cfg(feature = "test-keys")]

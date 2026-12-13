@@ -514,11 +514,12 @@ pub fn enforce_root_separation(
     Ok(())
 }
 
-/// Validates a non-empty `deployment_id` containing no whitespace or control characters.
+/// Validates a `deployment_id` against the shared RFC 9421 token rules and length bound.
 pub fn validate_deployment_id(deployment_id: &str) -> Result<(), UpdateError> {
     if !grdr_model::enrolment::is_valid_deployment_id(deployment_id) {
         return Err(UpdateError::MalformedMetadata(
-            "deployment_id must be non-empty without whitespace or control characters".into(),
+            "deployment_id must be a bounded printable ASCII identifier without spaces, quotes, or backslashes"
+                .into(),
         ));
     }
     Ok(())

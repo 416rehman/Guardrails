@@ -97,8 +97,7 @@ impl TermKit {
 pub fn resolve_sibling_binary(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("failed locating current grdr executable: {e}"))?;
-    let parent = exe
-        .parent()
+    let parent = crate::version_install::canonical_exe_bin_dir(&exe)
         .ok_or_else(|| "missing executable parent directory".to_owned())?;
     let file_name = if cfg!(windows) {
         format!("{name}.exe")
@@ -236,11 +235,7 @@ pub fn send_daemon_ipc(
 
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()
@@ -310,7 +305,11 @@ pub fn send_daemon_ipc(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let scm_names = crate::brand::brand_paths()?.scm_service_names;
+    #[cfg(windows)]
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| format!("daemon offline: {e}"))?;
@@ -331,7 +330,7 @@ pub fn send_daemon_ipc(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| format!("read Windows peer claims: {e}"))?;

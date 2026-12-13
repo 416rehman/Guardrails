@@ -20,6 +20,7 @@ use crate::analyze::pack_lists_data::{
 pub use crate::analyze::pack_lists_data::{
     NetEndpointCatalog, ProtectedPathCatalog, SignalPatternCatalog,
 };
+pub use crate::analyze::path_rules::ProtectedPathClass;
 use crate::detect::yaml::{YamlValue, parse_yaml};
 
 const CONTENT_REGEX_SIZE_LIMIT: usize = 256 * 1024;
@@ -126,12 +127,19 @@ impl SignalPatternCatalog {
         let mut agent_control_risk_patterns = extract_list(&sig, "agent_control_risk_patterns");
         push_unique_slice(
             &mut agent_control_risk_patterns,
-            extract_list(&agt, "protected_control_paths"),
+            extract_list(&agt, "protected_control_paths")
+                .into_iter()
+                .map(|p| p.to_ascii_lowercase()),
         );
 
+        // Bare agent file names (`AGENTS.md`) match only as a whole path or command token, never
+        // as a substring, so `code-conventions.md` is not an agent control file.
         let mut extra_control_segments = extract_list(&sig, "extra_control_segments");
-        for item in extract_list(&agt, "protected_control_paths") {
-            let trimmed = item.trim_end_matches('/').to_owned();
+        for item in extract_list(&agt, "protected_control_paths")
+            .into_iter()
+            .chain(extract_list(&agt, "protected_control_names"))
+        {
+            let trimmed = item.trim_end_matches('/').to_ascii_lowercase();
             if !grdr_control_segs.contains(&trimmed) {
                 push_unique(&mut extra_control_segments, trimmed);
             }
@@ -409,7 +417,7 @@ fn required_str(
 mod tests {
     use super::*;
     use crate::analyze::content::scan_deterministic_content_with_catalog;
-    use crate::analyze::path_rules::{ProtectedPathClass, classify_protected_path_with_catalog};
+    use crate::analyze::path_rules::classify_protected_path_with_catalog;
 
     #[test]
     fn loads_dynamic_protected_paths_and_custom_recognisers_from_yaml() {
@@ -442,6 +450,89 @@ mod tests {
                 .classify("/etc/grdr/config.toml")
                 .contains(&ProtectedPathClass::GrdrControl)
         );
+        assert!(
+            def_cat
+                .classify("/rootfs/etc/claude-code/managed-settings.json")
+                .contains(&ProtectedPathClass::AgentControl)
+        );
+        assert!(
+            def_cat
+                .classify("/mnt/var/lib/grdr/leases.db")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            def_cat
+                .classify("/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml")
+                .contains(&ProtectedPathClass::AgentControl)
+        );
+        assert!(
+            def_cat
+                .classify("/rootfs/etc/grdr")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            !def_cat
+                .classify("/rootfs/etc/grdr-backup/cfg.toml")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        for non_match in [
+            "https://etc/grdr",
+            "https://etc/grdr/cfg.toml",
+            "https://etc/claude-code/managed-settings.json",
+            r"https:\\etc\grdr\cfg.toml",
+            "/ws/my.cursor/mcp.json",
+            "/ws/my.claude/settings.json",
+            "/repo/nonsecurity/cfg.yaml",
+            "/repo/fake.git/config",
+            "/ws/.cursor-backup/mcp.json",
+            "https://agents.md",
+            "https://Windsurf/hooks.json",
+            "https://ClaudeCode/managed-settings.json",
+            "https://security/foo",
+            "https://.claude/settings.json",
+        ] {
+            assert!(
+                def_cat.classify(non_match).is_empty(),
+                "expected no protected classes on lookalike/URI {non_match}, got {:?}",
+                def_cat.classify(non_match)
+            );
+        }
+        for control_hit in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            assert!(
+                def_cat
+                    .classify(control_hit)
+                    .contains(&ProtectedPathClass::AgentControl),
+                "expected AgentControl on {control_hit}"
+            );
+        }
+        assert!(
+            def_cat
+                .classify("/repo/security/policy.yaml")
+                .contains(&ProtectedPathClass::GrdrControl),
+            "expected GrdrControl on /repo/security/policy.yaml"
+        );
+        for hit in [
+            "file:///etc/grdr",
+            "C:/etc/grdr",
+            r"C:\etc\grdr",
+            "docker run -v myvol:/etc/grdr",
+            "host:/etc/grdr",
+            "scp host:/etc/grdr/cfg.toml /tmp",
+            "https://example.com/etc/grdr",
+        ] {
+            assert!(
+                def_cat
+                    .classify(hit)
+                    .contains(&ProtectedPathClass::GrdrControl),
+                "expected GrdrControl on {hit}"
+            );
+        }
         assert!(
             def_cat
                 .classify("/repo/.agents/hooks/pre.sh")
