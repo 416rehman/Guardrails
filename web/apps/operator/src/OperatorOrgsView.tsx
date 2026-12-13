@@ -17,11 +17,10 @@ import {
   VStack,
 } from "@grdr/ui";
 import {
-  PRIVACY_PROFILE_OPTIONS,
-  RETENTION_PRESET_OPTIONS,
   formatPrivacyProfile,
   formatReleaseChannel,
   formatRetentionPreset,
+  selectOptionsWithFallback,
 } from "./operatorFormat";
 import type { OperatorSnapshot } from "./queries";
 
@@ -40,7 +39,7 @@ interface OrgDraft {
   displayName: string;
   privacyRegime?: string;
   retentionPreset?: string;
-  residencyZone: string;
+  residencyZone?: string;
   adminEmail: string;
 }
 
@@ -81,19 +80,30 @@ function shellQuote(raw: string): string {
 
 export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps) {
   const cfg = snapshot.operatorState.runtime_config;
+  const schemaOpts = snapshot.operatorState.config_options;
   const templateDomain = useMemo(() => deriveTemplateDomain(), []);
   const defaults = useMemo(() => defaultOrgFromDomain(templateDomain), [templateDomain]);
 
   const [draft, setDraft] = useState<OrgDraft>(() => ({
     orgSlug: defaults.slug,
     displayName: defaults.name,
-    residencyZone: "eu-central",
     adminEmail: `security-admin@${templateDomain}`,
   }));
   const [feedback, setFeedback] = useState<DraftFeedback>({ kind: "idle" });
 
   const privacyRegime = draft.privacyRegime ?? cfg.privacy_profile;
   const retentionPreset = draft.retentionPreset ?? cfg.retention_preset;
+  const residencyOptions = selectOptionsWithFallback(
+    schemaOpts?.residency_zones,
+    draft.residencyZone ?? snapshot.operatorState.default_residency_zone ?? "",
+  );
+  const residencyZone =
+    draft.residencyZone ??
+    snapshot.operatorState.default_residency_zone ??
+    residencyOptions[0]?.value ??
+    "";
+  const privacyOptions = selectOptionsWithFallback(schemaOpts?.privacy_profiles, privacyRegime);
+  const presetOptions = selectOptionsWithFallback(schemaOpts?.retention_presets, retentionPreset);
   const normalizedSlug = slugifyOrgName(draft.orgSlug || draft.displayName);
 
   const generatedSpec = useMemo(() => {
@@ -107,7 +117,7 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
       `--name ${shellQuote(cleanName)}`,
       `--privacy-regime ${shellQuote(privacyRegime)}`,
       `--retention-preset ${shellQuote(retentionPreset)}`,
-      `--residency ${shellQuote(draft.residencyZone)}`,
+      `--residency ${shellQuote(residencyZone)}`,
       `--admin-email ${shellQuote(cleanEmail)}`,
     ].join(" ");
 
@@ -117,7 +127,7 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
       `display_name = ${JSON.stringify(cleanName)}`,
       `privacy_regime = ${JSON.stringify(privacyRegime)}`,
       `retention_preset = ${JSON.stringify(retentionPreset)}`,
-      `residency_zone = ${JSON.stringify(draft.residencyZone)}`,
+      `residency_zone = ${JSON.stringify(residencyZone)}`,
       `bootstrap_admin = ${JSON.stringify(cleanEmail)}`,
       `release_channel = ${JSON.stringify(cfg.release_channel)}`,
     ].join("\n");
@@ -128,9 +138,9 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
     defaults.slug,
     draft.adminEmail,
     draft.displayName,
-    draft.residencyZone,
     normalizedSlug,
     privacyRegime,
+    residencyZone,
     retentionPreset,
     templateDomain,
   ]);
@@ -175,14 +185,20 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
 
       <div className="metric-strip" style={{ marginBlockStart: 0 }}>
         <div className="metric-cell">
-          <div className="metric-value tabular">{formatPrivacyProfile(cfg.privacy_profile)}</div>
+          <div className="metric-value tabular">
+            {formatPrivacyProfile(cfg.privacy_profile, schemaOpts?.privacy_profiles)}
+          </div>
           <div className="metric-label">Active privacy regime</div>
-          <div className="metric-note">{`Retention: ${formatRetentionPreset(cfg.retention_preset)}`}</div>
+          <div className="metric-note">
+            {`Retention: ${formatRetentionPreset(cfg.retention_preset, schemaOpts?.retention_presets)}`}
+          </div>
         </div>
         <div className="metric-cell">
           <div className="metric-value tabular">{snapshot.keys.length}</div>
           <div className="metric-label">Signing trust keys</div>
-          <div className="metric-note">{`Channel: ${formatReleaseChannel(cfg.release_channel)}`}</div>
+          <div className="metric-note">
+            {`Channel: ${formatReleaseChannel(cfg.release_channel, schemaOpts?.release_channels)}`}
+          </div>
         </div>
       </div>
 
@@ -255,24 +271,19 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
               label="Privacy regime ceiling"
               value={privacyRegime}
               onChange={(val) => setDraft((prev) => ({ ...prev, privacyRegime: val }))}
-              options={PRIVACY_PROFILE_OPTIONS}
+              options={privacyOptions}
             />
             <GrdrSelect
               label="Retention preset"
               value={retentionPreset}
               onChange={(val) => setDraft((prev) => ({ ...prev, retentionPreset: val }))}
-              options={RETENTION_PRESET_OPTIONS}
+              options={presetOptions}
             />
             <GrdrSelect
               label="Data residency zone"
-              value={draft.residencyZone}
+              value={residencyZone}
               onChange={(val) => setDraft((prev) => ({ ...prev, residencyZone: val }))}
-              options={[
-                { value: "eu-central", label: "EU Central" },
-                { value: "us-east", label: "US East" },
-                { value: "uk-london", label: "UK London" },
-                { value: "on-prem-airgap", label: "Self-hosted isolated" },
-              ]}
+              options={residencyOptions}
             />
             <TextInput
               label="Bootstrap admin email"

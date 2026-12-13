@@ -1,0 +1,36 @@
+---
+title: الأوضاع والأحكام ومستويات الضمان
+description: كيف يطبّق Guardrails قرارات السياسة على إجراءات الوكلاء بأحكام حتمية ومستويات ضمان موثقة.
+---
+
+يفصل Guardrails بين **وضع** القاعدة (ما يُطلب من القاعدة فعله) و**الحكم** أثناء التنفيذ (الإجراء المتخذ على استدعاء الوكيل) و**مستوى الضمان** (قوة العزل على مستوى نظام التشغيل).
+
+## الأحكام التنفيذية
+
+<div className="flex flex-wrap gap-2 my-3">
+  <VerdictBadge verdict="allow" />
+  <VerdictBadge verdict="modify" />
+  <VerdictBadge verdict="step_up" />
+  <VerdictBadge verdict="defer" />
+  <VerdictBadge verdict="deny" />
+</div>
+
+## مستويات الضمان
+
+<div className="flex flex-wrap gap-2 my-3">
+  <AssuranceBadge level="AL0" control="observe" />
+  <AssuranceBadge level="AL1" control="observe" />
+  <AssuranceBadge level="AL2" control="request" />
+  <AssuranceBadge level="AL3" control="boundary" />
+  <AssuranceBadge level="AL4" control="boundary" />
+</div>
+
+## نموذج إيصال JSON
+
+```json
+{
+  "verdict": "step_up",
+  "mode": "ask",
+  "assurance_level": "AL4"
+}
+```

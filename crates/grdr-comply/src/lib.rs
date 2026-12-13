@@ -22,6 +22,7 @@ pub mod privacy_floor;
 pub mod registry;
 pub mod regulatory;
 pub mod retention;
+mod retention_names;
 pub mod rfp;
 pub mod subject_request;
 mod toml_ast;
@@ -100,8 +101,12 @@ pub use regulatory::{
 pub use retention::{
     CeilingSpec, DEPLOYMENT_RETENTION_SCOPE, PresetSpec, PrivacyCeilingProfile, RetentionCatalogue,
     RetentionPolicy, RetentionPreset, RetentionProposal, ceiling_spec, default_retention_catalogue,
-    load_retention_catalogue_yaml, preset_spec, resolve_deployment_retention_default,
-    resolve_retention_policy, resolve_retention_policy_with_catalogue,
+    default_retention_catalogue_with_defaults, load_retention_catalogue_yaml,
+    load_retention_catalogue_yaml_with_defaults, parse_privacy_profile, parse_retention_preset,
+    preset_spec, privacy_profile_str, resolve_deployment_retention_default,
+    resolve_deployment_retention_default_with_defaults, resolve_retention_policy,
+    resolve_retention_policy_with_catalogue, resolve_retention_policy_with_defaults,
+    retention_preset_str,
 };
 pub use rfp::{
     BrokerReadiness, CertificationStatus, ConnectorCoverage, DeploymentTopology, ParityItemSpec,

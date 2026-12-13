@@ -5,6 +5,10 @@ name: Kiro
 vendor: Amazon
 kind: coding-agent
 catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: box
+  tone: ask
 surfaces: [ide, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
@@ -34,13 +38,15 @@ routes:
   autonomy_flags: [--trust-all-tools]
 hook:
   supported: true
-  dialect: kiro
   config_rel: .kiro/hooks.json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  default_event: PreToolUse
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

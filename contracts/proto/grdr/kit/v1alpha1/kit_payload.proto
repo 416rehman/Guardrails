@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Typed telemetry kit payloads and closed enums (docs/design/26, ADR-0058).
+syntax = "proto3";
+
+package grdr.kit.v1alpha1;
+
+import "google/protobuf/timestamp.proto";
+import "grdr/common/v1alpha1/enums.proto";
+import "grdr/common/v1alpha1/ids.proto";
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/event/v1alpha1/action.proto";
+
+// Discovery mechanism that first observed an agent presence on the host (closed enum).
+enum AgentDiscoveryKind {
+  // Unspecified agent discovery mechanism.
+  AGENT_DISCOVERY_KIND_UNSPECIFIED = 0;
+  // Discovered from a live running process or binary execution.
+  AGENT_DISCOVERY_KIND_PROCESS = 1 [(grdr.common.v1alpha1.wire_name) = "process"];
+  // Discovered from a local harness configuration or installation path.
+  AGENT_DISCOVERY_KIND_CONFIG = 2 [(grdr.common.v1alpha1.wire_name) = "config"];
+  // Discovered from an installed harness hook callback.
+  AGENT_DISCOVERY_KIND_HOOK = 3 [(grdr.common.v1alpha1.wire_name) = "hook"];
+  // Discovered from an IDE extension or host plugin manifest.
+  AGENT_DISCOVERY_KIND_EXTENSION = 4 [(grdr.common.v1alpha1.wire_name) = "extension"];
+  // Registered through a signed vendor AgentDeclaration.
+  AGENT_DISCOVERY_KIND_VENDOR_DECLARED = 5 [(grdr.common.v1alpha1.wire_name) = "vendor_declared"];
+}
+
+// Reason an agent instance left the active inventory on the host (closed enum).
+enum AgentRemovalReason {
+  // Unspecified agent removal reason.
+  AGENT_REMOVAL_REASON_UNSPECIFIED = 0;
+  // Agent process exited normally or terminated.
+  AGENT_REMOVAL_REASON_EXITED = 1 [(grdr.common.v1alpha1.wire_name) = "exited"];
+  // Agent package or binary installation was removed from disk.
+  AGENT_REMOVAL_REASON_UNINSTALLED = 2 [(grdr.common.v1alpha1.wire_name) = "uninstalled"];
+  // Agent entry was removed from local or vendor configuration.
+  AGENT_REMOVAL_REASON_CONFIG_REMOVED = 3 [(grdr.common.v1alpha1.wire_name) = "config_removed"];
+  // Agent instance expired after exceeding idle retention timeout.
+  AGENT_REMOVAL_REASON_IDLE_TIMEOUT = 4 [(grdr.common.v1alpha1.wire_name) = "idle_timeout"];
+  // Telemetry kit shutdown closed tracking for remaining active instances.
+  AGENT_REMOVAL_REASON_KIT_STOPPED = 5 [(grdr.common.v1alpha1.wire_name) = "kit_stopped"];
+}
+
+// Reason a new agent execution session began (closed enum).
+enum SessionStartReason {
+  // Unspecified session start reason.
+  SESSION_START_REASON_UNSPECIFIED = 0;
+  // Fresh interactive user-driven agent session.
+  SESSION_START_REASON_INTERACTIVE = 1 [(grdr.common.v1alpha1.wire_name) = "interactive"];
+  // Existing session resumed or forked from stored transcript state.
+  SESSION_START_REASON_RESUMED = 2 [(grdr.common.v1alpha1.wire_name) = "resumed"];
+  // Child session spawned by a parent agent or subagent delegation.
+  SESSION_START_REASON_SUBAGENT = 3 [(grdr.common.v1alpha1.wire_name) = "subagent"];
+  // Headless or batch non-interactive agent invocation.
+  SESSION_START_REASON_NON_INTERACTIVE = 4 [(grdr.common.v1alpha1.wire_name) = "non_interactive"];
+}
+
+// Reason an agent execution session ended (closed enum).
+enum SessionEndReason {
+  // Unspecified session end reason.
+  SESSION_END_REASON_UNSPECIFIED = 0;
+  // Session completed its turn or exited cleanly.
+  SESSION_END_REASON_COMPLETED = 1 [(grdr.common.v1alpha1.wire_name) = "completed"];
+  // Session cancelled by user abort or interrupt.
+  SESSION_END_REASON_USER_CANCELLED = 2 [(grdr.common.v1alpha1.wire_name) = "user_cancelled"];
+  // Session terminated due to a fatal harness or model error.
+  SESSION_END_REASON_ERROR = 3 [(grdr.common.v1alpha1.wire_name) = "error"];
+  // Backing agent process exited before emitting a clean session-end signal.
+  SESSION_END_REASON_PROCESS_EXITED = 4 [(grdr.common.v1alpha1.wire_name) = "process_exited"];
+  // Session closed by inactivity timeout.
+  SESSION_END_REASON_IDLE_TIMEOUT = 5 [(grdr.common.v1alpha1.wire_name) = "idle_timeout"];
+  // Session terminated by an OS signal.
+  SESSION_END_REASON_SIGNALLED = 6 [(grdr.common.v1alpha1.wire_name) = "signalled"];
+}
+
+// JSON-RPC 2.0 Model Context Protocol method kind (closed enum).
+enum McpMethod {
+  // Unspecified MCP method.
+  MCP_METHOD_UNSPECIFIED = 0;
+  // Client capability negotiation (`initialize`).
+  MCP_METHOD_INITIALIZE = 1 [(grdr.common.v1alpha1.wire_name) = "initialize"];
+  // List available tools (`tools/list`).
+  MCP_METHOD_TOOLS_LIST = 2 [(grdr.common.v1alpha1.wire_name) = "tools.list"];
+  // Invoke a declared tool (`tools/call`).
+  MCP_METHOD_TOOLS_CALL = 3 [(grdr.common.v1alpha1.wire_name) = "tools.call"];
+  // List available server resources (`resources/list`).
+  MCP_METHOD_RESOURCES_LIST = 4 [(grdr.common.v1alpha1.wire_name) = "resources.list"];
+  // Read a resource payload (`resources/read`).
+  MCP_METHOD_RESOURCES_READ = 5 [(grdr.common.v1alpha1.wire_name) = "resources.read"];
+  // Subscribe to resource change notifications (`resources/subscribe`).
+  MCP_METHOD_RESOURCES_SUBSCRIBE = 6 [(grdr.common.v1alpha1.wire_name) = "resources.subscribe"];
+  // List available prompt templates (`prompts/list`).
+  MCP_METHOD_PROMPTS_LIST = 7 [(grdr.common.v1alpha1.wire_name) = "prompts.list"];
+  // Render a named prompt template (`prompts/get`).
+  MCP_METHOD_PROMPTS_GET = 8 [(grdr.common.v1alpha1.wire_name) = "prompts.get"];
+  // Request client-assisted model sampling (`sampling/createMessage`).
+  MCP_METHOD_SAMPLING_CREATE_MESSAGE = 9 [(grdr.common.v1alpha1.wire_name) = "sampling.create_message"];
+  // Request interactive user elicitation (`elicitation/create`).
+  MCP_METHOD_ELICITATION_CREATE = 10 [(grdr.common.v1alpha1.wire_name) = "elicitation.create"];
+  // List workspace roots (`roots/list`).
+  MCP_METHOD_ROOTS_LIST = 11 [(grdr.common.v1alpha1.wire_name) = "roots.list"];
+}
+
+// Filesystem operation category for FileAccess events (closed enum).
+enum FileAccessOperation {
+  // Unspecified filesystem operation.
+  FILE_ACCESS_OPERATION_UNSPECIFIED = 0;
+  // Open or read file contents or metadata.
+  FILE_ACCESS_OPERATION_READ = 1 [(grdr.common.v1alpha1.wire_name) = "read"];
+  // Write or truncate existing file data.
+  FILE_ACCESS_OPERATION_WRITE = 2 [(grdr.common.v1alpha1.wire_name) = "write"];
+  // Delete or unlink a filesystem entry.
+  FILE_ACCESS_OPERATION_DELETE = 3 [(grdr.common.v1alpha1.wire_name) = "delete"];
+  // Create a new file or directory entry.
+  FILE_ACCESS_OPERATION_CREATE = 4 [(grdr.common.v1alpha1.wire_name) = "create"];
+  // Move or rename a filesystem entry.
+  FILE_ACCESS_OPERATION_RENAME = 5 [(grdr.common.v1alpha1.wire_name) = "rename"];
+  // Modify file permissions, ownership, or ACL attributes.
+  FILE_ACCESS_OPERATION_PERMISSION_CHANGE = 6 [(grdr.common.v1alpha1.wire_name) = "permission_change"];
+}
+
+// Credential sensitivity classification matching locator packs (closed enum).
+enum CredentialClass {
+  // Unspecified credential sensitivity class.
+  CREDENTIAL_CLASS_UNSPECIFIED = 0;
+  // AI model provider API key or session token.
+  CREDENTIAL_CLASS_MODEL = 1 [(grdr.common.v1alpha1.wire_name) = "model"];
+  // Cloud infrastructure provider credential.
+  CREDENTIAL_CLASS_CLOUD = 2 [(grdr.common.v1alpha1.wire_name) = "cloud"];
+  // Source forge or git hosting credential.
+  CREDENTIAL_CLASS_FORGE = 3 [(grdr.common.v1alpha1.wire_name) = "forge"];
+  // SSH private key or agent credential.
+  CREDENTIAL_CLASS_SSH = 4 [(grdr.common.v1alpha1.wire_name) = "ssh"];
+  // Package registry or signing publish token.
+  CREDENTIAL_CLASS_PUBLISH = 5 [(grdr.common.v1alpha1.wire_name) = "publish"];
+  // Production runtime secret or database credential.
+  CREDENTIAL_CLASS_PRODUCTION = 6 [(grdr.common.v1alpha1.wire_name) = "production"];
+}
+
+// Secret storage mechanism matched by credential locator rules (closed enum).
+enum SecretStoreKind {
+  // Unspecified secret store kind.
+  SECRET_STORE_KIND_UNSPECIFIED = 0;
+  // Dotenv file (for example .env).
+  SECRET_STORE_KIND_DOTENV = 1 [(grdr.common.v1alpha1.wire_name) = "dotenv"];
+  // Plaintext token or secret file on disk.
+  SECRET_STORE_KIND_PLAINTEXT_FILE = 2 [(grdr.common.v1alpha1.wire_name) = "plaintext_file"];
+  // INI profile credential store (for example AWS credentials).
+  SECRET_STORE_KIND_INI_PROFILE = 3 [(grdr.common.v1alpha1.wire_name) = "ini_profile"];
+  // JSON OAuth client or refresh credential file.
+  SECRET_STORE_KIND_JSON_OAUTH = 4 [(grdr.common.v1alpha1.wire_name) = "json_oauth"];
+  // Cloud service account JSON key file.
+  SECRET_STORE_KIND_SERVICE_ACCOUNT_JSON = 5 [(grdr.common.v1alpha1.wire_name) = "service_account_json"];
+  // JSON token cache file.
+  SECRET_STORE_KIND_JSON_TOKEN_CACHE = 6 [(grdr.common.v1alpha1.wire_name) = "json_token_cache"];
+  // Container registry configuration file.
+  SECRET_STORE_KIND_DOCKER_CONFIG = 7 [(grdr.common.v1alpha1.wire_name) = "docker_config"];
+  // Kubernetes cluster authentication configuration.
+  SECRET_STORE_KIND_KUBECONFIG = 8 [(grdr.common.v1alpha1.wire_name) = "kubeconfig"];
+  // INI single-token configuration file (for example .pypirc or .npmrc).
+  SECRET_STORE_KIND_INI_TOKEN = 9 [(grdr.common.v1alpha1.wire_name) = "ini_token"];
+  // Netrc host credential file.
+  SECRET_STORE_KIND_NETRC = 10 [(grdr.common.v1alpha1.wire_name) = "netrc"];
+  // Keyring directory backed credential store.
+  SECRET_STORE_KIND_KEYRING_DIR = 11 [(grdr.common.v1alpha1.wire_name) = "keyring_dir"];
+  // Unencrypted or encrypted private key file.
+  SECRET_STORE_KIND_PRIVATE_KEY_FILE = 12 [(grdr.common.v1alpha1.wire_name) = "private_key_file"];
+  // YAML hosts configuration store (for example gh hosts.yml).
+  SECRET_STORE_KIND_YAML_HOSTS = 13 [(grdr.common.v1alpha1.wire_name) = "yaml_hosts"];
+  // Agent-managed local credential store.
+  SECRET_STORE_KIND_AGENT_STORE = 14 [(grdr.common.v1alpha1.wire_name) = "agent_store"];
+  // MCP server process environment credential binding.
+  SECRET_STORE_KIND_MCP_ENV = 15 [(grdr.common.v1alpha1.wire_name) = "mcp_env"];
+  // Shell startup profile storing exported credentials.
+  SECRET_STORE_KIND_SHELL_PROFILE = 16 [(grdr.common.v1alpha1.wire_name) = "shell_profile"];
+  // Synthetic honeytoken trap secret location.
+  SECRET_STORE_KIND_HONEYTOKEN = 17 [(grdr.common.v1alpha1.wire_name) = "honeytoken"];
+}
+
+// Network egress observation category (closed enum).
+enum NetworkEgressKind {
+  // Unspecified network egress kind.
+  NETWORK_EGRESS_KIND_UNSPECIFIED = 0;
+  // Transport socket connection establishment.
+  NETWORK_EGRESS_KIND_CONNECT = 1 [(grdr.common.v1alpha1.wire_name) = "connect"];
+  // Application HTTP or HTTPS request.
+  NETWORK_EGRESS_KIND_HTTP_REQUEST = 2 [(grdr.common.v1alpha1.wire_name) = "http_request"];
+  // Outbound DNS name resolution lookup.
+  NETWORK_EGRESS_KIND_DNS_LOOKUP = 3 [(grdr.common.v1alpha1.wire_name) = "dns_lookup"];
+  // Observed inference API request to an LLM endpoint.
+  NETWORK_EGRESS_KIND_LLM_API = 4 [(grdr.common.v1alpha1.wire_name) = "llm_api"];
+}
+
+// Kit health notification classification (closed enum).
+enum KitHealthKind {
+  // Unspecified kit health kind.
+  KIT_HEALTH_KIND_UNSPECIFIED = 0;
+  // Periodic source and subscriber liveness heartbeat.
+  KIT_HEALTH_KIND_HEARTBEAT = 1 [(grdr.common.v1alpha1.wire_name) = "heartbeat"];
+  // One or more collection sources became unavailable or degraded.
+  KIT_HEALTH_KIND_SOURCE_DEGRADED = 2 [(grdr.common.v1alpha1.wire_name) = "source_degraded"];
+  // Previously degraded source recovered normal observation.
+  KIT_HEALTH_KIND_SOURCE_RECOVERED = 3 [(grdr.common.v1alpha1.wire_name) = "source_recovered"];
+  // Bounded per-subscriber queue dropped oldest events due to slow consumer.
+  KIT_HEALTH_KIND_QUEUE_OVERFLOW = 4 [(grdr.common.v1alpha1.wire_name) = "queue_overflow"];
+}
+
+// Per-source collector availability state (closed enum).
+enum KitSourceStatus {
+  // Unspecified source status.
+  KIT_SOURCE_STATUS_UNSPECIFIED = 0;
+  // Source collecting events normally.
+  KIT_SOURCE_STATUS_AVAILABLE = 1 [(grdr.common.v1alpha1.wire_name) = "available"];
+  // Source operating with partial signals or ring drops.
+  KIT_SOURCE_STATUS_DEGRADED = 2 [(grdr.common.v1alpha1.wire_name) = "degraded"];
+  // Source unavailable on this host.
+  KIT_SOURCE_STATUS_UNAVAILABLE = 3 [(grdr.common.v1alpha1.wire_name) = "unavailable"];
+}
+
+// Structured reason explaining why a telemetry kit source is degraded or unavailable (closed enum).
+enum KitSourceDegradationReason {
+  // Unspecified source degradation reason.
+  KIT_SOURCE_DEGRADATION_REASON_UNSPECIFIED = 0;
+  // Host process lacks required OS privilege or capability.
+  KIT_SOURCE_DEGRADATION_REASON_MISSING_PRIVILEGE = 1 [(grdr.common.v1alpha1.wire_name) = "missing_privilege"];
+  // Host binary lacks vendor entitlement (for example Apple Endpoint Security).
+  KIT_SOURCE_DEGRADATION_REASON_MISSING_ENTITLEMENT = 2 [(grdr.common.v1alpha1.wire_name) = "missing_entitlement"];
+  // Platform kernel or OS version lacks required tier support.
+  KIT_SOURCE_DEGRADATION_REASON_UNSUPPORTED_TIER = 3 [(grdr.common.v1alpha1.wire_name) = "unsupported_tier"];
+  // Kernel or subscriber bounded ring dropped events under back-pressure.
+  KIT_SOURCE_DEGRADATION_REASON_RING_OVERFLOW = 4 [(grdr.common.v1alpha1.wire_name) = "ring_overflow"];
+  // Source disabled explicitly in KitConfig.
+  KIT_SOURCE_DEGRADATION_REASON_DISABLED_BY_CONFIG = 5 [(grdr.common.v1alpha1.wire_name) = "disabled_by_config"];
+  // Runtime sensor initialization or poll loop error occurred.
+  KIT_SOURCE_DEGRADATION_REASON_SENSOR_ERROR = 6 [(grdr.common.v1alpha1.wire_name) = "sensor_error"];
+}
+
+// Emitted when a built-in or vendor-declared AI agent appears on the host.
+message AgentDetected {
+  // Canonical catalogue or vendor-declared agent slug (for example "claude-code").
+  string agent_slug = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed or detected semantic version string of the agent when available.
+  optional string agent_version = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Discovery channel that detected the agent.
+  AgentDiscoveryKind discovery_kind = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when matched from a vendor-supplied AgentDeclaration rather than built-in catalogue.
+  bool vendor_declared = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Normalised installation or configuration location path reference.
+  grdr.common.v1alpha1.PathRef install_path = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted when a monitored agent instance exits or disappears from active discovery.
+message AgentRemoved {
+  // Canonical catalogue or vendor-declared agent slug.
+  string agent_slug = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Typed reason explaining why the agent instance was removed.
+  AgentRemovalReason reason = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Process exit status code when removed because the process exited.
+  optional int32 exit_code = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted when an agent execution session starts.
+message SessionStarted {
+  // Unique session identifier (ses_...).
+  string session_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Parent session identifier when spawned as a subagent.
+  optional string parent_session_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Typed start mechanism classification.
+  SessionStartReason reason = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Normalised workspace directory path reference.
+  grdr.common.v1alpha1.PathRef workspace = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active model identifier configured for the session when reported.
+  optional string model = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted when an agent execution session completes or terminates.
+message SessionEnded {
+  // Unique session identifier (ses_...).
+  string session_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Typed reason explaining how the session ended.
+  SessionEndReason reason = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Elapsed session duration in milliseconds when measured.
+  uint64 duration_ms = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Backing process exit code when ended by process exit.
+  optional int32 exit_code = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted when a user or harness turn submits a prompt toward an agent or model endpoint.
+message PromptSubmitted {
+  // Vendor-keyed HMAC-SHA256 digest of the canonical prompt body.
+  string prompt_digest = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Prompt byte length prior to any capture redaction.
+  uint64 byte_size = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Requested or active model identifier.
+  string model = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Destination model provider host classification when observed.
+  optional string provider_host = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Observed input token count when reported.
+  optional uint64 input_tokens = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed output token count when reported.
+  optional uint64 output_tokens = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Prompt text withheld below redacted_content capture level.
+  optional string prompt_text = 7 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY
+  ];
+  reserved 900 to 999;
+}
+
+// Emitted for harness tool execution intents and process execution outcomes.
+message ToolCall {
+  // Pre-execution intent or post-execution outcome phase.
+  grdr.common.v1alpha1.ActionPhase phase = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed execution outcome when known.
+  grdr.common.v1alpha1.ActionOutcome outcome = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Harness-native tool name (for example Bash, Edit, or Grep).
+  string tool_name = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Tool call elapsed duration in milliseconds when phase is outcome.
+  optional uint64 duration_ms = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Reused process execution detail without embedded decision identifiers.
+  grdr.event.v1alpha1.ExecAction exec = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Redacted structured harness tool arguments withheld at metadata capture level.
+  optional string arguments_redacted = 6 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT
+  ];
+  reserved 900 to 999;
+}
+
+// Emitted for Model Context Protocol server calls observed by relay, hooks, proxy, or sensors.
+message McpCall {
+  // Pre-execution intent or post-execution outcome phase.
+  grdr.common.v1alpha1.ActionPhase phase = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed MCP call outcome.
+  grdr.common.v1alpha1.ActionOutcome outcome = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Typed JSON-RPC 2.0 MCP method invoked.
+  McpMethod method = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Control point boundary where this MCP exchange was observed.
+  grdr.common.v1alpha1.ControlPoint observed_by = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when a pinned or discovered tool manifest matched this call.
+  bool manifest_seen = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Canonical SHA-256 digest identifying the MCP server and tool tuple.
+  string canonical_tool_digest = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Number of top-level argument fields provided in the MCP request.
+  uint32 argument_count = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Structural top-level argument key names (values stay gated in mcp.arguments_preview).
+  repeated string argument_keys = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Reused MCP server, tool, and redacted argument preview detail.
+  grdr.event.v1alpha1.McpAction mcp = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted for filesystem reads, writes, creations, deletions, renames, or permission changes.
+message FileAccess {
+  // Pre-execution intent or post-execution outcome phase.
+  grdr.common.v1alpha1.ActionPhase phase = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed filesystem outcome.
+  grdr.common.v1alpha1.ActionOutcome outcome = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Typed filesystem operation kind.
+  FileAccessOperation operation = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Reused normalised path and content digest detail.
+  grdr.event.v1alpha1.FileAction file = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted when an agent reads or opens a matched secret locator without exposing secret material.
+message SecretAccess {
+  // Pre-execution intent or post-execution outcome phase.
+  grdr.common.v1alpha1.ActionPhase phase = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed secret access outcome.
+  grdr.common.v1alpha1.ActionOutcome outcome = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Stable locator rule identifier matching the accessed secret location.
+  string locator_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Sensitivity tier of the accessed credential.
+  CredentialClass credential_class = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Storage format kind hosting the matched secret.
+  SecretStoreKind store_kind = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Reused pseudonymised credential reference metadata.
+  grdr.event.v1alpha1.CredAction cred = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted for outbound socket connections, DNS queries, HTTP requests, or LLM API egress.
+message NetworkEgress {
+  // Pre-execution intent or post-execution outcome phase.
+  grdr.common.v1alpha1.ActionPhase phase = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observed network egress outcome.
+  grdr.common.v1alpha1.ActionOutcome outcome = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Typed network egress operation kind.
+  NetworkEgressKind kind = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Reused destination host, port, protocol, and redacted URL target detail.
+  grdr.event.v1alpha1.NetAction net = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Total bytes transmitted outbound when measured.
+  optional uint64 bytes_sent = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Total bytes received inbound when measured.
+  optional uint64 bytes_received = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Per-source collector health state and dropped-sequence range record (P9).
+message KitSourceGap {
+  // Affected control point.
+  grdr.common.v1alpha1.ControlPoint control_point = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Affected acquisition channel inside the control point.
+  grdr.common.v1alpha1.ChannelKind channel = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Custom channel name when channel is CHANNEL_KIND_OTHER.
+  optional string channel_other = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Availability state reported by this source.
+  KitSourceStatus status = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Structured reason for degradation or unavailability.
+  KitSourceDegradationReason status_reason = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Standardised telemetry loss category when sequence gaps occurred.
+  grdr.common.v1alpha1.GapReason gap_reason = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Custom gap reason when gap_reason is GAP_REASON_OTHER.
+  optional string gap_reason_other = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Number of dropped events attributed to this source in the window.
+  uint64 drop_count = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Inclusive first missing sequence number in this source gap window.
+  optional uint64 first_dropped_seq = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Inclusive last missing sequence number in this source gap window.
+  optional uint64 last_dropped_seq = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Start timestamp of the degradation or drop window.
+  google.protobuf.Timestamp window_start = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // End timestamp of the degradation or drop window.
+  google.protobuf.Timestamp window_end = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Emitted periodically and on source state transitions or per-subscriber drop recovery (P9).
+message KitHealth {
+  // Typed health condition summary kind.
+  KitHealthKind kind = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Total dropped event count across this subscriber or reported window.
+  uint64 total_drop_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Inclusive first dropped stream sequence number across the overflow window.
+  optional uint64 first_dropped_seq = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Inclusive last dropped stream sequence number across the overflow window.
+  optional uint64 last_dropped_seq = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Start timestamp of the reported health or drop window.
+  google.protobuf.Timestamp window_start = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // End timestamp of the reported health or drop window.
+  google.protobuf.Timestamp window_end = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Per-source availability and drop breakdown.
+  repeated KitSourceGap source_gaps = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}

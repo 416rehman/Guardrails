@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+import { enumWireValue } from "./enum_helpers";
+import {
+  BACKUP_DRILL_STATUS_VALUES,
+  COMPAT_OUTCOME_KIND_VALUES,
+  CONFIG_REVISION_LIFECYCLE_VALUES,
+  PROVIDER_ORG_STATUS_VALUES,
+  REID_REQUEST_STATUS_VALUES,
+  REVIEW_CLUSTER_STATUS_VALUES,
+  SUBJECT_REQUEST_STATUS_VALUES,
+  TARGET_HEALTH_STATUS_VALUES,
+} from "./enum_tables";
 import {
   normMode,
   normVerdict,
@@ -9,7 +20,6 @@ import {
   recArr,
   str,
   strArr,
-  stripEnum,
   type RawRecord,
 } from "./normalize";
 import type {
@@ -20,8 +30,10 @@ import type {
   ComplianceExportArtifact,
   ComplianceWorkspaceResponse,
   ConfigDiffEntry,
+  ConfigOption,
   ConfigRevisionEntry,
   ConfigRevisionState,
+  ConfigSchemaOptions,
   DisclosureLedgerEntry,
   DisclosureMetrics,
   FirstRunState,
@@ -39,10 +51,49 @@ import type {
   ReviewCluster,
   ReviewQueueResponse,
   ReviewStatus,
+  SettingValueSource,
   SubjectRequestEntry,
   TargetHealthEntry,
   WhyExplanation,
 } from "./types-surfaces";
+
+export function normConfigOptionsList(raw: unknown): ConfigOption[] {
+  return recArr(raw)
+    .map((item) => ({
+      value: str(item.value),
+      label: str(item.label, str(item.value)),
+    }))
+    .filter((item) => item.value.length > 0);
+}
+
+export function normSettingSources(raw: unknown): SettingValueSource[] {
+  return recArr(raw)
+    .map((item) => ({
+      key: str(item.key),
+      value: str(item.value),
+      source: str(item.source, "shipped"),
+    }))
+    .filter((item) => item.key.length > 0);
+}
+
+export function normConfigSchemaOptions(raw: unknown): ConfigSchemaOptions | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = rec(raw);
+  return {
+    install_profiles: normConfigOptionsList(r.installProfiles ?? r.install_profiles),
+    capture_levels: normConfigOptionsList(r.captureLevels ?? r.capture_levels),
+    operator_capture_levels: normConfigOptionsList(
+      r.operatorCaptureLevels ?? r.operator_capture_levels,
+    ),
+    privacy_profiles: normConfigOptionsList(r.privacyProfiles ?? r.privacy_profiles),
+    retention_presets: normConfigOptionsList(r.retentionPresets ?? r.retention_presets),
+    release_channels: normConfigOptionsList(r.releaseChannels ?? r.release_channels),
+    residency_zones: normConfigOptionsList(r.residencyZones ?? r.residency_zones),
+    deployment_key_profiles: normConfigOptionsList(
+      r.deploymentKeyProfiles ?? r.deployment_key_profiles,
+    ),
+  };
+}
 
 export function normWhyExplanation(raw: RawRecord): WhyExplanation {
   return {
@@ -80,7 +131,7 @@ export function normReviewCluster(raw: RawRecord): ReviewCluster {
     bucketRaw === "worth_a_look" || bucketRaw === "routine" || bucketRaw === "noise"
       ? bucketRaw
       : "routine";
-  const stRaw = stripEnum(raw.status, "REVIEW_CLUSTER_STATUS_", "open");
+  const stRaw = enumWireValue(REVIEW_CLUSTER_STATUS_VALUES, raw.status, "open");
   const status: ReviewStatus =
     stRaw === "open" ||
     stRaw === "promoted" ||
@@ -129,14 +180,15 @@ export function normRetention(raw: RawRecord): RetentionStateSummary {
     organisation: str(raw.organisation, "org-default"),
     privacy_profile: prof === "works-council" ? "works-council" : "standard",
     presets: presets.length > 0 ? presets : ["default"],
-    content_days: num(raw.contentDays ?? raw.content_days, 30),
-    activity_days: num(raw.activityDays ?? raw.activity_days, 90),
-    decision_days: num(raw.decisionDays ?? raw.decision_days, 396),
-    audit_days: num(raw.auditDays ?? raw.audit_days, 396),
-    hot_days: num(raw.hotDays ?? raw.hot_days, 30),
-    backup_days_max: num(raw.backupDaysMax ?? raw.backup_days_max, 35),
+    content_days: num(raw.contentDays ?? raw.content_days),
+    activity_days: num(raw.activityDays ?? raw.activity_days),
+    decision_days: num(raw.decisionDays ?? raw.decision_days),
+    audit_days: num(raw.auditDays ?? raw.audit_days),
+    hot_days: num(raw.hotDays ?? raw.hot_days),
+    backup_days_max: num(raw.backupDaysMax ?? raw.backup_days_max),
     legal_basis: strArr(raw.legalBasis ?? raw.legal_basis),
     conflict_note: str(raw.conflictNote ?? raw.conflict_note),
+    capture_level: optStr(raw.captureLevel ?? raw.capture_level) ?? undefined,
   };
 }
 
@@ -156,7 +208,7 @@ export function normLegalHold(raw: RawRecord): LegalHoldEntry {
 }
 
 export function normReidRequest(raw: RawRecord): ReidentificationRequestEntry {
-  const st = stripEnum(raw.status, "REID_REQUEST_STATUS_", "pending_quorum");
+  const st = enumWireValue(REID_REQUEST_STATUS_VALUES, raw.status, "pending_quorum");
   return {
     request_id: str(raw.requestId ?? raw.request_id),
     pseudonym_id: str(raw.pseudonymId ?? raw.pseudonym_id),
@@ -207,7 +259,7 @@ export function normComplianceWorkspace(raw: RawRecord): ComplianceWorkspaceResp
     signature_status: str(e.signatureStatus ?? e.signature_status),
   }));
   const subject_requests: SubjectRequestEntry[] = recArr(raw.subjectRequests ?? raw.subject_requests).map((s) => {
-    const st = stripEnum(s.status, "SUBJECT_REQUEST_STATUS_", "executed");
+    const st = enumWireValue(SUBJECT_REQUEST_STATUS_VALUES, s.status, "executed");
     return {
       request_id: str(s.requestId ?? s.request_id),
       kind: str(s.kind),
@@ -261,6 +313,8 @@ export function normComplianceWorkspace(raw: RawRecord): ComplianceWorkspaceResp
     disclosures,
     disclosure_metrics,
     first_run: normFirstRunState(rec(raw.firstRun ?? raw.first_run)),
+    config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),
+    setting_sources: normSettingSources(raw.settingSources ?? raw.setting_sources),
   };
 }
 
@@ -298,7 +352,7 @@ export function normProviderRing(raw: RawRecord): ProviderRingSummary {
 
 export function normProviderWorkspace(raw: RawRecord): ProviderWorkspaceResponse {
   const orgs: ProviderOrgEntry[] = recArr(raw.orgs).map((o) => {
-    const st = stripEnum(o.status, "PROVIDER_ORG_STATUS_", "healthy");
+    const st = enumWireValue(PROVIDER_ORG_STATUS_VALUES, o.status, "healthy");
     return {
       org_id: str(o.orgId ?? o.org_id),
       name: str(o.name),
@@ -340,7 +394,11 @@ export function normOperatorConfig(raw: RawRecord): OperatorRuntimeConfig {
 }
 
 export function normConfigRevision(raw: RawRecord): ConfigRevisionEntry {
-  const st = stripEnum(raw.state, "CONFIG_REVISION_LIFECYCLE_", "applied") as ConfigRevisionState;
+  const st = enumWireValue(
+    CONFIG_REVISION_LIFECYCLE_VALUES,
+    raw.state,
+    "applied",
+  ) as ConfigRevisionState;
   const diffs: ConfigDiffEntry[] = recArr(raw.diffLines ?? raw.diff_lines).map((d) => ({
     field: str(d.field),
     previous: str(d.previous),
@@ -360,7 +418,7 @@ export function normConfigRevision(raw: RawRecord): ConfigRevisionEntry {
 }
 
 export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
-  const st = stripEnum(raw.status, "COMPAT_OUTCOME_KIND_", "compatible");
+  const st = enumWireValue(COMPAT_OUTCOME_KIND_VALUES, raw.status, "compatible");
   return {
     component: str(raw.component),
     current_version: str(raw.currentVersion ?? raw.current_version),
@@ -374,7 +432,7 @@ export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
 }
 
 export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
-  const st = stripEnum(raw.status, "TARGET_HEALTH_STATUS_", "healthy");
+  const st = enumWireValue(TARGET_HEALTH_STATUS_VALUES, raw.status, "healthy");
   return {
     id: str(raw.id),
     name: str(raw.name),
@@ -390,7 +448,7 @@ export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
 }
 
 export function normBackupDrill(raw: RawRecord): BackupDrillRecord {
-  const st = stripEnum(raw.status, "BACKUP_DRILL_STATUS_", "passed");
+  const st = enumWireValue(BACKUP_DRILL_STATUS_VALUES, raw.status, "passed");
   return {
     drill_id: str(raw.drillId ?? raw.drill_id),
     kind: str(raw.kind, "backup"),
@@ -414,5 +472,8 @@ export function normOperatorState(raw: RawRecord): OperatorStateResponse {
     overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible ?? true),
     targets: recArr(raw.targets).map(normTargetHealth),
     drills: recArr(raw.drills).map(normBackupDrill),
+    config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),
+    default_residency_zone: optStr(raw.defaultResidencyZone ?? raw.default_residency_zone) ?? undefined,
+    setting_sources: normSettingSources(raw.settingSources ?? raw.setting_sources),
   };
 }

@@ -403,3 +403,29 @@ fn native_icon_lifecycle_and_rtl_menus_work_for_every_surface_state() {
         assert!(rtl_menu.iter().any(|entry| entry.id == "quit-tray"));
     }
 }
+
+#[test]
+fn macos_autostart_spec_uses_brand_agent_label() {
+    let brand = grdr_schema::load_embedded_brand_display().expect("embedded brand display");
+    let spec = autostart_spec_for_platform("/usr/local/bin/grdr-tray", "macos")
+        .expect("macos autostart spec");
+    assert_eq!(
+        spec.path_hint,
+        format!("~/Library/LaunchAgents/{}.plist", brand.macos_agent_label)
+    );
+    assert!(
+        spec.payload.contains(&format!(
+            "<key>Label</key><string>{}</string>",
+            brand.macos_agent_label
+        )),
+        "expected brand label `{}` in plist payload: {}",
+        brand.macos_agent_label,
+        spec.payload
+    );
+    let legacy_agent_prefix = ["io", "guardrails"].join(".");
+    assert!(
+        !spec.path_hint.contains(&legacy_agent_prefix)
+            && !spec.payload.contains(&legacy_agent_prefix),
+        "unexpected non-brand legacy agent prefix `{legacy_agent_prefix}` in macOS autostart spec"
+    );
+}

@@ -66,6 +66,8 @@ pub enum TrayError {
     DaemonIpc(String),
     #[error("GRDR-TRAY-0003: desktop integration failed: {0}")]
     Desktop(&'static str),
+    #[error("GRDR-TRAY-0002: brand metadata error: {0}")]
+    BrandMetadata(String),
 }
 
 #[derive(Clone, Debug)]

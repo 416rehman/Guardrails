@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub mod enum_tables;
 pub mod enums;
 pub mod enums_ext;
 pub mod enums_open;
@@ -13,6 +14,7 @@ pub mod resources;
 pub mod resources_ops;
 pub mod types;
 
+pub use enum_tables::*;
 pub use enums::*;
 pub use enums_ext::*;
 pub use enums_open::*;
