@@ -64,6 +64,7 @@ fn build_test_session(token: String, route: RouteUpstream) -> SessionRegistratio
         lifecycle: AgentLifecycle::Active,
         expected_phantom_tokens: BTreeMap::new(),
         routes,
+        session_owner: None,
     }
 }
 
