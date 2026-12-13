@@ -5,112 +5,51 @@
 
 use std::collections::BTreeSet;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
-use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
 
+use grdr_schema::WindowsServiceSidType;
+use grdr_wire::windows_identity::{
+    DeclaredWindowsIdentities, SID_LOCAL_SYSTEM, SID_TRUSTED_INSTALLER,
+};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::{LookupAccountNameW, PSID, SID_NAME_USE};
 
 use crate::PeerError;
-use crate::win_acl::{
-    SDDL_ACE_FIELDS, ace_grants_write, ace_has_flag, apply_handle_protected_sddl_dacl,
-    is_broad_sddl_trustee, is_privileged_windows_sid, parse_owner_sddl_token,
-    query_handle_security_sddl, sddl_ace_bodies,
+use crate::win_acl::{apply_handle_protected_sddl_dacl, query_handle_security_sddl};
+use crate::win_acl_sddl::{
+    SDDL_ACE_FIELDS, ace_grants_write, ace_has_flag, is_broad_sddl_trustee,
+    is_declared_guardrails_service_sid_for, is_trusted_guardrails_service_principal,
+    is_trusted_guardrails_service_principal_for, is_valid_sddl_sid, parse_owner_sddl_token,
+    sddl_ace_bodies,
 };
 use crate::win_peer::current_process_sid;
 use crate::win_tcb_trust::{ByHandleFileInformation, GetFileInformationByHandle};
-use crate::win_token::psid_to_string;
 
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const DROPBOX_AU_WRITE_MASK: u32 = 0x0012_00A6;
 const DROPBOX_AU_ALLOWED_MASK: u32 = 0x0012_01AF;
-const MAX_SID_BYTES: usize = 256;
-static CACHED_SERVICE_SID: OnceLock<Option<String>> = OnceLock::new();
 
-fn is_valid_sddl_sid(sid: &str) -> bool {
-    sid.starts_with("S-1-")
-        && sid
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'S' | b'-'))
-}
-
-#[allow(
-    unsafe_code,
-    reason = "Win32 LookupAccountNameW resolves virtual NT SERVICE SID from brand service name"
-)]
-pub(crate) fn lookup_windows_service_sid(service_name: &str) -> Option<String> {
-    if service_name.is_empty()
-        || service_name.contains('\\')
-        || service_name.contains('/')
-        || service_name.contains('\0')
-    {
-        return None;
-    }
-    let account = format!("NT SERVICE\\{service_name}");
-    let account_w: Vec<u16> = account.encode_utf16().chain([0]).collect();
-    let mut sid_len: u32 = 0;
-    let mut dom_len: u32 = 0;
-    let mut sid_use: SID_NAME_USE = 0;
-
-    // SAFETY: probes required SID and domain buffer sizes with null output buffers.
-    unsafe {
-        LookupAccountNameW(
-            null(),
-            account_w.as_ptr(),
-            null_mut(),
-            &mut sid_len,
-            null_mut(),
-            &mut dom_len,
-            &mut sid_use,
-        );
-    }
-    let sid_cap = usize::try_from(sid_len).ok()?;
-    let dom_cap = usize::try_from(dom_len).ok()?;
-    if sid_cap == 0 || sid_cap > MAX_SID_BYTES || dom_cap == 0 || dom_cap > 256 {
-        return None;
-    }
-    let mut sid_buf = vec![0u8; sid_cap];
-    let mut dom_buf = vec![0u16; dom_cap];
-    // SAFETY: `sid_buf` and `dom_buf` match the sizes reported by the probe call above.
-    let ok = unsafe {
-        LookupAccountNameW(
-            null(),
-            account_w.as_ptr(),
-            sid_buf.as_mut_ptr().cast::<std::ffi::c_void>(),
-            &mut sid_len,
-            dom_buf.as_mut_ptr(),
-            &mut dom_len,
-            &mut sid_use,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let sid = psid_to_string(sid_buf.as_mut_ptr().cast::<std::ffi::c_void>() as PSID).ok()?;
-    if sid.starts_with("S-1-5-80-") && is_valid_sddl_sid(&sid) {
-        Some(sid)
-    } else {
-        None
-    }
-}
-
-pub(crate) fn daemon_service_sid() -> Option<String> {
-    CACHED_SERVICE_SID
-        .get_or_init(|| {
-            let svc = grdr_wire::hook_spool::daemon_windows_service_name()?;
-            lookup_windows_service_sid(&svc)
-        })
-        .clone()
+pub(crate) fn daemon_service_sid_for(identities: &DeclaredWindowsIdentities) -> Option<String> {
+    let daemon = identities.daemon()?;
+    (daemon.sid_type != WindowsServiceSidType::None).then(|| daemon.service_sid.clone())
 }
 
 pub(crate) fn collect_service_sids(extra: &[String]) -> BTreeSet<String> {
+    let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
+        return BTreeSet::new();
+    };
+    collect_service_sids_for(extra, identities)
+}
+
+pub(crate) fn collect_service_sids_for(
+    extra: &[String],
+    identities: &DeclaredWindowsIdentities,
+) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
-    if let Some(svc_sid) = daemon_service_sid() {
+    if let Some(svc_sid) = daemon_service_sid_for(identities) {
         set.insert(svc_sid);
     }
     for sid in extra {
-        if sid.starts_with("S-1-5-80-") && is_valid_sddl_sid(sid) {
+        if is_declared_guardrails_service_sid_for(sid, identities) {
             set.insert(sid.clone());
         }
     }
@@ -119,6 +58,17 @@ pub(crate) fn collect_service_sids(extra: &[String]) -> BTreeSet<String> {
 
 fn push_full_ace(out: &mut String, ace_flags: &str, trustee: &str) {
     out.push_str(&format!("(A;{ace_flags};FA;;;{trustee})"));
+}
+
+fn daemon_account_sddl_trustee(identities: &DeclaredWindowsIdentities) -> Result<&str, PeerError> {
+    let daemon = identities.daemon().ok_or_else(|| {
+        PeerError::Unverifiable("declared Windows daemon identity missing".to_string())
+    })?;
+    if daemon.account_sid == SID_LOCAL_SYSTEM {
+        Ok("SY")
+    } else {
+        Ok(daemon.account_sid.as_str())
+    }
 }
 
 fn require_protected_dacl(sddl: &str, context: &str) -> Result<(), PeerError> {
@@ -140,6 +90,15 @@ pub(crate) fn build_dropbox_dir_sddl(
     caller_sid: Option<&str>,
     service_sids: &BTreeSet<String>,
 ) -> Result<String, PeerError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    build_dropbox_dir_sddl_for(caller_sid, service_sids, identities)
+}
+
+pub(crate) fn build_dropbox_dir_sddl_for(
+    caller_sid: Option<&str>,
+    service_sids: &BTreeSet<String>,
+    identities: &DeclaredWindowsIdentities,
+) -> Result<String, PeerError> {
     if let Some(sid) = caller_sid
         && !is_valid_sddl_sid(sid)
     {
@@ -147,14 +106,15 @@ pub(crate) fn build_dropbox_dir_sddl(
             "unexpected characters in current process SID".to_string(),
         ));
     }
+    let daemon_trustee = daemon_account_sddl_trustee(identities)?;
     let mut sddl = String::from("D:P");
-    push_full_ace(&mut sddl, "OICI", "SY");
+    push_full_ace(&mut sddl, "OICI", daemon_trustee);
     push_full_ace(&mut sddl, "OICI", "BA");
     for svc_sid in service_sids {
         push_full_ace(&mut sddl, "OICI", svc_sid);
     }
     if let Some(sid) = caller_sid
-        && !is_privileged_windows_sid(sid)
+        && !is_trusted_guardrails_service_principal_for(sid, identities)
     {
         push_full_ace(&mut sddl, "OICI", sid);
     }
@@ -168,6 +128,16 @@ pub(crate) fn build_protected_spool_entry_sddl(
     ace_flags: &str,
     service_sids: &BTreeSet<String>,
 ) -> Result<String, PeerError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    build_protected_spool_entry_sddl_for(caller_sid, ace_flags, service_sids, identities)
+}
+
+pub(crate) fn build_protected_spool_entry_sddl_for(
+    caller_sid: Option<&str>,
+    ace_flags: &str,
+    service_sids: &BTreeSet<String>,
+    identities: &DeclaredWindowsIdentities,
+) -> Result<String, PeerError> {
     if let Some(sid) = caller_sid
         && !is_valid_sddl_sid(sid)
     {
@@ -175,8 +145,9 @@ pub(crate) fn build_protected_spool_entry_sddl(
             "unexpected characters in current process SID".to_string(),
         ));
     }
+    let daemon_trustee = daemon_account_sddl_trustee(identities)?;
     let mut sddl = String::from("D:P");
-    push_full_ace(&mut sddl, ace_flags, "SY");
+    push_full_ace(&mut sddl, ace_flags, daemon_trustee);
     push_full_ace(&mut sddl, ace_flags, "BA");
     for svc_sid in service_sids {
         if caller_sid != Some(svc_sid.as_str()) {
@@ -184,21 +155,53 @@ pub(crate) fn build_protected_spool_entry_sddl(
         }
     }
     if let Some(sid) = caller_sid
-        && !is_privileged_windows_sid(sid)
+        && !is_trusted_guardrails_service_principal_for(sid, identities)
     {
         push_full_ace(&mut sddl, ace_flags, sid);
     }
     Ok(sddl)
 }
 
+fn is_trusted_spool_dir_owner(
+    owner_sid: &str,
+    owner_token: Option<&str>,
+    caller_sid: &str,
+) -> bool {
+    let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
+        return false;
+    };
+    is_trusted_spool_dir_owner_for(owner_sid, owner_token, caller_sid, identities)
+}
+
+fn is_trusted_spool_dir_owner_for(
+    owner_sid: &str,
+    owner_token: Option<&str>,
+    caller_sid: &str,
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    if owner_sid == SID_TRUSTED_INSTALLER
+        || owner_token == Some(SID_TRUSTED_INSTALLER)
+        || is_broad_sddl_trustee(owner_sid)
+        || owner_token.is_some_and(is_broad_sddl_trustee)
+    {
+        return false;
+    }
+    owner_sid == caller_sid
+        || is_trusted_guardrails_service_principal_for(owner_sid, identities)
+        || owner_token
+            .is_some_and(|tok| is_trusted_guardrails_service_principal_for(tok, identities))
+}
+
 pub(crate) fn set_windows_dropbox_dir_acl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
-    if sec.owner_sid != caller_sid && !is_privileged_windows_sid(&sec.owner_sid) {
+    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
-    let trustee_sid = (sec.owner_sid == caller_sid && !is_privileged_windows_sid(&sec.owner_sid))
-        .then_some(caller_sid.as_str());
+    let trustee_sid = (sec.owner_sid == caller_sid
+        && !is_trusted_guardrails_service_principal(&sec.owner_sid))
+    .then_some(caller_sid.as_str());
     let service_sids = collect_service_sids(&[]);
     let sddl = build_dropbox_dir_sddl(trustee_sid, &service_sids)?;
     apply_handle_protected_sddl_dacl(handle, &sddl, "dropbox directory")
@@ -211,13 +214,15 @@ pub(crate) fn set_windows_protected_spool_acl(
 ) -> Result<(), PeerError> {
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
-    if sec.owner_sid != caller_sid && !is_privileged_windows_sid(&sec.owner_sid) {
+    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     let ace_flags = if is_dir { "OICI" } else { "" };
     let label = if is_dir { "directory" } else { "file" };
-    let trustee_sid = (sec.owner_sid == caller_sid && !is_privileged_windows_sid(&sec.owner_sid))
-        .then_some(caller_sid.as_str());
+    let trustee_sid = (sec.owner_sid == caller_sid
+        && !is_trusted_guardrails_service_principal(&sec.owner_sid))
+    .then_some(caller_sid.as_str());
     let service_sids = collect_service_sids(extra_service_sids);
     let sddl = build_protected_spool_entry_sddl(trustee_sid, ace_flags, &service_sids)?;
     apply_handle_protected_sddl_dacl(handle, &sddl, label)
@@ -229,58 +234,51 @@ pub(crate) fn verify_windows_dropbox_dir_acl(
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    let owner_ok = sec.owner_sid == caller_sid
-        || is_privileged_windows_sid(&sec.owner_sid)
-        || owner_token.is_some_and(is_privileged_windows_sid);
-    if !owner_ok || is_broad_sddl_trustee(&sec.owner_sid) {
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     validate_dropbox_dir_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, Some(&caller_sid))
 }
 
-fn is_allowed_bucket_owner(owner_sid: &str, owner_token: Option<&str>, expected_sid: &str) -> bool {
-    is_allowed_bucket_owner_with(owner_sid, owner_token, expected_sid, daemon_service_sid)
+fn is_bucket_privileged_trustee_for(sid: &str, identities: &DeclaredWindowsIdentities) -> bool {
+    matches!(sid, "S-1-5-32-544" | "BA") || identities.is_trusted_service_sid(sid)
 }
 
-fn is_allowed_bucket_owner_with<F>(
+fn is_allowed_bucket_owner_for(
     owner_sid: &str,
     owner_token: Option<&str>,
     expected_sid: &str,
-    lookup_service_sid: F,
-) -> bool
-where
-    F: FnOnce() -> Option<String>,
-{
-    if owner_sid == expected_sid {
-        return true;
-    }
-    if matches!(owner_sid, "S-1-5-18" | "S-1-5-32-544" | "SY" | "BA")
-        || owner_token.is_some_and(|t| matches!(t, "SY" | "BA"))
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    if owner_sid == SID_TRUSTED_INSTALLER
+        || owner_token == Some(SID_TRUSTED_INSTALLER)
+        || is_broad_sddl_trustee(owner_sid)
+        || owner_token.is_some_and(is_broad_sddl_trustee)
     {
-        return true;
+        return false;
     }
-    owner_sid.starts_with("S-1-5-80-") && lookup_service_sid().as_deref() == Some(owner_sid)
+    owner_sid == expected_sid
+        || is_bucket_privileged_trustee_for(owner_sid, identities)
+        || owner_token.is_some_and(|tok| is_bucket_privileged_trustee_for(tok, identities))
 }
 
 pub(crate) fn inspect_windows_bucket_owner(
     handle: BorrowedHandle<'_>,
     expected_sid: &str,
 ) -> Result<String, PeerError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
     let sec = query_handle_security_sddl(handle)?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
     if !is_valid_sddl_sid(&sec.owner_sid)
-        || is_broad_sddl_trustee(&sec.owner_sid)
-        || owner_token.is_some_and(is_broad_sddl_trustee)
+        || !is_allowed_bucket_owner_for(&sec.owner_sid, owner_token, expected_sid, identities)
     {
         return Err(PeerError::PathForeign);
     }
-    if !is_allowed_bucket_owner(&sec.owner_sid, owner_token, expected_sid) {
-        return Err(PeerError::PathForeign);
-    }
-    validate_dropbox_claim_dacl_sddl_with_extra(
+    validate_dropbox_claim_dacl_sddl_for_with_extra(
         &sec.dacl_sddl,
         &sec.owner_sid,
         owner_token,
+        identities,
         Some(expected_sid),
     )?;
     Ok(sec.owner_sid)
@@ -290,10 +288,7 @@ pub(crate) fn verify_windows_bucket_dir_acl(handle: BorrowedHandle<'_>) -> Resul
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    let owner_ok = sec.owner_sid == caller_sid
-        || is_privileged_windows_sid(&sec.owner_sid)
-        || owner_token.is_some_and(is_privileged_windows_sid);
-    if !owner_ok || is_broad_sddl_trustee(&sec.owner_sid) {
+    if !is_trusted_spool_dir_owner(&sec.owner_sid, owner_token, &caller_sid) {
         return Err(PeerError::PathForeign);
     }
     validate_dropbox_claim_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, owner_token)
@@ -324,6 +319,16 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl(
     owner_sid: &str,
     caller_sid: Option<&str>,
 ) -> Result<Vec<String>, PeerError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    validate_dropbox_dir_dacl_sddl_for(sddl, owner_sid, caller_sid, identities)
+}
+
+pub(crate) fn validate_dropbox_dir_dacl_sddl_for(
+    sddl: &str,
+    owner_sid: &str,
+    caller_sid: Option<&str>,
+    identities: &DeclaredWindowsIdentities,
+) -> Result<Vec<String>, PeerError> {
     require_protected_dacl(sddl, "dropbox directory")?;
     let mut service_sids = BTreeSet::new();
     for ace_body in sddl_ace_bodies(sddl)? {
@@ -338,7 +343,7 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl(
         if !matches!(ace_type, "A" | "OA" | "XA" | "ZA") {
             continue;
         }
-        if trustee.starts_with("S-1-5-80-") && is_valid_sddl_sid(trustee) {
+        if is_declared_guardrails_service_sid_for(trustee, identities) {
             service_sids.insert(trustee.to_owned());
         }
         if !ace_grants_write(rights) {
@@ -357,10 +362,10 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl(
                 "broad Windows trustee {trustee} holds unsafe rights on dropbox directory"
             )));
         }
-        let allowed = is_privileged_windows_sid(trustee)
+        let allowed = is_trusted_guardrails_service_principal_for(trustee, identities)
             || (inherit_only && matches!(trustee, "CO" | "CG" | "S-1-3-0" | "S-1-3-1"))
-            || trustee == owner_sid
-            || caller_sid == Some(trustee);
+            || (trustee != SID_TRUSTED_INSTALLER
+                && (trustee == owner_sid || caller_sid == Some(trustee)));
         if !allowed {
             return Err(PeerError::PathForeign);
         }
@@ -408,13 +413,30 @@ pub(crate) fn validate_dropbox_claim_dacl_sddl(
     owner_sid: &str,
     owner_sddl_token: Option<&str>,
 ) -> Result<(), PeerError> {
-    validate_dropbox_claim_dacl_sddl_with_extra(sddl, owner_sid, owner_sddl_token, None)
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    validate_dropbox_claim_dacl_sddl_for(sddl, owner_sid, owner_sddl_token, identities)
 }
 
-fn validate_dropbox_claim_dacl_sddl_with_extra(
+pub(crate) fn validate_dropbox_claim_dacl_sddl_for(
     sddl: &str,
     owner_sid: &str,
     owner_sddl_token: Option<&str>,
+    identities: &DeclaredWindowsIdentities,
+) -> Result<(), PeerError> {
+    validate_dropbox_claim_dacl_sddl_for_with_extra(
+        sddl,
+        owner_sid,
+        owner_sddl_token,
+        identities,
+        None,
+    )
+}
+
+fn validate_dropbox_claim_dacl_sddl_for_with_extra(
+    sddl: &str,
+    owner_sid: &str,
+    owner_sddl_token: Option<&str>,
+    identities: &DeclaredWindowsIdentities,
     extra_trusted_sid: Option<&str>,
 ) -> Result<(), PeerError> {
     if !is_valid_sddl_sid(owner_sid)
@@ -424,6 +446,9 @@ fn validate_dropbox_claim_dacl_sddl_with_extra(
         return Err(PeerError::PathUnsafe(
             "untrusted or broad Windows owner SID on spool claim file".to_string(),
         ));
+    }
+    if owner_sid == SID_TRUSTED_INSTALLER || owner_sddl_token == Some(SID_TRUSTED_INSTALLER) {
+        return Err(PeerError::PathForeign);
     }
     require_protected_dacl(sddl, "spool claim file")?;
     let mut saw_foreign = false;
@@ -444,10 +469,11 @@ fn validate_dropbox_claim_dacl_sddl_with_extra(
                 "broad Windows trustee {trustee} has write access to spool claim file"
             )));
         }
-        let trusted = is_privileged_windows_sid(trustee)
-            || trustee == owner_sid
-            || owner_sddl_token == Some(trustee)
-            || extra_trusted_sid.is_some_and(|extra| trustee == extra)
+        let trusted = is_trusted_guardrails_service_principal_for(trustee, identities)
+            || (trustee != SID_TRUSTED_INSTALLER
+                && (trustee == owner_sid
+                    || owner_sddl_token == Some(trustee)
+                    || extra_trusted_sid.is_some_and(|extra| trustee == extra)))
             || matches!(trustee, "OW" | "S-1-3-4");
         if !trusted {
             saw_foreign = true;
@@ -463,10 +489,21 @@ fn validate_dropbox_claim_dacl_sddl_with_extra(
 mod tests {
     use super::*;
 
+    fn daemon_service_sid() -> Option<String> {
+        let identities = DeclaredWindowsIdentities::embedded().ok()?;
+        daemon_service_sid_for(identities)
+    }
+
     #[test]
     fn dropbox_claim_dacl_accepts_owner_privileged_and_service_sid() {
         let owner = "S-1-5-21-100-200-300-1001";
-        let svc = "S-1-5-80-12345-67890";
+        let identities =
+            DeclaredWindowsIdentities::embedded().expect("embedded windows identities");
+        let svc = identities
+            .daemon()
+            .expect("declared daemon service")
+            .service_sid
+            .as_str();
         let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{svc})(A;;FA;;;{owner})");
         assert!(validate_dropbox_claim_dacl_sddl(&sddl, owner, None).is_ok());
         assert!(
@@ -476,6 +513,115 @@ mod tests {
                 None,
             )
             .is_ok()
+        );
+        let foreign_svc_sddl =
+            format!("D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-80-12345-67890)(A;;FA;;;{owner})");
+        assert_eq!(
+            validate_dropbox_claim_dacl_sddl(&foreign_svc_sddl, owner, None),
+            Err(PeerError::PathForeign)
+        );
+    }
+
+    #[test]
+    fn trusted_installer_and_undeclared_local_system_are_rejected_in_spool_acls() {
+        let user_owner = "S-1-5-21-100-200-300-1001";
+        let collected = collect_service_sids(&[SID_TRUSTED_INSTALLER.to_owned()]);
+        assert!(
+            !collected.contains(SID_TRUSTED_INSTALLER),
+            "TrustedInstaller must never be collected as a spool service SID"
+        );
+        assert_eq!(
+            daemon_service_sid(),
+            DeclaredWindowsIdentities::embedded()
+                .ok()
+                .and_then(|ids| ids.daemon().map(|d| d.service_sid.clone()))
+        );
+
+        let embedded = DeclaredWindowsIdentities::embedded().unwrap();
+        assert!(!is_trusted_spool_dir_owner_for(
+            SID_TRUSTED_INSTALLER,
+            Some(SID_TRUSTED_INSTALLER),
+            SID_TRUSTED_INSTALLER,
+            embedded,
+        ));
+        assert!(!is_trusted_spool_dir_owner_for(
+            user_owner,
+            Some(SID_TRUSTED_INSTALLER),
+            user_owner,
+            embedded,
+        ));
+        assert!(is_trusted_spool_dir_owner_for(
+            user_owner,
+            Some(user_owner),
+            user_owner,
+            embedded,
+        ));
+
+        let dir_with_ti =
+            format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{SID_TRUSTED_INSTALLER})");
+        assert_eq!(
+            validate_dropbox_dir_dacl_sddl(&dir_with_ti, "S-1-5-18", None),
+            Err(PeerError::PathForeign)
+        );
+        let dir_ti_owner = format!("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;{SID_TRUSTED_INSTALLER})");
+        assert_eq!(
+            validate_dropbox_dir_dacl_sddl(&dir_ti_owner, SID_TRUSTED_INSTALLER, None),
+            Err(PeerError::PathForeign)
+        );
+
+        let claim_with_ti =
+            format!("D:P(A;;FA;;;SY)(A;;FA;;;{user_owner})(A;;FA;;;{SID_TRUSTED_INSTALLER})");
+        assert_eq!(
+            validate_dropbox_claim_dacl_sddl(&claim_with_ti, user_owner, None),
+            Err(PeerError::PathForeign)
+        );
+        assert_eq!(
+            validate_dropbox_claim_dacl_sddl("D:P(A;;FA;;;BA)", SID_TRUSTED_INSTALLER, None,),
+            Err(PeerError::PathForeign)
+        );
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_service",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            }
+          ]
+        }"#;
+        let ids = DeclaredWindowsIdentities::from_manifests(brand, custom).unwrap();
+        assert_eq!(
+            validate_dropbox_dir_dacl_sddl_for(
+                "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+                user_owner,
+                None,
+                &ids,
+            ),
+            Err(PeerError::PathForeign)
+        );
+        assert!(
+            validate_dropbox_dir_dacl_sddl_for(
+                "D:P(A;OICI;FA;;;LS)(A;OICI;FA;;;BA)",
+                user_owner,
+                None,
+                &ids,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_dropbox_claim_dacl_sddl_for(
+                &format!("D:P(A;;FA;;;SY)(A;;FA;;;{user_owner})"),
+                user_owner,
+                None,
+                &ids,
+            ),
+            Err(PeerError::PathForeign)
         );
     }
 
@@ -503,12 +649,19 @@ mod tests {
 
     #[test]
     fn dropbox_dir_dacl_allows_non_inheritable_au_create_and_rejects_inheritable_au() {
+        let identities =
+            DeclaredWindowsIdentities::embedded().expect("embedded windows identities");
+        let daemon_svc_sid = identities
+            .daemon()
+            .expect("declared daemon service")
+            .service_sid
+            .clone();
         let mut svcs = BTreeSet::new();
-        svcs.insert("S-1-5-80-111-222".to_string());
+        svcs.insert(daemon_svc_sid.clone());
         let sddl = build_dropbox_dir_sddl(Some("S-1-5-18"), &svcs).expect("build dropbox sddl");
         let parsed = validate_dropbox_dir_dacl_sddl(&sddl, "S-1-5-18", Some("S-1-5-18"))
             .expect("validate generated dropbox sddl");
-        assert_eq!(parsed, vec!["S-1-5-80-111-222".to_string()]);
+        assert_eq!(parsed, vec![daemon_svc_sid]);
 
         let symbolic_ok = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;DCLCWPLOCR;;;AU)";
         assert!(validate_dropbox_dir_dacl_sddl(symbolic_ok, "S-1-5-18", None).is_ok());
@@ -592,43 +745,76 @@ mod tests {
     }
 
     #[test]
-    fn bucket_owner_check_rejects_la_token_mismatch_and_skips_unneeded_service_lookup() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
+    fn bucket_owner_check_enforces_declared_services_and_rejects_la_token_mismatch() {
         let admin_user = "S-1-5-21-100-200-300-500";
         let foreign_user = "S-1-5-21-999-888-777-4242";
-        let looked_up = AtomicBool::new(false);
-        assert!(is_allowed_bucket_owner_with(
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded windows identities");
+        let daemon_svc_sid = daemon_service_sid().expect("declared daemon service sid");
+
+        assert!(is_allowed_bucket_owner_for(
             admin_user,
             Some("LA"),
             admin_user,
-            || {
-                looked_up.store(true, Ordering::Relaxed);
-                None
-            },
+            embedded,
         ));
-        assert!(!looked_up.load(Ordering::Relaxed));
-
-        assert!(!is_allowed_bucket_owner_with(
+        assert!(!is_allowed_bucket_owner_for(
             admin_user,
             Some("LA"),
             foreign_user,
-            || {
-                looked_up.store(true, Ordering::Relaxed);
-                None
-            },
+            embedded,
         ));
-        assert!(!looked_up.load(Ordering::Relaxed));
-
-        assert!(is_allowed_bucket_owner_with(
+        assert!(is_allowed_bucket_owner_for(
+            &daemon_svc_sid,
+            None,
+            foreign_user,
+            embedded,
+        ));
+        assert!(is_allowed_bucket_owner_for(
+            SID_LOCAL_SYSTEM,
+            Some("SY"),
+            foreign_user,
+            embedded,
+        ));
+        assert!(!is_allowed_bucket_owner_for(
             "S-1-5-80-111-222",
             None,
             foreign_user,
-            || {
-                looked_up.store(true, Ordering::Relaxed);
-                Some("S-1-5-80-111-222".to_string())
-            },
+            embedded,
         ));
-        assert!(looked_up.load(Ordering::Relaxed));
+        assert!(!is_allowed_bucket_owner_for(
+            SID_TRUSTED_INSTALLER,
+            Some("BA"),
+            SID_TRUSTED_INSTALLER,
+            embedded,
+        ));
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_service",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            }
+          ]
+        }"#;
+        let local_svc_ids = DeclaredWindowsIdentities::from_manifests(brand, custom).unwrap();
+        assert!(!is_allowed_bucket_owner_for(
+            SID_LOCAL_SYSTEM,
+            Some("SY"),
+            foreign_user,
+            &local_svc_ids,
+        ));
+        assert!(is_allowed_bucket_owner_for(
+            "S-1-5-19",
+            Some("LS"),
+            foreign_user,
+            &local_svc_ids,
+        ));
     }
 }

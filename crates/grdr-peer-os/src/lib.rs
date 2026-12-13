@@ -40,6 +40,8 @@ mod unix_peer_hold;
 pub mod win_account_domain;
 #[cfg(windows)]
 mod win_acl;
+#[cfg(any(windows, test))]
+mod win_acl_sddl;
 #[cfg(windows)]
 mod win_cmdline;
 #[cfg(windows)]
