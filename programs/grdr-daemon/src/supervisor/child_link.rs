@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use grdr_wire::frame::{WireFrame, WirePayload};
+use grdr_wire::frame::{WireFrame, WirePayload, fits_after_send_stamp};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
     BundleLoadFrame, EngineForwardFrame, EngineResultFrame, HeartbeatFrame, LocalCommandKind,
@@ -50,6 +50,8 @@ enum Delivery {
 pub(crate) struct LinkBudget {
     /// The deadline for one frame write or one reply read on the pipe.
     pub(crate) frame_io: Duration,
+    /// The deadline for the initial peer handshake after spawning a child process.
+    pub(crate) startup_handshake: Duration,
     /// How long a sheddable request may wait in the queue before it is refused unsent.
     pub(crate) queue_wait: Duration,
     /// How long one request may stay in flight before the child counts as unresponsive.
@@ -61,6 +63,8 @@ pub(crate) struct LinkBudget {
     pub(crate) required_max: u32,
     /// Flow-control frames skipped while waiting for one reply.
     pub(crate) credit_skip_max: u32,
+    /// The largest frame the channel sends; a larger request is refused before it is queued.
+    pub(crate) frame_max: usize,
     /// Initial delay after a failed background bundle resend before retrying.
     pub(crate) bundle_resend_initial_backoff: Duration,
     /// Ceiling on exponential backoff between failed background bundle resends.
@@ -129,11 +133,13 @@ impl LinkBudget {
         let frame_io = Duration::from_millis(limits.read_timeout_ms);
         Ok(Self {
             frame_io,
+            startup_handshake: Duration::from_millis(limits.child_startup_timeout_ms),
             queue_wait: frame_io,
             hang_after: frame_io.saturating_mul(limits.child_hang_factor),
             pending_max: limits.child_queue_max,
             required_max: limits.child_required_queue_max,
             credit_skip_max: limits.child_credit_skip_max,
+            frame_max: limits.max_frame_bytes,
             bundle_resend_initial_backoff: Duration::from_millis(
                 limits.bundle_resend_initial_backoff_ms,
             ),
@@ -459,6 +465,14 @@ impl ChildLink {
     ) -> Result<Receiver<OpResult>, SupervisorError> {
         if let Some(fault) = self.shared.fault() {
             return Err(fault.error(self.role));
+        }
+        // An oversized request is one caller's problem: refused here it never reaches the
+        // channel, where a failed send would fault the link and restart the child.
+        if !fits_after_send_stamp(&frame, self.budget.frame_max) {
+            return Err(SupervisorError::TooLarge {
+                role: self.role.name(),
+                detail: format!("over the {}-byte frame limit", self.budget.frame_max),
+            });
         }
         let busy = SupervisorError::Overloaded {
             role: self.role.name(),

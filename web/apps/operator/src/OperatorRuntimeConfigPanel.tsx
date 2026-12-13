@@ -24,15 +24,12 @@ import {
   type ConfirmDialogState,
 } from "./OperatorRuntimeConfirmDialog";
 import {
-  CAPTURE_LEVEL_OPTIONS,
-  PRIVACY_PROFILE_OPTIONS,
-  RELEASE_CHANNEL_OPTIONS,
-  RETENTION_PRESET_OPTIONS,
   formatCaptureLevel,
   formatPrivacyProfile,
   formatReleaseChannel,
   formatRetentionPreset,
   isRuntimeConfigWidening,
+  selectOptionsWithFallback,
 } from "./operatorFormat";
 import type { OperatorSnapshot } from "./queries";
 
@@ -77,34 +74,40 @@ export function OperatorRuntimeConfigPanel({
     setCustomSummary(null);
   }, [cfg]);
 
+  const schemaOpts = opState.config_options;
+  const captureOptions = selectOptionsWithFallback(schemaOpts?.operator_capture_levels, captureLevel);
+  const privacyOptions = selectOptionsWithFallback(schemaOpts?.privacy_profiles, privacyProfile);
+  const presetOptions = selectOptionsWithFallback(schemaOpts?.retention_presets, retentionPreset);
+  const channelOptions = selectOptionsWithFallback(schemaOpts?.release_channels, releaseChannel);
+
   const draftDiffs = useMemo<DraftDiffRow[]>(() => {
     const rows: DraftDiffRow[] = [];
     if (captureLevel !== cfg.capture_level) {
       rows.push({
         label: "Capture ceiling",
-        previous: formatCaptureLevel(cfg.capture_level),
-        next: formatCaptureLevel(captureLevel),
+        previous: formatCaptureLevel(cfg.capture_level, schemaOpts?.operator_capture_levels),
+        next: formatCaptureLevel(captureLevel, schemaOpts?.operator_capture_levels),
       });
     }
     if (privacyProfile !== cfg.privacy_profile) {
       rows.push({
         label: "Privacy regime",
-        previous: formatPrivacyProfile(cfg.privacy_profile),
-        next: formatPrivacyProfile(privacyProfile),
+        previous: formatPrivacyProfile(cfg.privacy_profile, schemaOpts?.privacy_profiles),
+        next: formatPrivacyProfile(privacyProfile, schemaOpts?.privacy_profiles),
       });
     }
     if (retentionPreset !== cfg.retention_preset) {
       rows.push({
         label: "Retention preset",
-        previous: formatRetentionPreset(cfg.retention_preset),
-        next: formatRetentionPreset(retentionPreset),
+        previous: formatRetentionPreset(cfg.retention_preset, schemaOpts?.retention_presets),
+        next: formatRetentionPreset(retentionPreset, schemaOpts?.retention_presets),
       });
     }
     if (releaseChannel !== cfg.release_channel) {
       rows.push({
         label: "Release channel",
-        previous: formatReleaseChannel(cfg.release_channel),
-        next: formatReleaseChannel(releaseChannel),
+        previous: formatReleaseChannel(cfg.release_channel, schemaOpts?.release_channels),
+        next: formatReleaseChannel(releaseChannel, schemaOpts?.release_channels),
       });
     }
     if (otlpEnabled !== cfg.otlp_enabled) {
@@ -115,7 +118,7 @@ export function OperatorRuntimeConfigPanel({
       });
     }
     return rows;
-  }, [captureLevel, cfg, otlpEnabled, privacyProfile, releaseChannel, retentionPreset]);
+  }, [captureLevel, cfg, otlpEnabled, privacyProfile, releaseChannel, retentionPreset, schemaOpts]);
 
   const smartDefaultSummary = useMemo(() => {
     if (draftDiffs.length === 0) {
@@ -269,25 +272,25 @@ export function OperatorRuntimeConfigPanel({
             <GrdrSelect
               label="Capture ceiling"
               value={captureLevel}
-              options={CAPTURE_LEVEL_OPTIONS}
+              options={captureOptions}
               onChange={setCaptureLevel}
             />
             <GrdrSelect
               label="Privacy regime"
               value={privacyProfile}
-              options={PRIVACY_PROFILE_OPTIONS}
+              options={privacyOptions}
               onChange={setPrivacyProfile}
             />
             <GrdrSelect
               label="Retention preset"
               value={retentionPreset}
-              options={RETENTION_PRESET_OPTIONS}
+              options={presetOptions}
               onChange={setRetentionPreset}
             />
             <GrdrSelect
               label="Release channel"
               value={releaseChannel}
-              options={RELEASE_CHANNEL_OPTIONS}
+              options={channelOptions}
               onChange={setReleaseChannel}
             />
           </div>

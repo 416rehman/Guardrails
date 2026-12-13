@@ -75,9 +75,10 @@ impl OperatorRealmStore {
         kv: &DurableKv,
         server_key: &SigningKeypair,
         limits: &ServerOperatorLimits,
+        defaults: &grdr_wire::defaults::ResolvedDefaults,
     ) -> Result<Self, CodedError> {
         if load_governance(kv)?.is_none() {
-            let initial = seed::seeded_operator_governance(Timestamp::now())?;
+            let initial = seed::seeded_operator_governance(Timestamp::now(), &defaults.config)?;
             match kv.put(
                 OPERATOR_GOVERNANCE,
                 KEY_OPERATOR_STATE,

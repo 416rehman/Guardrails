@@ -70,7 +70,10 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
     endpoints: &NetEndpointCatalog,
 ) -> CedarSignals {
     let raw_lower = attempt.target.replace('\\', "/").to_ascii_lowercase();
-    let norm_lower = analysis.normalized_target.to_ascii_lowercase();
+    let norm_lower = analysis
+        .normalized_target
+        .replace('\\', "/")
+        .to_ascii_lowercase();
 
     let mut resource_classes = BTreeSet::new();
     let mut facts = BTreeSet::new();
@@ -288,7 +291,6 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
             }
             if target_matches_rule_lists(
                 &rule.id,
-                &attempt.target,
                 &raw_lower,
                 &norm_lower,
                 &rule.matcher.target_prefixes,
@@ -378,7 +380,6 @@ fn target_is_in_workspace(raw_lower: &str, norm_lower: &str) -> bool {
 
 fn target_matches_rule_lists(
     rule_id: &str,
-    raw_target: &str,
     raw_lower: &str,
     norm_lower: &str,
     prefixes: &[String],
@@ -390,8 +391,10 @@ fn target_matches_rule_lists(
     });
     let contains_hit = contains.iter().any(|needle| {
         !needle.is_empty()
-            && (grdr_fastpath::target_matches_contain_needle(rule_id, raw_target, needle)
-                || grdr_fastpath::target_matches_contain_needle(rule_id, norm_lower, needle))
+            && (grdr_fastpath::target_matches_contain_needle_lowered(rule_id, raw_lower, needle)
+                || grdr_fastpath::target_matches_contain_needle_lowered(
+                    rule_id, norm_lower, needle,
+                ))
     });
     prefix_hit || contains_hit
 }

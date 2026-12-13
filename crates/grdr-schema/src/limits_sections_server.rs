@@ -65,7 +65,6 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "payment_retry_days",
             "suspended_grace_days",
             "free_inactive_days",
-            "structural_default_retention_days",
         ],
     ),
     (

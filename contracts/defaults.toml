@@ -1,0 +1,102 @@
+# Starting-defaults contract read by every Guardrails program (docs/design/03, 11, 24, 29, P14).
+# Override precedence (later overrides earlier): shipped < distribution < organisation < install.
+schema = "grdr.defaults.v1alpha1"
+
+[install]
+profile = "user"
+recommended_profile = "protected"
+first_run = "prompt"
+local_org_id = "org_local_standalone"
+default_org_id = "org-default"
+default_residency_zone = "eu-central"
+
+[capture]
+endpoint_level = "metadata"
+level = "metadata-only"
+operator_ceiling = "content-grant-only"
+
+[retention]
+preset = "default"
+content_days = 30
+activity_days = 90
+decision_days = 396
+audit_days = 396
+hot_days = 30
+backup_days_max = 35
+
+[privacy]
+profile = "standard"
+identity_mode = "named"
+otlp_enabled = true
+
+[network]
+mode = "standard"
+updates_enabled = true
+update_authority = "self"
+
+[baseline]
+pack_mode = "essentials-enforce"
+detect_mode = "watch"
+protected_detect_mode = "block"
+release_channel = "stable"
+
+[deployment_key]
+default_profile = "standard"
+default_wave = "wave-1"
+default_max_uses = 50
+default_ttl_days = 30
+max_uses_limit = 50000
+max_ttl_days_limit = 365
+
+[options.install_profiles]
+order = ["protected", "user"]
+protected = "Protected"
+user = "User"
+
+[options.capture_levels]
+order = ["metadata-only", "metadata-and-signals"]
+"metadata-only" = "Metadata only (strict)"
+"metadata-and-signals" = "Metadata + anomaly signals"
+
+[options.operator_capture_levels]
+order = ["metadata-only", "metadata-and-signals", "content-grant-only"]
+"metadata-only" = "Metadata only"
+"metadata-and-signals" = "Metadata and signals"
+"content-grant-only" = "Content grant only"
+
+[options.privacy_profiles]
+order = ["standard", "works-council"]
+standard = "Standard"
+"works-council" = "Works council"
+
+[options.retention_presets]
+order = ["default", "eu-ai-act-deployer", "pci-dss-4", "hipaa", "nydfs-500", "colorado-adm", "sox-itgc"]
+default = "Default baseline (396d decision)"
+"eu-ai-act-deployer" = "EU AI Act Art. 26(6) (184d activity)"
+"pci-dss-4" = "PCI DSS 4.0 (365d audit)"
+hipaa = "HIPAA Security Rule"
+"nydfs-500" = "NYDFS 23 NYCRR 500"
+"colorado-adm" = "Colorado AI Act"
+"sox-itgc" = "SOX ITGC"
+
+[options.release_channels]
+order = ["nightly", "canary", "beta", "stable", "lts", "airgap"]
+nightly = "Nightly"
+canary = "Canary"
+beta = "Beta"
+stable = "Stable"
+lts = "LTS"
+airgap = "Air-gapped"
+
+[options.residency_zones]
+order = ["eu-central", "us-east", "uk-london", "on-prem-airgap"]
+"eu-central" = "EU Central"
+"us-east" = "US East"
+"uk-london" = "UK London"
+"on-prem-airgap" = "Self-hosted isolated"
+
+[options.deployment_key_profiles]
+order = ["standard", "enforced", "watch"]
+standard = "Standard"
+enforced = "Enforced boundary"
+watch = "Watch baseline"

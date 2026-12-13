@@ -9,12 +9,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use grdr_comply::{CaptureLevel, PrivacyCeilingProfile, RetentionPreset};
+use grdr_comply::{CaptureLevel, PrivacyCeilingProfile, RetentionPreset, parse_retention_preset};
 use grdr_model::{CodedError, IdentityMode, OrgPrivacyConfig};
 use grdr_proto::common::CollectionKind;
 
 use super::surfaces_comply::ops::{capture_level_str, parse_capture_level};
-use super::surfaces_operator_helpers::parse_op_preset;
 use super::surfaces_types::{
     ComplianceGovernanceState, OperatorConfigSnapshot, OperatorGovernanceState,
 };
@@ -169,7 +168,7 @@ impl OperatorCeiling {
             max_capture: parse_capture_level(&cfg.capture_level)
                 .unwrap_or(CaptureLevel::MetadataOnly),
             telemetry_export: cfg.otlp_enabled,
-            default_preset: parse_op_preset(&cfg.retention_preset)
+            default_preset: parse_retention_preset(&cfg.retention_preset)
                 .unwrap_or(RetentionPreset::Default),
         }
     }

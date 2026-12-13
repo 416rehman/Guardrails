@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -10,9 +11,14 @@ use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, Device, Finding,
     Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
 };
+use grdr_ports::{ErasureReceipt, LakeManifest};
+#[cfg(test)]
+use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 
+use super::defaults_source::coded_store_io;
 use super::operator_ceiling::{HeldCeiling, OperatorCeiling};
-use super::{surfaces_respond, surfaces_types, users};
+use super::persistence::EmbeddedStorage;
+use super::{AppState, surfaces_respond, surfaces_types, users};
 
 /// The person a device belongs to, as bound when the device was admitted. A device's own
 /// check-in cannot set or change it, so it is what an Ask is attributed to.
@@ -57,6 +63,9 @@ pub struct StoreData {
     pub held_ceiling: HeldCeiling,
     #[serde(skip)]
     pub(crate) ceiling_epoch: u64,
+    /// Effective layered starting defaults (`contracts/defaults.toml`), never serialized with rows.
+    #[serde(skip, default = "super::defaults_source::default_store_defaults")]
+    pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +132,51 @@ impl Default for StoreData {
             detections: super::detection_packs::DetectionPacksState::default(),
             held_ceiling: HeldCeiling::Unread,
             ceiling_epoch: 0,
+            defaults: super::defaults_source::default_store_defaults(),
         }
+    }
+}
+
+impl AppState {
+    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, grdr_model::CodedError> {
+        self.storage.as_deref().ok_or_else(|| coded_store_io(op))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_lake(
+        &self,
+        now_ms: i64,
+    ) -> Result<LakeFlushResult, grdr_model::CodedError> {
+        self.disk_storage("Lake flush")?.flush_lake(now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compact_lake(
+        &self,
+        now_ms: i64,
+    ) -> Result<LakeCompactionResult, grdr_model::CodedError> {
+        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_lake(
+        &self,
+        query: &LakeQueryIr,
+    ) -> Result<LakeQueryResult, grdr_model::CodedError> {
+        self.disk_storage("Lake query")?.query_lake(query)
+    }
+
+    pub(crate) fn erase_lake_session(
+        &self,
+        root_session_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<ErasureReceipt, grdr_model::CodedError> {
+        self.disk_storage("Lake session erasure")?
+            .erase_lake_session(root_session_id, reason, now_ms)
+    }
+
+    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, grdr_model::CodedError> {
+        self.disk_storage("Lake manifest")?.lake_manifest()
     }
 }

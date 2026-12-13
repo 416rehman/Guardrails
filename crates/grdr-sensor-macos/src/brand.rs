@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(brand.own_extension_prefix(), "com.guardrailshq.grdr.");
         assert!(brand.is_own_extension_identifier("com.guardrailshq.grdr.netext"));
         assert!(brand.is_own_extension_identifier("com.guardrailshq.grdr.esext"));
-        assert!(!brand.is_own_extension_identifier("io.guardrails.es"));
+        assert!(!brand.is_own_extension_identifier("org.example.es"));
         assert!(!brand.is_own_extension_identifier("com.vendor.ztna.ne"));
         assert_eq!(
             brand.queue_label("es.coordinator"),
