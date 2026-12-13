@@ -162,7 +162,13 @@ where
         let prepared: PreparedSpoolDir =
             match prepare_or_fallback_spool_dir(protected, spool_dir, pointer_dir, &avoid_dirs) {
                 Ok(prepared) => prepared,
-                Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
+                Err(err)
+                    if can_retry
+                        && matches!(
+                            err.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::TimedOut
+                        ) =>
+                {
                     std::thread::yield_now();
                     continue;
                 }
@@ -180,7 +186,13 @@ where
                 }
                 return Ok(outcome);
             }
-            Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
+            Err(err)
+                if can_retry
+                    && matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::TimedOut
+                    ) =>
+            {
                 std::thread::yield_now();
                 continue;
             }
@@ -1161,5 +1173,120 @@ mod tests {
                 .expect("read surviving pointer");
         assert_eq!(cached_pointer.trim(), surviving_name);
         assert_ne!(cached_pointer.trim(), fixture.cached_name);
+    }
+
+    #[test]
+    fn timed_out_lock_retries_and_reuses_bucket_without_fallback_leak() {
+        struct BaseCleanup(PathBuf);
+        impl Drop for BaseCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let base =
+            private_test_base().join(format!(".grdr-hook-timeout-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let _cleanup = BaseCleanup(base.clone());
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        let entry = OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-timeout-retry",
+            target: "echo timeout-retry",
+            verdict: "allow",
+            reason: "lock-timeout",
+            ts_unix_ms: 700,
+        };
+        let cap_bytes = hook_offline_spool_cap_bytes().expect("cap");
+        let mut seen_dirs = Vec::new();
+        let mut calls = 0usize;
+        let outcome = enqueue_with_writer(true, &canonical, Some(&pointer_dir), 3, |dir, db| {
+            calls = calls.saturating_add(1);
+            seen_dirs.push(dir.to_path_buf());
+            if calls == 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "simulated transient lock timeout",
+                ));
+            }
+            write_to_prepared_dir(true, dir, db, cap_bytes, entry)
+        })
+        .expect("timed out lock write retries and succeeds");
+
+        assert_eq!(calls, 2);
+        assert_eq!(seen_dirs, vec![canonical.clone(), canonical.clone()]);
+        assert_eq!(outcome.path.parent(), Some(canonical.as_path()));
+        assert!(outcome.path.exists());
+        let spool_text = fs::read_to_string(&outcome.path).expect("read persisted spool entry");
+        assert_eq!(spool_text.lines().count(), 1);
+        assert!(spool_text.contains("\"reason\":\"lock-timeout\""));
+        let dropbox_entries: Vec<String> = fs::read_dir(&dropbox)
+            .expect("read dropbox")
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(
+            dropbox_entries,
+            vec![principal],
+            "lock timeout must reuse healthy bucket without allocating fallback dirs"
+        );
+        assert!(
+            !pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE).exists(),
+            "canonical reuse must not write a fallback bucket pointer"
+        );
+    }
+
+    #[test]
+    fn exhausted_timed_out_lock_returns_timed_out_error() {
+        struct BaseCleanup(PathBuf);
+        impl Drop for BaseCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let base =
+            private_test_base().join(format!(".grdr-hook-timeout-exhaust-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let _cleanup = BaseCleanup(base.clone());
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        let mut seen_dirs = Vec::new();
+        let mut calls = 0usize;
+        let err = enqueue_with_writer(true, &canonical, Some(&pointer_dir), 3, |dir, _db| {
+            calls = calls.saturating_add(1);
+            seen_dirs.push(dir.to_path_buf());
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "simulated persistent lock timeout",
+            ))
+        })
+        .expect_err("exhausted timed out lock must return an error");
+
+        assert_eq!(calls, 3);
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            seen_dirs,
+            vec![canonical.clone(), canonical.clone(), canonical]
+        );
+        let dropbox_entries: Vec<String> = fs::read_dir(&dropbox)
+            .expect("read dropbox")
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(dropbox_entries, vec![principal]);
     }
 }
