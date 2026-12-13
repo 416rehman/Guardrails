@@ -24,8 +24,6 @@ pub const HOOK_OFFLINE_BUCKET_POINTER_FILE: &str = "protected-spool-bucket.name"
 pub const HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES: u64 = 64 * 1024;
 /// The drop counter is one decimal `u64`.
 pub const HOOK_OFFLINE_DROPS_MAX_BYTES: u64 = 64;
-/// Maximum byte length of a single pointer file read (one bucket segment plus trailing newline).
-pub const HOOK_OFFLINE_BUCKET_POINTER_READ_BYTES: u64 = 256;
 
 const MAX_PRINCIPAL_SEGMENT_CHARS: usize = 192;
 const FALLBACK_ENTROPY_BYTES: usize = 16;

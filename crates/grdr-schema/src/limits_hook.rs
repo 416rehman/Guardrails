@@ -21,6 +21,9 @@ pub(crate) const HOOK_KEYS: &[&str] = &[
     "offline_ingest_max_buckets_per_owner",
     "offline_ingest_max_scan_entries",
     "offline_ingest_pass_budget_ms",
+    "offline_fallback_alloc_rounds",
+    "offline_bucket_pointer_max_bytes",
+    "offline_write_max_attempts",
 ];
 pub(crate) const HOOK_ALLOWED_SECTION: (&str, &[&str]) = (HOOK_SECTION, HOOK_KEYS);
 
@@ -34,6 +37,10 @@ const MAX_INGEST_BUCKETS_PER_PASS: usize = 4096;
 const MAX_INGEST_BUCKETS_PER_OWNER: usize = 1024;
 const MAX_INGEST_SCAN_ENTRIES: usize = 65_536;
 const MAX_INGEST_PASS_BUDGET_MS: u64 = 60_000;
+const MAX_FALLBACK_ALLOC_ROUNDS: usize = 64;
+const MIN_BUCKET_POINTER_MAX_BYTES: u64 = 64;
+const MAX_BUCKET_POINTER_MAX_BYTES: u64 = 4096;
+const MAX_WRITE_ATTEMPTS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointHookLimits {
@@ -55,6 +62,12 @@ pub struct EndpointHookLimits {
     pub offline_ingest_max_scan_entries: usize,
     /// Time budget in milliseconds for one offline spool ingest sweep.
     pub offline_ingest_pass_budget_ms: u64,
+    /// Random suffix allocation rounds attempted when creating a Protected fallback bucket.
+    pub offline_fallback_alloc_rounds: usize,
+    /// Maximum byte length accepted when reading the cached Protected fallback bucket pointer.
+    pub offline_bucket_pointer_max_bytes: u64,
+    /// Maximum write attempts when an unsealed Protected bucket is reaped mid-write.
+    pub offline_write_max_attempts: usize,
 }
 
 pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits, LimitsError> {
@@ -91,6 +104,21 @@ pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits
             sections,
             HOOK_SECTION,
             "offline_ingest_pass_budget_ms",
+        )?,
+        offline_fallback_alloc_rounds: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_fallback_alloc_rounds",
+        )?,
+        offline_bucket_pointer_max_bytes: req_u64(
+            sections,
+            HOOK_SECTION,
+            "offline_bucket_pointer_max_bytes",
+        )?,
+        offline_write_max_attempts: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_write_max_attempts",
         )?,
     })
 }
@@ -158,6 +186,28 @@ pub(crate) fn validate_hook(limits: &EndpointHookLimits) -> Result<(), LimitsErr
             reason: format!("must be in 1..={MAX_INGEST_PASS_BUDGET_MS}"),
         });
     }
+    if !(1..=MAX_FALLBACK_ALLOC_ROUNDS).contains(&limits.offline_fallback_alloc_rounds) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_fallback_alloc_rounds"),
+            reason: format!("must be in 1..={MAX_FALLBACK_ALLOC_ROUNDS}"),
+        });
+    }
+    if !(MIN_BUCKET_POINTER_MAX_BYTES..=MAX_BUCKET_POINTER_MAX_BYTES)
+        .contains(&limits.offline_bucket_pointer_max_bytes)
+    {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_bucket_pointer_max_bytes"),
+            reason: format!(
+                "must be in {MIN_BUCKET_POINTER_MAX_BYTES}..={MAX_BUCKET_POINTER_MAX_BYTES}"
+            ),
+        });
+    }
+    if !(1..=MAX_WRITE_ATTEMPTS).contains(&limits.offline_write_max_attempts) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_write_max_attempts"),
+            reason: format!("must be in 1..={MAX_WRITE_ATTEMPTS}"),
+        });
+    }
     Ok(())
 }
 
@@ -177,6 +227,9 @@ mod tests {
             offline_ingest_max_buckets_per_owner: 4,
             offline_ingest_max_scan_entries: 1024,
             offline_ingest_pass_budget_ms: 2000,
+            offline_fallback_alloc_rounds: 8,
+            offline_bucket_pointer_max_bytes: 256,
+            offline_write_max_attempts: 2,
         };
         assert!(validate_hook(&ok).is_ok());
         for bad in [
@@ -218,6 +271,18 @@ mod tests {
             },
             EndpointHookLimits {
                 offline_ingest_pass_budget_ms: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_fallback_alloc_rounds: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_bucket_pointer_max_bytes: MIN_BUCKET_POINTER_MAX_BYTES - 1,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_write_max_attempts: 0,
                 ..ok.clone()
             },
         ] {

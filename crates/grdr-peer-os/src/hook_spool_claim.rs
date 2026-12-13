@@ -3,9 +3,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::fs;
-#[cfg(unix)]
-use std::fs::File;
+use std::fs::{self, File};
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,9 +13,17 @@ use grdr_wire::hook_spool::{
 };
 
 use crate::PeerError;
+#[cfg(any(windows, test))]
+use crate::fs_open::OpenNofollowAccess;
+#[cfg(any(not(unix), test))]
+use crate::fs_open::open_nofollow_file;
 #[cfg(not(unix))]
 use crate::fs_open::sync_parent_dir;
 use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink, open_nofollow_dir};
+#[cfg(windows)]
+use crate::hook_spool_claim_win::{
+    unlink_windows_lock_file_posix, windows_lock_file_id_and_pending,
+};
 
 /// Claims `hook-offline-spool.jsonl` (and optional `hook-offline-drops.count`) from `source_dir`
 /// into `state_dir` under the spool lock without following symlinks or reparse points.
@@ -69,14 +75,71 @@ pub fn claim_spool_dir_entries_for_bucket(
             )));
         }
     }
-    claim_spool_pinned(
+    match claim_spool_pinned(
         source_dir,
         state_dir,
         lock_wait,
         pending_spool_name,
         pending_drops_name,
         remove_empty_after_claim,
-    )
+    ) {
+        Err(PeerError::PathNotFound(_)) => Ok(false),
+        other => other,
+    }
+}
+
+/// Verifies under the caller's held lock that `lock` is still linked at `lock_path` (not
+/// unlinked, pending deletion, or replaced by a new inode).
+pub fn verify_open_lock_file_linked(lock: &File, lock_path: &Path) -> Result<bool, PeerError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let meta = lock
+            .metadata()
+            .map_err(|e| crate::fs_open::io_open_error("stat open lock", lock_path, e))?;
+        if !meta.is_file() || meta.nlink() == 0 {
+            return Ok(false);
+        }
+        let path_meta = match fs::symlink_metadata(lock_path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => {
+                return Err(crate::fs_open::io_open_error(
+                    "stat lock path",
+                    lock_path,
+                    err,
+                ));
+            }
+        };
+        if is_reparse_or_symlink(&path_meta) || !path_meta.is_file() {
+            return Err(PeerError::PathUnsafe(format!(
+                "spool lock path {} became unsafe",
+                lock_path.display()
+            )));
+        }
+        Ok(meta.dev() == path_meta.dev() && meta.ino() == path_meta.ino())
+    }
+    #[cfg(windows)]
+    {
+        let Some(open_id) = windows_lock_file_id_and_pending(lock, lock_path)? else {
+            return Ok(false);
+        };
+        let path_file = match open_nofollow_file(lock_path, OpenNofollowAccess::ReadOnly, 0o600) {
+            Ok(f) => f,
+            Err(PeerError::PathNotFound(_)) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let Some(path_id) = windows_lock_file_id_and_pending(&path_file, lock_path)? else {
+            return Ok(false);
+        };
+        Ok(open_id == path_id)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (lock, lock_path);
+        Ok(fs::symlink_metadata(lock_path).is_ok())
+    }
 }
 
 fn bucket_has_only_lock_or_empty(dir: &Path) -> bool {
@@ -98,6 +161,25 @@ fn bucket_has_only_lock_or_empty(dir: &Path) -> bool {
 fn c_entry_name(name: &str) -> Result<std::ffi::CString, PeerError> {
     std::ffi::CString::new(name)
         .map_err(|_| PeerError::PathUnsafe("spool entry name contains NUL".to_string()))
+}
+
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "Unix directory-fd pinned unlinkat reaps an empty locked fallback bucket without following symlinks"
+)]
+fn reap_empty_unix_bucket(
+    src_fd: std::os::unix::io::RawFd,
+    lock_c: &std::ffi::CStr,
+    lock: File,
+    src_dir: File,
+    source_dir: &Path,
+) {
+    // SAFETY: `src_fd` is an open directory fd and `lock_c` is NUL-terminated.
+    let _ = unsafe { libc::unlinkat(src_fd, lock_c.as_ptr(), 0) };
+    drop(lock);
+    drop(src_dir);
+    let _ = fs::remove_dir(source_dir);
 }
 
 #[cfg(unix)]
@@ -125,6 +207,7 @@ fn claim_spool_pinned(
     let p_spool_c = c_entry_name(pending_spool_name)?;
     let p_drops_c = c_entry_name(pending_drops_name)?;
 
+    let can_reap = remove_empty_after_claim && source_dir != state_dir;
     let mut st: libc::stat = {
         // SAFETY: `libc::stat` is plain C POD data safe to zero-initialize before `fstatat`.
         unsafe { std::mem::zeroed() }
@@ -136,11 +219,14 @@ fn claim_spool_pinned(
     if pre_rc != 0 {
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() == Some(libc::ENOENT) {
-            return Ok(false);
+            if !can_reap || !bucket_has_only_lock_or_empty(source_dir) {
+                return Ok(false);
+            }
+        } else {
+            return Err(PeerError::PathUnsafe(format!(
+                "inspect spool entry failed: {err}"
+            )));
         }
-        return Err(PeerError::PathUnsafe(format!(
-            "inspect spool entry failed: {err}"
-        )));
     }
 
     let lock_mode: libc::c_uint = 0o600;
@@ -155,6 +241,9 @@ fn claim_spool_pinned(
     };
     if lock_fd < 0 {
         let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(false);
+        }
         return Err(PeerError::PathUnsafe(format!(
             "open offline hook spool lock: {err}"
         )));
@@ -182,6 +271,9 @@ fn claim_spool_pinned(
     if post_rc != 0 {
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() == Some(libc::ENOENT) {
+            if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+                reap_empty_unix_bucket(src_fd, &lock_c, lock, src_dir, source_dir);
+            }
             return Ok(false);
         }
         return Err(PeerError::PathUnsafe(format!(
@@ -218,17 +310,21 @@ fn claim_spool_pinned(
     dst_dir.sync_all().map_err(|e| {
         PeerError::PathUnsafe(format!("fsync dir {} failed: {e}", state_dir.display()))
     })?;
-    if remove_empty_after_claim
-        && source_dir != state_dir
-        && bucket_has_only_lock_or_empty(source_dir)
-    {
-        // SAFETY: `src_fd` is an open dir fd and `lock_c` is NUL-terminated.
-        let _ = unsafe { libc::unlinkat(src_fd, lock_c.as_ptr(), 0) };
-        drop(lock);
-        drop(src_dir);
-        let _ = fs::remove_dir(source_dir);
+    if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+        reap_empty_unix_bucket(src_fd, &lock_c, lock, src_dir, source_dir);
     }
     Ok(true)
+}
+
+#[cfg(not(unix))]
+fn reap_empty_non_unix_bucket(lock_path: &Path, lock: File, src_handle: File, source_dir: &Path) {
+    #[cfg(windows)]
+    unlink_windows_lock_file_posix(lock_path, &lock);
+    #[cfg(not(windows))]
+    let _ = fs::remove_file(lock_path);
+    drop(lock);
+    drop(src_handle);
+    let _ = fs::remove_dir(source_dir);
 }
 
 #[cfg(not(unix))]
@@ -242,20 +338,22 @@ fn claim_spool_pinned(
 ) -> Result<bool, PeerError> {
     let src_handle = open_nofollow_dir(source_dir)?;
     let spool = source_dir.join(HOOK_OFFLINE_SPOOL_FILE);
+    let lock_path = source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
+    let can_reap = remove_empty_after_claim && source_dir != state_dir;
     match fs::symlink_metadata(&spool) {
         Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !can_reap || !bucket_has_only_lock_or_empty(source_dir) {
+                return Ok(false);
+            }
+        }
         Err(err) => {
             return Err(PeerError::PathUnsafe(format!(
                 "stat offline hook spool: {err}"
             )));
         }
     }
-    let lock = crate::fs_open::open_nofollow_file(
-        &source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
-        crate::fs_open::OpenNofollowAccess::ReadWriteCreate,
-        0o600,
-    )?;
+    let lock = open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)?;
     if !lock_spool_within(&lock, lock_wait)
         .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
     {
@@ -272,7 +370,12 @@ fn claim_spool_pinned(
     }
     match fs::symlink_metadata(&spool) {
         Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+                reap_empty_non_unix_bucket(&lock_path, lock, src_handle, source_dir);
+            }
+            return Ok(false);
+        }
         Err(err) => {
             return Err(PeerError::PathUnsafe(format!(
                 "re-stat offline hook spool: {err}"
@@ -299,14 +402,124 @@ fn claim_spool_pinned(
         sync_parent_dir(source_dir)?;
     }
     sync_parent_dir(state_dir)?;
-    if remove_empty_after_claim
-        && source_dir != state_dir
-        && bucket_has_only_lock_or_empty(source_dir)
-    {
-        let _ = fs::remove_file(source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE));
-        drop(lock);
-        drop(src_handle);
-        let _ = fs::remove_dir(source_dir);
+    if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+        reap_empty_non_unix_bucket(&lock_path, lock, src_handle, source_dir);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(label: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir();
+        #[cfg(unix)]
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let dir = base.join(format!(
+            "grdr-hook-claim-{label}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        fs::create_dir_all(&dir).expect("create scratch");
+        dir
+    }
+
+    #[test]
+    fn reaps_empty_unlocked_fallback_and_preserves_locked_or_nonempty_fallbacks() {
+        let root = scratch_dir("reap-empty");
+        let state_dir = root.join("state");
+        let empty_fb = root.join("empty-fb");
+        let locked_fb = root.join("locked-fb");
+        let unknown_fb = root.join("unknown-fb");
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::create_dir_all(&empty_fb).unwrap();
+        fs::create_dir_all(&locked_fb).unwrap();
+        fs::create_dir_all(&unknown_fb).unwrap();
+        fs::write(unknown_fb.join("extra.txt"), b"keep").unwrap();
+
+        let locked_handle = open_nofollow_file(
+            &locked_fb.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
+            OpenNofollowAccess::ReadWriteCreate,
+            0o600,
+        )
+        .unwrap();
+        assert!(lock_spool_within(&locked_handle, Duration::from_secs(1)).unwrap());
+
+        assert!(
+            !claim_spool_dir_entries_for_bucket(
+                &empty_fb,
+                &state_dir,
+                Duration::ZERO,
+                "pending.jsonl",
+                "pending.count",
+                true,
+            )
+            .unwrap()
+        );
+        assert!(!empty_fb.exists(), "empty fallback bucket should be reaped");
+
+        assert!(
+            !claim_spool_dir_entries_for_bucket(
+                &locked_fb,
+                &state_dir,
+                Duration::ZERO,
+                "pending.jsonl",
+                "pending.count",
+                true,
+            )
+            .unwrap()
+        );
+        assert!(locked_fb.exists(), "locked fallback bucket must remain");
+
+        assert!(
+            !claim_spool_dir_entries_for_bucket(
+                &unknown_fb,
+                &state_dir,
+                Duration::ZERO,
+                "pending.jsonl",
+                "pending.count",
+                true,
+            )
+            .unwrap()
+        );
+        assert!(unknown_fb.exists(), "non-empty fallback bucket must remain");
+
+        drop(locked_handle);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_open_lock_file_linked_detects_missing_or_replaced_lock() {
+        let root = scratch_dir("lock-linked");
+        let lock_path = root.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
+        let lock_a = open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
+            .expect("open lock_a");
+        assert!(verify_open_lock_file_linked(&lock_a, &lock_path).expect("linked initially"));
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(&lock_path).expect("unlink lock_a");
+            assert!(!verify_open_lock_file_linked(&lock_a, &lock_path).expect("unlinked"));
+            let _lock_b =
+                open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
+                    .expect("recreate lock_b");
+            assert!(!verify_open_lock_file_linked(&lock_a, &lock_path).expect("replaced inode"));
+        }
+        #[cfg(windows)]
+        {
+            unlink_windows_lock_file_posix(&lock_path, &lock_a);
+            assert!(!verify_open_lock_file_linked(&lock_a, &lock_path).expect("posix unlinked"));
+            let _lock_b =
+                open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
+                    .expect("recreate lock_b while lock_a open");
+            assert!(
+                !verify_open_lock_file_linked(&lock_a, &lock_path)
+                    .expect("replaced file id while lock_a open")
+            );
+        }
+
+        drop(lock_a);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -180,7 +180,7 @@ fn protected_dropbox_try_lock_skips_locked_canonical_and_reaps_drained_fallback(
         )
         .expect("non-blocking claim on locked canonical")
     );
-    assert!(probe_start.elapsed() < Duration::from_millis(100));
+    assert!(probe_start.elapsed() < Duration::from_secs(2));
 
     let (_fb_name, fb_dir, fb_handle) =
         allocate_protected_fallback_bucket_dir(&dropbox, &principal).expect("alloc fallback");

@@ -31,27 +31,38 @@ pub enum OpenNofollowAccess {
     AppendCreate,
 }
 
+pub(crate) fn io_open_error(op: &str, path: &Path, err: std::io::Error) -> PeerError {
+    let msg = format!("{op} {} failed: {err}", path.display());
+    if err.kind() == std::io::ErrorKind::NotFound {
+        PeerError::PathNotFound(msg)
+    } else {
+        PeerError::PathUnsafe(msg)
+    }
+}
+
 pub fn open_nofollow_file(
     path: &Path,
     access: OpenNofollowAccess,
     unix_mode: u32,
 ) -> Result<File, PeerError> {
-    if let Ok(pre) = fs::symlink_metadata(path) {
-        if is_reparse_or_symlink(&pre) || !pre.is_file() {
-            return Err(PeerError::PathUnsafe(format!(
-                "refusing symlink, reparse point, or non-regular file at {}",
-                path.display()
-            )));
+    match fs::symlink_metadata(path) {
+        Ok(pre) => {
+            if is_reparse_or_symlink(&pre) || !pre.is_file() {
+                return Err(PeerError::PathUnsafe(format!(
+                    "refusing symlink, reparse point, or non-regular file at {}",
+                    path.display()
+                )));
+            }
         }
-    } else if matches!(
-        access,
-        OpenNofollowAccess::ReadOnly | OpenNofollowAccess::ExecuteImage
-    ) {
-        return Err(PeerError::PathUnsafe(format!(
-            "cannot stat file {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        )));
+        Err(err)
+            if matches!(
+                access,
+                OpenNofollowAccess::ReadOnly | OpenNofollowAccess::ExecuteImage
+            ) =>
+        {
+            return Err(io_open_error("stat file", path, err));
+        }
+        Err(_) => {}
     }
 
     let mut opts = OpenOptions::new();
@@ -105,7 +116,7 @@ pub fn open_nofollow_file(
     apply_platform_open_flags(&mut opts, false, unix_mode);
     let file = opts
         .open(path)
-        .map_err(|e| PeerError::PathUnsafe(format!("open {} failed: {e}", path.display())))?;
+        .map_err(|e| io_open_error("open", path, e))?;
     let post = file
         .metadata()
         .map_err(|e| PeerError::PathUnsafe(format!("metadata {} failed: {e}", path.display())))?;
@@ -130,8 +141,7 @@ pub fn open_nofollow_dir_for_inspection(dir: &Path) -> Result<File, PeerError> {
 }
 
 fn open_dir_handle(dir: &Path, inspect_only: bool) -> Result<File, PeerError> {
-    let pre = fs::symlink_metadata(dir)
-        .map_err(|e| PeerError::PathUnsafe(format!("stat dir {} failed: {e}", dir.display())))?;
+    let pre = fs::symlink_metadata(dir).map_err(|e| io_open_error("stat dir", dir, e))?;
     if is_reparse_or_symlink(&pre) || !pre.is_dir() {
         return Err(PeerError::PathUnsafe(format!(
             "directory {} is a symlink, reparse point, or non-directory",
@@ -158,7 +168,7 @@ fn open_dir_handle(dir: &Path, inspect_only: bool) -> Result<File, PeerError> {
     let _ = inspect_only;
     let file = opts
         .open(dir)
-        .map_err(|e| PeerError::PathUnsafe(format!("open dir {} failed: {e}", dir.display())))?;
+        .map_err(|e| io_open_error("open dir", dir, e))?;
     let post = file.metadata().map_err(|e| {
         PeerError::PathUnsafe(format!("metadata dir {} failed: {e}", dir.display()))
     })?;
@@ -225,8 +235,7 @@ pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
 pub(crate) fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const WRITE_DAC_AND_QUERY: u32 = 0x0016_0081;
-    let pre = fs::symlink_metadata(dir)
-        .map_err(|e| PeerError::PathUnsafe(format!("stat dir {} failed: {e}", dir.display())))?;
+    let pre = fs::symlink_metadata(dir).map_err(|e| io_open_error("stat dir", dir, e))?;
     if is_reparse_or_symlink(&pre) || !pre.is_dir() {
         return Err(PeerError::PathUnsafe(format!(
             "directory {} is a symlink, reparse point, or non-directory",
@@ -238,7 +247,7 @@ pub(crate) fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError>
     opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     let file = opts
         .open(dir)
-        .map_err(|e| PeerError::PathUnsafe(format!("open dir {} failed: {e}", dir.display())))?;
+        .map_err(|e| io_open_error("open dir", dir, e))?;
     let post = file.metadata().map_err(|e| {
         PeerError::PathUnsafe(format!("metadata dir {} failed: {e}", dir.display()))
     })?;

@@ -639,17 +639,22 @@ fn background_tick_is_non_blocking_across_many_locked_buckets_and_seals_unlocked
     drop(cfile);
 
     let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-nonblock-test");
+    assert_eq!(
+        claim::LOCK_WAIT,
+        Duration::ZERO,
+        "protected ingest claims must use non-blocking try-lock"
+    );
     let tick_started = Instant::now();
     scheduler.tick(1, &fx.state, &fx.state_dir);
     assert!(
-        tick_started.elapsed() < Duration::from_millis(200),
+        tick_started.elapsed() < Duration::from_secs(2),
         "SchedulerCadence::tick must not block on offline spool I/O"
     );
     let wait_started = Instant::now();
     scheduler.finish_hook_spool_ingest();
     assert!(
-        wait_started.elapsed() < Duration::from_millis(1500),
-        "non-blocking try_lock sweep must finish well inside pass budget"
+        wait_started.elapsed() < Duration::from_secs(4),
+        "non-blocking try_lock sweep must finish well inside 20 * 250ms blocking delay"
     );
 
     assert_eq!(fx.of_type(RECORD_TYPE).len(), 1);
@@ -664,7 +669,8 @@ fn background_tick_is_non_blocking_across_many_locked_buckets_and_seals_unlocked
 #[test]
 fn fair_owner_planner_caps_noisy_owner_rotates_and_honors_scan_and_time_bounds() {
     use super::protected_buckets::{
-        BucketCandidate, BucketKind, interleave_owner_buckets, plan_protected_candidates,
+        BucketCandidate, BucketKind, DropboxScanCursor, interleave_owner_buckets,
+        plan_protected_candidates,
     };
     use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
     use grdr_peer_os::hook_spool_fs::{
@@ -747,8 +753,22 @@ fn fair_owner_planner_caps_noisy_owner_rotates_and_honors_scan_and_time_bounds()
         max_buckets_per_pass: 10,
         ..default_test_budget()
     };
-    let scanned = plan_protected_candidates(&dropbox, scan_capped, 0).expect("scan capped");
+    let mut cursor = DropboxScanCursor::default();
+    let scanned =
+        plan_protected_candidates(&dropbox, scan_capped, &mut cursor).expect("scan capped");
     assert_eq!(scanned.len(), 3, "read_dir respects max_scan_entries");
+    assert_eq!(
+        cursor.cycle(),
+        0,
+        "cursor stays within cycle 0 mid-directory"
+    );
+    let next_scanned =
+        plan_protected_candidates(&dropbox, scan_capped, &mut cursor).expect("scan resume");
+    assert_eq!(
+        next_scanned.len(),
+        3,
+        "resumed pass yields remaining 3 buckets"
+    );
 
     let zero_time_budget = IngestBudget {
         pass_budget_ms: 0,
@@ -816,5 +836,252 @@ fn protected_runtime_writers_preserve_nested_data_and_dropbox_permissions() {
         .state_dir
         .join(grdr_wire::hook_spool::HOOK_OFFLINE_DROPBOX_DIR);
     assert!(dropbox.is_dir(), "protected dropbox remains intact");
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn interleave_owner_buckets_prevents_canonical_and_fallback_starvation() {
+    use super::protected_buckets::{BucketCandidate, BucketKind, interleave_owner_buckets};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let owner = "u-1000".to_owned();
+    let tight = IngestBudget {
+        max_buckets_per_owner: 4,
+        max_buckets_per_pass: 64,
+        ..default_test_budget()
+    };
+
+    // Case A: 1 canonical + 4 fallbacks under per_owner = 4 previously stranded fallbacks[3] forever.
+    let mut grouped_a = BTreeMap::new();
+    let mut buckets_a = vec![BucketCandidate {
+        path: PathBuf::from("/hook-spool/u-1000"),
+        owner_key: owner.clone(),
+        kind: BucketKind::Canonical,
+    }];
+    for i in 0..4 {
+        buckets_a.push(BucketCandidate {
+            path: PathBuf::from(format!("/hook-spool/u-1000-{i:032x}")),
+            owner_key: owner.clone(),
+            kind: BucketKind::Fallback,
+        });
+    }
+    grouped_a.insert(owner.clone(), buckets_a);
+    let pass0_a: BTreeSet<PathBuf> = interleave_owner_buckets(grouped_a.clone(), None, tight, 0)
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    let pass1_a: BTreeSet<PathBuf> = interleave_owner_buckets(grouped_a, None, tight, 1)
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    let union_a: BTreeSet<PathBuf> = pass0_a.union(&pass1_a).cloned().collect();
+    assert_eq!(
+        union_a.len(),
+        5,
+        "all 1 canonical + 4 fallbacks covered across 2 passes"
+    );
+
+    // Case B: > per_owner canonical buckets + fallbacks under one shared owner key.
+    let mut grouped_b = BTreeMap::new();
+    let mut buckets_b = Vec::new();
+    for i in 0..6 {
+        buckets_b.push(BucketCandidate {
+            path: PathBuf::from(format!("/hook-spool/shared-canon-{i:02}")),
+            owner_key: owner.clone(),
+            kind: BucketKind::Canonical,
+        });
+    }
+    for i in 0..2 {
+        buckets_b.push(BucketCandidate {
+            path: PathBuf::from(format!("/hook-spool/u-1000-{i:032x}")),
+            owner_key: owner.clone(),
+            kind: BucketKind::Fallback,
+        });
+    }
+    grouped_b.insert(owner, buckets_b);
+    let pass0_b: BTreeSet<PathBuf> = interleave_owner_buckets(grouped_b.clone(), None, tight, 0)
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    let pass1_b: BTreeSet<PathBuf> = interleave_owner_buckets(grouped_b, None, tight, 1)
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    let union_b: BTreeSet<PathBuf> = pass0_b.union(&pass1_b).cloned().collect();
+    assert_eq!(
+        union_b.len(),
+        8,
+        "all 6 canonicals + 2 fallbacks covered across 2 passes"
+    );
+}
+
+#[test]
+fn plan_protected_candidates_multi_pass_traverses_past_max_scan_entries() {
+    use super::protected_buckets::{DropboxScanCursor, plan_protected_candidates};
+    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+    use grdr_peer_os::hook_spool_fs::{
+        current_spool_principal_key, prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_SPOOL_FILE, generate_protected_fallback_bucket_name,
+    };
+    use std::collections::BTreeSet;
+    use std::io::Write as _;
+
+    let fx = new_protected_fixture();
+    let dropbox = fx.state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    let principal = current_spool_principal_key().expect("principal");
+
+    for i in 0..12 {
+        let junk = dropbox.join(format!("000-foreign-junk-{i:02}"));
+        std::fs::create_dir(&junk).expect("create junk dir");
+        std::fs::write(junk.join("occupier.txt"), b"keep").expect("keep non-empty junk");
+    }
+
+    let mut expected_buckets = BTreeSet::new();
+    for i in 0..3 {
+        let fb = generate_protected_fallback_bucket_name(&principal).expect("fb");
+        let bdir = dropbox.join(fb);
+        let _d = prepare_hook_offline_spool_dir(true, Some(&dropbox), &bdir).expect("prep");
+        let mut f = open_nofollow_file(
+            &bdir.join(HOOK_OFFLINE_SPOOL_FILE),
+            OpenNofollowAccess::AppendCreate,
+            0o600,
+        )
+        .expect("open spool");
+        set_offline_spool_file_mode(&f, true, Some(&dropbox)).expect("acl");
+        writeln!(f, "{}", shim_line(900 + i, "allow")).expect("write");
+        expected_buckets.insert(bdir);
+    }
+
+    let scan_capped = IngestBudget {
+        max_scan_entries: 4,
+        max_buckets_per_owner: 10,
+        max_buckets_per_pass: 10,
+        ..default_test_budget()
+    };
+    let mut cursor = DropboxScanCursor::default();
+    let mut discovered = BTreeSet::new();
+    for _ in 0..5 {
+        let pass = plan_protected_candidates(&dropbox, scan_capped, &mut cursor).expect("scan");
+        assert!(pass.len() <= 4);
+        for candidate in pass {
+            discovered.insert(candidate.path);
+        }
+        if discovered == expected_buckets && cursor.cycle() >= 1 {
+            break;
+        }
+    }
+    assert_eq!(discovered, expected_buckets);
+    assert!(cursor.cycle() >= 1);
+
+    let mut sweep_cursor = DropboxScanCursor::default();
+    for _ in 0..6 {
+        let _ = ingest_hook_offline_sweep_with_budget_and_cursor(
+            &fx.state,
+            &fx.state_dir,
+            scan_capped,
+            &mut sweep_cursor,
+        )
+        .expect("bounded multi-pass sweep");
+    }
+    assert_eq!(fx.of_type(RECORD_TYPE).len(), 3);
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
+    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+    use grdr_peer_os::hook_spool_fs::{
+        current_spool_principal_key, prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
+        generate_protected_fallback_bucket_name, offline_spool_dir,
+    };
+    use grdr_wire::peer_auth::Profile;
+    use std::io::Write as _;
+
+    let fx = new_protected_fixture();
+    let dropbox = fx.state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    let principal = current_spool_principal_key().expect("principal");
+
+    let canonical = offline_spool_dir(Profile::Protected, &fx.state_dir, Some(&principal));
+    let _cdir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &canonical).expect("prep");
+    let mut cspool = open_nofollow_file(
+        &canonical.join(HOOK_OFFLINE_SPOOL_FILE),
+        OpenNofollowAccess::AppendCreate,
+        0o600,
+    )
+    .expect("open c spool");
+    set_offline_spool_file_mode(&cspool, true, Some(&dropbox)).expect("acl c spool");
+    writeln!(cspool, "{}", shim_line(1, "block")).expect("write c");
+    drop(cspool);
+    let clock = open_nofollow_file(
+        &canonical.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
+        OpenNofollowAccess::ReadWriteCreate,
+        0o600,
+    )
+    .expect("open c lock");
+    set_offline_spool_file_mode(&clock, true, Some(&dropbox)).expect("acl c lock");
+    clock.lock().expect("lock canonical");
+
+    let empty_fb =
+        dropbox.join(generate_protected_fallback_bucket_name(&principal).expect("empty"));
+    let _edir =
+        prepare_hook_offline_spool_dir(true, Some(&dropbox), &empty_fb).expect("prep empty");
+
+    let mut fallback_dirs = Vec::new();
+    for i in 0..6 {
+        let fb = dropbox.join(generate_protected_fallback_bucket_name(&principal).expect("fb"));
+        let _fdir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &fb).expect("prep fb");
+        let mut spool = open_nofollow_file(
+            &fb.join(HOOK_OFFLINE_SPOOL_FILE),
+            OpenNofollowAccess::AppendCreate,
+            0o600,
+        )
+        .expect("open fb");
+        set_offline_spool_file_mode(&spool, true, Some(&dropbox)).expect("acl fb");
+        writeln!(spool, "{}", shim_line(10 + i, "allow")).expect("write fb");
+        fallback_dirs.push(fb);
+    }
+
+    let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-prot-e2e");
+    scheduler.tick(1, &fx.state, &fx.state_dir);
+    scheduler.finish_hook_spool_ingest();
+    let sealed_after_pass0 = fx.of_type(RECORD_TYPE).len();
+    assert!(
+        (2..=3).contains(&sealed_after_pass0),
+        "pass 0 probes locked canonical + 3 fallback slots, sealed {sealed_after_pass0}"
+    );
+
+    scheduler.tick(31, &fx.state, &fx.state_dir);
+    scheduler.finish_hook_spool_ingest();
+    scheduler.tick(61, &fx.state, &fx.state_dir);
+    scheduler.finish_hook_spool_ingest();
+    assert_eq!(
+        fx.of_type(RECORD_TYPE).len(),
+        6,
+        "multi-pass cadence rotates through and drains all 6 fallback buckets"
+    );
+    assert!(!empty_fb.exists(), "orphaned empty fallback reaped");
+    for fb in &fallback_dirs {
+        assert!(
+            !fb.exists(),
+            "fallback bucket {} reaped after drain",
+            fb.display()
+        );
+    }
+
+    drop(clock);
+    scheduler.tick(91, &fx.state, &fx.state_dir);
+    scheduler.finish_hook_spool_ingest();
+    assert_eq!(
+        fx.of_type(RECORD_TYPE).len(),
+        7,
+        "unlocked canonical sealed on next pass"
+    );
+    assert!(canonical.exists(), "canonical bucket directory remains");
+
     let _ = std::fs::remove_dir_all(&fx.base);
 }

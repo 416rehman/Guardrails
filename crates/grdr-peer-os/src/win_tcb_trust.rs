@@ -78,12 +78,12 @@ pub(crate) struct ByHandleFileInformation {
     ft_creation_time: FILETIME,
     ft_last_access_time: FILETIME,
     ft_last_write_time: FILETIME,
-    dw_volume_serial_number: u32,
+    pub(crate) dw_volume_serial_number: u32,
     n_file_size_high: u32,
     n_file_size_low: u32,
     pub(crate) n_number_of_links: u32,
-    n_file_index_high: u32,
-    n_file_index_low: u32,
+    pub(crate) n_file_index_high: u32,
+    pub(crate) n_file_index_low: u32,
 }
 
 #[repr(C)]

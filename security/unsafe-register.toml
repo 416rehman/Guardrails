@@ -4822,7 +4822,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_spool_acl.rs"
 symbol = "lookup_windows_service_sid"
-lines = "36-94"
+lines = "38-96"
 invariant = "Validates service name characters, probes LookupAccountNameW required buffer lengths, allocates exact SID and domain buffers bounded by MAX_SID_BYTES, and decodes only validated S-1-5-80-* SIDs."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -4831,7 +4831,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_spool_acl.rs"
 symbol = "verify_windows_dropbox_claim_file"
-lines = "346-379"
+lines = "371-404"
 invariant = "Checks BorrowedHandle is non-null and not INVALID_HANDLE_VALUE and passes stack-allocated zeroed ByHandleFileInformation to GetFileInformationByHandle to reject reparse points, directories, and hardlinks."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -4839,9 +4839,36 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/hook_spool_claim.rs"
+symbol = "reap_empty_unix_bucket"
+lines = "166-183"
+invariant = "Uses open O_NOFOLLOW directory fd src_fd with NUL-terminated CString lock_c in unlinkat before dropping handles and calling remove_dir."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/hook_spool_claim.rs"
 symbol = "claim_spool_pinned"
-lines = "103-232"
+lines = "185-317"
 invariant = "Uses O_NOFOLLOW open directory fds with NUL-terminated CString filenames on openat, fstatat(AT_SYMLINK_NOFOLLOW), unlinkat, and renameat; wraps newly returned lock_fd immediately in File via FromRawFd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/hook_spool_claim_win.rs"
+symbol = "windows_lock_file_id_and_pending"
+lines = "25-79"
+invariant = "Validates Borrowed/Raw HANDLE is non-null and not INVALID_HANDLE_VALUE, passes zeroed ByHandleFileInformation and MaybeUninit<FILE_STANDARD_INFO> with matching size_of to GetFileInformationByHandle/Ex."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/hook_spool_claim_win.rs"
+symbol = "unlink_windows_lock_file_posix"
+lines = "81-131"
+invariant = "Opens non-reparse lock file handle with DELETE access, verifies matching volume serial and file index against held lock handle, and passes stack FILE_DISPOSITION_INFO_EX with exact size_of to SetFileInformationByHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 

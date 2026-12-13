@@ -27,6 +27,7 @@ use grdr_wire::limits::{EmbeddedLimits, embedded_limits};
 
 use self::claim::{PendingBatch, Rejection, Taken};
 use self::progress::IngestProgress;
+pub(crate) use self::protected_buckets::DropboxScanCursor;
 use self::records::SpineMark;
 use crate::receipt_audit::{now_wall_checked, persist_checkpoint};
 use crate::state::DaemonState;
@@ -82,26 +83,38 @@ impl IngestReport {
     }
 }
 
-/// One full bounded background sweep over offline hook spool buckets in `state_dir`.
-pub(crate) fn ingest_hook_offline_sweep(
+/// One full bounded background sweep over offline hook spool buckets in `state_dir`, resuming
+/// Protected dropbox directory scans from `cursor` until EOF before wrapping.
+pub(crate) fn ingest_hook_offline_sweep_with_cursor(
     state: &DaemonState,
     state_dir: &Path,
-    pass_offset: usize,
+    cursor: &mut DropboxScanCursor,
 ) -> Result<IngestReport, String> {
     let limits = embedded_limits().map_err(|e| format!("GRDR-DAEM-0002: {e}"))?;
-    ingest_hook_offline_sweep_with_budget(
+    ingest_hook_offline_sweep_with_budget_and_cursor(
         state,
         state_dir,
         IngestBudget::from_limits(&limits),
-        pass_offset,
+        cursor,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn ingest_hook_offline_sweep_with_budget(
     state: &DaemonState,
     state_dir: &Path,
     budget: IngestBudget,
     pass_offset: usize,
+) -> Result<IngestReport, String> {
+    let mut cursor = DropboxScanCursor::AtStart { cycle: pass_offset };
+    ingest_hook_offline_sweep_with_budget_and_cursor(state, state_dir, budget, &mut cursor)
+}
+
+pub(crate) fn ingest_hook_offline_sweep_with_budget_and_cursor(
+    state: &DaemonState,
+    state_dir: &Path,
+    budget: IngestBudget,
+    cursor: &mut DropboxScanCursor,
 ) -> Result<IngestReport, String> {
     let protected = with_data(state, |data| {
         Ok(data.install_profile == InstallProfile::Protected)
@@ -133,7 +146,7 @@ pub(crate) fn ingest_hook_offline_sweep_with_budget(
         }
     }
 
-    let candidates = claim::plan_candidates(state_dir, protected, budget, pass_offset)?;
+    let candidates = claim::plan_candidates(state_dir, protected, budget, cursor)?;
     for candidate in &candidates {
         if remaining_records == 0 || started.elapsed() >= time_budget {
             break;

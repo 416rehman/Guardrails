@@ -74,10 +74,10 @@ pub(crate) struct SchedulerCadence {
     next_flush_tick: u64,
     next_updater_tick: u64,
     next_hook_spool_tick: u64,
-    hook_spool_pass: usize,
+    hook_spool_cursor: hook_spool_ingest::DropboxScanCursor,
     pub(crate) handover_requested: bool,
     checkin_worker: Option<std::thread::JoinHandle<()>>,
-    hook_spool_worker: Option<std::thread::JoinHandle<()>>,
+    hook_spool_worker: Option<std::thread::JoinHandle<hook_spool_ingest::DropboxScanCursor>>,
 }
 
 impl ProxyProcessSlot {
@@ -148,7 +148,7 @@ impl SchedulerCadence {
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
             next_hook_spool_tick: 1,
-            hook_spool_pass: 0,
+            hook_spool_cursor: hook_spool_ingest::DropboxScanCursor::default(),
             handover_requested: false,
             checkin_worker: None,
             hook_spool_worker: None,
@@ -195,10 +195,14 @@ impl SchedulerCadence {
     }
 
     pub(crate) fn finish_hook_spool_ingest(&mut self) {
-        if let Some(handle) = self.hook_spool_worker.take()
-            && handle.join().is_err()
-        {
-            tracing::warn!("scheduled offline hook spool ingest worker ended abnormally");
+        if let Some(handle) = self.hook_spool_worker.take() {
+            match handle.join() {
+                Ok(cursor) => self.hook_spool_cursor = cursor,
+                Err(_) => {
+                    tracing::warn!("scheduled offline hook spool ingest worker ended abnormally");
+                    self.hook_spool_cursor = hook_spool_ingest::DropboxScanCursor::default();
+                }
+            }
         }
     }
 
@@ -232,11 +236,10 @@ impl SchedulerCadence {
         self.finish_hook_spool_ingest();
         let state = state.clone();
         let state_dir = state_dir.to_path_buf();
-        let pass_offset = self.hook_spool_pass;
-        self.hook_spool_pass = self.hook_spool_pass.wrapping_add(1);
+        let cursor = std::mem::take(&mut self.hook_spool_cursor);
         match std::thread::Builder::new()
             .name("hook-spool-ingest".into())
-            .spawn(move || run_hook_spool_ingest(&state, &state_dir, pass_offset))
+            .spawn(move || run_hook_spool_ingest(&state, &state_dir, cursor))
         {
             Ok(handle) => self.hook_spool_worker = Some(handle),
             Err(err) => {
@@ -254,8 +257,12 @@ fn hook_spool_ingest_cadence_secs() -> u64 {
 
 /// Seals pending offline hook spool batches on the first tick after start and then on a cadence; a
 /// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
-fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path, pass_offset: usize) {
-    match hook_spool_ingest::ingest_hook_offline_sweep(state, state_dir, pass_offset) {
+fn run_hook_spool_ingest(
+    state: &DaemonState,
+    state_dir: &std::path::Path,
+    mut cursor: hook_spool_ingest::DropboxScanCursor,
+) -> hook_spool_ingest::DropboxScanCursor {
+    match hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor) {
         Ok(report) if report.is_quiet() => {}
         Ok(report) => {
             tracing::info!(
@@ -271,6 +278,7 @@ fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path, pass_
             tracing::warn!(%error, "offline hook spool ingest deferred");
         }
     }
+    cursor
 }
 
 fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {

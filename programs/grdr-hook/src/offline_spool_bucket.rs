@@ -19,27 +19,45 @@ use grdr_peer_os::hook_spool_fs::{
     allocate_protected_fallback_bucket_dir, current_spool_principal_key,
     prepare_hook_offline_spool_dir, verify_protected_dropbox_root,
 };
+use grdr_wire::data_dirs::{DirEnv, brand_data_dirs, current_platform, resolve_data_dirs};
+use grdr_wire::endpoint::PlatformKind;
 use grdr_wire::hook_spool::{
-    HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_BUCKET_POINTER_READ_BYTES,
-    parse_protected_bucket_name, protected_dropbox_dir_for,
+    HOOK_OFFLINE_BUCKET_POINTER_FILE, parse_protected_bucket_name, protected_dropbox_dir_for,
 };
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
 use crate::offline_spool::{is_safe_non_temp_candidate, peer_to_io, unique_tmp_path};
 
 pub(crate) fn user_pointer_state_dir() -> Option<PathBuf> {
-    #[cfg(unix)]
-    let has_user_home = std::env::var_os("HOME").is_some_and(|val| !val.is_empty());
-    #[cfg(windows)]
-    let has_user_home = std::env::var_os("LOCALAPPDATA").is_some_and(|val| !val.is_empty());
-    #[cfg(not(any(unix, windows)))]
-    let has_user_home = false;
+    resolve_user_pointer_state_dir(current_platform(), &DirEnv::from_process())
+}
 
+pub(crate) fn resolve_user_pointer_state_dir(
+    platform: PlatformKind,
+    env: &DirEnv,
+) -> Option<PathBuf> {
+    let has_user_home = match platform {
+        PlatformKind::Windows => env
+            .local_app_data
+            .as_ref()
+            .is_some_and(|val| !val.as_os_str().is_empty()),
+        _ => env
+            .home
+            .as_ref()
+            .is_some_and(|val| !val.as_os_str().is_empty()),
+    };
     if !has_user_home {
         return None;
     }
-    Some(grdr_wire::data_dirs::state_dir(Profile::User))
-        .filter(|dir| is_safe_non_temp_candidate(dir))
+    let names = brand_data_dirs()?;
+    let isolated = DirEnv {
+        data_dir_override: None,
+        state_dir_override: None,
+        ..env.clone()
+    };
+    let dirs = resolve_data_dirs(Profile::User, platform, &isolated, &names);
+    Some(dirs.state_dir).filter(|dir| is_safe_non_temp_candidate(dir))
 }
 
 pub(crate) fn prepare_or_fallback_spool_dir(
@@ -90,18 +108,21 @@ fn read_cached_bucket_name(pointer_dir: &Path, expected_principal: &str) -> Opti
     let file = open_nofollow_file(&pointer_path, OpenNofollowAccess::ReadOnly, 0o600).ok()?;
     verify_open_file_trust(&file, false).ok()?;
     verify_open_private_file(&file).ok()?;
+    let max_bytes = embedded_limits()
+        .ok()?
+        .hook_offline_bucket_pointer_max_bytes;
     let meta = file.metadata().ok()?;
-    if meta.len() > HOOK_OFFLINE_BUCKET_POINTER_READ_BYTES {
+    if meta.len() > max_bytes {
         return None;
     }
     let mut raw = String::new();
-    file.take(HOOK_OFFLINE_BUCKET_POINTER_READ_BYTES.saturating_add(1))
+    file.take(max_bytes.saturating_add(1))
         .read_to_string(&mut raw)
         .ok()?;
     let Ok(len) = u64::try_from(raw.len()) else {
         return None;
     };
-    if len > HOOK_OFFLINE_BUCKET_POINTER_READ_BYTES {
+    if len > max_bytes {
         return None;
     }
     let candidate = raw.trim();
@@ -136,4 +157,46 @@ fn write_cached_bucket_name(pointer_dir: &Path, bucket_name: &str) -> std::io::R
     }
     fs::rename(&tmp, &pointer_path)?;
     sync_parent_dir(pointer_dir).map_err(peer_to_io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_user_pointer_state_dir_ignores_data_and_state_overrides() {
+        let unix_env = DirEnv {
+            home: Some(PathBuf::from("/home/isolated-grdr-user")),
+            data_dir_override: Some(PathBuf::from("/tmp/hijack-data")),
+            state_dir_override: Some(PathBuf::from("/tmp/hijack-state")),
+            ..DirEnv::default()
+        };
+        let resolved_unix = resolve_user_pointer_state_dir(PlatformKind::Linux, &unix_env)
+            .expect("unix pointer state dir");
+        assert!(
+            resolved_unix.starts_with(Path::new("/home/isolated-grdr-user")),
+            "expected home-rooted path, got {}",
+            resolved_unix.display()
+        );
+
+        let win_env = DirEnv {
+            local_app_data: Some(PathBuf::from(r"C:\Users\isolated-grdr-user\AppData\Local")),
+            data_dir_override: Some(PathBuf::from(r"C:\Windows\Temp\hijack-data")),
+            state_dir_override: Some(PathBuf::from(r"C:\Windows\Temp\hijack-state")),
+            ..DirEnv::default()
+        };
+        let resolved_win = resolve_user_pointer_state_dir(PlatformKind::Windows, &win_env)
+            .expect("windows pointer state dir");
+        assert!(
+            resolved_win
+                .to_string_lossy()
+                .contains("isolated-grdr-user"),
+            "expected LOCALAPPDATA-rooted path, got {}",
+            resolved_win.display()
+        );
+        assert_eq!(
+            resolve_user_pointer_state_dir(PlatformKind::Linux, &DirEnv::default()),
+            None
+        );
+    }
 }

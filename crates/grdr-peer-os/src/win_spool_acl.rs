@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::{LookupAccountNameW, PSID, SID_NAME_USE};
@@ -25,6 +26,7 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const DROPBOX_AU_WRITE_MASK: u32 = 0x0012_00A6;
 const DROPBOX_AU_ALLOWED_MASK: u32 = 0x0012_01AF;
 const MAX_SID_BYTES: usize = 256;
+static CACHED_SERVICE_SID: OnceLock<Option<String>> = OnceLock::new();
 
 fn is_valid_sddl_sid(sid: &str) -> bool {
     sid.starts_with("S-1-")
@@ -94,8 +96,12 @@ pub(crate) fn lookup_windows_service_sid(service_name: &str) -> Option<String> {
 }
 
 pub(crate) fn daemon_service_sid() -> Option<String> {
-    let svc = grdr_wire::hook_spool::daemon_windows_service_name()?;
-    lookup_windows_service_sid(&svc)
+    CACHED_SERVICE_SID
+        .get_or_init(|| {
+            let svc = grdr_wire::hook_spool::daemon_windows_service_name()?;
+            lookup_windows_service_sid(&svc)
+        })
+        .clone()
 }
 
 pub(crate) fn collect_service_sids(extra: &[String]) -> BTreeSet<String> {
@@ -232,6 +238,30 @@ pub(crate) fn verify_windows_dropbox_dir_acl(
     validate_dropbox_dir_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, Some(&caller_sid))
 }
 
+fn is_allowed_bucket_owner(owner_sid: &str, owner_token: Option<&str>, expected_sid: &str) -> bool {
+    is_allowed_bucket_owner_with(owner_sid, owner_token, expected_sid, daemon_service_sid)
+}
+
+fn is_allowed_bucket_owner_with<F>(
+    owner_sid: &str,
+    owner_token: Option<&str>,
+    expected_sid: &str,
+    lookup_service_sid: F,
+) -> bool
+where
+    F: FnOnce() -> Option<String>,
+{
+    if owner_sid == expected_sid {
+        return true;
+    }
+    if matches!(owner_sid, "S-1-5-18" | "S-1-5-32-544" | "SY" | "BA")
+        || owner_token.is_some_and(|t| matches!(t, "SY" | "BA"))
+    {
+        return true;
+    }
+    owner_sid.starts_with("S-1-5-80-") && lookup_service_sid().as_deref() == Some(owner_sid)
+}
+
 pub(crate) fn inspect_windows_bucket_owner(
     handle: BorrowedHandle<'_>,
     expected_sid: &str,
@@ -244,12 +274,7 @@ pub(crate) fn inspect_windows_bucket_owner(
     {
         return Err(PeerError::PathForeign);
     }
-    let is_sys_or_admin = matches!(
-        sec.owner_sid.as_str(),
-        "S-1-5-18" | "S-1-5-32-544" | "SY" | "BA"
-    ) || owner_token.is_some_and(|t| matches!(t, "SY" | "BA" | "LA"))
-        || daemon_service_sid().as_deref() == Some(sec.owner_sid.as_str());
-    if sec.owner_sid != expected_sid && !is_sys_or_admin {
+    if !is_allowed_bucket_owner(&sec.owner_sid, owner_token, expected_sid) {
         return Err(PeerError::PathForeign);
     }
     validate_dropbox_claim_dacl_sddl_with_extra(
@@ -564,5 +589,46 @@ mod tests {
         drop(dropbox_inspect);
         drop(dropbox_dac);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bucket_owner_check_rejects_la_token_mismatch_and_skips_unneeded_service_lookup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let admin_user = "S-1-5-21-100-200-300-500";
+        let foreign_user = "S-1-5-21-999-888-777-4242";
+        let looked_up = AtomicBool::new(false);
+        assert!(is_allowed_bucket_owner_with(
+            admin_user,
+            Some("LA"),
+            admin_user,
+            || {
+                looked_up.store(true, Ordering::Relaxed);
+                None
+            },
+        ));
+        assert!(!looked_up.load(Ordering::Relaxed));
+
+        assert!(!is_allowed_bucket_owner_with(
+            admin_user,
+            Some("LA"),
+            foreign_user,
+            || {
+                looked_up.store(true, Ordering::Relaxed);
+                None
+            },
+        ));
+        assert!(!looked_up.load(Ordering::Relaxed));
+
+        assert!(is_allowed_bucket_owner_with(
+            "S-1-5-80-111-222",
+            None,
+            foreign_user,
+            || {
+                looked_up.store(true, Ordering::Relaxed);
+                Some("S-1-5-80-111-222".to_string())
+            },
+        ));
+        assert!(looked_up.load(Ordering::Relaxed));
     }
 }

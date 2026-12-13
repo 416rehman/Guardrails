@@ -21,7 +21,9 @@ use grdr_wire::hook_spool::{
 use grdr_wire::peer_auth::Profile;
 
 use super::IngestBudget;
-use super::protected_buckets::{BucketCandidate, BucketKind, plan_protected_candidates};
+use super::protected_buckets::{
+    BucketCandidate, BucketKind, DropboxScanCursor, plan_protected_candidates,
+};
 
 const PENDING_SUFFIX: &str = "ingest";
 const REJECTED_SUFFIX: &str = "rejected";
@@ -126,7 +128,7 @@ pub(super) fn plan_candidates(
     state_dir: &Path,
     protected: bool,
     budget: IngestBudget,
-    pass_offset: usize,
+    cursor: &mut DropboxScanCursor,
 ) -> Result<Vec<BucketCandidate>, String> {
     if !protected {
         return Ok(vec![BucketCandidate {
@@ -136,7 +138,7 @@ pub(super) fn plan_candidates(
         }]);
     }
     let root = offline_spool_root(Profile::Protected, state_dir);
-    plan_protected_candidates(&root, budget, pass_offset)
+    plan_protected_candidates(&root, budget, cursor)
 }
 
 pub(super) fn claim_from_candidate(
@@ -167,7 +169,8 @@ fn claim_spool(
 ) -> Result<bool, String> {
     let started = std::time::Instant::now();
     let pass_budget = Duration::from_millis(budget.pass_budget_ms);
-    let candidates = plan_candidates(state_dir, protected, budget, pass_offset)?;
+    let mut cursor = DropboxScanCursor::AtStart { cycle: pass_offset };
+    let candidates = plan_candidates(state_dir, protected, budget, &mut cursor)?;
     let mut deferred_error: Option<String> = None;
     for candidate in &candidates {
         if started.elapsed() >= pass_budget {

@@ -356,10 +356,20 @@ fn emit_evaluated(
 }
 
 fn has_protected_override_tamper(args: &Args) -> bool {
+    has_protected_override_tamper_with(args, |key| {
+        std::env::var_os(key).is_some_and(|v| !v.is_empty())
+    })
+}
+
+fn has_protected_override_tamper_with<F>(args: &Args, env_non_empty: F) -> bool
+where
+    F: Fn(&str) -> bool,
+{
     args.state_dir.is_some()
         || args.socket.is_some()
-        || std::env::var_os("GRDR_STATE_DIR").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("GRDR_DECIDE_ENDPOINT").is_some_and(|v| !v.is_empty())
+        || env_non_empty("GRDR_DATA_DIR")
+        || env_non_empty("GRDR_STATE_DIR")
+        || env_non_empty("GRDR_DECIDE_ENDPOINT")
 }
 
 fn parse_invocation(
@@ -433,4 +443,36 @@ fn parse_invocation(
         scanned.event_name = ev.to_string();
     }
     Ok((scanned, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_override_tamper_blocks_data_state_and_endpoint_overrides() {
+        let clean = Args {
+            agent: "claude".into(),
+            event: None,
+            action: None,
+            target: None,
+            session_id: None,
+            profile: "protected".into(),
+            socket: None,
+            state_dir: None,
+            native_messaging: false,
+            strict_protected_fail_open: false,
+            wait_for_handover_ms: None,
+            handover_timeout_ms: None,
+            dry_run: false,
+            version: false,
+        };
+        assert!(!has_protected_override_tamper_with(&clean, |_| false));
+        for blocked in ["GRDR_DATA_DIR", "GRDR_STATE_DIR", "GRDR_DECIDE_ENDPOINT"] {
+            assert!(
+                has_protected_override_tamper_with(&clean, |key| key == blocked),
+                "{blocked} must be refused in Protected mode"
+            );
+        }
+    }
 }
