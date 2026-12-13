@@ -165,37 +165,47 @@ mod tests {
 
     #[test]
     fn resolve_user_pointer_state_dir_ignores_data_and_state_overrides() {
-        let unix_env = DirEnv {
-            home: Some(PathBuf::from("/home/isolated-grdr-user")),
-            data_dir_override: Some(PathBuf::from("/tmp/hijack-data")),
-            state_dir_override: Some(PathBuf::from("/tmp/hijack-state")),
-            ..DirEnv::default()
-        };
-        let resolved_unix = resolve_user_pointer_state_dir(PlatformKind::Linux, &unix_env)
-            .expect("unix pointer state dir");
-        assert!(
-            resolved_unix.starts_with(Path::new("/home/isolated-grdr-user")),
-            "expected home-rooted path, got {}",
-            resolved_unix.display()
-        );
+        let temp_hijack_data = std::env::temp_dir().join("hijack-data");
+        let temp_hijack_state = std::env::temp_dir().join("hijack-state");
 
-        let win_env = DirEnv {
-            local_app_data: Some(PathBuf::from(r"C:\Users\isolated-grdr-user\AppData\Local")),
-            data_dir_override: Some(PathBuf::from(r"C:\Windows\Temp\hijack-data")),
-            state_dir_override: Some(PathBuf::from(r"C:\Windows\Temp\hijack-state")),
-            ..DirEnv::default()
-        };
-        let resolved_win = resolve_user_pointer_state_dir(PlatformKind::Windows, &win_env)
-            .expect("windows pointer state dir");
-        assert!(
-            resolved_win
-                .to_string_lossy()
-                .contains("isolated-grdr-user"),
-            "expected LOCALAPPDATA-rooted path, got {}",
-            resolved_win.display()
-        );
+        #[cfg(unix)]
+        {
+            let unix_env = DirEnv {
+                home: Some(PathBuf::from("/home/isolated-grdr-user")),
+                data_dir_override: Some(temp_hijack_data),
+                state_dir_override: Some(temp_hijack_state),
+                ..DirEnv::default()
+            };
+            let resolved_unix = resolve_user_pointer_state_dir(PlatformKind::Linux, &unix_env)
+                .expect("unix pointer state dir");
+            assert!(
+                resolved_unix.starts_with(Path::new("/home/isolated-grdr-user")),
+                "expected home-rooted path, got {}",
+                resolved_unix.display()
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let win_env = DirEnv {
+                local_app_data: Some(PathBuf::from(r"C:\Users\isolated-grdr-user\AppData\Local")),
+                data_dir_override: Some(temp_hijack_data),
+                state_dir_override: Some(temp_hijack_state),
+                ..DirEnv::default()
+            };
+            let resolved_win = resolve_user_pointer_state_dir(PlatformKind::Windows, &win_env)
+                .expect("windows pointer state dir");
+            assert!(
+                resolved_win
+                    .to_string_lossy()
+                    .contains("isolated-grdr-user"),
+                "expected LOCALAPPDATA-rooted path, got {}",
+                resolved_win.display()
+            );
+        }
+
         assert_eq!(
-            resolve_user_pointer_state_dir(PlatformKind::Linux, &DirEnv::default()),
+            resolve_user_pointer_state_dir(current_platform(), &DirEnv::default()),
             None
         );
     }

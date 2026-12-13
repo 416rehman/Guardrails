@@ -35,7 +35,7 @@ pub(crate) enum DropboxScanCursor {
     },
     Scanning {
         root: PathBuf,
-        entries: std::fs::ReadDir,
+        entries: Box<std::fs::ReadDir>,
         cycle: usize,
     },
 }
@@ -136,8 +136,9 @@ fn rotation_shift(pass_offset: usize, stride: usize, len: usize) -> usize {
     usize::try_from(shift).unwrap_or(0)
 }
 
-fn open_dropbox_entries(root: &Path) -> Result<std::fs::ReadDir, String> {
+fn open_dropbox_entries(root: &Path) -> Result<Box<std::fs::ReadDir>, String> {
     std::fs::read_dir(root)
+        .map(Box::new)
         .map_err(|e| format!("GRDR-DAEM-0002: scan protected hook spool dropbox: {e}"))
 }
 

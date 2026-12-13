@@ -18,7 +18,9 @@ use crate::fs_open::{
     set_private_file_mode,
 };
 use crate::fs_open_trust::verify_open_file_trust;
-pub use crate::hook_spool_claim::{claim_spool_dir_entries, claim_spool_dir_entries_for_bucket};
+pub use crate::hook_spool_claim::{
+    claim_spool_dir_entries, claim_spool_dir_entries_for_bucket, verify_open_lock_file_linked,
+};
 
 const UNIX_DROPBOX_DIR_MODE: u32 = 0o1733;
 const UNIX_PRIVATE_BUCKET_MODE: u32 = 0o700;

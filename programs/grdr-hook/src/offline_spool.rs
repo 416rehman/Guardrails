@@ -202,7 +202,7 @@ fn write_to_prepared_dir(
             "offline spool file lock timed out",
         ));
     }
-    if !grdr_peer_os::hook_spool_claim::verify_open_lock_file_linked(&lock_file, &lock_path)
+    if !grdr_peer_os::hook_spool_fs::verify_open_lock_file_linked(&lock_file, &lock_path)
         .map_err(peer_to_io)?
     {
         return Err(std::io::Error::new(

@@ -451,22 +451,7 @@ mod tests {
 
     #[test]
     fn protected_override_tamper_blocks_data_state_and_endpoint_overrides() {
-        let clean = Args {
-            agent: "claude".into(),
-            event: None,
-            action: None,
-            target: None,
-            session_id: None,
-            profile: "protected".into(),
-            socket: None,
-            state_dir: None,
-            native_messaging: false,
-            strict_protected_fail_open: false,
-            wait_for_handover_ms: None,
-            handover_timeout_ms: None,
-            dry_run: false,
-            version: false,
-        };
+        let clean = Args::parse_from(["grdr-hook"]);
         assert!(!has_protected_override_tamper_with(&clean, |_| false));
         for blocked in ["GRDR_DATA_DIR", "GRDR_STATE_DIR", "GRDR_DECIDE_ENDPOINT"] {
             assert!(
