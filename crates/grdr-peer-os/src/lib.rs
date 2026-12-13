@@ -37,6 +37,8 @@ pub mod unix_local_fs;
 pub mod unix_path;
 pub mod unix_peer;
 mod unix_peer_hold;
+#[cfg(unix)]
+pub mod unix_proc;
 #[cfg(windows)]
 pub mod win_account_domain;
 #[cfg(windows)]
