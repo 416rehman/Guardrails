@@ -323,6 +323,32 @@ fn windows_protected_claim_rejects_dir_junction_and_hardlink_before_relocation()
     assert!(!state_dir.join(&pending_spool).exists());
     std::fs::remove_dir(&sentinel).expect("remove junction pending_drops");
 
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let locked = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&sentinel)
+            .expect("create locked pending_drops");
+        let err = claim_spool_dir_entries(
+            &bucket,
+            &state_dir,
+            POLL,
+            &pending_spool,
+            &pending_drops,
+            true,
+        )
+        .expect_err("locked pending_drops must fail before spool relocation");
+        assert!(matches!(err, PeerError::PathUnsafe(_)));
+        assert!(spool.exists());
+        assert!(drops.exists());
+        assert!(!state_dir.join(&pending_spool).exists());
+        drop(locked);
+        std::fs::remove_file(&sentinel).expect("remove locked pending_drops");
+    }
+
     std::fs::write(&sentinel, "ro-obstruct").expect("write ro pending_drops");
     let mut ro_perms = std::fs::metadata(&sentinel).expect("meta").permissions();
     ro_perms.set_readonly(true);

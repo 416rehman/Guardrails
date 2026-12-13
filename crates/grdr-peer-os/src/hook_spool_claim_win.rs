@@ -87,12 +87,12 @@ pub(crate) fn claim_spool_pinned(
     let drops_handle =
         open_and_verify_claim_file(&drops, &src_post, HOOK_OFFLINE_DROPS_FILE, protected)?;
 
+    check_optional_regular_file(&state_dir.join(pending_spool_name))?;
     clear_stale_pending_file(
         &state_dir.join(pending_drops_name),
         &dst_post,
         pending_drops_name,
     )?;
-    check_optional_regular_file(&state_dir.join(pending_spool_name))?;
 
     if protected {
         commit_protected_ingest_copies(
@@ -120,6 +120,12 @@ fn verify_pinned_dir_handle(
     expected_path: &Path,
     label: &str,
 ) -> Result<WinHandleIdentity, PeerError> {
+    if expected_path.as_os_str().is_empty() || !expected_path.is_absolute() {
+        return Err(PeerError::PathUnsafe(format!(
+            "{label} path must be absolute: {}",
+            expected_path.display()
+        )));
+    }
     check_no_ancestor_symlinks(expected_path)?;
     let meta = dir
         .metadata()
@@ -818,6 +824,12 @@ mod tests {
             matches!(mismatch, Err(PeerError::PathUnsafe(_))),
             "pinned handle pointing to different canonical dir must fail: {mismatch:?}"
         );
+        let rel_err =
+            verify_pinned_dir_handle(&pinned_other, Path::new("other-dir"), "spool source");
+        assert!(
+            matches!(rel_err, Err(PeerError::PathUnsafe(_))),
+            "relative directory path must fail: {rel_err:?}"
+        );
         drop(pinned_other);
 
         let spool = bucket.join(HOOK_OFFLINE_SPOOL_FILE);
@@ -985,6 +997,25 @@ mod tests {
         assert!(!state_dir.join(&pending_spool).exists());
         assert_eq!(
             fs::read_to_string(&obstructed).expect("sentinel kept"),
+            "keep-sentinel"
+        );
+        fs::remove_file(&drops).expect("remove hardlinked drops");
+
+        let obstructed_spool = state_dir.join(&pending_spool);
+        fs::create_dir(&obstructed_spool).expect("create dir at pending_spool");
+        let err = claim_spool_dir_entries(
+            &bucket,
+            &state_dir,
+            Duration::from_millis(200),
+            &pending_spool,
+            &pending_drops,
+            true,
+        )
+        .expect_err("directory at pending_spool must fail before clearing pending_drops");
+        assert!(matches!(err, PeerError::PathUnsafe(_)));
+        assert!(spool.exists());
+        assert_eq!(
+            fs::read_to_string(&obstructed).expect("sentinel kept when pending_spool fails"),
             "keep-sentinel"
         );
     }
