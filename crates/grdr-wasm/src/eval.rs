@@ -265,7 +265,7 @@ pub fn rule_matches_attempt(
             .matcher
             .agents
             .iter()
-            .any(|a| a.eq_ignore_ascii_case(&attempt.agent_name))
+            .any(|a| grdr_fastpath::agent_matches(a, &attempt.agent_name))
     {
         return false;
     }

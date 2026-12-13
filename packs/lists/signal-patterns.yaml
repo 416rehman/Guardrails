@@ -50,13 +50,9 @@ lists:
     - "akia"
     - "asia"
     - "aiza"
+  # Agent folders are added from packs/agents/lists/agent-control-files.yaml, generated from the
+  # catalogue agent entries.
   extra_control_segments:
-    - ".claude"
-    - ".claude.json"
-    - ".cursor"
-    - ".codex"
-    - ".gemini"
-    - ".windsurf"
     - ".grdr"
     - "grdr-data"
   extra_cred_segments:
@@ -71,12 +67,6 @@ lists:
     - "id_ed25519"
     - ".env.production"
   agent_control_risk_patterns:
-    - ".claude/"
-    - ".claude.json"
-    - ".cursor/"
-    - ".codex/"
-    - ".gemini/"
-    - ".windsurf/"
     - ".grdr/"
     - "grdr-data/"
     - "security/"
