@@ -89,8 +89,8 @@ use thiserror::Error;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, resolve_engine_bin,
-    retire_slot, supervise_children,
+    UpdaterSpecConfig, build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child,
+    resolve_engine_bin, retire_slot, supervise_children,
 };
 use crate::cli::{Args, CliProfile};
 pub(crate) use crate::cli_startup::has_protected_override;
@@ -99,7 +99,8 @@ use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides, resolve_worker_bins,
+    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides,
+    resolve_effective_update_authority, resolve_worker_bins,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::SensorThread;
@@ -246,6 +247,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
+    let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
         WorkerOverrides {
             uplink: args.uplink_bin.as_ref(),
@@ -255,6 +257,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             proxy: args.proxy_bin.as_ref(),
         },
         is_protected,
+        &data_dir,
         &state_dir,
     );
     let mut uplink = UplinkLauncher::new(
@@ -309,10 +312,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             .map(ToOwned::to_owned);
         let spec = build_updater_spec(
             updater_path,
-            &state_dir,
-            &data_dir,
-            updater_dep_id.as_deref(),
-            is_protected,
+            UpdaterSpecConfig {
+                state_dir: &state_dir,
+                data_dir: &data_dir,
+                deployment_id: updater_dep_id.as_deref(),
+                is_protected,
+                authority: update_authority,
+            },
         )?;
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
@@ -388,11 +394,14 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             Ok(dep_id) => {
                 reconcile_updater_child(
                     &state,
-                    &state_dir,
-                    &data_dir,
                     workers.updater.as_deref(),
-                    is_protected,
-                    dep_id,
+                    UpdaterSpecConfig {
+                        state_dir: &state_dir,
+                        data_dir: &data_dir,
+                        deployment_id: dep_id,
+                        is_protected,
+                        authority: update_authority,
+                    },
                     now_wall(),
                 );
             }
