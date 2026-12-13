@@ -1214,7 +1214,7 @@ fn forced_leave_retry_cleans_leftover_enrolment_key_after_standalone_write() {
         guard.server_enrolment = ServerEnrolment::Applied(terms(DeviceAdmission::Admitted));
     }
     std::fs::create_dir_all(fixture.base.join("data")).expect("data dir");
-    std::fs::create_dir(&fixture.key_file()).expect("block key removal with dir");
+    std::fs::create_dir(fixture.key_file()).expect("block key removal with dir");
 
     let first = fixture.leave(true);
     assert!(refused(&first), "blocking key removal must fail leave");
@@ -1234,7 +1234,7 @@ fn forced_leave_retry_cleans_leftover_enrolment_key_after_standalone_write() {
         guard.server_enrolment = ServerEnrolment::Unknown;
     }
 
-    std::fs::remove_dir(&fixture.key_file()).expect("remove blocking dir");
+    std::fs::remove_dir(fixture.key_file()).expect("remove blocking dir");
     crate::enrol_files::write_enrolment_key(
         &fixture.base.join("data"),
         crate::dir_guard::DirTrust::UserOwned,
