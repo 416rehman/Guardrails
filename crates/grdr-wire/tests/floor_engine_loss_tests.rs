@@ -143,9 +143,14 @@ fn engine_forward_frame_carries_the_working_directory() {
         request_id: "fwd-1".into(),
         target: "src/main.rs".into(),
         cwd: "/work/repo".into(),
+        provenance: grdr_wire::messages::WireProvenanceSource::Claimed as i32,
         ..EngineForwardFrame::default()
     };
     let decoded = EngineForwardFrame::decode(fwd.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded, fwd);
     assert_eq!(decoded.cwd, "/work/repo");
+    assert_eq!(
+        decoded.provenance,
+        grdr_wire::messages::WireProvenanceSource::Claimed as i32
+    );
 }

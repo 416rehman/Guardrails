@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:f1780257e3c59d0253f41502bde768f0d9bd151ed7eb5ba1f15701a8576f4cd1 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:51943b3be3184152e3868821a2d24a253d7db466a7967b20ea215c4975ec678a -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (682 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (684 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1471,6 +1471,7 @@ Generated automatically from `contracts/codes/registry.toml` (682 registered cod
 | `GRDR-DAEM-0019` | `grdr-daemon` | `programs/grdr-daemon/src/floor_compiler.rs` |
 | `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0021` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
+| `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -1764,6 +1765,7 @@ Generated automatically from `contracts/codes/registry.toml` (682 registered cod
 | `GRDR-PEER-0005` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0006` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0007` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+| `GRDR-PEER-0008` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PG-0001` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0002` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0003` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
@@ -1985,7 +1987,7 @@ Generated automatically from `contracts/codes/registry.toml` (682 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:b0b1aa169b8c038df93ffcae9f9411655b2b1abd0253a643b90994612480c191 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:99294bbaebe69144fc048f9d012fe5219faa019ebb87ec1660691da5e589b35b -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2005,7 +2007,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (72 registered crates).
+Generated automatically from `contracts/architecture.toml` (73 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2068,6 +2070,7 @@ Generated automatically from `contracts/architecture.toml` (72 registered crates
 | `4` | `grdr-hook` |
 | `4` | `grdr-infer` |
 | `4` | `grdr-interface-gen` |
+| `4` | `grdr-keys-pkcs11` |
 | `4` | `grdr-mcp` |
 | `4` | `grdr-proxy` |
 | `4` | `grdr-run` |

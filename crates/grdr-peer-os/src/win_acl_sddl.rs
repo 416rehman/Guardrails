@@ -90,6 +90,7 @@ pub(crate) fn is_privileged_os_filesystem_sid_for(
 
 /// Administrators and declared Guardrails service identities; never admits `TrustedInstaller` or
 /// undeclared service accounts into spool/private-file peer trust.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn is_trusted_guardrails_service_principal(sid: &str) -> bool {
     let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
@@ -104,6 +105,26 @@ pub(crate) fn is_trusted_guardrails_service_principal_for(
     identities: &DeclaredWindowsIdentities,
 ) -> bool {
     matches!(sid, "S-1-5-32-544" | "BA" | "LA") || identities.is_trusted_service_sid(sid)
+}
+
+#[must_use]
+pub(crate) fn is_bucket_privileged_trustee_for(
+    sid: &str,
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    matches!(sid, "S-1-5-32-544" | "BA") || identities.is_trusted_service_sid(sid)
+}
+
+#[must_use]
+pub(crate) fn is_foreign_daemon_lock_owner_for(
+    lock_owner_sid: &str,
+    bucket_owner_sid: &str,
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    is_valid_sddl_sid(lock_owner_sid)
+        && is_valid_sddl_sid(bucket_owner_sid)
+        && !lock_owner_sid.eq_ignore_ascii_case(bucket_owner_sid)
+        && is_bucket_privileged_trustee_for(lock_owner_sid, identities)
 }
 
 #[must_use]
@@ -794,5 +815,85 @@ mod tests {
         ));
         assert!(!is_privileged_os_filesystem_sid_for("S-1-5-20", &ids));
         assert!(!is_privileged_os_filesystem_sid_for("NS", &ids));
+    }
+
+    #[test]
+    fn foreign_daemon_lock_owner_matches_daemon_or_admin_only_when_differing_from_bucket() {
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+        let daemon_svc_sid = &embedded.daemon().expect("daemon").service_sid;
+        let user_sid = "S-1-5-21-100-200-300-1001";
+        let other_user_sid = "S-1-5-21-100-200-300-1002";
+
+        assert!(is_foreign_daemon_lock_owner_for(
+            grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+            user_sid,
+            embedded,
+        ));
+        assert!(is_foreign_daemon_lock_owner_for(
+            daemon_svc_sid,
+            user_sid,
+            embedded,
+        ));
+        assert!(is_foreign_daemon_lock_owner_for(
+            "S-1-5-32-544",
+            user_sid,
+            embedded,
+        ));
+        assert!(is_foreign_daemon_lock_owner_for(
+            grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+            "S-1-5-32-544",
+            embedded,
+        ));
+
+        assert!(!is_foreign_daemon_lock_owner_for(
+            grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+            grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+            embedded,
+        ));
+        assert!(!is_foreign_daemon_lock_owner_for(
+            "S-1-5-32-544",
+            "S-1-5-32-544",
+            embedded,
+        ));
+        assert!(!is_foreign_daemon_lock_owner_for(
+            user_sid, user_sid, embedded,
+        ));
+        assert!(!is_foreign_daemon_lock_owner_for(
+            other_user_sid,
+            user_sid,
+            embedded,
+        ));
+        assert!(!is_foreign_daemon_lock_owner_for(
+            SID_TRUSTED_INSTALLER,
+            user_sid,
+            embedded,
+        ));
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_service",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            }
+          ]
+        }"#;
+        let custom_ids = DeclaredWindowsIdentities::from_manifests(brand, custom).unwrap();
+        assert!(is_foreign_daemon_lock_owner_for(
+            grdr_wire::windows_identity::SID_LOCAL_SERVICE,
+            user_sid,
+            &custom_ids,
+        ));
+        assert!(!is_foreign_daemon_lock_owner_for(
+            grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+            user_sid,
+            &custom_ids,
+        ));
     }
 }

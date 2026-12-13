@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::{ProtoIpcStream, ProtoTransportIo};
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, Verdict};
+use grdr_model::{
+    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, ProvenanceSource, Verdict,
+};
 use grdr_os_clock::{Clock, SystemClock};
 #[cfg(unix)]
 use grdr_wire::endpoint::PathExpectation;
@@ -22,7 +24,7 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile};
 use jiff::Timestamp;
 
-use crate::build_proxy_receipt;
+use crate::{SessionPrincipal, build_proxy_receipt};
 
 #[cfg(unix)]
 pub(crate) type PeerHoldGuard = Option<grdr_peer_os::unix_peer::UnixPeerHold>;
@@ -39,6 +41,7 @@ pub(crate) type UnixPreFacts = Option<Vec<grdr_wire::endpoint::PathComponentFact
 #[cfg(not(unix))]
 pub(crate) struct UnixPreFacts;
 
+#[derive(Debug)]
 pub(crate) enum RoundError {
     Unreachable(String),
     FailClosed(String),
@@ -320,11 +323,15 @@ pub(crate) fn current_gid() -> u32 {
 
 pub(crate) fn build_decide_request_frame(
     attempt: &ActionAttempt,
+    session_owner: Option<&SessionPrincipal>,
     frame_cap: usize,
 ) -> Result<WireFrame, RoundError> {
     let raw_payload = serde_json::to_vec(attempt)
         .map_err(|e| RoundError::FailClosed(format!("serialize ActionAttempt: {e}")))?;
     let emitted_mono_ms = boot_mono_ms(&SystemClock::new()).map_err(RoundError::FailClosed)?;
+    let attributed_owner = (attempt.provenance == ProvenanceSource::Mediated)
+        .then_some(session_owner)
+        .flatten();
     let frame = WireFrame::with_payload(
         1,
         1,
@@ -343,6 +350,8 @@ pub(crate) fn build_decide_request_frame(
             emitted_mono_ms,
             tool_name: attempt.skill_used.clone().unwrap_or_default(),
             raw_payload,
+            session_owner_uid: attributed_owner.and_then(|owner| owner.uid),
+            session_owner_windows_sid: attributed_owner.and_then(|owner| owner.windows_sid.clone()),
         }),
     );
     encode_proto_payload(&frame, frame_cap)
@@ -379,7 +388,7 @@ fn map_control_point(cp: ControlPoint) -> WireControlPoint {
         ControlPoint::Sensor => WireControlPoint::Sensor,
         ControlPoint::Browser => WireControlPoint::Browser,
         ControlPoint::Gateway => WireControlPoint::Gateway,
-        ControlPoint::Connector => WireControlPoint::Unspecified,
+        ControlPoint::Connector => WireControlPoint::Connector,
     }
 }
 
@@ -400,5 +409,62 @@ fn map_action_class(action: ActionClass) -> WireActionClass {
         ActionClass::Elevate => WireActionClass::Elevate,
         ActionClass::UiAct => WireActionClass::UiAct,
         ActionClass::DataFlow => WireActionClass::DataFlow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connector_claimed_frame_keeps_connector_control_point_and_drops_session_owner() {
+        let attempt = ActionAttempt {
+            id: "att-otlp".into(),
+            session_id: "sess-otlp".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::DataFlow,
+            control_point: ControlPoint::Connector,
+            target: "otlp://traces/json".into(),
+            provenance: ProvenanceSource::Claimed,
+            ..ActionAttempt::default()
+        };
+        let owner = SessionPrincipal {
+            uid: Some(1000),
+            windows_sid: Some("S-1-5-21-100".into()),
+        };
+        let frame = build_decide_request_frame(&attempt, Some(&owner), 65_536)
+            .expect("build connector frame");
+        let Some(WirePayload::DecideRequest(req)) = frame.payload else {
+            panic!("expected DecideRequest");
+        };
+        assert_eq!(req.control_point, WireControlPoint::Connector as i32);
+        assert_eq!(req.session_owner_uid, None);
+        assert_eq!(req.session_owner_windows_sid, None);
+    }
+
+    #[test]
+    fn mediated_proxy_frame_carries_session_owner_attribution() {
+        let attempt = ActionAttempt {
+            id: "att-proxy".into(),
+            session_id: "sess-proxy".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::NetRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.example.test/v1".into(),
+            provenance: ProvenanceSource::Mediated,
+            ..ActionAttempt::default()
+        };
+        let owner = SessionPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+        };
+        let frame =
+            build_decide_request_frame(&attempt, Some(&owner), 65_536).expect("build proxy frame");
+        let Some(WirePayload::DecideRequest(req)) = frame.payload else {
+            panic!("expected DecideRequest");
+        };
+        assert_eq!(req.control_point, WireControlPoint::Proxy as i32);
+        assert_eq!(req.session_owner_uid, Some(1000));
+        assert_eq!(req.session_owner_windows_sid, None);
     }
 }

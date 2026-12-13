@@ -74,6 +74,7 @@ fn build_session(token: String, route: RouteUpstream) -> SessionRegistration {
         lifecycle: AgentLifecycle::Active,
         expected_phantom_tokens: BTreeMap::new(),
         routes,
+        session_owner: None,
     }
 }
 
