@@ -587,7 +587,7 @@ mod tests {
             Err(ServiceError::DaclViolation(_))
         ));
         let proxy_sid = &ids
-            .service(grdr_schema::WindowsServiceRole::Proxy)
+            .service(grdr_wire::windows_identity::WindowsServiceRole::Proxy)
             .expect("proxy")
             .account_sid;
         let proxy_spec = build_declared_protected_pipe_dacl(

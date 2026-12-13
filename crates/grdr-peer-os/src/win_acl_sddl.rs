@@ -360,6 +360,13 @@ pub(crate) fn ace_grants_write(rights: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn is_declared_guardrails_service_sid(sid: &str) -> bool {
+        let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
+            return false;
+        };
+        is_declared_guardrails_service_sid_for(sid, identities)
+    }
+
     #[test]
     fn private_file_refuses_read_access_for_other_accounts() {
         let service = "S-1-5-21-100-200-300-1001";

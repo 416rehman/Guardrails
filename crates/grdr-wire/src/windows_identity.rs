@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 pub use grdr_crypto::derive_windows_service_sid;
-use grdr_schema::{
+pub use grdr_schema::{
     WindowsAccountKind, WindowsNetworkRule, WindowsServiceModel, WindowsServiceRole,
     WindowsServiceSidType, WindowsServiceStartType,
 };
