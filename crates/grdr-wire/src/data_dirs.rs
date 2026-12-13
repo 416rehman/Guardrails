@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use grdr_schema::BrandDataDirs;
-pub use grdr_schema::brand_data_dirs;
+pub use grdr_schema::{brand_data_dirs, parse_brand_data_dirs_toml};
 
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
