@@ -228,16 +228,12 @@ pub(crate) async fn enforce_streamed_tool_calls<C: ProxyDecisionClient + 'static
             provenance: ProvenanceSource::Mediated,
             ..Default::default()
         };
-        let receipt = state
-            .decision_client
-            .decide(&attempt)
-            .await
-            .map_err(|err| {
-                std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("GRDR-PROXY-0003: streamed tool policy check failed closed: {err}"),
-                )
-            })?;
+        let receipt = state.decide_action(&attempt).await.map_err(|err| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("GRDR-PROXY-0003: streamed tool policy check failed closed: {err}"),
+            )
+        })?;
         if receipt.verdict != Verdict::Allow {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,

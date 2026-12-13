@@ -98,7 +98,7 @@ pub(crate) async fn enforce_mcp_runtime_controls<C: ProxyDecisionClient + 'stati
             provenance: ProvenanceSource::Mediated,
             ..Default::default()
         };
-        let ui_rcpt = state.decision_client.decide(&ui_attempt).await?;
+        let ui_rcpt = state.decide_action(&ui_attempt).await?;
         if ui_rcpt.verdict != Verdict::Allow {
             return Err(ProxyError::PolicyDenied(format!(
                 "GRDR-PROXY-0003: McpRelay clipboard-write ui.act denied ({:?})",

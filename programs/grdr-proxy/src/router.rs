@@ -15,7 +15,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderMap;
 use axum::routing::{any, post};
 use grdr_core::policy::control_point_caps_without_hold;
-use grdr_model::ControlPoint;
+use grdr_model::{ActionAttempt, ControlPoint, DecisionReceipt};
 use grdr_schema::limits::load_embedded_limits;
 use grdr_wire::peer_auth::Profile;
 use rustls_pki_types::CertificateDer;
@@ -275,6 +275,21 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
             );
         }
         revoked
+    }
+
+    pub async fn decide_action(
+        &self,
+        attempt: &ActionAttempt,
+    ) -> Result<DecisionReceipt, ProxyError> {
+        let owner = self
+            .registry
+            .lock()
+            .await
+            .session_owner(&attempt.session_id)
+            .cloned();
+        self.decision_client
+            .decide_with_owner(attempt, owner.as_ref())
+            .await
     }
 
     pub(crate) async fn build_pinned_route_client(
