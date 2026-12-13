@@ -15,7 +15,7 @@ Public web properties live under `resources/`. They are static sites built with 
   - `fumadocs-ui/components/codeblock` (`CodeBlock`, `Pre`) for build-time highlighted `dir="ltr"` code blocks with copy feedback;
   - `fumadocs-ui/components/tabs` (`Tabs`, `TabsList`, `TabsTrigger`, `TabsContent`) for MDX multi-tab code/command panels;
   - `fumadocs-ui/components/callout` (`Callout`) mapped to `@grdr/tokens` semantic tones;
-  - `@grdr/kit` (`ModeBadge`, `VerdictBadge`, `AssuranceBadge`, `Quoted`) and `@grdr/ui` (`Banner`, `Card`, `Button`, `GrdrIcon`, `GuardrailsMark`) for Guardrails domain widgets and notices.
+  - `@grdr/kit` (`ModeBadge`, `VerdictBadge`, `AssuranceBadge`, `Quoted`) and `@grdr/ui` (`Banner`, `Card`, `Button`, `GrdrIcon`, `BrandMark`) for Guardrails domain widgets and notices.
 
 ## How to add a page
 
