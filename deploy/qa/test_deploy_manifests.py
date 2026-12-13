@@ -1945,6 +1945,27 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             self.assertIn("/var/lib/systemd/linger/testuser", txt)
             self.assertIn("zstd", txt)
 
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        release_dir = str(ROOT / "deploy" / "release")
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import component_tools as ct  # noqa: PLC0415
+        import linux_user_install as lui  # noqa: PLC0415
+        import release_tools as rt  # noqa: PLC0415
+
+        dist_cfg = ct.load_dist_contract(ROOT)
+        oidc = rt._extract_dist_oidc(dist_cfg, root=ROOT)
+        self.assertEqual(
+            lui._dist_repository_uri(dist_cfg, oidc),
+            "https://github.com/416rehman/Guardrails",
+        )
+        self.assertEqual(
+            lui._dist_repository_uri(dist_cfg, {**oidc, "repository": "https://git.example.invalid/acme/shield"}),
+            "https://git.example.invalid/acme/shield",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
