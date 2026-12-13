@@ -402,6 +402,34 @@ fn claim_spool_pinned(
             )));
         }
 
+        if protected && !crate::unix_at_sys::is_regular_non_symlink(&st) {
+            return Err(PeerError::PathUnsafe(
+                "spool entry is a symlink or non-regular file".to_string(),
+            ));
+        }
+
+        let drops_rc = {
+            // SAFETY: `src_fd` and `drops_c` remain valid while `src_dir` is open.
+            unsafe { libc::fstatat(src_fd, drops_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+        };
+        let has_drops = if drops_rc == 0 {
+            if protected && !crate::unix_at_sys::is_regular_non_symlink(&st) {
+                return Err(PeerError::PathUnsafe(
+                    "spool drops entry is a symlink or non-regular file".to_string(),
+                ));
+            }
+            true
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOENT) {
+                false
+            } else {
+                return Err(PeerError::PathUnsafe(format!(
+                    "inspect spool drop count failed: {err}"
+                )));
+            }
+        };
+
         // Clear any stale drop counter left without a spool so a drop-less claim cannot inherit it.
         // SAFETY: `dst_fd` is open and `p_drops_c` is NUL-terminated.
         let _ = unsafe { libc::unlinkat(dst_fd, p_drops_c.as_ptr(), 0) };
@@ -413,10 +441,7 @@ fn claim_spool_pinned(
                 "claim offline hook spool: {err}"
             )));
         }
-        // SAFETY: `src_fd` and `drops_c` are valid.
-        if unsafe { libc::fstatat(src_fd, drops_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
-            == 0
-        {
+        if has_drops {
             // SAFETY: both fds and C strings are valid.
             if unsafe { libc::renameat(src_fd, drops_c.as_ptr(), dst_fd, p_drops_c.as_ptr()) } != 0
             {
