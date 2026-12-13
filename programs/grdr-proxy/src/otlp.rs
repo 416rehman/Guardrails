@@ -197,7 +197,7 @@ pub fn ingest_otlp_payload(
         device_name: "local-host".into(),
         agent_name: decoded.agent_name,
         action_class: ActionClass::DataFlow,
-        control_point: ControlPoint::Proxy,
+        control_point: ControlPoint::Connector,
         target: format!("otlp://{}/{}", signal.as_str(), format.as_str()),
         summary: decoded.summary,
         timestamp: now,
@@ -286,6 +286,7 @@ mod tests {
             ingest_otlp_payload(&hdrs, OtlpSignalKind::Traces, &traces.encode_to_vec()).unwrap();
         assert_eq!(trace_ev.attempt.session_id, "sess-pb-1");
         assert_eq!(trace_ev.attempt.agent_name, "claude");
+        assert_eq!(trace_ev.attempt.control_point, ControlPoint::Connector);
         assert_eq!(trace_ev.attempt.provenance, ProvenanceSource::Claimed);
         assert!(
             !trace_ev

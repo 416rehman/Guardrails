@@ -676,6 +676,7 @@ async fn local_control_ipc_registers_session_credential_and_cuts_active_tunnel()
                 credential_id: Some("cred-1".into()),
                 tenant_headers: BTreeMap::new(),
             }],
+            session_owner: None,
         }),
         ProxyControlUpdate::UpsertCredential(ControlCredentialSpec {
             credential_id: "cred-1".into(),
@@ -821,6 +822,7 @@ async fn incremental_sse_streaming_flows_without_buffering_and_rejects_gzip_bomb
                 credential_id: None,
                 tenant_headers: BTreeMap::new(),
             }],
+            session_owner: None,
         }),
     )
     .await
@@ -1095,6 +1097,7 @@ async fn grdr_session_tag_web_bot_auth_mcp_relay_and_otlp_shipper_work() {
                     tenant_headers: BTreeMap::new(),
                 },
             ],
+            session_owner: None,
         }),
     )
     .await
@@ -1335,6 +1338,7 @@ async fn tls_client_hello_peeking_selective_mitm_and_connect_sni_mismatch_work()
             has_session_container: true,
             expected_phantom_tokens: BTreeMap::new(),
             routes: vec![],
+            session_owner: None,
         }),
     )
     .await
