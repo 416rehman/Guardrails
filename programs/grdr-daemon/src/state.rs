@@ -32,12 +32,12 @@ use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{now_wall_checked, persist_snapshot};
 use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
-use crate::types::{FastFloorMeta, InteractiveDecideGuard};
 pub(crate) use crate::types::RuleStateBackup;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
     DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,
 };
+use crate::types::{FastFloorMeta, InteractiveDecideGuard};
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -858,7 +858,10 @@ mod tests {
 
         {
             let _held = state.inner.lock().expect("lock inner");
-            assert_eq!(state.floor_snapshot(), (initial_digest.clone(), initial_epoch));
+            assert_eq!(
+                state.floor_snapshot(),
+                (initial_digest.clone(), initial_epoch)
+            );
             assert_eq!(state.current_epoch(), initial_epoch);
             assert!(!state.has_interactive_decide_in_flight());
             let guard = state.enter_interactive_decide();
