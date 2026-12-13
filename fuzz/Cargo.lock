@@ -1388,6 +1388,7 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "socket2",
  "thiserror",
  "tokio",
 ]

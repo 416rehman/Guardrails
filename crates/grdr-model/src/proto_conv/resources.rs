@@ -19,6 +19,7 @@ use super::enums::{
     proto_to_verdict, proto_to_visibility, provenance_to_proto, span_kind_to_proto,
     tamper_grade_to_proto, validate_other_label, verdict_to_proto, visibility_to_proto,
 };
+use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
     ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, SecondaryAction,
@@ -285,6 +286,7 @@ pub fn attempt_to_proto(a: &ActionAttempt) -> pb::ActionAttempt {
             .collect(),
         skill_used: a.skill_used.clone(),
         compaction: a.compaction,
+        workload: a.workload.as_deref().map(workload_to_proto),
     }
 }
 
@@ -323,6 +325,7 @@ pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
         secondary_actions: secondary,
         skill_used: a.skill_used,
         compaction: a.compaction,
+        workload: a.workload.map(proto_to_workload).transpose()?.map(Box::new),
         ..ActionAttempt::default()
     })
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use grdr_sensor_host::{
     DEFAULT_CGROUP_ROOT, DEFAULT_PIN_ROOT, DEFAULT_PROC_ROOT, LinuxKernelConfig, LinuxNodeConfig,
-    LinuxSensorConfig, SensorMode,
+    LinuxPodConfig, LinuxSensorConfig, SensorMode,
 };
 
 use crate::catalogue_guard::build_linux_harness_catalogue;
@@ -21,27 +21,29 @@ pub(crate) fn linux_host_parts(state: &DaemonState) -> (LinuxSensorConfig, Senso
     let catalogue = build_linux_harness_catalogue();
     let proc_root = PathBuf::from(DEFAULT_PROC_ROOT);
     let settings = match NodeSensorSettings::from_env() {
-        Ok(Some(settings)) => settings,
-        Ok(None) => {
-            return (
-                LinuxSensorConfig {
-                    kernel: LinuxKernelConfig::Disabled,
-                    catalogue,
-                    proc_root,
-                },
-                SensorMode::Observe,
-            );
-        }
+        Ok(settings) => settings,
         Err(detail) => {
             return (
                 LinuxSensorConfig {
                     kernel: LinuxKernelConfig::Invalid(detail),
                     catalogue,
                     proc_root,
+                    pods: LinuxPodConfig::default(),
                 },
                 SensorMode::Observe,
             );
         }
+    };
+    let Some(object) = settings.object else {
+        return (
+            LinuxSensorConfig {
+                kernel: LinuxKernelConfig::Disabled,
+                catalogue,
+                proc_root,
+                pods: settings.pods,
+            },
+            SensorMode::Observe,
+        );
     };
     let (trusted_keys, sequence_dir) = match state.inner.lock() {
         Ok(data) => (data.trusted_keys.clone(), data.state_dir.clone()),
@@ -51,18 +53,19 @@ pub(crate) fn linux_host_parts(state: &DaemonState) -> (LinuxSensorConfig, Senso
                     kernel: LinuxKernelConfig::Invalid("daemon state lock poisoned".to_string()),
                     catalogue,
                     proc_root,
+                    pods: settings.pods,
                 },
                 SensorMode::Observe,
             );
         }
     };
     let needs_mediate = !settings.fanotify_paths.is_empty() || settings.dns.is_some();
-    let mut node = LinuxNodeConfig::new(settings.object, sequence_dir, trusted_keys);
+    let mut node = LinuxNodeConfig::new(object, sequence_dir, trusted_keys);
     node.pin_root = PathBuf::from(DEFAULT_PIN_ROOT);
     node.cgroup_root = PathBuf::from(DEFAULT_CGROUP_ROOT);
-    node.cri_socket = settings.cri_socket;
+    node.cri_socket = settings.pods.cri_socket.clone();
     node.fanotify_paths = settings.fanotify_paths;
-    node.cluster = settings.cluster;
+    node.cluster = settings.pods.cluster.clone();
     node.dns = settings.dns;
     let mode = if needs_mediate {
         SensorMode::Mediate(Arc::new(DaemonOpenDecider::new(state.clone())))
@@ -74,6 +77,7 @@ pub(crate) fn linux_host_parts(state: &DaemonState) -> (LinuxSensorConfig, Senso
             kernel: LinuxKernelConfig::Configured(Box::new(node)),
             catalogue,
             proc_root,
+            pods: settings.pods,
         },
         mode,
     )
