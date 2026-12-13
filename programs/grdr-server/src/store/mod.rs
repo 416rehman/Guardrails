@@ -149,7 +149,6 @@ use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
-use grdr_core::policy;
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
@@ -365,12 +364,7 @@ impl AppState {
             data.surfaces.first_run.selected_profile =
                 defaults.config.install.recommended_profile.clone();
         }
-        let essentials = policy::essentials_pack();
-        let mut signed_essentials = essentials.clone();
-        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
-        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
-            data.packs.insert(0, essentials);
-        }
+        let signed_essentials = integrity::normalize_restored_packs(&signing_key, &mut data)?;
         if let Some(respond) =
             surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
         {

@@ -402,10 +402,15 @@ async fn startup_quarantines_unverified_packs_by_org_once() {
     for _ in 0..2 {
         let reopened = dir.open();
         let data = reopened.inner.read().await;
+        let alpha = data.packs_by_org.get("org-alpha").expect("org-alpha packs");
+        assert_eq!(alpha.len(), 2);
+        assert_eq!(alpha[0].id, essentials_pack().id);
+        assert_eq!(alpha[0].rules, essentials_pack().rules);
         assert_eq!(
-            data.packs_by_org.get("org-alpha"),
-            Some(&vec![valid_custom.clone()])
+            verify_pack(&alpha[0], &reopened.trusted_keys()),
+            SignatureStatus::Verified
         );
+        assert_eq!(alpha[1], valid_custom);
         assert!(
             !data.packs_by_org.contains_key("org-beta"),
             "org with only invalid packs must fall back to verified baseline"
@@ -424,4 +429,151 @@ async fn startup_quarantines_unverified_packs_by_org_once() {
         let quarantine = storage.kv_list("store_quarantine").unwrap();
         assert_eq!(quarantine.len(), 2);
     }
+}
+
+#[tokio::test]
+async fn tampered_essentials_in_packs_by_org_quarantines_and_restores_verified_baseline() {
+    let dir = StateDir::new();
+    let state = dir.open();
+
+    let mut tampered_essentials = essentials_pack();
+    state
+        .signing_key
+        .sign_pack(&mut tampered_essentials)
+        .unwrap();
+    let locked_rule = tampered_essentials
+        .rules
+        .iter_mut()
+        .find(|rule| rule.locked)
+        .expect("essentials has locked rule");
+    locked_rule.mode = Mode::Off;
+    locked_rule.enabled = false;
+
+    let mut valid_custom = essentials_pack();
+    valid_custom.id = "pack-org-alpha-custom".into();
+    valid_custom.rules.retain(|rule| !rule.locked);
+    state.signing_key.sign_pack(&mut valid_custom).unwrap();
+
+    let poisoned = serde_json::to_string(&BTreeMap::from([(
+        "org-alpha",
+        vec![tampered_essentials.clone(), valid_custom.clone()],
+    )]))
+    .unwrap();
+    let storage = state.storage.as_ref().unwrap();
+    storage
+        .relational
+        .put_kv(
+            &storage.org_ctx,
+            KV_NAMESPACE_STATE,
+            super::persistence::KV_KEY_PACKS_BY_ORG,
+            &poisoned,
+        )
+        .unwrap();
+    drop(state);
+
+    let tampered_raw = serde_json::to_string(&tampered_essentials).unwrap();
+    for _ in 0..2 {
+        let reopened = dir.open();
+        let data = reopened.inner.read().await;
+        let org_packs = data
+            .packs_by_org
+            .get("org-alpha")
+            .expect("org-alpha retains baseline and custom pack");
+        assert_eq!(org_packs.len(), 2);
+        assert_eq!(org_packs[0].id, essentials_pack().id);
+        assert_eq!(org_packs[0].rules, essentials_pack().rules);
+        assert_eq!(
+            verify_pack(&org_packs[0], &reopened.trusted_keys()),
+            SignatureStatus::Verified
+        );
+        assert_eq!(org_packs[1], valid_custom);
+        assert_eq!(data.packs_for("org-alpha"), org_packs.as_slice());
+        assert_eq!(
+            data.findings
+                .iter()
+                .filter(
+                    |f| f.class == FindingClass::Tamper && f.summary.contains(CODE_STORE_CORRUPT)
+                )
+                .count(),
+            1
+        );
+        let storage = reopened.storage.as_ref().unwrap();
+        let quarantine = storage.kv_list("store_quarantine").unwrap();
+        assert_eq!(quarantine.len(), 1);
+        let record: Value = serde_json::from_str(&quarantine[0].1).unwrap();
+        assert_eq!(record["artifact"]["record"], tampered_raw);
+
+        let persisted_raw = storage
+            .kv_get(KV_NAMESPACE_STATE, super::persistence::KV_KEY_PACKS_BY_ORG)
+            .unwrap()
+            .expect("persisted packs_by_org");
+        let persisted: BTreeMap<String, Vec<grdr_model::PolicyPack>> =
+            serde_json::from_str(&persisted_raw).unwrap();
+        let persisted_alpha = persisted.get("org-alpha").expect("org-alpha persisted");
+        assert_eq!(persisted_alpha.len(), 2);
+        assert_eq!(persisted_alpha[0].id, essentials_pack().id);
+        assert_eq!(
+            verify_pack(&persisted_alpha[0], &reopened.trusted_keys()),
+            SignatureStatus::Verified
+        );
+        assert_eq!(persisted_alpha[1], valid_custom);
+    }
+}
+
+#[tokio::test]
+async fn packs_by_org_restore_prefers_verified_global_essentials_when_present() {
+    let dir = StateDir::new();
+    let state = dir.open();
+
+    let mut global_essentials = essentials_pack();
+    let mut extra_rule = global_essentials.rules[0].clone();
+    extra_rule.id = "custom.global.baseline".into();
+    extra_rule.title = "Global Baseline Watch".into();
+    extra_rule.locked = false;
+    extra_rule.mode = Mode::Watch;
+    global_essentials.rules.push(extra_rule.clone());
+    state.signing_key.sign_pack(&mut global_essentials).unwrap();
+
+    let mut valid_custom = essentials_pack();
+    valid_custom.id = "pack-org-gamma-custom".into();
+    valid_custom.rules.retain(|rule| !rule.locked);
+    state.signing_key.sign_pack(&mut valid_custom).unwrap();
+
+    let mut tampered_essentials = essentials_pack();
+    state
+        .signing_key
+        .sign_pack(&mut tampered_essentials)
+        .unwrap();
+    tampered_essentials.rules[0].enabled = false;
+
+    let storage = state.storage.as_ref().unwrap();
+    storage
+        .relational
+        .upsert_pack(&storage.org_ctx, &global_essentials)
+        .unwrap();
+    let poisoned = serde_json::to_string(&BTreeMap::from([(
+        "org-gamma",
+        vec![tampered_essentials, valid_custom.clone()],
+    )]))
+    .unwrap();
+    storage
+        .relational
+        .put_kv(
+            &storage.org_ctx,
+            KV_NAMESPACE_STATE,
+            super::persistence::KV_KEY_PACKS_BY_ORG,
+            &poisoned,
+        )
+        .unwrap();
+    drop(state);
+
+    let reopened = dir.open();
+    let data = reopened.inner.read().await;
+    let org_packs = data
+        .packs_by_org
+        .get("org-gamma")
+        .expect("org-gamma restored");
+    assert_eq!(org_packs.len(), 2);
+    assert_eq!(org_packs[0], global_essentials);
+    assert_eq!(org_packs[1], valid_custom);
 }

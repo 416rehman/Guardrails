@@ -294,6 +294,7 @@ pub async fn apply_packs_to_store(
     let maybe_finding = drift.then(|| drift_finding(&after));
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
+    let prev_rule_hits = store.rule_hits_by_org.clone();
     store.audit.splice(..0, entries);
     crate::store::device_audit::keep_within_budgets(&mut store.audit);
     if let Some(finding) = &maybe_finding {
@@ -302,8 +303,10 @@ pub async fn apply_packs_to_store(
     let persisted = if let Some(org_id) = console_org.as_deref() {
         let prev_by_org = store.packs_by_org.clone();
         *store.org_packs_mut(org_id) = next_packs;
+        store.prune_stale_rule_hits_for(org_id);
         let res = app_state.persist_org_policy_audit(
             &store.packs_by_org,
+            Some(&store.rule_hits_by_org),
             &store.audit,
             maybe_finding.as_ref(),
         );
@@ -314,10 +317,12 @@ pub async fn apply_packs_to_store(
     } else {
         let previous_packs = std::mem::replace(&mut store.packs, next_packs);
         let prev_by_org = std::mem::take(&mut store.packs_by_org);
+        store.prune_all_stale_rule_hits();
         let res = app_state.persist_policy_audit(
             &store.packs,
             &removed_pack_refs,
             Some(&store.packs_by_org),
+            Some(&store.rule_hits_by_org),
             &store.audit,
             maybe_finding.as_ref(),
         );
@@ -328,6 +333,7 @@ pub async fn apply_packs_to_store(
         res
     };
     if let Err(err) = persisted {
+        store.rule_hits_by_org = prev_rule_hits;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
             store.findings = findings;
@@ -337,11 +343,6 @@ pub async fn apply_packs_to_store(
             app_state.record_operator_abort(&intent).await;
         }
         return Err(ApiError::from_coded(err));
-    }
-    if let Some(org_id) = console_org.as_deref() {
-        store.prune_stale_rule_hits_for(org_id);
-    } else {
-        store.prune_all_stale_rule_hits();
     }
     app_state.observe_live_feed(&store);
     drop(store);

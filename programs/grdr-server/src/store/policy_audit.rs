@@ -16,6 +16,7 @@ use grdr_proto::common::CollectionKind;
 use grdr_review::{ReviewRequirement, diff_policy_packs};
 
 use super::policy_ops::PolicyWriter;
+use super::state_types::RuleHitCounters;
 use super::{AppState, StoreData};
 
 pub(super) struct RuleChangeEvent<'a> {
@@ -39,6 +40,7 @@ impl AppState {
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
         packs_by_org: Option<&BTreeMap<String, Vec<PolicyPack>>>,
+        rule_hits_by_org: Option<&BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
@@ -59,34 +61,45 @@ impl AppState {
                         )
                     })
                     .collect();
-                serde_json::to_string(&signed_by_org).map_err(|_| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        "The server could not serialize per-organisation policy packs.",
-                        "Retry the policy change.",
-                    )
-                })
+                encode_policy_kv(
+                    &signed_by_org,
+                    "The server could not serialize per-organisation policy packs.",
+                )
             })
             .transpose()?;
-        let extra_kv = packs_by_org_json
-            .as_deref()
-            .map(|raw| [(super::persistence::KV_KEY_PACKS_BY_ORG, raw)]);
-        storage.persist_policy_audit(
-            packs,
-            removed_pack_ids,
-            extra_kv.as_ref().map_or(&[][..], |entries| &entries[..]),
-            audit,
-            finding,
-        )
+        let rule_hits_json = rule_hits_by_org
+            .map(|hits| {
+                encode_policy_kv(
+                    hits,
+                    "The server could not serialize per-organisation rule hit counters.",
+                )
+            })
+            .transpose()?;
+        let mut extra_kv = Vec::with_capacity(2);
+        if let Some(raw) = packs_by_org_json.as_deref() {
+            extra_kv.push((super::persistence::KV_KEY_PACKS_BY_ORG, raw));
+        }
+        if let Some(raw) = rule_hits_json.as_deref() {
+            extra_kv.push((super::persistence::KV_KEY_RULE_HITS, raw));
+        }
+        storage.persist_policy_audit(packs, removed_pack_ids, &extra_kv, audit, finding)
     }
 
     pub(crate) fn persist_org_policy_audit(
         &self,
         packs_by_org: &BTreeMap<String, Vec<PolicyPack>>,
+        rule_hits_by_org: Option<&BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
-        self.persist_policy_audit(&[], &[], Some(packs_by_org), audit, finding)
+        self.persist_policy_audit(
+            &[],
+            &[],
+            Some(packs_by_org),
+            rule_hits_by_org,
+            audit,
+            finding,
+        )
     }
 
     pub(super) fn publish_rule_change(
@@ -139,6 +152,7 @@ impl AppState {
         };
         let prev_audit = data.audit.clone();
         let prev_packs_by_org = data.packs_by_org.clone();
+        let prev_rule_hits = data.rule_hits_by_org.clone();
         data.audit.insert(0, entry);
         super::device_audit::keep_within_budgets(&mut data.audit);
         {
@@ -146,14 +160,20 @@ impl AppState {
             let slot_ref = packs.get_mut(slot).ok_or_else(pack_revision_error)?;
             *slot_ref = pack;
         }
-        let persisted = self.persist_org_policy_audit(&data.packs_by_org, &data.audit, None);
+        if let Some(deleted_id) = deleted_rule_id {
+            data.prune_rule_hits_for(&org_id, &deleted_id);
+        }
+        let persisted = self.persist_org_policy_audit(
+            &data.packs_by_org,
+            Some(&data.rule_hits_by_org),
+            &data.audit,
+            None,
+        );
         if let Err(err) = persisted {
             data.audit = prev_audit;
             data.packs_by_org = prev_packs_by_org;
+            data.rule_hits_by_org = prev_rule_hits;
             return Err(err);
-        }
-        if let Some(deleted_id) = deleted_rule_id {
-            data.prune_rule_hits_for(&org_id, &deleted_id);
         }
         self.observe_live_feed(data);
         self.bump_revision(CollectionKind::Packs);
@@ -226,4 +246,164 @@ pub(super) fn rule_pack(
                 "Verify the rule id on Protect.",
             )
         })
+}
+
+fn encode_policy_kv(value: &impl serde::Serialize, message: &str) -> Result<String, CodedError> {
+    serde_json::to_string(value)
+        .map_err(|_| CodedError::new(CODE_STORE_IO, message, "Retry the policy change."))
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{ActionClass, CreateRuleInput, DecideInput, Mode, RuleMatch};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::store::StorageBackend;
+
+    #[tokio::test]
+    async fn publish_rule_change_persists_pruned_rule_hits_and_rolls_back_on_failure() {
+        let dir = std::env::temp_dir().join(format!("grdr-publish-prune-{}", Uuid::now_v7()));
+        let backend = StorageBackend::Disk(dir.clone());
+        let state = AppState::init(backend.clone(), false).unwrap();
+
+        let created = state
+            .create_rule(
+                PolicyWriter::for_test("alice"),
+                CreateRuleInput {
+                    pack_id: None,
+                    title: "Prune target rule".into(),
+                    description: "Hit before deletion".into(),
+                    mode: Mode::Watch,
+                    min_grade: None,
+                    matcher: RuleMatch {
+                        action_classes: vec![ActionClass::NetRequest],
+                        target_prefixes: vec!["http://publish-prune.example/".into()],
+                        target_contains: Vec::new(),
+                        agents: Vec::new(),
+                    },
+                    reason_template: "Observed".into(),
+                    cedar: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let receipt = state
+            .evaluate_and_record(DecideInput {
+                session_id: Some("sess-pub-prune".into()),
+                device_id: Some("dev-pub-prune".into()),
+                device_name: Some("pub-host".into()),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::NetRequest,
+                control_point: None,
+                target: "http://publish-prune.example/ping".into(),
+                summary: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.rule_id.as_deref(), Some(created.id.as_str()));
+
+        let db = rusqlite::Connection::open(dir.join("relational.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER test_refuse_rule_hits_pub_ins BEFORE INSERT ON tenant_kv
+              WHEN NEW.entry_key = 'rule_hits_by_org'
+              BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org insert failed'); END;
+             CREATE TRIGGER test_refuse_rule_hits_pub_upd BEFORE UPDATE ON tenant_kv
+              WHEN NEW.entry_key = 'rule_hits_by_org'
+              BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org update failed'); END;",
+        )
+        .unwrap();
+
+        {
+            let mut guard = state.inner.write().await;
+            let (slot, mut pack) =
+                rule_pack(&guard, crate::auth::DEFAULT_TENANT, &created.id).unwrap();
+            pack.rules.retain(|r| r.id != created.id);
+            sign_policy_pack(&state.signing_key, &mut pack).unwrap();
+            *guard
+                .org_packs_mut(crate::auth::DEFAULT_TENANT)
+                .get_mut(slot)
+                .unwrap() = pack.clone();
+
+            let err = state
+                .publish_rule_change(
+                    &mut guard,
+                    slot,
+                    pack,
+                    RuleChangeEvent {
+                        writer: PolicyWriter::for_test("bob"),
+                        kind: "policy.rule.deleted",
+                        summary: format!("Deleted rule `{}`", created.title),
+                        before: Some(created.clone()),
+                        after: None,
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err.code, grdr_rel_sqlite::CODE_REL_IO);
+            assert_eq!(
+                guard
+                    .rule_hits_by_org
+                    .get(crate::auth::DEFAULT_TENANT)
+                    .and_then(|hits| hits.get(&created.id))
+                    .map(|c| c.hits),
+                Some(1),
+                "publish_rule_change failure must roll back rule_hits_by_org in memory"
+            );
+        }
+
+        db.execute_batch(
+            "DROP TRIGGER test_refuse_rule_hits_pub_ins;
+             DROP TRIGGER test_refuse_rule_hits_pub_upd;",
+        )
+        .unwrap();
+        drop(db);
+
+        {
+            let mut guard = state.inner.write().await;
+            let slot = 0;
+            let pack = guard
+                .packs_for(crate::auth::DEFAULT_TENANT)
+                .get(slot)
+                .unwrap()
+                .clone();
+            state
+                .publish_rule_change(
+                    &mut guard,
+                    slot,
+                    pack,
+                    RuleChangeEvent {
+                        writer: PolicyWriter::for_test("bob"),
+                        kind: "policy.rule.deleted",
+                        summary: format!("Deleted rule `{}`", created.title),
+                        before: Some(created.clone()),
+                        after: None,
+                    },
+                )
+                .unwrap();
+            assert!(
+                guard
+                    .rule_hits_by_org
+                    .get(crate::auth::DEFAULT_TENANT)
+                    .and_then(|hits| hits.get(&created.id))
+                    .is_none(),
+                "publish_rule_change must prune deleted rule hits in memory"
+            );
+        }
+        drop(state);
+
+        let reopened = AppState::init(backend, false).unwrap();
+        let guard = reopened.inner.read().await;
+        assert!(
+            guard
+                .rule_hits_by_org
+                .get(crate::auth::DEFAULT_TENANT)
+                .and_then(|hits| hits.get(&created.id))
+                .is_none(),
+            "reloading from disk must not resurrect deleted rule hits"
+        );
+        drop(guard);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -99,7 +99,7 @@ impl EmbeddedStorage {
                 }
             }
         }
-        self.restore_packs_by_org(&keys, &mut data, now)?;
+        self.restore_packs_by_org(signing_key, &keys, &mut data, now)?;
 
         let mut device_receipt_ids = HashMap::<String, HashSet<String>>::new();
         if let Some(raw) = self.kv_get(KV_NAMESPACE_STATE, KV_KEY_RECEIPTS)? {
@@ -159,6 +159,7 @@ impl EmbeddedStorage {
 
     fn restore_packs_by_org(
         &self,
+        signing_key: &SigningKeypair,
         keys: &[TrustedKeyInfo],
         data: &mut StoreData,
         now: Timestamp,
@@ -174,7 +175,9 @@ impl EmbeddedStorage {
                     "Inspect the per-organisation policy packs in the relational store.",
                 )
             })?;
-        let mut had_invalid = false;
+        let signed_essentials = signed_essentials_pack(signing_key)?;
+        let baseline = verified_essentials_baseline(&data.packs, keys, &signed_essentials);
+        let mut needs_persist = false;
         let mut verified = BTreeMap::new();
         for (org_id, entries) in raw_by_org {
             let mut org_packs = Vec::new();
@@ -186,7 +189,7 @@ impl EmbeddedStorage {
                     org_packs.push(pack);
                     continue;
                 }
-                had_invalid = true;
+                needs_persist = true;
                 let row_id = row
                     .get("id")
                     .and_then(Value::as_str)
@@ -201,11 +204,14 @@ impl EmbeddedStorage {
                 )?;
             }
             if !org_packs.is_empty() {
+                if ensure_essentials_baseline(&mut org_packs, &baseline) {
+                    needs_persist = true;
+                }
                 verified.insert(org_id, org_packs);
             }
         }
         data.packs_by_org = verified;
-        if had_invalid
+        if needs_persist
             && !self.kv_put_if_unchanged(
                 KV_NAMESPACE_STATE,
                 KV_KEY_PACKS_BY_ORG,
@@ -336,6 +342,56 @@ impl EmbeddedStorage {
         let keys = [TrustedKeyInfo::device_key(id, public_key)];
         Ok(verify_receipt(receipt, &keys) == SignatureStatus::Verified)
     }
+}
+
+pub(super) fn ensure_essentials_baseline(
+    packs: &mut Vec<PolicyPack>,
+    baseline: &PolicyPack,
+) -> bool {
+    if packs.iter().any(|pack| pack.id == baseline.id) {
+        return false;
+    }
+    packs.insert(0, baseline.clone());
+    true
+}
+
+pub(super) fn verified_essentials_baseline(
+    global_packs: &[PolicyPack],
+    keys: &[TrustedKeyInfo],
+    signed_fallback: &PolicyPack,
+) -> PolicyPack {
+    global_packs
+        .iter()
+        .find(|pack| {
+            pack.id == signed_fallback.id && verify_pack(pack, keys) == SignatureStatus::Verified
+        })
+        .cloned()
+        .unwrap_or_else(|| signed_fallback.clone())
+}
+
+pub(super) fn normalize_restored_packs(
+    signing_key: &SigningKeypair,
+    data: &mut StoreData,
+) -> Result<PolicyPack, CodedError> {
+    let essentials = grdr_core::policy::essentials_pack();
+    let signed_essentials = signed_essentials_pack(signing_key)?;
+    ensure_essentials_baseline(&mut data.packs, &essentials);
+    let keys = server_keys(signing_key);
+    let org_baseline = verified_essentials_baseline(&data.packs, &keys, &signed_essentials);
+    for org_packs in data
+        .packs_by_org
+        .values_mut()
+        .filter(|packs| !packs.is_empty())
+    {
+        ensure_essentials_baseline(org_packs, &org_baseline);
+    }
+    Ok(signed_essentials)
+}
+
+fn signed_essentials_pack(signing_key: &SigningKeypair) -> Result<PolicyPack, CodedError> {
+    let mut essentials = grdr_core::policy::essentials_pack();
+    super::policy_ops::sign_policy_pack(signing_key, &mut essentials)?;
+    Ok(essentials)
 }
 
 fn pin_id(device_id: &str, key_id: &str) -> Result<String, CodedError> {
