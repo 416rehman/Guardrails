@@ -1139,6 +1139,9 @@ pub(crate) mod tests {
             uid: Some(101),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let resolved_target = "/srv/vault/release-notes.txt";
         let relative = DecideRequestFrame {
