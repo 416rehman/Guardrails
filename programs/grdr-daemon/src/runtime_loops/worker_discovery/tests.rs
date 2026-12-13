@@ -11,7 +11,8 @@ use grdr_wire::install_layout::{
 };
 
 use super::{
-    WorkerOverrides, discover_trusted_worker_with_layout, resolve_worker_bins_for_exe,
+    WorkerOverrides, discover_trusted_worker_result_with_layout,
+    discover_trusted_worker_with_layout, resolve_worker_bins_for_exe,
     resolve_worker_lookup_context_for_exe,
 };
 use crate::child_loop::build_child_command;
@@ -117,6 +118,16 @@ fn non_system_prefix_missing_engine_returns_none() {
         None,
     );
     assert_eq!(resolved, None);
+    let err = discover_trusted_worker_result_with_layout(
+        &daemon_exe,
+        "grdr-engine",
+        false,
+        &layout,
+        UpdateAuthorityKind::Managed,
+        None,
+    )
+    .expect_err("missing engine must list searched directories");
+    assert_eq!(err.matches("not found").count(), 2, "{err}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -192,6 +203,16 @@ fn symlinked_bin_candidate_fails_closed_without_libexec_fallback() {
         None,
     );
     assert_eq!(resolved, None);
+    let err = discover_trusted_worker_result_with_layout(
+        &daemon_exe,
+        "grdr-engine",
+        false,
+        &layout,
+        UpdateAuthorityKind::Managed,
+        None,
+    )
+    .expect_err("symlinked candidate must fail closed");
+    assert!(!err.contains("not found"), "{err}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
