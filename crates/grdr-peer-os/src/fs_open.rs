@@ -12,11 +12,6 @@ pub use crate::fs_open_trust::{
     open_private_key_file, verify_open_boot_file_trust, verify_open_dir_trust,
     verify_open_file_trust, verify_open_private_file, verify_open_private_file_for_profile,
 };
-#[cfg(windows)]
-pub(crate) use crate::fs_open_win::{
-    WinHandleIdentity, is_valid_single_entry_name, windows_dispose_handle, windows_handle_identity,
-    windows_rename_handle_into_dir,
-};
 
 #[cfg(windows)]
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -42,13 +37,6 @@ enum DirOpenAccess {
     Inspect,
     #[cfg(windows)]
     ReadNoDeleteShare,
-}
-
-#[cfg(windows)]
-#[derive(Clone, Copy)]
-pub(crate) enum ClaimHandleAccess {
-    ReadClaim,
-    DisposeOnly,
 }
 
 pub fn open_nofollow_file(
@@ -154,36 +142,6 @@ pub fn open_nofollow_dir_for_inspection(dir: &Path) -> Result<File, PeerError> {
 #[cfg(windows)]
 pub(crate) fn open_nofollow_dir_pinned(dir: &Path) -> Result<File, PeerError> {
     open_dir_handle(dir, DirOpenAccess::ReadNoDeleteShare)
-}
-
-#[cfg(windows)]
-pub(crate) fn open_nofollow_claim_file_exclusive(
-    path: &Path,
-    access: ClaimHandleAccess,
-) -> Result<Option<File>, PeerError> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_READ_ATTRIBUTES, FILE_READ_DATA, READ_CONTROL,
-    };
-
-    let mask = match access {
-        ClaimHandleAccess::ReadClaim => {
-            DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL
-        }
-        ClaimHandleAccess::DisposeOnly => DELETE | FILE_READ_ATTRIBUTES,
-    };
-    let mut opts = OpenOptions::new();
-    opts.access_mode(mask);
-    opts.share_mode(0);
-    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    match opts.open(path) {
-        Ok(file) => Ok(Some(file)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(PeerError::PathUnsafe(format!(
-            "open claim file {} failed: {err}",
-            path.display()
-        ))),
-    }
 }
 
 fn open_dir_handle(dir: &Path, access: DirOpenAccess) -> Result<File, PeerError> {

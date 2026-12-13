@@ -48,7 +48,7 @@ fn offline_hook_spool_is_sealed_on_daemon_startup_and_cleared() {
 
 #[test]
 fn protected_dropbox_prepares_claims_and_verifies_bucket_end_to_end() {
-    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
     use grdr_peer_os::hook_spool_fs::{
         claim_spool_dir_entries, current_spool_principal_key, ensure_protected_spool_dropbox_dir,
         prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
@@ -112,6 +112,7 @@ fn protected_dropbox_prepares_claims_and_verifies_bucket_end_to_end() {
     )
     .expect("open claimed spool");
     verify_open_dropbox_claim_file_trust(&claimed_spool, true).expect("trust claimed spool");
+    verify_open_file_trust(&claimed_spool, false).expect("daemon-owned claimed spool");
     drop(claimed_spool);
 
     let claimed_drops = open_nofollow_file(
@@ -121,6 +122,7 @@ fn protected_dropbox_prepares_claims_and_verifies_bucket_end_to_end() {
     )
     .expect("open claimed drops");
     verify_open_dropbox_claim_file_trust(&claimed_drops, true).expect("trust claimed drops");
+    verify_open_file_trust(&claimed_drops, false).expect("daemon-owned claimed drops");
     drop(claimed_drops);
 
     let _ = std::fs::remove_dir_all(&root);
@@ -237,6 +239,113 @@ fn windows_protected_claim_rejects_dir_junction_and_hardlink_before_relocation()
         std::fs::read_to_string(&sentinel).expect("sentinel"),
         "sentinel"
     );
+    std::fs::remove_file(&spool).expect("remove hardlinked spool");
+
+    // Hardlinked drops alongside a valid spool fails before clearing sentinel or moving spool.
+    let mut valid_spool = open_nofollow_file(&spool, OpenNofollowAccess::AppendCreate, 0o600)
+        .expect("create valid spool for drops hardlink test");
+    set_offline_spool_file_mode(&valid_spool, true, Some(&dropbox)).expect("set spool acl");
+    writeln!(
+        valid_spool,
+        r#"{{"ts_ms":9,"agent":"claude-code","session_sha":"00aa","target_sha":"11bb","verdict":"block","reason":"protected"}}"#
+    )
+    .expect("write spool");
+    drop(valid_spool);
+
+    let outside_drops = root.join("outside-drops.count");
+    std::fs::write(&outside_drops, "4").expect("write outside drops");
+    std::fs::hard_link(&outside_drops, &drops).expect("create hardlink drops");
+    let err = claim_spool_dir_entries(
+        &bucket,
+        &state_dir,
+        POLL,
+        &pending_spool,
+        &pending_drops,
+        true,
+    )
+    .expect_err("hardlink drops must fail before relocation");
+    assert!(matches!(err, PeerError::PathUnsafe(_)));
+    assert!(spool.exists());
+    assert!(drops.exists());
+    assert!(!state_dir.join(&pending_spool).exists());
+    assert_eq!(
+        std::fs::read_to_string(&sentinel).expect("sentinel"),
+        "sentinel"
+    );
+    std::fs::remove_file(&drops).expect("remove hardlink drops");
+
+    // Obstructed pending_drops in state_dir (directory, junction, locked, read-only) must fail
+    // before relocating spool when a valid drops file is also present.
+    let mut valid_drops = open_nofollow_file(&drops, OpenNofollowAccess::AppendCreate, 0o600)
+        .expect("create valid drops");
+    set_offline_spool_file_mode(&valid_drops, true, Some(&dropbox)).expect("set drops acl");
+    write!(valid_drops, "5").expect("write drops");
+    drop(valid_drops);
+
+    std::fs::remove_file(&sentinel).expect("remove sentinel");
+    std::fs::create_dir(&sentinel).expect("plant dir at pending_drops");
+    let err = claim_spool_dir_entries(
+        &bucket,
+        &state_dir,
+        POLL,
+        &pending_spool,
+        &pending_drops,
+        true,
+    )
+    .expect_err("dir at pending_drops must fail before spool relocation");
+    assert!(matches!(err, PeerError::PathUnsafe(_)));
+    assert!(spool.exists());
+    assert!(drops.exists());
+    assert!(!state_dir.join(&pending_spool).exists());
+    std::fs::remove_dir(&sentinel).expect("remove dir pending_drops");
+
+    let j_pending = root.join("pending-drops-junction-target");
+    std::fs::create_dir_all(&j_pending).expect("create junction target");
+    let mk_pending = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&sentinel)
+        .arg(&j_pending)
+        .status()
+        .expect("run mklink /J");
+    assert!(mk_pending.success(), "mklink /J failed: {mk_pending}");
+    let err = claim_spool_dir_entries(
+        &bucket,
+        &state_dir,
+        POLL,
+        &pending_spool,
+        &pending_drops,
+        true,
+    )
+    .expect_err("junction at pending_drops must fail before spool relocation");
+    assert!(matches!(err, PeerError::PathUnsafe(_)));
+    assert!(spool.exists());
+    assert!(drops.exists());
+    assert!(!state_dir.join(&pending_spool).exists());
+    std::fs::remove_dir(&sentinel).expect("remove junction pending_drops");
+
+    std::fs::write(&sentinel, "ro-obstruct").expect("write ro pending_drops");
+    let mut ro_perms = std::fs::metadata(&sentinel).expect("meta").permissions();
+    ro_perms.set_readonly(true);
+    std::fs::set_permissions(&sentinel, ro_perms).expect("set readonly");
+    let err = claim_spool_dir_entries(
+        &bucket,
+        &state_dir,
+        POLL,
+        &pending_spool,
+        &pending_drops,
+        true,
+    )
+    .expect_err("read-only pending_drops must fail before spool relocation");
+    assert!(matches!(err, PeerError::PathUnsafe(_)));
+    assert!(spool.exists());
+    assert!(drops.exists());
+    assert!(!state_dir.join(&pending_spool).exists());
+    let clear_ro = Command::new("attrib")
+        .arg("-R")
+        .arg(&sentinel)
+        .status()
+        .expect("clear readonly via attrib");
+    assert!(clear_ro.success(), "attrib -R failed: {clear_ro}");
 
     let _ = std::fs::remove_dir_all(&root);
 }

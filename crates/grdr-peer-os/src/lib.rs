@@ -8,6 +8,8 @@ mod fs_open_trust;
 #[cfg(windows)]
 mod fs_open_win;
 mod hook_spool_claim;
+#[cfg(windows)]
+mod hook_spool_claim_win;
 pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;

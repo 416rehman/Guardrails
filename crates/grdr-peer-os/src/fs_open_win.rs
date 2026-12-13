@@ -4,29 +4,46 @@
 
 //! Isolated Win32 handle identity, relative rename, and disposal helpers for pinned file claims.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::mem::{offset_of, size_of};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::AsRawHandle as _;
+use std::path::Path;
 
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-    FILE_RENAME_INFO, FileDispositionInfo, FileRenameInfo, SetFileInformationByHandle,
-    VOLUME_NAME_NT,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, FileDispositionInfo, FileRenameInfo,
+    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_NT, WRITE_DAC,
 };
 
 use crate::PeerError;
+use crate::fs_open::is_reparse_or_symlink;
 use crate::win_tcb_trust::{
     ByHandleFileInformation, GetFileInformationByHandle, final_path_by_handle,
 };
 
-/// Kernel file attributes, volume/index identity, and final NT path of an open Windows handle.
+#[derive(Clone, Copy)]
+pub(crate) enum ClaimHandleAccess {
+    ReadClaim,
+    DisposeOnly,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FileDisposition {
+    DeleteOnClose,
+    Keep,
+}
+
+/// Kernel file attributes, volume/index identity, link count, and final NT path of an open Windows handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WinHandleIdentity {
     pub(crate) attributes: u32,
     pub(crate) volume_serial: u32,
     pub(crate) file_index_high: u32,
     pub(crate) file_index_low: u32,
+    pub(crate) n_number_of_links: u32,
     pub(crate) final_nt_path: String,
 }
 
@@ -52,6 +69,95 @@ impl WinHandleIdentity {
 
 pub(crate) fn is_valid_single_entry_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+}
+
+pub(crate) fn open_nofollow_claim_file_exclusive(
+    path: &Path,
+    access: ClaimHandleAccess,
+) -> Result<Option<File>, PeerError> {
+    let mask = match access {
+        ClaimHandleAccess::ReadClaim => {
+            DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE
+        }
+        ClaimHandleAccess::DisposeOnly => DELETE | FILE_READ_ATTRIBUTES,
+    };
+    let mut opts = OpenOptions::new();
+    opts.access_mode(mask);
+    opts.share_mode(0);
+    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    match opts.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(PeerError::PathUnsafe(format!(
+            "open claim file {} failed: {err}",
+            path.display()
+        ))),
+    }
+}
+
+pub(crate) fn open_nofollow_claim_lock(path: &Path) -> Result<File, PeerError> {
+    if let Ok(pre) = fs::symlink_metadata(path)
+        && (is_reparse_or_symlink(&pre) || !pre.is_file())
+    {
+        return Err(PeerError::PathUnsafe(format!(
+            "refusing symlink, reparse point, or non-regular lock file at {}",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true);
+    opts.access_mode(
+        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+    );
+    opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = opts.open(path).map_err(|e| {
+        PeerError::PathUnsafe(format!("open claim lock {} failed: {e}", path.display()))
+    })?;
+    verify_opened_regular_file(file, path, "claim lock")
+}
+
+pub(crate) fn open_nofollow_new_private_tmp(path: &Path) -> Result<File, PeerError> {
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true);
+    opts.access_mode(GENERIC_WRITE | DELETE | READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES);
+    opts.share_mode(0);
+    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = opts.open(path).map_err(|e| {
+        PeerError::PathUnsafe(format!(
+            "create private ingest temp {} failed: {e}",
+            path.display()
+        ))
+    })?;
+    verify_opened_regular_file(file, path, "private ingest temp")
+}
+
+fn verify_opened_regular_file(file: File, path: &Path, label: &str) -> Result<File, PeerError> {
+    let post = file.metadata().map_err(|e| {
+        PeerError::PathUnsafe(format!("metadata {label} {} failed: {e}", path.display()))
+    })?;
+    if is_reparse_or_symlink(&post) || !post.is_file() {
+        return Err(PeerError::PathUnsafe(format!(
+            "opened {label} {} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+pub(crate) fn windows_final_dos_path(file: &File) -> Result<String, PeerError> {
+    let raw = file.as_raw_handle() as HANDLE;
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(PeerError::PathUnsafe(
+            "invalid Windows file handle".to_string(),
+        ));
+    }
+    final_path_by_handle(raw, 0).ok_or_else(|| {
+        PeerError::PathUnsafe(format!(
+            "GetFinalPathNameByHandleW(DOS) failed: {}",
+            std::io::Error::last_os_error()
+        ))
+    })
 }
 
 #[allow(
@@ -85,6 +191,7 @@ pub(crate) fn windows_handle_identity(file: &File) -> Result<WinHandleIdentity, 
         volume_serial: info.dw_volume_serial_number,
         file_index_high: info.n_file_index_high,
         file_index_low: info.n_file_index_low,
+        n_number_of_links: info.n_number_of_links,
         final_nt_path,
     })
 }
@@ -104,23 +211,13 @@ pub(crate) fn windows_rename_handle_into_dir(
         )));
     }
     let raw_file = file.as_raw_handle() as HANDLE;
-    let raw_dst = dst_dir.as_raw_handle() as HANDLE;
-    if raw_file.is_null()
-        || raw_file == INVALID_HANDLE_VALUE
-        || raw_dst.is_null()
-        || raw_dst == INVALID_HANDLE_VALUE
-    {
+    if raw_file.is_null() || raw_file == INVALID_HANDLE_VALUE {
         return Err(PeerError::PathUnsafe(
             "invalid Windows handle for file relocation".to_string(),
         ));
     }
 
-    let dst_dos_path = final_path_by_handle(raw_dst, 0).ok_or_else(|| {
-        PeerError::PathUnsafe(format!(
-            "GetFinalPathNameByHandleW(DOS) failed: {}",
-            std::io::Error::last_os_error()
-        ))
-    })?;
+    let dst_dos_path = windows_final_dos_path(dst_dir)?;
     let target_path = format!("{}\\{leaf_name}", dst_dos_path.trim_end_matches('\\'));
 
     let wide: Vec<u16> = target_path.encode_utf16().collect();
@@ -163,16 +260,25 @@ pub(crate) fn windows_rename_handle_into_dir(
 
 #[allow(
     unsafe_code,
-    reason = "Win32 SetFileInformationByHandle(FileDispositionInfo) marks a verified open handle for deletion on close"
+    reason = "Win32 SetFileInformationByHandle(FileDispositionInfo) toggles deletion on close for a verified open handle"
 )]
-pub(crate) fn windows_dispose_handle(file: &File) -> Result<(), PeerError> {
+pub(crate) fn windows_set_dispose_on_close(
+    file: &File,
+    disposition: FileDisposition,
+) -> Result<(), PeerError> {
     let raw = file.as_raw_handle() as HANDLE;
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(PeerError::PathUnsafe(
             "invalid Windows handle for file disposal".to_string(),
         ));
     }
-    let disp = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    let delete_flag = match disposition {
+        FileDisposition::DeleteOnClose => 1,
+        FileDisposition::Keep => 0,
+    };
+    let disp = FILE_DISPOSITION_INFO {
+        DeleteFile: delete_flag,
+    };
     let sz = u32::try_from(size_of::<FILE_DISPOSITION_INFO>())
         .map_err(|_| PeerError::PathUnsafe("FILE_DISPOSITION_INFO size overflow".to_string()))?;
     // SAFETY: `raw` is a live open handle and `disp` is stack POD of exact size `sz`.
