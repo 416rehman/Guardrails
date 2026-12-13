@@ -2795,6 +2795,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-kit-schema"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "grdr-lake"
 version = "0.1.0"
 dependencies = [

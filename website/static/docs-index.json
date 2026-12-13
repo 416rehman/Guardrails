@@ -209,20 +209,20 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "15521c4fd110dec0698fbbdb8b7a37ab2ea9408030f7bde8c4f077507b7fbf4b",
-      "bytes": 51815
+      "sha256": "d8abd50a1ec0de8efa9c51708d4f50632cc2b32e69cd430e176b8186a0fb15c9",
+      "bytes": 51983
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "b84429400fec0f69967ccdf1cdabe26b6e45cd5877a3bacc938a4b4acc9d3a65",
-      "bytes": 2211
+      "sha256": "b0b1aa169b8c038df93ffcae9f9411655b2b1abd0253a643b90994612480c191",
+      "bytes": 2239
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "1a603d13f09cb2f03a3722c8ee8f660c27268cfd2897aedefcf77d459a2ffbb7",
-      "bytes": 5263
+      "sha256": "66f55ef7f5a1ec1a957a6c830d21df81ecff94fefb1f14ddcd3e188c3d13ae46",
+      "bytes": 5460
     }
   ]
 }

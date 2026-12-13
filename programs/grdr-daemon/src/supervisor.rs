@@ -7,7 +7,7 @@
 //! over each child's [`ChildLink`], so a heartbeat check never waits on a request in flight.
 
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -51,8 +51,6 @@ pub enum SupervisorError {
     )]
     TooLarge { role: &'static str, detail: String },
 }
-
-type ChildPipeStream = ProtoIpcStream<DuplexPipe<ChildStdout, ChildStdin>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildRole {
@@ -209,8 +207,36 @@ impl SupervisedChild {
                 spec.role.name()
             )));
         }
-        let (budget, channel) = match connect_spawned_child(&mut child, spec.role) {
-            Ok(pair) => pair,
+        let pipes = child.stdout.take().zip(child.stdin.take());
+        let Some((child_stdout, child_stdin)) = pipes else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SupervisorError::ChildError(
+                "missing child stdio pipes".to_string(),
+            ));
+        };
+        let budget = match LinkBudget::from_limits() {
+            Ok(budget) => budget,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
+        let stream = ProtoIpcStream::with_timeouts(
+            DuplexPipe::new(child_stdout, child_stdin),
+            budget.startup_handshake,
+            budget.startup_handshake,
+        );
+        let channel = match open_child_channel(spec.role, stream).and_then(|mut ch| {
+            ch.stream_mut()
+                .set_timeouts(budget.frame_io, budget.frame_io)
+                .map_err(|err| {
+                    SupervisorError::ChildError(format!("{}: {err}", spec.role.name()))
+                })?;
+            Ok(ch)
+        }) {
+            Ok(channel) => channel,
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -468,28 +494,4 @@ pub(crate) fn open_child_channel<S: FrameStream>(
     .map_err(|err| {
         SupervisorError::ChildError(format!("handshake with {} failed: {err}", role.name()))
     })
-}
-
-// Allow cold process startup (OS loader/sandbox init) before dropping to steady-state frame_io.
-fn connect_spawned_child(
-    child: &mut Child,
-    role: ChildRole,
-) -> Result<(LinkBudget, AuthenticatedChannel<ChildPipeStream>), SupervisorError> {
-    let (child_stdout, child_stdin) = child
-        .stdout
-        .take()
-        .zip(child.stdin.take())
-        .ok_or_else(|| SupervisorError::ChildError("missing child stdio pipes".to_string()))?;
-    let budget = LinkBudget::from_limits()?;
-    let stream = ProtoIpcStream::with_timeouts(
-        DuplexPipe::new(child_stdout, child_stdin),
-        budget.hang_after,
-        budget.frame_io,
-    );
-    let mut channel = open_child_channel(role, stream)?;
-    channel
-        .stream_mut()
-        .set_timeouts(budget.frame_io, budget.frame_io)
-        .map_err(|err| SupervisorError::ChildError(format!("{}: {err}", role.name())))?;
-    Ok((budget, channel))
 }
