@@ -5,6 +5,8 @@
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
+#[cfg(windows)]
+mod fs_open_win;
 mod hook_spool_claim;
 pub mod hook_spool_fs;
 pub mod lineage;

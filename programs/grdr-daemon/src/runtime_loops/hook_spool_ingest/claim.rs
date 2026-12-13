@@ -148,13 +148,14 @@ fn claim_candidates(state_dir: &Path, protected: bool) -> Result<Vec<PathBuf>, S
     Ok(subdirs)
 }
 
-fn claim_from_dir(source_dir: &Path, state_dir: &Path) -> Result<bool, String> {
+fn claim_from_dir(source_dir: &Path, state_dir: &Path, protected: bool) -> Result<bool, String> {
     claim_spool_dir_entries(
         source_dir,
         state_dir,
         LOCK_WAIT,
         &format!("{HOOK_OFFLINE_SPOOL_FILE}.{PENDING_SUFFIX}"),
         &format!("{HOOK_OFFLINE_DROPS_FILE}.{PENDING_SUFFIX}"),
+        protected,
     )
     .map_err(|e| format!("GRDR-DAEM-0002: {e}"))
 }
@@ -163,7 +164,7 @@ fn claim_spool(state_dir: &Path, protected: bool) -> Result<bool, String> {
     let candidates = claim_candidates(state_dir, protected)?;
     let mut deferred_error: Option<String> = None;
     for source_dir in candidates {
-        match claim_from_dir(&source_dir, state_dir) {
+        match claim_from_dir(&source_dir, state_dir, protected) {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(err) => {
