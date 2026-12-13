@@ -1687,6 +1687,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
                 emitted_mono_ms: 13,
                 tool_name: "Bash".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send deployment Ask DecideRequest");
@@ -1720,6 +1721,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
                 emitted_mono_ms: 14,
                 tool_name: "Bash".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send deployment escalated DecideRequest");
@@ -1973,6 +1975,7 @@ fn org_intel_count_overflow_records_finding_and_keeps_daemon_and_engine_running(
                 emitted_mono_ms: 10,
                 tool_name: "Bash".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send DecideRequest");
