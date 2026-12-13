@@ -260,14 +260,14 @@ async fn the_organisation_never_sees_the_operator_ticket_or_reason() {
     for finding in planes.state.inner.read().await.findings.iter() {
         assert!(!leaks(&finding.summary), "{}", finding.summary);
     }
-    let operator: Vec<_> = planes
+    let operator = planes
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|r| r.target == grant)
-        .collect();
-    assert_eq!(operator.len(), 2, "the operator chain keeps its own record");
+        .count();
+    assert_eq!(operator, 2, "the operator chain keeps its own record");
 }
 
 #[tokio::test]
@@ -1250,7 +1250,7 @@ async fn refused_sensitive_read_on_access_audit_failure_leaves_read_state_clean_
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.kind.ends_with(".read"))
         .count();
     assert_eq!(op_entries, 0);
@@ -1342,7 +1342,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .all(|e| !e.kind.ends_with(".read")),
         "failed SUPPORT_READS commit must not write support.*.read into operator audit log"
     );
@@ -1375,7 +1375,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == "support.access.read")
             .count(),
         1
@@ -1398,7 +1398,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == "support.access.read")
             .count(),
         1,

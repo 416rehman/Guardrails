@@ -508,7 +508,7 @@ impl DurableKv {
             (KvBackend::Relational(_), KvRealm::Tenant) => Err(io_err(format!(
                 "conditional delete of `{namespace}/{key}` is not offered in the tenant realm"
             ))),
-            KvBackend::Process { map, .. } => {
+            (KvBackend::Process { map, .. }, _) => {
                 let mut guard = lock_process(map)?;
                 let slot = (namespace.to_owned(), key.to_owned());
                 if guard.get(&slot).map(String::as_str) != Some(expected) {
