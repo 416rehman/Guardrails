@@ -458,6 +458,28 @@ mod tests {
     }
 
     #[test]
+    fn restricted_handle_sddl_uses_embedded_daemon_and_rejects_malformed_caller() {
+        let user_sid = "S-1-5-21-100-200-300-1001";
+        let user_sddl = build_restricted_handle_sddl("OICI", user_sid).expect("user SDDL");
+        assert_eq!(
+            user_sddl,
+            format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})")
+        );
+        assert!(validate_private_file_dacl(&user_sddl, Some(user_sid)).is_ok());
+
+        let daemon_sddl =
+            build_restricted_handle_sddl("", grdr_wire::windows_identity::SID_LOCAL_SYSTEM)
+                .expect("daemon SDDL");
+        assert_eq!(daemon_sddl, "D:P(A;;FA;;;SY)(A;;FA;;;BA)");
+        assert!(validate_private_file_dacl(&daemon_sddl, None).is_ok());
+
+        assert!(matches!(
+            build_restricted_handle_sddl("OICI", "S-1-5-18;injected"),
+            Err(PeerError::Unverifiable(_))
+        ));
+    }
+
+    #[test]
     fn conditional_allow_aces_with_broad_write_fail_closed() {
         for sddl in [
             r#"D:P(A;;FA;;;SY)(XA;;FA;;;WD;(@User.department == "eng"))"#,
