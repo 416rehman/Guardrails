@@ -12,7 +12,7 @@ use url::Url;
 use grdr_crypto::{constant_time_eq, fill_random};
 use grdr_identity::{AgentLifecycle, ContainmentStatus};
 
-use crate::{ProxyError, TenantHeaderPolicy};
+use crate::{ProxyError, SessionPrincipal, TenantHeaderPolicy};
 
 const ALLOWED_CONTENT_TYPES: &[&str] = &[
     "application/json",
@@ -53,6 +53,7 @@ pub struct SessionRegistration {
     pub lifecycle: AgentLifecycle,
     pub expected_phantom_tokens: BTreeMap<String, String>,
     pub routes: BTreeMap<String, RouteUpstream>,
+    pub session_owner: Option<SessionPrincipal>,
 }
 
 #[derive(Debug, Default)]
@@ -179,6 +180,13 @@ impl InstanceTokenRegistry {
             return Err(ProxyError::SessionEgressCut(reg.session_id.clone()));
         }
         Ok(reg.clone())
+    }
+
+    #[must_use]
+    pub fn session_owner(&self, session_id: &str) -> Option<&SessionPrincipal> {
+        self.sessions
+            .get(session_id)
+            .and_then(|reg| reg.session_owner.as_ref())
     }
 
     pub fn cut_session(&mut self, session_id: &str) -> bool {
