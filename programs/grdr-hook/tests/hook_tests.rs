@@ -1866,3 +1866,94 @@ fn hook_protected_offline_spool_writes_into_state_dir_dropbox_not_user_home() {
 
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[test]
+fn hook_protected_offline_spool_falls_back_on_squatted_canonical_and_reuses_bucket() {
+    use grdr_hook::offline_spool::{
+        OfflineSpoolEntry, enqueue_offline_entry, resolve_offline_spool_dir,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_SPOOL_FILE,
+        parse_protected_bucket_name,
+    };
+
+    struct PointerCleanup {
+        path: PathBuf,
+        prior: Option<Vec<u8>>,
+    }
+    impl Drop for PointerCleanup {
+        fn drop(&mut self) {
+            match &self.prior {
+                Some(bytes) => {
+                    let _ = fs::write(&self.path, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+
+    let pointer_path =
+        grdr_wire::data_dirs::state_dir(Profile::User).join(HOOK_OFFLINE_BUCKET_POINTER_FILE);
+    let _guard = PointerCleanup {
+        prior: fs::read(&pointer_path).ok(),
+        path: pointer_path,
+    };
+
+    let state_dir = temp_state_dir("prot-fallback").expect("temp state dir");
+    let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    grdr_peer_os::hook_spool_fs::ensure_protected_spool_dropbox_dir(&dropbox)
+        .expect("init protected dropbox");
+
+    let canonical = resolve_offline_spool_dir(true, &state_dir);
+    fs::write(&canonical, b"foreign-obstacle").expect("squat canonical");
+
+    let first = enqueue_offline_entry(
+        true,
+        &canonical,
+        OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-fb-1",
+            target: "echo first",
+            verdict: "allow",
+            reason: "offline-fallback",
+            ts_unix_ms: 1001,
+        },
+    )
+    .expect("first write falls back");
+    let first_bucket = first.path.parent().expect("bucket dir");
+    assert_ne!(first_bucket, canonical.as_path());
+    assert!(first_bucket.starts_with(&dropbox));
+    let bucket_name = first_bucket
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("bucket name");
+    assert!(
+        parse_protected_bucket_name(bucket_name).is_some_and(|p| p.is_fallback),
+        "expected <principal>-<32hex> fallback bucket, got {bucket_name}"
+    );
+
+    let second = enqueue_offline_entry(
+        true,
+        &canonical,
+        OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-fb-2",
+            target: "echo second",
+            verdict: "block",
+            reason: "offline-fallback",
+            ts_unix_ms: 1002,
+        },
+    )
+    .expect("second write reuses fallback");
+    assert_eq!(second.path, first.path);
+    assert_eq!(
+        second.path.file_name().and_then(|n| n.to_str()),
+        Some(HOOK_OFFLINE_SPOOL_FILE)
+    );
+    let body = fs::read_to_string(&second.path).expect("read fallback spool");
+    assert_eq!(body.lines().count(), 2);
+
+    let _ = fs::remove_dir_all(&state_dir);
+}

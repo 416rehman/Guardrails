@@ -4,9 +4,12 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use grdr_wire::hook_spool::{protected_dropbox_dir_for, sanitize_spool_principal};
+use grdr_wire::hook_spool::{
+    SpoolBucketOwner, generate_protected_fallback_bucket_name, parse_protected_bucket_name,
+    protected_dropbox_dir_for, sanitize_spool_principal,
+};
 
 use crate::PeerError;
 use crate::fs_open::{
@@ -14,12 +17,13 @@ use crate::fs_open::{
     open_nofollow_dir_for_inspection, reject_dot_segments, set_private_file_mode,
 };
 use crate::fs_open_trust::verify_open_file_trust;
-pub use crate::hook_spool_claim::claim_spool_dir_entries;
+pub use crate::hook_spool_claim::{claim_spool_dir_entries, claim_spool_dir_entries_for_bucket};
 
 #[cfg(unix)]
 const UNIX_DROPBOX_DIR_MODE: u32 = 0o1733;
 #[cfg(unix)]
 const UNIX_PRIVATE_BUCKET_MODE: u32 = 0o700;
+const FALLBACK_ALLOC_ROUNDS: usize = 8;
 
 /// Stable filesystem-safe token identifying the current caller's Protected offline spool bucket.
 pub fn current_spool_principal_key() -> Result<String, PeerError> {
@@ -136,6 +140,106 @@ pub fn prepare_hook_offline_spool_dir(
         return open_nofollow_dir_for_inspection(spool_dir);
     }
     prepare_protected_bucket_dir(spool_dir, &service_sids)
+}
+
+/// Verifies `dropbox_root` exists safely (creating it if missing) and returns any Windows service
+/// SIDs authorized to read bucket entries.
+pub fn verify_protected_dropbox_root(dropbox_root: &Path) -> Result<Vec<String>, PeerError> {
+    reject_dot_segments(dropbox_root)?;
+    check_no_ancestor_symlinks(dropbox_root)?;
+    prepare_dropbox_root_if_present(Some(dropbox_root))
+}
+
+/// Allocates a fresh randomized fallback bucket `<principal>-<32hex>` under `dropbox_root`,
+/// hardening and verifying ownership before returning the bucket name, path, and open handle.
+pub fn allocate_protected_fallback_bucket_dir(
+    dropbox_root: &Path,
+    principal: &str,
+) -> Result<(String, PathBuf, File), PeerError> {
+    if !parse_protected_bucket_name(principal).is_some_and(|p| !p.is_fallback) {
+        return Err(PeerError::PathUnsafe(
+            "invalid canonical spool principal key".to_string(),
+        ));
+    }
+    let service_sids = verify_protected_dropbox_root(dropbox_root)?;
+    for _ in 0..FALLBACK_ALLOC_ROUNDS {
+        let bucket_name =
+            generate_protected_fallback_bucket_name(principal).map_err(PeerError::Unverifiable)?;
+        let candidate = dropbox_root.join(&bucket_name);
+        match fs::create_dir(&candidate) {
+            Ok(()) => {
+                let handle = prepare_protected_bucket_dir(&candidate, &service_sids)?;
+                return Ok((bucket_name, candidate, handle));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(PeerError::PathUnsafe(format!(
+                    "create fallback spool bucket {} failed: {err}",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+    Err(PeerError::PathUnsafe(
+        "exhausted fallback spool bucket allocation rounds".to_string(),
+    ))
+}
+
+/// Verifies that `bucket_dir` is owned by the OS principal encoded in `expected` (or privileged
+/// root / SYSTEM / Builtin Administrators) and returns a canonical verified OS owner key.
+pub fn inspect_protected_bucket_owner(
+    bucket_dir: &Path,
+    expected: &SpoolBucketOwner,
+) -> Result<String, PeerError> {
+    reject_dot_segments(bucket_dir)?;
+    check_no_ancestor_symlinks(bucket_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let SpoolBucketOwner::UnixUid(expected_uid) = expected else {
+            return Err(PeerError::PathForeign);
+        };
+        let handle = open_nofollow_dir_for_inspection(bucket_dir)?;
+        let meta = handle.metadata().map_err(|e| {
+            PeerError::PathUnsafe(format!("stat bucket {} failed: {e}", bucket_dir.display()))
+        })?;
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            return Err(PeerError::PathUnsafe(format!(
+                "spool bucket {} is not a regular directory",
+                bucket_dir.display()
+            )));
+        }
+        let owner_uid = meta.uid();
+        if owner_uid != *expected_uid && owner_uid != 0 {
+            return Err(PeerError::PathForeign);
+        }
+        if (meta.mode() & 0o022) != 0 {
+            return Err(PeerError::PathUnsafe(format!(
+                "spool bucket {} has group/world write permissions {:04o}",
+                bucket_dir.display(),
+                meta.mode() & 0o7777
+            )));
+        }
+        Ok(format!("u-{owner_uid}"))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle as _;
+
+        let SpoolBucketOwner::WindowsSid { sid, .. } = expected else {
+            return Err(PeerError::PathForeign);
+        };
+        let handle = open_nofollow_dir_for_inspection(bucket_dir)?;
+        let owner_sid =
+            crate::win_spool_acl::inspect_windows_bucket_owner(handle.as_handle(), sid)?;
+        Ok(format!("s-{owner_sid}"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (bucket_dir, expected);
+        Ok("default".to_owned())
+    }
 }
 
 #[cfg(windows)]
@@ -457,6 +561,54 @@ mod tests {
             Err(PeerError::PathUnsafe(_))
         ));
         drop(file);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_fallback_bucket_allocates_verifies_owner_and_rejects_mismatch() {
+        let root = scratch_dir("fallback-owner");
+        let dropbox = root.join(HOOK_OFFLINE_DROPBOX_DIR);
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+        let principal = current_spool_principal_key().expect("principal");
+
+        let (fb_name, fb_path, fb_handle) =
+            allocate_protected_fallback_bucket_dir(&dropbox, &principal)
+                .expect("allocate fallback bucket");
+        drop(fb_handle);
+        let parsed = parse_protected_bucket_name(&fb_name).expect("parse fallback bucket");
+        assert!(parsed.is_fallback);
+        assert_eq!(parsed.principal_key, principal);
+
+        let verified_owner =
+            inspect_protected_bucket_owner(&fb_path, &parsed.owner).expect("verify own bucket");
+        assert!(!verified_owner.is_empty());
+
+        let foreign_owner = if cfg!(unix) {
+            SpoolBucketOwner::UnixUid(u32::MAX - 1)
+        } else {
+            SpoolBucketOwner::WindowsSid {
+                sid: "S-1-5-21-999-888-777-4242".to_owned(),
+                elevated_admin: false,
+            }
+        };
+        assert_eq!(
+            inspect_protected_bucket_owner(&fb_path, &foreign_owner),
+            Err(PeerError::PathForeign)
+        );
+
+        let cross_os_owner = if cfg!(unix) {
+            SpoolBucketOwner::WindowsSid {
+                sid: "S-1-5-18".to_owned(),
+                elevated_admin: false,
+            }
+        } else {
+            SpoolBucketOwner::UnixUid(1000)
+        };
+        assert_eq!(
+            inspect_protected_bucket_owner(&fb_path, &cross_os_owner),
+            Err(PeerError::PathForeign)
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

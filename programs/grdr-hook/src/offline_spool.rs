@@ -15,8 +15,7 @@ use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
 };
 use grdr_peer_os::hook_spool_fs::{
-    current_spool_principal_key, prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
-    verify_open_dropbox_claim_file_trust,
+    current_spool_principal_key, set_offline_spool_file_mode, verify_open_dropbox_claim_file_trust,
 };
 use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
@@ -28,6 +27,7 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::dialect::escape_json;
 pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms};
+use crate::offline_spool_bucket::{prepare_or_fallback_spool_dir, user_pointer_state_dir};
 
 const MAX_OFFLINE_REASON_LEN: usize = 96;
 const OFFLINE_LOCK_TIMEOUT: Duration = Duration::from_millis(50);
@@ -118,11 +118,42 @@ pub fn enqueue_offline_entry(
     spool_dir: &Path,
     entry: OfflineSpoolEntry<'_>,
 ) -> std::io::Result<OfflineQueueOutcome> {
-    let cap_bytes = hook_offline_spool_cap_bytes()?;
-    let dropbox_dir = protected_dropbox_dir_for(protected, spool_dir);
-    let _dir =
-        prepare_hook_offline_spool_dir(protected, dropbox_dir, spool_dir).map_err(peer_to_io)?;
+    let pointer_dir = protected.then(user_pointer_state_dir).flatten();
+    enqueue_offline_entry_with_pointer_dir(protected, spool_dir, pointer_dir.as_deref(), entry)
+}
 
+fn enqueue_offline_entry_with_pointer_dir(
+    protected: bool,
+    spool_dir: &Path,
+    pointer_dir: Option<&Path>,
+    entry: OfflineSpoolEntry<'_>,
+) -> std::io::Result<OfflineQueueOutcome> {
+    let cap_bytes = hook_offline_spool_cap_bytes()?;
+    for attempt in 0..2 {
+        let (effective_dir, _dir) =
+            prepare_or_fallback_spool_dir(protected, spool_dir, pointer_dir)?;
+        let dropbox_dir = protected_dropbox_dir_for(protected, &effective_dir);
+        match write_to_prepared_dir(protected, &effective_dir, dropbox_dir, cap_bytes, entry) {
+            Ok(outcome) => return Ok(outcome),
+            Err(err) if protected && attempt == 0 && err.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "offline spool bucket vanished during write",
+    ))
+}
+
+fn write_to_prepared_dir(
+    protected: bool,
+    spool_dir: &Path,
+    dropbox_dir: Option<&Path>,
+    cap_bytes: u64,
+    entry: OfflineSpoolEntry<'_>,
+) -> std::io::Result<OfflineQueueOutcome> {
     let lock_path = spool_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
     let lock_file = open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
         .map_err(peer_to_io)?;
@@ -280,7 +311,7 @@ fn read_drops_count(drops_path: &Path) -> u64 {
     }
 }
 
-fn unique_tmp_path(dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn unique_tmp_path(dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     let mut rand = [0u8; 8];
     fill_random(&mut rand)
         .map_err(|e| std::io::Error::other(format!("random temp filename failed: {e}")))?;
@@ -291,7 +322,7 @@ fn unique_tmp_path(dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     Ok(dir.join(format!("{prefix}.{}.{suffix}", std::process::id())))
 }
 
-fn is_safe_non_temp_candidate(path: &Path) -> bool {
+pub(crate) fn is_safe_non_temp_candidate(path: &Path) -> bool {
     if !path.is_absolute()
         || path
             .components()
@@ -377,6 +408,179 @@ fn short_hex(hex: &str) -> &str {
     hex.get(..end).unwrap_or(hex)
 }
 
-fn peer_to_io(err: grdr_peer_os::PeerError) -> std::io::Error {
+pub(crate) fn peer_to_io(err: grdr_peer_os::PeerError) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_peer_os::fs_open::create_private_dir_all;
+    use grdr_peer_os::hook_spool_fs::ensure_protected_spool_dropbox_dir;
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_DROPBOX_DIR, parse_protected_bucket_name,
+    };
+
+    fn private_test_base() -> PathBuf {
+        #[cfg(unix)]
+        let keys = ["XDG_RUNTIME_DIR", "HOME"];
+        #[cfg(windows)]
+        let keys = ["LOCALAPPDATA", "USERPROFILE"];
+        #[cfg(any(unix, windows))]
+        for key in keys {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute() && is_safe_non_temp_candidate(&candidate) {
+                    return candidate;
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
+
+    #[test]
+    fn canonical_collision_falls_back_caches_pointer_reuses_and_regenerates() {
+        let base =
+            private_test_base().join(format!(".grdr-hook-fallback-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        // Simulate another principal creating a non-directory or unsafe obstacle at canonical.
+        fs::write(&canonical, b"squatted").expect("squat canonical");
+
+        let entry = OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-1",
+            target: "echo one",
+            verdict: "allow",
+            reason: "offline",
+            ts_unix_ms: 100,
+        };
+        let first =
+            enqueue_offline_entry_with_pointer_dir(true, &canonical, Some(&pointer_dir), entry)
+                .expect("first fallback write");
+        let first_bucket = first.path.parent().expect("bucket parent");
+        let first_name = first_bucket
+            .file_name()
+            .expect("bucket name")
+            .to_str()
+            .expect("utf8");
+        let parsed = parse_protected_bucket_name(first_name).expect("valid fallback name");
+        assert!(parsed.is_fallback);
+        assert_eq!(parsed.principal_key, principal);
+        assert_eq!(
+            fs::read_to_string(pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE))
+                .expect("read pointer")
+                .trim(),
+            first_name
+        );
+
+        let second = enqueue_offline_entry_with_pointer_dir(
+            true,
+            &canonical,
+            Some(&pointer_dir),
+            OfflineSpoolEntry {
+                ts_unix_ms: 101,
+                ..entry
+            },
+        )
+        .expect("second fallback write");
+        assert_eq!(
+            second.path, first.path,
+            "consecutive writes reuse cached fallback bucket"
+        );
+        let spool_lines = fs::read_to_string(&second.path).expect("read reused spool");
+        assert_eq!(spool_lines.lines().count(), 2);
+
+        // Replace cached bucket with an unsafe file so the next write regenerates and updates pointer.
+        fs::remove_dir_all(first_bucket).expect("remove first fallback");
+        fs::write(first_bucket, b"tampered").expect("replace cached fallback with file");
+
+        let third = enqueue_offline_entry_with_pointer_dir(
+            true,
+            &canonical,
+            Some(&pointer_dir),
+            OfflineSpoolEntry {
+                ts_unix_ms: 102,
+                ..entry
+            },
+        )
+        .expect("regenerated fallback write");
+        let third_bucket = third.path.parent().expect("third bucket parent");
+        assert_ne!(third_bucket, first_bucket);
+        let third_name = third_bucket
+            .file_name()
+            .expect("third name")
+            .to_str()
+            .expect("utf8");
+        let parsed_third = parse_protected_bucket_name(third_name).expect("valid regenerated");
+        assert!(parsed_third.is_fallback);
+        assert_eq!(parsed_third.principal_key, principal);
+        assert_eq!(
+            fs::read_to_string(pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE))
+                .expect("read updated pointer")
+                .trim(),
+            third_name
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unsafe_or_foreign_pointer_file_is_ignored_and_reallocated() {
+        let base =
+            private_test_base().join(format!(".grdr-hook-bad-ptr-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+        create_private_dir_all(&pointer_dir).expect("create pointer_dir");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        fs::write(&canonical, b"squatted").expect("squat canonical");
+
+        // Plant a pointer containing another principal's bucket name.
+        let other_bucket = "u-999999999-0123456789abcdef0123456789abcdef";
+        fs::write(
+            pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE),
+            other_bucket,
+        )
+        .expect("plant foreign pointer");
+
+        let outcome = enqueue_offline_entry_with_pointer_dir(
+            true,
+            &canonical,
+            Some(&pointer_dir),
+            OfflineSpoolEntry {
+                agent: "claude-code",
+                session_id: "sess-2",
+                target: "echo two",
+                verdict: "block",
+                reason: "offline",
+                ts_unix_ms: 200,
+            },
+        )
+        .expect("allocate own fallback ignoring foreign pointer");
+        let bucket_name = outcome
+            .path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .expect("bucket name");
+        assert_ne!(bucket_name, other_bucket);
+        let parsed = parse_protected_bucket_name(bucket_name).expect("valid fallback");
+        assert!(parsed.is_fallback);
+        assert_eq!(parsed.principal_key, principal);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

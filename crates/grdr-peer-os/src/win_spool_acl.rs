@@ -232,6 +232,35 @@ pub(crate) fn verify_windows_dropbox_dir_acl(
     validate_dropbox_dir_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, Some(&caller_sid))
 }
 
+pub(crate) fn inspect_windows_bucket_owner(
+    handle: BorrowedHandle<'_>,
+    expected_sid: &str,
+) -> Result<String, PeerError> {
+    let sec = query_handle_security_sddl(handle)?;
+    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
+    if !is_valid_sddl_sid(&sec.owner_sid)
+        || is_broad_sddl_trustee(&sec.owner_sid)
+        || owner_token.is_some_and(is_broad_sddl_trustee)
+    {
+        return Err(PeerError::PathForeign);
+    }
+    let is_sys_or_admin = matches!(
+        sec.owner_sid.as_str(),
+        "S-1-5-18" | "S-1-5-32-544" | "SY" | "BA"
+    ) || owner_token.is_some_and(|t| matches!(t, "SY" | "BA" | "LA"))
+        || daemon_service_sid().as_deref() == Some(sec.owner_sid.as_str());
+    if sec.owner_sid != expected_sid && !is_sys_or_admin {
+        return Err(PeerError::PathForeign);
+    }
+    validate_dropbox_claim_dacl_sddl_with_extra(
+        &sec.dacl_sddl,
+        &sec.owner_sid,
+        owner_token,
+        Some(expected_sid),
+    )?;
+    Ok(sec.owner_sid)
+}
+
 pub(crate) fn verify_windows_bucket_dir_acl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
     let sec = query_handle_security_sddl(handle)?;
     let caller_sid = current_process_sid()?;
@@ -354,6 +383,15 @@ pub(crate) fn validate_dropbox_claim_dacl_sddl(
     owner_sid: &str,
     owner_sddl_token: Option<&str>,
 ) -> Result<(), PeerError> {
+    validate_dropbox_claim_dacl_sddl_with_extra(sddl, owner_sid, owner_sddl_token, None)
+}
+
+fn validate_dropbox_claim_dacl_sddl_with_extra(
+    sddl: &str,
+    owner_sid: &str,
+    owner_sddl_token: Option<&str>,
+    extra_trusted_sid: Option<&str>,
+) -> Result<(), PeerError> {
     if !is_valid_sddl_sid(owner_sid)
         || is_broad_sddl_trustee(owner_sid)
         || owner_sddl_token.is_some_and(is_broad_sddl_trustee)
@@ -384,6 +422,7 @@ pub(crate) fn validate_dropbox_claim_dacl_sddl(
         let trusted = is_privileged_windows_sid(trustee)
             || trustee == owner_sid
             || owner_sddl_token == Some(trustee)
+            || extra_trusted_sid.is_some_and(|extra| trustee == extra)
             || matches!(trustee, "OW" | "S-1-3-4");
         if !trusted {
             saw_foreign = true;
@@ -499,6 +538,14 @@ mod tests {
             .expect("set bucket acl");
         let bucket_open = crate::fs_open::open_nofollow_dir(&bucket).expect("open bucket");
         verify_windows_bucket_dir_acl(bucket_open.as_handle()).expect("verify bucket acl");
+        let caller_sid = current_process_sid().expect("caller sid");
+        let owner_sid = inspect_windows_bucket_owner(bucket_open.as_handle(), &caller_sid)
+            .expect("inspect matching bucket owner");
+        assert!(!owner_sid.is_empty());
+        assert_eq!(
+            inspect_windows_bucket_owner(bucket_open.as_handle(), "S-1-5-21-999-888-777-4242"),
+            Err(PeerError::PathForeign)
+        );
 
         let claim = bucket.join("hook-offline-spool.jsonl");
         let claim_file = crate::fs_open::open_nofollow_file(

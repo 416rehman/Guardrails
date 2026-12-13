@@ -17,6 +17,10 @@ pub(crate) const HOOK_KEYS: &[&str] = &[
     "offline_ingest_cadence_s",
     "offline_ingest_records_per_lock",
     "offline_ingest_records_per_pass",
+    "offline_ingest_max_buckets_per_pass",
+    "offline_ingest_max_buckets_per_owner",
+    "offline_ingest_max_scan_entries",
+    "offline_ingest_pass_budget_ms",
 ];
 pub(crate) const HOOK_ALLOWED_SECTION: (&str, &[&str]) = (HOOK_SECTION, HOOK_KEYS);
 
@@ -26,6 +30,10 @@ const MAX_OFFLINE_SPOOL_CAP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_INGEST_CADENCE_S: u64 = 3600;
 const MAX_INGEST_RECORDS_PER_LOCK: usize = 4096;
 const MAX_INGEST_RECORDS_PER_PASS: usize = 65_536;
+const MAX_INGEST_BUCKETS_PER_PASS: usize = 4096;
+const MAX_INGEST_BUCKETS_PER_OWNER: usize = 1024;
+const MAX_INGEST_SCAN_ENTRIES: usize = 65_536;
+const MAX_INGEST_PASS_BUDGET_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointHookLimits {
@@ -39,6 +47,14 @@ pub struct EndpointHookLimits {
     pub offline_ingest_records_per_lock: usize,
     /// Records one pass seals; the rest of a large spool waits for the next pass.
     pub offline_ingest_records_per_pass: usize,
+    /// Protected dropbox buckets claimed in one background pass across all owners.
+    pub offline_ingest_max_buckets_per_pass: usize,
+    /// Protected dropbox buckets probed per verified owner in one pass.
+    pub offline_ingest_max_buckets_per_owner: usize,
+    /// Maximum directory entries scanned in the Protected dropbox root per pass.
+    pub offline_ingest_max_scan_entries: usize,
+    /// Time budget in milliseconds for one offline spool ingest sweep.
+    pub offline_ingest_pass_budget_ms: u64,
 }
 
 pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits, LimitsError> {
@@ -55,6 +71,26 @@ pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits
             sections,
             HOOK_SECTION,
             "offline_ingest_records_per_pass",
+        )?,
+        offline_ingest_max_buckets_per_pass: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_ingest_max_buckets_per_pass",
+        )?,
+        offline_ingest_max_buckets_per_owner: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_ingest_max_buckets_per_owner",
+        )?,
+        offline_ingest_max_scan_entries: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_ingest_max_scan_entries",
+        )?,
+        offline_ingest_pass_budget_ms: req_u64(
+            sections,
+            HOOK_SECTION,
+            "offline_ingest_pass_budget_ms",
         )?,
     })
 }
@@ -98,6 +134,30 @@ pub(crate) fn validate_hook(limits: &EndpointHookLimits) -> Result<(), LimitsErr
             ),
         });
     }
+    if !(1..=MAX_INGEST_BUCKETS_PER_PASS).contains(&limits.offline_ingest_max_buckets_per_pass) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_max_buckets_per_pass"),
+            reason: format!("must be in 1..={MAX_INGEST_BUCKETS_PER_PASS}"),
+        });
+    }
+    if !(1..=MAX_INGEST_BUCKETS_PER_OWNER).contains(&limits.offline_ingest_max_buckets_per_owner) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_max_buckets_per_owner"),
+            reason: format!("must be in 1..={MAX_INGEST_BUCKETS_PER_OWNER}"),
+        });
+    }
+    if !(1..=MAX_INGEST_SCAN_ENTRIES).contains(&limits.offline_ingest_max_scan_entries) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_max_scan_entries"),
+            reason: format!("must be in 1..={MAX_INGEST_SCAN_ENTRIES}"),
+        });
+    }
+    if !(1..=MAX_INGEST_PASS_BUDGET_MS).contains(&limits.offline_ingest_pass_budget_ms) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_pass_budget_ms"),
+            reason: format!("must be in 1..={MAX_INGEST_PASS_BUDGET_MS}"),
+        });
+    }
     Ok(())
 }
 
@@ -113,6 +173,10 @@ mod tests {
             offline_ingest_cadence_s: 30,
             offline_ingest_records_per_lock: 256,
             offline_ingest_records_per_pass: 4096,
+            offline_ingest_max_buckets_per_pass: 64,
+            offline_ingest_max_buckets_per_owner: 4,
+            offline_ingest_max_scan_entries: 1024,
+            offline_ingest_pass_budget_ms: 2000,
         };
         assert!(validate_hook(&ok).is_ok());
         for bad in [
@@ -138,6 +202,22 @@ mod tests {
             },
             EndpointHookLimits {
                 offline_ingest_records_per_pass: 255,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_max_buckets_per_pass: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_max_buckets_per_owner: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_max_scan_entries: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_pass_budget_ms: 0,
                 ..ok.clone()
             },
         ] {

@@ -119,6 +119,110 @@ fn protected_dropbox_prepares_claims_and_verifies_bucket_end_to_end() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn protected_dropbox_try_lock_skips_locked_canonical_and_reaps_drained_fallback() {
+    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+    use grdr_peer_os::hook_spool_fs::{
+        allocate_protected_fallback_bucket_dir, claim_spool_dir_entries_for_bucket,
+        current_spool_principal_key, ensure_protected_spool_dropbox_dir,
+        prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+        verify_open_dropbox_claim_file_trust,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_SPOOL_LOCK_FILE, offline_spool_dir,
+    };
+    use grdr_wire::peer_auth::Profile;
+    use std::io::Write as _;
+
+    let id = std::process::id().saturating_add(872_000);
+    let root = test_root(id);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = data_dir.join("state");
+    let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    create_private_dir_all(&data_dir).expect("create data");
+    std::fs::create_dir_all(&state_dir).expect("create state");
+    ensure_protected_spool_dropbox_dir(&dropbox).expect("prepare dropbox");
+
+    let principal = current_spool_principal_key().expect("principal");
+    let canonical = offline_spool_dir(Profile::Protected, &state_dir, Some(&principal));
+    let _cdir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &canonical).expect("prep");
+    let mut c_spool = open_nofollow_file(
+        &canonical.join(HOOK_OFFLINE_SPOOL_FILE),
+        OpenNofollowAccess::AppendCreate,
+        0o600,
+    )
+    .expect("open c spool");
+    set_offline_spool_file_mode(&c_spool, true, Some(&dropbox)).expect("acl c spool");
+    writeln!(c_spool, "{{\"ts_ms\":1,\"agent\":\"claude-code\",\"session_sha\":\"00aa\",\"target_sha\":\"11bb\",\"verdict\":\"block\",\"reason\":\"locked\"}}").expect("write c");
+    drop(c_spool);
+
+    let c_lock = open_nofollow_file(
+        &canonical.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
+        OpenNofollowAccess::ReadWriteCreate,
+        0o600,
+    )
+    .expect("open c lock");
+    set_offline_spool_file_mode(&c_lock, true, Some(&dropbox)).expect("acl c lock");
+    c_lock.lock().expect("lock canonical");
+
+    let pending_spool = format!("{HOOK_OFFLINE_SPOOL_FILE}.ingest");
+    let pending_drops = format!("{HOOK_OFFLINE_DROPS_FILE}.ingest");
+    let probe_start = Instant::now();
+    assert!(
+        !claim_spool_dir_entries_for_bucket(
+            &canonical,
+            &state_dir,
+            Duration::ZERO,
+            &pending_spool,
+            &pending_drops,
+            false,
+        )
+        .expect("non-blocking claim on locked canonical")
+    );
+    assert!(probe_start.elapsed() < Duration::from_millis(100));
+
+    let (_fb_name, fb_dir, fb_handle) =
+        allocate_protected_fallback_bucket_dir(&dropbox, &principal).expect("alloc fallback");
+    drop(fb_handle);
+    let mut fb_spool = open_nofollow_file(
+        &fb_dir.join(HOOK_OFFLINE_SPOOL_FILE),
+        OpenNofollowAccess::AppendCreate,
+        0o600,
+    )
+    .expect("open fb spool");
+    set_offline_spool_file_mode(&fb_spool, true, Some(&dropbox)).expect("acl fb spool");
+    writeln!(fb_spool, "{{\"ts_ms\":2,\"agent\":\"cursor\",\"session_sha\":\"22cc\",\"target_sha\":\"33dd\",\"verdict\":\"allow\",\"reason\":\"fallback\"}}").expect("write fb");
+    drop(fb_spool);
+
+    assert!(
+        claim_spool_dir_entries_for_bucket(
+            &fb_dir,
+            &state_dir,
+            Duration::ZERO,
+            &pending_spool,
+            &pending_drops,
+            true,
+        )
+        .expect("claim fallback")
+    );
+    let claimed = open_nofollow_file(
+        &state_dir.join(&pending_spool),
+        OpenNofollowAccess::ReadOnly,
+        0o600,
+    )
+    .expect("open claimed");
+    verify_open_dropbox_claim_file_trust(&claimed, true).expect("trust claimed");
+    drop(claimed);
+    assert!(
+        !fb_dir.exists(),
+        "drained empty fallback directory is removed"
+    );
+
+    drop(c_lock);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Writes a spool while no daemon runs, starts one, waits until the spool is gone, stops it and
 /// returns the Spine lane it left behind.
 fn seal_spool_through_a_daemon_start() -> Result<Vec<serde_json::Value>, Box<dyn Error>> {

@@ -30,6 +30,26 @@ pub fn claim_spool_dir_entries(
     pending_spool_name: &str,
     pending_drops_name: &str,
 ) -> Result<bool, PeerError> {
+    claim_spool_dir_entries_for_bucket(
+        source_dir,
+        state_dir,
+        lock_wait,
+        pending_spool_name,
+        pending_drops_name,
+        false,
+    )
+}
+
+/// Claims offline spool entries from `source_dir` into `state_dir`, optionally removing the
+/// bucket's lock file and empty directory after draining a temporary fallback bucket.
+pub fn claim_spool_dir_entries_for_bucket(
+    source_dir: &Path,
+    state_dir: &Path,
+    lock_wait: Duration,
+    pending_spool_name: &str,
+    pending_drops_name: &str,
+    remove_empty_after_claim: bool,
+) -> Result<bool, PeerError> {
     check_no_ancestor_symlinks(source_dir)?;
     check_no_ancestor_symlinks(state_dir)?;
     match fs::symlink_metadata(source_dir) {
@@ -55,7 +75,23 @@ pub fn claim_spool_dir_entries(
         lock_wait,
         pending_spool_name,
         pending_drops_name,
+        remove_empty_after_claim,
     )
+}
+
+fn bucket_has_only_lock_or_empty(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        if entry.file_name().to_string_lossy() != HOOK_OFFLINE_SPOOL_LOCK_FILE {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(unix)]
@@ -75,6 +111,7 @@ fn claim_spool_pinned(
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
     use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
 
@@ -181,6 +218,16 @@ fn claim_spool_pinned(
     dst_dir.sync_all().map_err(|e| {
         PeerError::PathUnsafe(format!("fsync dir {} failed: {e}", state_dir.display()))
     })?;
+    if remove_empty_after_claim
+        && source_dir != state_dir
+        && bucket_has_only_lock_or_empty(source_dir)
+    {
+        // SAFETY: `src_fd` is an open dir fd and `lock_c` is NUL-terminated.
+        let _ = unsafe { libc::unlinkat(src_fd, lock_c.as_ptr(), 0) };
+        drop(lock);
+        drop(src_dir);
+        let _ = fs::remove_dir(source_dir);
+    }
     Ok(true)
 }
 
@@ -191,6 +238,7 @@ fn claim_spool_pinned(
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
     let src_handle = open_nofollow_dir(source_dir)?;
     let spool = source_dir.join(HOOK_OFFLINE_SPOOL_FILE);
@@ -251,5 +299,14 @@ fn claim_spool_pinned(
         sync_parent_dir(source_dir)?;
     }
     sync_parent_dir(state_dir)?;
+    if remove_empty_after_claim
+        && source_dir != state_dir
+        && bucket_has_only_lock_or_empty(source_dir)
+    {
+        let _ = fs::remove_file(source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE));
+        drop(lock);
+        drop(src_handle);
+        let _ = fs::remove_dir(source_dir);
+    }
     Ok(true)
 }

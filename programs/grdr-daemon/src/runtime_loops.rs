@@ -35,7 +35,6 @@ const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
-const MAX_HOOK_SPOOL_BATCHES_PER_TICK: usize = 32;
 
 #[derive(Debug, Serialize)]
 struct FlushRecordWire {
@@ -73,8 +72,10 @@ pub(crate) struct SchedulerCadence {
     next_flush_tick: u64,
     next_updater_tick: u64,
     next_hook_spool_tick: u64,
+    hook_spool_pass: usize,
     pub(crate) handover_requested: bool,
     checkin_worker: Option<std::thread::JoinHandle<()>>,
+    hook_spool_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ProxyProcessSlot {
@@ -145,8 +146,10 @@ impl SchedulerCadence {
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
             next_hook_spool_tick: 1,
+            hook_spool_pass: 0,
             handover_requested: false,
             checkin_worker: None,
+            hook_spool_worker: None,
         }
     }
 
@@ -169,7 +172,7 @@ impl SchedulerCadence {
         }
         if seq >= self.next_hook_spool_tick {
             self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
-            run_hook_spool_ingest(state, state_dir);
+            self.start_hook_spool_ingest_tick(state, state_dir);
         }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
@@ -186,6 +189,14 @@ impl SchedulerCadence {
             && handle.join().is_err()
         {
             tracing::warn!("scheduled check-in worker ended abnormally");
+        }
+    }
+
+    pub(crate) fn finish_hook_spool_ingest(&mut self) {
+        if let Some(handle) = self.hook_spool_worker.take()
+            && handle.join().is_err()
+        {
+            tracing::warn!("scheduled offline hook spool ingest worker ended abnormally");
         }
     }
 
@@ -207,6 +218,30 @@ impl SchedulerCadence {
             Err(err) => tracing::warn!(error = %err, "could not start scheduled check-in"),
         }
     }
+
+    fn start_hook_spool_ingest_tick(&mut self, state: &DaemonState, state_dir: &std::path::Path) {
+        if self
+            .hook_spool_worker
+            .as_ref()
+            .is_some_and(|running| !running.is_finished())
+        {
+            return;
+        }
+        self.finish_hook_spool_ingest();
+        let state = state.clone();
+        let state_dir = state_dir.to_path_buf();
+        let pass_offset = self.hook_spool_pass;
+        self.hook_spool_pass = self.hook_spool_pass.wrapping_add(1);
+        match std::thread::Builder::new()
+            .name("hook-spool-ingest".into())
+            .spawn(move || run_hook_spool_ingest(&state, &state_dir, pass_offset))
+        {
+            Ok(handle) => self.hook_spool_worker = Some(handle),
+            Err(err) => {
+                tracing::warn!(error = %err, "could not start offline hook spool ingest");
+            }
+        }
+    }
 }
 
 /// Seconds between offline hook spool passes, from `endpoint.hook.offline_ingest_cadence_s`.
@@ -217,27 +252,21 @@ fn hook_spool_ingest_cadence_secs() -> u64 {
 
 /// Seals pending offline hook spool batches on the first tick after start and then on a cadence; a
 /// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
-fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
-    for _ in 0..MAX_HOOK_SPOOL_BATCHES_PER_TICK {
-        match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
-            Ok(report) if report.is_quiet() => break,
-            Ok(report) => {
-                tracing::info!(
-                    sealed = report.sealed,
-                    remaining = report.remaining,
-                    malformed = report.malformed,
-                    dropped_by_shim = report.dropped_by_shim,
-                    rejected = report.rejected.map(|r| r.as_str()),
-                    "offline hook spool sealed into the audit spool"
-                );
-                if report.remaining > 0 {
-                    break;
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "offline hook spool ingest deferred");
-                break;
-            }
+fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path, pass_offset: usize) {
+    match hook_spool_ingest::ingest_hook_offline_sweep(state, state_dir, pass_offset) {
+        Ok(report) if report.is_quiet() => {}
+        Ok(report) => {
+            tracing::info!(
+                sealed = report.sealed,
+                remaining = report.remaining,
+                malformed = report.malformed,
+                dropped_by_shim = report.dropped_by_shim,
+                rejected = report.rejected.map(|r| r.as_str()),
+                "offline hook spool sealed into the audit spool"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "offline hook spool ingest deferred");
         }
     }
 }
