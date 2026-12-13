@@ -88,6 +88,7 @@ pub struct GatewayCallerBinding {
     pub agent_name: String,
     pub device_id: String,
     pub via_shared_secret: bool,
+    pub session_owner: Option<crate::SessionPrincipal>,
 }
 
 impl GatewayAssuranceTracker {
@@ -223,6 +224,7 @@ pub fn bind_gateway_caller(
             agent_name: "gateway-service".into(),
             device_id: "dev-gateway".into(),
             via_shared_secret: true,
+            session_owner: None,
         });
     }
 
@@ -232,6 +234,7 @@ pub fn bind_gateway_caller(
         agent_name: reg.agent_name,
         device_id: reg.device_id,
         via_shared_secret: false,
+        session_owner: reg.session_owner,
     })
 }
 

@@ -182,7 +182,7 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         attempt.summary = format!("production-target {}", attempt.summary);
     }
 
-    let receipt = match state.decision_client.decide(&attempt).await {
+    let receipt = match state.decide_action(&attempt).await {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };

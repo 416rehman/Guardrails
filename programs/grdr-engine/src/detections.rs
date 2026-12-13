@@ -18,7 +18,7 @@ use grdr_crypto::fill_random;
 use grdr_intel::index::{IntelCircuitBreaker, IntelIndex};
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, ControlPoint, DataClass, Finding, FindingClass,
-    FindingLifecycle, FindingSeverity, InstallProfile, Mode, Verdict,
+    FindingLifecycle, FindingSeverity, InstallProfile, Mode, ProvenanceSource, Verdict,
 };
 use grdr_ports::{
     CaptureScope, ConfidenceMethod, DetectedSpan, DetectorCoverageStatus, DetectorFact,
@@ -266,6 +266,7 @@ impl DetectorBridge {
         );
 
         if policy_verdict != Verdict::Deny
+            && attempt.provenance == ProvenanceSource::Mediated
             && matches!(
                 attempt.control_point,
                 ControlPoint::McpBroker | ControlPoint::Proxy | ControlPoint::Gateway
