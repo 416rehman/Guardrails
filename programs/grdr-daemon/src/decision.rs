@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use grdr_model::{ApprovalGrade, ControlPoint, ProvenanceSource};
+use grdr_model::ApprovalGrade;
 use grdr_wire::messages::{
     DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
-    WireControlPoint, WireVerdict,
+    WireControlPoint, WireProvenanceSource, WireVerdict,
 };
 
 use crate::decision_outcome::{EngineMiss, resolve_outcome};
+pub(crate) use crate::decision_outcome::{
+    extract_trusted_proxy_attributes, origin_may_spend_grants, proxy_payload_is_claimed,
+    proxy_payload_is_mediated, validate_control_point_for_origin, verified_provenance_for_request,
+};
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
 use crate::receipt_audit::{
@@ -86,7 +89,7 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
     ) -> Result<DecideVerdictFrame, String> {
-        validate_control_point_for_origin(origin, req.control_point)?;
+        validate_control_point_for_origin(origin, req)?;
         // Every step below (engine, Grants, approvals, floor, Receipt) judges this one target.
         let resolved = req.with_resolved_target();
         let req: &DecideRequestFrame = &resolved;
@@ -97,7 +100,8 @@ impl DaemonState {
             req.request_id.clone()
         };
         let principal = caller.cloned().unwrap_or_else(default_principal);
-        let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids) = {
+        let verified_provenance = verified_provenance_for_request(origin, req);
+        let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids, receipt_principal) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -114,6 +118,9 @@ impl DaemonState {
                 &guard.device_id,
                 now,
             );
+            let effective_principal =
+                crate::session_owners::resolve_grant_caller(&guard, req, origin, caller)
+                    .unwrap_or_else(|| principal.clone());
             (
                 guard.epoch,
                 guard.device_id.clone(),
@@ -121,6 +128,7 @@ impl DaemonState {
                 origin == DecisionOrigin::Interactive
                     && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now),
                 eligible_grant_ids(&guard, req, origin, caller, now),
+                effective_principal,
             )
         };
 
@@ -151,6 +159,7 @@ impl DaemonState {
                 eligible_grant_ids,
                 attributes,
                 cwd: req.cwd.clone(),
+                provenance: WireProvenanceSource::from_model(verified_provenance) as i32,
             };
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -207,7 +216,15 @@ impl DaemonState {
                 origin,
                 caller,
             );
-            commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
+            commit_outcome_and_queue(
+                &mut guard,
+                &attempt_id,
+                req,
+                out,
+                now,
+                receipt_principal,
+                origin,
+            )?
         };
         // The verdict, receipt and spend are committed; the engine is only offered spent grants
         // the daemon still holds, and supervision sends a missed bundle again.
@@ -399,108 +416,15 @@ pub(crate) fn persist_grant_spends(
     Ok(spent)
 }
 
-fn validate_control_point_for_origin(
-    origin: DecisionOrigin,
-    control_point: i32,
-) -> Result<(), String> {
-    if control_point == WireControlPoint::Sensor as i32
-        && !matches!(
-            origin,
-            DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor
-        )
-    {
-        return Err("GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into());
-    }
-    if control_point == WireControlPoint::Proxy as i32 && origin != DecisionOrigin::SupervisedProxy
-    {
-        return Err(
-            "GRDR-DAEM-0022: proxy decisions require the daemon-supervised proxy peer".into(),
-        );
-    }
-    if origin == DecisionOrigin::SupervisedProxy
-        && !matches!(
-            WireControlPoint::try_from(control_point),
-            Ok(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway)
-        )
-    {
-        return Err(
-            "GRDR-DAEM-0022: supervised proxy peer may only request proxy, gateway, or broker control points"
-                .into(),
-        );
-    }
-    Ok(())
-}
-
-fn parse_mediated_proxy_attempt(req: &DecideRequestFrame) -> Option<grdr_model::ActionAttempt> {
-    if req.raw_payload.is_empty() {
-        return None;
-    }
-    let expected_cp =
-        WireControlPoint::from_wire_i32(req.control_point).and_then(WireControlPoint::to_model)?;
-    if !matches!(
-        expected_cp,
-        ControlPoint::Proxy | ControlPoint::McpBroker | ControlPoint::Gateway
-    ) {
-        return None;
-    }
-    let attempt = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload).ok()?;
-    (attempt.provenance == ProvenanceSource::Mediated
-        && attempt.control_point == expected_cp
-        && attempt.session_id == req.session_id)
-        .then_some(attempt)
-}
-
-pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
-    parse_mediated_proxy_attempt(req).is_some()
-}
-
-pub(crate) fn origin_may_spend_grants(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
-    match origin {
-        DecisionOrigin::Interactive => true,
-        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(req),
-        DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => false,
-    }
-}
-
-fn extract_trusted_proxy_attributes(
-    req: &DecideRequestFrame,
-    origin: DecisionOrigin,
-) -> BTreeMap<String, String> {
-    const ALLOWED_KEYS: &[&str] = &[
-        "content.secret",
-        "content.secret.rule",
-        "cloud.verified",
-        "cloud.provider",
-        "cloud.account",
-        "cloud.project",
-        "tenant.verified",
-        "tenant.provider",
-        "tenant.id",
-        "github.owner",
-    ];
-    let mut out = BTreeMap::new();
-    if origin != DecisionOrigin::SupervisedProxy
-        || req.control_point != WireControlPoint::Proxy as i32
-    {
-        return out;
-    }
-    let Some(attempt) = parse_mediated_proxy_attempt(req) else {
-        return out;
-    };
-    for (k, v) in attempt.attributes {
-        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
-            out.insert(k, v);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use grdr_model::{ControlPoint, InstallProfile, ProvenanceSource};
+    use grdr_wire::messages::WireActionClass;
+
     use super::*;
     use crate::decision_outcome::EngineOutcome;
-    use grdr_model::InstallProfile;
-    use grdr_wire::messages::WireActionClass;
 
     fn engine_loss_state(
         tag: &str,
@@ -1336,6 +1260,129 @@ mod tests {
             assert!(spent_mediated);
             assert!(guard.grants.iter().all(|g| g.grant_id != once_id));
             assert!(guard.revoked_grant_ids.iter().any(|id| id == &once_id));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unmediated_proxy_or_connector_requests_stay_claimed_and_never_mint_proxy_receipts() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-provenance-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let now = jiff::Timestamp::now();
+        let state =
+            DaemonState::initialize(root.join("data"), root.join("state"), InstallProfile::User)
+                .expect("init state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let claimed_attempt = grdr_model::ActionAttempt {
+            id: "att-otlp-claimed".into(),
+            session_id: "sess-otlp".into(),
+            device_id: "dev-1".into(),
+            device_name: "host-1".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::DataFlow,
+            control_point: ControlPoint::Proxy,
+            target: "otlp://traces/json".into(),
+            summary: "otlp trace".into(),
+            timestamp: now,
+            provenance: ProvenanceSource::Claimed,
+            ..Default::default()
+        };
+        let proxy_claimed_req = DecideRequestFrame {
+            request_id: "req-proxy-claimed".into(),
+            session_id: "sess-otlp".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::DataFlow as i32,
+            target: "otlp://traces/json".into(),
+            summary: "otlp trace".into(),
+            raw_payload: serde_json::to_vec(&claimed_attempt).expect("claimed json"),
+            ..Default::default()
+        };
+        let connector_req = DecideRequestFrame {
+            request_id: "req-connector".into(),
+            control_point: WireControlPoint::Connector as i32,
+            raw_payload: Vec::new(),
+            ..proxy_claimed_req.clone()
+        };
+        let empty_proxy_req = DecideRequestFrame {
+            request_id: "req-proxy-empty".into(),
+            raw_payload: Vec::new(),
+            ..proxy_claimed_req.clone()
+        };
+
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &connector_req),
+            ProvenanceSource::Claimed
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &proxy_claimed_req),
+            ProvenanceSource::Claimed
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &empty_proxy_req),
+            ProvenanceSource::Unverified
+        );
+        assert!(
+            validate_control_point_for_origin(DecisionOrigin::SupervisedProxy, &connector_req)
+                .is_ok()
+        );
+
+        let attributed_interactive_req = DecideRequestFrame {
+            session_owner_uid: Some(1000),
+            ..proxy_claimed_req.clone()
+        };
+        let err = validate_control_point_for_origin(
+            DecisionOrigin::Interactive,
+            &attributed_interactive_req,
+        )
+        .expect_err("interactive caller cannot assert session_owner");
+        assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
+
+        {
+            let mut guard = state.inner.lock().expect("lock state");
+            for (attempt_id, req, expected_cp) in [
+                (
+                    "att-claimed-rcpt",
+                    &proxy_claimed_req,
+                    ControlPoint::Connector,
+                ),
+                ("att-empty-rcpt", &empty_proxy_req, ControlPoint::Sandbox),
+            ] {
+                let out = EngineOutcome {
+                    verdict: WireVerdict::Allow,
+                    rule_id: String::new(),
+                    reason: "ok".into(),
+                    labels: Vec::new(),
+                    floor_fallback: false,
+                    degraded_reason: String::new(),
+                    consumed_grant_ids: Vec::new(),
+                    authored_records: Vec::new(),
+                    approval: None,
+                };
+                let (verdict, _spent) = commit_outcome_and_queue(
+                    &mut guard,
+                    attempt_id,
+                    req,
+                    out,
+                    now,
+                    caller.clone(),
+                    DecisionOrigin::SupervisedProxy,
+                )
+                .expect("commit unmediated proxy outcome");
+                let saved = guard
+                    .recent_receipts
+                    .iter()
+                    .find(|r| r.receipt_id == verdict.receipt_id)
+                    .expect("saved receipt");
+                assert_eq!(saved.control_point, expected_cp);
+            }
         }
 
         let _ = std::fs::remove_dir_all(&root);

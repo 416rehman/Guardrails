@@ -623,6 +623,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: "Bash".into(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         let eval_resp = dispatch_local_command(
             &LocalRequestFrame {

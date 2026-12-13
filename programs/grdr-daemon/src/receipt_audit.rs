@@ -263,9 +263,7 @@ pub(crate) fn build_signed_receipt(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: WireControlPoint::from_wire_i32(req.control_point)
-            .and_then(WireControlPoint::to_model)
-            .unwrap_or(ControlPoint::Hook),
+        control_point: effective_receipt_control_point(req),
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -284,6 +282,24 @@ pub(crate) fn build_signed_receipt(
     key.sign_receipt(&mut receipt)
         .map_err(|e| format!("sign receipt: {e}"))?;
     Ok(receipt)
+}
+
+fn effective_receipt_control_point(req: &DecideRequestFrame) -> ControlPoint {
+    let parsed = WireControlPoint::from_wire_i32(req.control_point)
+        .and_then(WireControlPoint::to_model)
+        .unwrap_or(ControlPoint::Hook);
+    if matches!(
+        parsed,
+        ControlPoint::Proxy | ControlPoint::McpBroker | ControlPoint::Gateway
+    ) && !crate::decision::proxy_payload_is_mediated(req)
+    {
+        return if crate::decision::proxy_payload_is_claimed(req) {
+            ControlPoint::Connector
+        } else {
+            ControlPoint::Sandbox
+        };
+    }
+    parsed
 }
 
 pub(crate) fn now_wall_checked() -> Result<Timestamp, String> {
@@ -546,6 +562,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: "Bash".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
 
         // 1. Nonexistent grant_id claimed by engine must fail closed and enforce floor.
@@ -635,6 +652,7 @@ mod tests {
             emitted_mono_ms: 20,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         assert!(
             verify_matching_active_grant(
@@ -832,6 +850,7 @@ mod tests {
             emitted_mono_ms: 15,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         {
             let mut guard = state.inner.lock().expect("lock for consume");
@@ -1006,6 +1025,7 @@ mod tests {
                 emitted_mono_ms: 10,
                 tool_name: "Read".to_owned(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             };
             let outcome = resolve_outcome(
                 &mut guard,

@@ -2433,3 +2433,205 @@ fn run_issue_676_engine_ipc_e2e() -> Result<(), Box<dyn Error>> {
 
     Ok(())
 }
+
+#[test]
+fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_to_mediated()
+-> Result<(), Box<dyn Error>> {
+    use grdr_wire::messages::WireProvenanceSource;
+
+    let exe = env!("CARGO_BIN_EXE_grdr-engine");
+    let snap_key_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+    let custom_pack = PolicyPack {
+        id: "pack.proxy-provenance-e2e".into(),
+        name: "Proxy provenance check".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "custom".into(),
+        rules: vec![PolicyRule {
+            id: "custom.forbid-verified-proxy-tenant".into(),
+            title: "Forbid unverified proxy tenant unless mediated verified".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: Vec::new(),
+                target_prefixes: Vec::new(),
+                target_contains: vec!["floor-sentinel-never-matches".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "unverified LLM tenant blocked".into(),
+            cedar: Some(
+                "@id(\"custom.forbid-verified-proxy-tenant\")\n\
+                 @on_loss(\"block\")\n\
+                 @final(\"true\")\n\
+                 forbid (\n\
+                   principal,\n\
+                   action == Grdr::Action::\"llm.request\",\n\
+                   resource is Grdr::ModelEndpoint\n\
+                 ) when {\n\
+                   !context.tenant.verified\n\
+                 };"
+                .into(),
+            ),
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let pack_blob = serde_json::to_vec(&custom_pack)?;
+
+    let (_child, mut chan) = spawn_authenticated_engine(exe, "dev-eng-prov", "16")?;
+    let mut seq = 1u64;
+    let bind_payload = serde_json::to_vec(&serde_json::json!({
+        "snapshot_key_hex": snap_key_hex,
+        "pack_blobs": [],
+        "trusted_keys": [],
+        "enforce_pack_signatures": false,
+        "snapshot": null
+    }))?;
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: "ctl-bind-prov".to_string(),
+            kind: LocalCommandKind::Unspecified as i32,
+            argument: "snapshot_sync".to_string(),
+            payload: bind_payload,
+            limit: 0,
+        }),
+    ))?;
+    seq = seq.saturating_add(1);
+    let bind_res = recv_local_response(&mut chan)?;
+    if !bind_res.ok {
+        return Err(format!("snapshot key bind failed: {bind_res:?}").into());
+    }
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::BundleLoad(BundleLoadFrame {
+            epoch: 2,
+            pack_blobs: vec![pack_blob],
+            grant_blobs: Vec::new(),
+            kill_switch_active: false,
+            kill_switch_reason: String::new(),
+            device_max_grade: 3,
+        }),
+    ))?;
+    seq = seq.saturating_add(1);
+
+    let attrs = std::collections::BTreeMap::from([
+        ("tenant.verified".to_owned(), "true".to_owned()),
+        ("tenant.id".to_owned(), "acme.example".to_owned()),
+    ]);
+
+    // 1. Proxy + Claimed with tenant.verified=true must stay Claimed (not Mediated):
+    // Cedar refuses to trust tenant.verified -> Block, and Spine preserves Claimed.
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: "req-claimed-proxy".into(),
+            attempt_id: "att-claimed-proxy".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            session_id: "sess-prov".into(),
+            target: "https://api.anthropic.com/v1/messages".into(),
+            summary: "claimed proxy".into(),
+            received_mono_ms: seq,
+            epoch: 2,
+            device_id: "dev-eng-prov".into(),
+            attributes: attrs.clone(),
+            provenance: WireProvenanceSource::Claimed as i32,
+            ..EngineForwardFrame::default()
+        }),
+    ))?;
+    seq = seq.saturating_add(1);
+    let claimed_res = recv_engine_result(&mut chan)?;
+    assert_eq!(claimed_res.verdict, WireVerdict::Block as i32);
+    let claimed_spine: grdr_model::ActionAttempt = claimed_res
+        .authored_records
+        .iter()
+        .find(|r| r.lane == "spine" && r.record_type == "action_attempt")
+        .and_then(|r| serde_json::from_slice(&r.payload).ok())
+        .ok_or("missing Claimed Spine record")?;
+    assert_eq!(
+        claimed_spine.provenance,
+        grdr_model::ProvenanceSource::Claimed
+    );
+
+    // 2. Proxy + Unspecified defaults fail-closed to Unverified (never Mediated).
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: "req-unspec-proxy".into(),
+            attempt_id: "att-unspec-proxy".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            session_id: "sess-prov".into(),
+            target: "https://api.anthropic.com/v1/messages".into(),
+            summary: "unspec proxy".into(),
+            received_mono_ms: seq,
+            epoch: 2,
+            device_id: "dev-eng-prov".into(),
+            attributes: attrs.clone(),
+            provenance: WireProvenanceSource::Unspecified as i32,
+            ..EngineForwardFrame::default()
+        }),
+    ))?;
+    seq = seq.saturating_add(1);
+    let unspec_res = recv_engine_result(&mut chan)?;
+    assert_eq!(unspec_res.verdict, WireVerdict::Block as i32);
+    let unspec_spine: grdr_model::ActionAttempt = unspec_res
+        .authored_records
+        .iter()
+        .find(|r| r.lane == "spine" && r.record_type == "action_attempt")
+        .and_then(|r| serde_json::from_slice(&r.payload).ok())
+        .ok_or("missing Unspecified Spine record")?;
+    assert_eq!(
+        unspec_spine.provenance,
+        grdr_model::ProvenanceSource::Unverified
+    );
+
+    // 3. Proxy + Mediated satisfies tenant.verified -> Allow and Spine records Mediated.
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: "req-mediated-proxy".into(),
+            attempt_id: "att-mediated-proxy".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            session_id: "sess-prov".into(),
+            target: "https://api.anthropic.com/v1/messages".into(),
+            summary: "mediated proxy".into(),
+            received_mono_ms: seq,
+            epoch: 2,
+            device_id: "dev-eng-prov".into(),
+            attributes: attrs,
+            provenance: WireProvenanceSource::Mediated as i32,
+            ..EngineForwardFrame::default()
+        }),
+    ))?;
+    let mediated_res = recv_engine_result(&mut chan)?;
+    assert_eq!(mediated_res.verdict, WireVerdict::Allow as i32);
+    let mediated_spine: grdr_model::ActionAttempt = mediated_res
+        .authored_records
+        .iter()
+        .find(|r| r.lane == "spine" && r.record_type == "action_attempt")
+        .and_then(|r| serde_json::from_slice(&r.payload).ok())
+        .ok_or("missing Mediated Spine record")?;
+    assert_eq!(
+        mediated_spine.provenance,
+        grdr_model::ProvenanceSource::Mediated
+    );
+
+    Ok(())
+}

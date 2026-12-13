@@ -646,6 +646,7 @@ fn sensor_ingest_checks_lineage_and_returns_a_signed_receipt() {
 }
 
 fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
+    let _turn = staged_engine_turn();
     let id = std::process::id().saturating_add(700_000);
     let root = test_root_dir(id);
     let _ = std::fs::remove_dir_all(&root);
@@ -1006,6 +1007,7 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
                     emitted_mono_ms: 10,
                     tool_name: "Edit".into(),
                     raw_payload: Vec::new(),
+                    ..Default::default()
                 }),
             ))
             .unwrap();
@@ -1379,6 +1381,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
                 emitted_mono_ms: 10,
                 tool_name: "Bash".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send decide");
@@ -1518,6 +1521,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
                 emitted_mono_ms: 10,
                 tool_name: "Bash".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send intel DecideRequest");
@@ -1551,6 +1555,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
                 emitted_mono_ms: 12,
                 tool_name: "Bash".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send unsigned-indicator DecideRequest");
@@ -1584,6 +1589,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
                 emitted_mono_ms: 15,
                 tool_name: "CredUse".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send cred DecideRequest");
@@ -1648,6 +1654,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
                 emitted_mono_ms: 20,
                 tool_name: "WebFetch".into(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))
         .expect("send post-restore DecideRequest");
@@ -1757,6 +1764,7 @@ struct FleetStatus {
 }
 
 struct EnrolmentFixture {
+    _staged_turn: std::sync::MutexGuard<'static, ()>,
     root: PathBuf,
     bin_root: PathBuf,
     uplink_exe: PathBuf,
@@ -1767,6 +1775,7 @@ struct EnrolmentFixture {
 
 impl EnrolmentFixture {
     fn new(base_offset: u32) -> Result<Self, Box<dyn Error>> {
+        let _staged_turn = staged_engine_turn();
         let uplink_src = built_uplink_exe()?;
         let base_id = std::process::id().saturating_add(base_offset);
         let root = test_root_dir(base_id);
@@ -1779,6 +1788,7 @@ impl EnrolmentFixture {
         std::fs::create_dir_all(root.join("state"))?;
         let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
         Ok(Self {
+            _staged_turn,
             root: root_guard.disarm(),
             bin_root: bin_guard.disarm(),
             uplink_exe,
@@ -2122,6 +2132,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             emitted_mono_ms: 10,
             tool_name: "Bash".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         }),
     ))
     .map_err(|e| format!("step1 send: {e}"))?;
@@ -2190,6 +2201,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         emitted_mono_ms: 20,
         tool_name: "read_file".to_string(),
         raw_payload: Vec::new(),
+        ..Default::default()
     };
     local_chan.send_frame(WireFrame::with_payload(
         1,
@@ -2768,6 +2780,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             emitted_mono_ms: 10,
             tool_name: "Bash".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         }),
     ))?;
     let _ack = ov_chan.recv_frame()?;
@@ -2821,6 +2834,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
                 emitted_mono_ms: 20,
                 tool_name: "Bash".to_string(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             }),
         ))?;
         let _ack2 = ov_chan.recv_frame()?;
@@ -3645,6 +3659,7 @@ fn daemon_rejects_interactive_proxy_decide_and_local_evaluate_ipc() {
 
 #[test]
 fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
+    let _turn = staged_engine_turn();
     let proxy_src = built_sibling_exe("grdr-proxy").expect("build grdr-proxy");
     let root = RunRoot::create().expect("create isolated test root");
     let bin_root = staged_bin_dir(root.id);
@@ -3736,13 +3751,13 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     let receipts = decode_receipt_list_json(&list_resp.payload).expect("decode receipts");
     assert!(
         receipts.iter().any(|r| {
-            r.control_point == ControlPoint::Proxy
+            r.control_point == ControlPoint::Connector
                 && r.session_id == "sess-otlp"
                 && r.agent_name == "otlp-agent"
                 && r.target.starts_with("sha256:")
                 && r.verdict == Verdict::Allow
         }),
-        "expected Allow Proxy receipt from supervised proxy, got {receipts:?}"
+        "expected Allow Connector receipt from supervised proxy, got {receipts:?}"
     );
     assert!(
         !receipts.iter().any(|r| r.session_id == "sess-proxy-spoof"),
@@ -3767,13 +3782,13 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
         .collect();
     assert!(
         wal_receipts.iter().any(|r| {
-            r.control_point == ControlPoint::Proxy
+            r.control_point == ControlPoint::Connector
                 && r.session_id == "sess-otlp"
                 && r.agent_name == "otlp-agent"
                 && r.target.starts_with("sha256:")
                 && r.verdict == Verdict::Allow
         }),
-        "expected daemon WAL to contain Allow Proxy receipt from supervised proxy, got {wal_receipts:?}"
+        "expected daemon WAL to contain Allow Connector receipt from supervised proxy, got {wal_receipts:?}"
     );
     assert!(
         !wal_receipts
@@ -3785,6 +3800,7 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
 
 #[test]
 fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
+    let _turn = staged_engine_turn();
     let engine_src = built_sibling_exe("grdr-engine").expect("build grdr-engine");
     let proxy_src = built_sibling_exe("grdr-proxy").expect("build grdr-proxy");
     let root = RunRoot::create().expect("create isolated test root");
@@ -4073,5 +4089,249 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
                 && att.attributes.get("tenant.id").map(String::as_str) == Some("acme.example")
         }),
         "expected Spine ActionAttempt authored by live engine with allowlisted Mediated proxy attributes, got: {spine_attempts:?}"
+    );
+}
+
+#[test]
+fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
+    let _turn = staged_engine_turn();
+    let engine_src = built_sibling_exe("grdr-engine").expect("build grdr-engine");
+    let proxy_src = built_sibling_exe("grdr-proxy").expect("build grdr-proxy");
+    let root = RunRoot::create().expect("create isolated test root");
+    let data_dir = root.path.join("data");
+    let state_dir = root.path.join("state");
+    let bin_root = staged_bin_dir(root.id);
+    let _ = std::fs::remove_dir_all(&bin_root);
+    let _bin_guard = TempDirGuard::new(bin_root.clone());
+    let staged_engine = stage_trusted_test_bin(&bin_root, &engine_src).expect("stage grdr-engine");
+    let staged_proxy = stage_trusted_test_bin(&bin_root, &proxy_src).expect("stage grdr-proxy");
+
+    let pack_key = SigningKeypair::generate().expect("generate pack signing key");
+    let mut custom_pack = PolicyPack {
+        id: "custom.claimed-otlp-check".into(),
+        name: "Claimed OTLP provenance check".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "custom".into(),
+        rules: vec![PolicyRule {
+            id: "custom.forbid-proxy-control-on-dataflow".into(),
+            title: "Forbid proxy control_point on data.flow".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: Vec::new(),
+                target_prefixes: Vec::new(),
+                target_contains: vec!["floor-sentinel-never-matches".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "OTLP must not be evaluated as proxy control_point".into(),
+            cedar: Some(
+                "@id(\"custom.forbid-proxy-control-on-dataflow\")\n\
+                 @on_loss(\"block\")\n\
+                 @final(\"true\")\n\
+                 forbid (\n\
+                   principal,\n\
+                   action == Grdr::Action::\"data.flow\",\n\
+                   resource is Grdr::Sink\n\
+                 ) when {\n\
+                   context.control_point == \"proxy\"\n\
+                 };"
+                .into(),
+            ),
+        }],
+        key_id: None,
+        signature: None,
+    };
+    pack_key
+        .sign_pack(&mut custom_pack)
+        .expect("sign claimed-otlp pack");
+
+    let store = open_daemon_sealed_snapshot_store(&data_dir).expect("open sealed snapshot store");
+    store
+        .save_snapshot(&PersistedDaemonSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            device_id: "test-device-otlp-claimed".into(),
+            hostname: "local-workstation".into(),
+            packs: vec![custom_pack],
+            grants: vec![],
+            approvals: vec![],
+            approval_streaks: Default::default(),
+            revoked_grant_ids: vec![],
+            trusted_keys: vec![pack_key.public_info_for(&[grdr_model::KeyPurpose::PolicyBundle])],
+            operator_pins: vec![grdr_store_local::OperatorPin {
+                key_id: pack_key.key_id().to_owned(),
+            }],
+            kill_switch: KillSwitchState::Inactive,
+            attempts: vec![],
+            receipts: vec![],
+            pending_attempts: vec![],
+            pending_receipts: vec![],
+            session_owners: Vec::new(),
+            receipt_owners: Vec::new(),
+            last_checkin_server_s: None,
+            last_state_reset_id: None,
+        })
+        .expect("save sealed snapshot");
+
+    let (decide_ep, _local_ep, ingest_ep) = root.endpoints(0);
+    let (_d_unused, local_ep, _i_unused) = root.endpoints(10);
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let stderr_log = root.path.join("daemon.stderr.log");
+
+    let (http_port, tunnel_port, daemon) = {
+        let _port_lock = PROXY_PORT_RESERVE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let reserved = reserve_proxy_ports().expect("reserve proxy loopback ports");
+        let http_port = reserved.http.port;
+        let tunnel_port = reserved.tunnel.port;
+        drop(reserved);
+        let mut daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &decide_ep])
+                .args(["--local-endpoint", &local_ep])
+                .args(["--sensor-ingest-endpoint", &ingest_ep])
+                .args(["--engine-bin"])
+                .arg(&staged_engine)
+                .args(["--proxy-bin"])
+                .arg(&staged_proxy)
+                .args(["--proxy-http-port", &http_port.to_string()])
+                .args(["--proxy-tunnel-port", &tunnel_port.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(
+                    std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+                ))
+                .spawn()
+                .expect("spawn daemon with live engine and proxy"),
+        );
+        let ready_probe = wait_for_proxy_http_ready_with_daemon(
+            http_port,
+            Duration::from_secs(45),
+            Some((&mut daemon.0, Some(&stderr_log))),
+        )
+        .expect("proxy ready");
+        drop(ready_probe);
+        (http_port, tunnel_port, daemon)
+    };
+
+    let otlp_body = r#"{"resourceSpans":[]}"#;
+    let otlp_req = format!(
+        "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{otlp_body}",
+        otlp_body.len()
+    );
+    let otlp_resp = send_http_request(http_port, &otlp_req).expect("send OTLP trace to proxy");
+    assert!(
+        otlp_resp.starts_with("HTTP/1.1 200 OK"),
+        "Claimed OTLP trace must evaluate as Connector (not Proxy) and succeed: {otlp_resp}"
+    );
+
+    let decide_addr = endpoint_to_addr(&decide_ep);
+    let mut decide_chan =
+        connect_and_open(&decide_addr, EndpointServiceKind::Decide).expect("open Decide IPC");
+    let claimed_broker_attempt = ActionAttempt {
+        id: "att-claimed-broker".into(),
+        session_id: "sess-claimed-broker".into(),
+        device_id: "test-device-otlp-claimed".into(),
+        device_name: "local-workstation".into(),
+        agent_name: "otlp-broker".into(),
+        action_class: ActionClass::DataFlow,
+        control_point: ControlPoint::McpBroker,
+        target: "otlp://logs/json".into(),
+        summary: "claimed telemetry via broker".into(),
+        timestamp: Timestamp::from_second(1_700_000_000).expect("ts"),
+        provenance: ProvenanceSource::Claimed,
+        ..Default::default()
+    };
+    decide_chan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "req-claimed-broker".into(),
+                session_id: "sess-claimed-broker".into(),
+                agent: "otlp-broker".into(),
+                control_point: WireControlPoint::McpBroker as i32,
+                action_class: WireActionClass::DataFlow as i32,
+                target: "otlp://logs/json".into(),
+                summary: "claimed telemetry via broker".into(),
+                raw_payload: serde_json::to_vec(&claimed_broker_attempt).expect("claimed json"),
+                ..Default::default()
+            }),
+        ))
+        .expect("send claimed broker DecideRequest");
+    assert!(matches!(
+        decide_chan.recv_frame().expect("recv ack").payload,
+        Some(WirePayload::DecideAck(_))
+    ));
+    let Some(WirePayload::DecideVerdict(broker_verdict)) =
+        decide_chan.recv_frame().expect("recv verdict").payload
+    else {
+        panic!("expected DecideVerdict for claimed broker request");
+    };
+    assert_eq!(broker_verdict.verdict, WireVerdict::Allow as i32);
+    drop(decide_chan);
+
+    drop(daemon);
+    assert_proxy_ports_released_after_kill(http_port, tunnel_port, Duration::from_secs(10))
+        .expect("proxy ports released after daemon kill");
+
+    let wal_raw =
+        std::fs::read_to_string(data_dir.join("snapshot-store").join("receipts.wal.jsonl"))
+            .expect("read daemon receipt WAL");
+    let wal_receipts: Vec<grdr_model::DecisionReceipt> = wal_raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("decode WAL receipt"))
+        .collect();
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.session_id == "sess-otlp"
+                && r.control_point == ControlPoint::Connector
+                && r.action_class == ActionClass::DataFlow
+                && r.verdict == Verdict::Allow
+        }),
+        "expected Connector receipt (never Proxy) for OTLP trace, got: {wal_receipts:?}"
+    );
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.session_id == "sess-claimed-broker"
+                && r.control_point == ControlPoint::Connector
+                && r.action_class == ActionClass::DataFlow
+        }),
+        "expected Connector receipt (never McpBroker) for claimed broker payload, got: {wal_receipts:?}"
+    );
+
+    let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
+        .expect("open daemon spool");
+    let spine_attempts: Vec<ActionAttempt> = spool
+        .read_lane_records(SpoolLane::Spine)
+        .expect("read Spine lane")
+        .into_iter()
+        .filter_map(|rec| serde_json::from_slice(&rec.payload).ok())
+        .collect();
+    assert!(
+        spine_attempts.iter().any(|att| {
+            att.session_id == "sess-otlp"
+                && att.control_point == ControlPoint::Connector
+                && att.action_class == ActionClass::DataFlow
+                && att.provenance == ProvenanceSource::Claimed
+        }),
+        "expected Claimed Connector Spine ActionAttempt for OTLP trace, got: {spine_attempts:?}"
+    );
+    assert!(
+        spine_attempts.iter().any(|att| {
+            att.session_id == "sess-claimed-broker" && att.provenance == ProvenanceSource::Claimed
+        }),
+        "expected Claimed Spine ActionAttempt for claimed broker request, got: {spine_attempts:?}"
     );
 }

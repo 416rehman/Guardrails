@@ -136,6 +136,7 @@ fn self_test_decide_request() -> DecideRequestFrame {
         emitted_mono_ms: 1,
         tool_name: "Bash".to_string(),
         raw_payload: Vec::new(),
+        ..Default::default()
     }
 }
 
