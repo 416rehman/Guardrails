@@ -21,7 +21,7 @@ use grdr_os_keystore::device_keystore::{
 };
 
 use crate::error::UpdaterError;
-use crate::fs_safe::path_exists_nofollow;
+use crate::fs_safe::{ensure_not_symlink, path_exists_nofollow};
 use crate::journal_signer::JournalSigner;
 use crate::signed_state::{present_journals, remove_signed_state};
 use crate::state_lock::StateLock;
@@ -232,14 +232,19 @@ pub fn remove_journal_key(
     probe: &JournalKeyStoreProbe,
 ) -> Result<JournalKeyRemoval, UpdaterError> {
     let root = plain_path(state_root);
+    let location = resolve_journal_key_location(profile, state_root);
     let lock = if path_exists_nofollow(&root)? {
+        ensure_not_symlink(&root)?;
+        let keys = root.join(KEY_DIR);
+        if path_exists_nofollow(&keys)? {
+            path_exists_nofollow(&location.path)?;
+        }
         let lock = StateLock::acquire(&root)?;
         remove_signed_state(&root, &present_journals(&root)?)?;
         Some(lock)
     } else {
         None
     };
-    let location = resolve_journal_key_location(profile, state_root);
     let removal = match probe {
         JournalKeyStoreProbe::Ready(store) => {
             store
@@ -254,10 +259,10 @@ pub fn remove_journal_key(
             reason: reason.clone(),
         },
     };
-    delete_private_key_file(&location.path)
-        .map_err(|e| custody_error(format!("remove journal key file: {e}")))?;
-    remove_keys_dir(&keys_dir(state_root))?;
     if let Some(lock) = lock {
+        delete_private_key_file(&location.path)
+            .map_err(|e| custody_error(format!("remove journal key file: {e}")))?;
+        remove_keys_dir(&root.join(KEY_DIR))?;
         lock.remove()?;
     }
     Ok(removal)

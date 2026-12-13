@@ -42,6 +42,8 @@ const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 const DAEMON_LOG_TAIL_LINES: usize = 40;
 static SIBLING_BUILDS: OnceLock<SiblingBuildCache> = OnceLock::new();
+static HOST_TPM_LOCK: Mutex<()> = Mutex::new(());
+const PREBUILT_SIBLINGS: [&str; 4] = ["grdr-engine", "grdr-hook", "grdr-uplink", "grdr-updater"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SiblingCargoProfile {
@@ -62,6 +64,7 @@ type SiblingBuildCell = Arc<OnceLock<Result<PathBuf, String>>>;
 
 #[derive(Default)]
 struct SiblingBuildCache {
+    build_lock: Mutex<()>,
     builds: Mutex<BTreeMap<String, SiblingBuildCell>>,
 }
 
@@ -83,7 +86,65 @@ impl SiblingBuildCache {
         build: impl FnOnce() -> Result<PathBuf, String>,
     ) -> Result<PathBuf, String> {
         let cell = self.cell(package)?;
+        if let Some(cached) = cell.get() {
+            return cached.clone();
+        }
+        let _lock = self
+            .build_lock
+            .lock()
+            .map_err(|_| "sibling build lock poisoned".to_string())?;
         cell.get_or_init(build).clone()
+    }
+}
+
+struct UpdaterStateGuard {
+    updater_exe: PathBuf,
+    updater_state_root: PathBuf,
+}
+
+impl UpdaterStateGuard {
+    fn new(updater_exe: PathBuf, state_dir: &Path) -> Self {
+        Self {
+            updater_exe,
+            updater_state_root: state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF),
+        }
+    }
+
+    fn cleanup(&self) -> Result<i32, Box<dyn Error>> {
+        for attempt in 0..20 {
+            let output = Command::new(&self.updater_exe)
+                .args([
+                    "remove-journal-key",
+                    "--install-profile",
+                    "user",
+                    "--state-root",
+                ])
+                .arg(&self.updater_state_root)
+                .env_remove("GRDR_TEST_JOURNAL_KEY_STORE")
+                .output()?;
+            let code = output.status.code().unwrap_or(-1);
+            if output.status.success() || code == 5 {
+                return Ok(code);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if attempt < 19 && stderr.contains("GRDR-UPDATER-0018") {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            return Err(format!(
+                "grdr-updater remove-journal-key failed ({}): {}",
+                output.status,
+                stderr.trim()
+            )
+            .into());
+        }
+        Err("grdr-updater remove-journal-key timed out waiting for state lock".into())
+    }
+}
+
+impl Drop for UpdaterStateGuard {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
     }
 }
 
@@ -1898,8 +1959,15 @@ fn build_sibling_exe_uncached(package: &str) -> Result<PathBuf, String> {
 
 fn built_sibling_exe(package: &str) -> Result<PathBuf, Box<dyn Error>> {
     let cache = SIBLING_BUILDS.get_or_init(SiblingBuildCache::default);
-    cache
-        .get_or_build(package, || build_sibling_exe_uncached(package))
+    let mut requested = None;
+    for sibling in PREBUILT_SIBLINGS {
+        let built = cache.get_or_build(sibling, || build_sibling_exe_uncached(sibling));
+        if sibling == package {
+            requested = Some(built);
+        }
+    }
+    requested
+        .unwrap_or_else(|| cache.get_or_build(package, || build_sibling_exe_uncached(package)))
         .map_err(Into::into)
 }
 
@@ -2043,7 +2111,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let engine_exe = built_sibling_exe("grdr-engine")?;
     let hook_exe = built_sibling_exe("grdr-hook")?;
     let uplink_exe = built_sibling_exe("grdr-uplink")?;
-    let updater_exe = built_sibling_exe("grdr-updater")?;
 
     let id = std::process::id();
     let root = test_root_dir(id);
@@ -2064,7 +2131,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     );
     let staged_engine = stage_trusted_test_bin(&test_bin_dir, &engine_exe)?;
     let staged_uplink = stage_trusted_test_bin(&test_bin_dir, &uplink_exe)?;
-    let staged_updater = stage_trusted_test_bin(&test_bin_dir, &updater_exe)?;
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -2078,9 +2144,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .arg(&staged_engine)
         .args(["--uplink-bin"])
         .arg(&staged_uplink)
-        .args(["--updater-bin"])
-        .arg(&staged_updater)
-        .env_remove("GRDR_TEST_JOURNAL_KEY_STORE")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let _daemon = ChildGuard(cmd.spawn()?);
@@ -3190,13 +3253,18 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
 #[test]
 fn daemon_surfaces_updater_start_error_in_status_and_keeps_running() {
     let updater_src = built_sibling_exe("grdr-updater").expect("grdr-updater binary");
+    let _tpm_lock = HOST_TPM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let pid = std::process::id().saturating_add(900_000);
     let root = test_root_dir(pid);
     let _ = std::fs::remove_dir_all(&root);
     let _root_guard = TempDirGuard::new(root.clone());
     let updater_exe =
         stage_trusted_test_bin(&root.join("bin"), &updater_src).expect("stage updater");
-    let slots_dir = root.join("state").join("updater-slots");
+    let state_dir = root.join("state");
+    let _updater_guard = UpdaterStateGuard::new(updater_exe.clone(), &state_dir);
+    let slots_dir = state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF);
     std::fs::create_dir_all(&slots_dir).expect("create slots dir");
     // Planting an unverified journal without a key forces GRDR-UPDATER-0014 on worker start.
     std::fs::write(slots_dir.join("slots.journal.json"), b"{}\n").expect("seed journal");
@@ -3207,7 +3275,7 @@ fn daemon_surfaces_updater_start_error_in_status_and_keeps_running() {
             .args(["--profile", "user", "--data-dir"])
             .arg(root.join("data"))
             .args(["--state-dir"])
-            .arg(root.join("state"))
+            .arg(&state_dir)
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])

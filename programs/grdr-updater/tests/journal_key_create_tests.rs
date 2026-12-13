@@ -197,6 +197,87 @@ fn uninstall_after_the_state_folder_is_gone_finds_the_key_by_any_spelling() {
         remove_journal_key(InstallProfile::User, &other_spelling, &ready(&store)).unwrap();
     assert_eq!(removal, JournalKeyRemoval::Complete);
     assert_eq!(store.len(), 0, "the store key the worker made is deleted");
+    let software_removal = remove_journal_key(
+        InstallProfile::User,
+        &other_spelling,
+        &JournalKeyStoreProbe::NotOnThisHost,
+    )
+    .unwrap();
+    assert_eq!(software_removal, JournalKeyRemoval::Complete);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_rejects_symlinks_when_state_folder_exists() {
+    use std::os::unix::fs::symlink;
+
+    let base = make_dir("symlink-exists").unwrap();
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let root = real.join("state");
+    let store = Arc::new(MemoryStore::default());
+    drop(open(&root, ready(&store)).unwrap());
+    assert_eq!(store.len(), 1);
+
+    let link_parent = base.join("link");
+    symlink(&real, &link_parent).unwrap();
+    assert_code(
+        remove_journal_key(
+            InstallProfile::User,
+            &link_parent.join("state"),
+            &ready(&store),
+        ),
+        "GRDR-UPDATER-0011",
+    );
+    assert!(root.join(SLOT_JOURNAL).exists());
+    assert_eq!(store.len(), 1);
+
+    let link_root = base.join("state-link");
+    symlink(&root, &link_root).unwrap();
+    assert_code(
+        remove_journal_key(InstallProfile::User, &link_root, &ready(&store)),
+        "GRDR-UPDATER-0011",
+    );
+    assert!(root.join(SLOT_JOURNAL).exists());
+    assert_eq!(store.len(), 1);
+
+    let victim_file = base.join("victim.txt");
+    std::fs::write(&victim_file, b"keep").unwrap();
+    let file_state = make_dir("symlink-key-file").unwrap();
+    let location = resolve_journal_key_location(InstallProfile::User, &file_state);
+    std::fs::create_dir_all(location.path.parent().unwrap()).unwrap();
+    symlink(&victim_file, &location.path).unwrap();
+    assert_code(
+        remove_journal_key(
+            InstallProfile::User,
+            &file_state,
+            &JournalKeyStoreProbe::NotOnThisHost,
+        ),
+        "GRDR-UPDATER-0011",
+    );
+    assert_eq!(std::fs::read(&victim_file).unwrap(), b"keep");
+
+    let victim_dir = base.join("victim-dir");
+    std::fs::create_dir_all(&victim_dir).unwrap();
+    std::fs::write(victim_dir.join("inside.txt"), b"keep").unwrap();
+    let keys_link_state = make_dir("symlink-keys-dir").unwrap();
+    symlink(&victim_dir, keys_link_state.join("keys")).unwrap();
+    assert_code(
+        remove_journal_key(
+            InstallProfile::User,
+            &keys_link_state,
+            &JournalKeyStoreProbe::NotOnThisHost,
+        ),
+        "GRDR-UPDATER-0011",
+    );
+    assert_eq!(
+        std::fs::read(victim_dir.join("inside.txt")).unwrap(),
+        b"keep"
+    );
+
+    let _ = std::fs::remove_dir_all(&file_state);
+    let _ = std::fs::remove_dir_all(&keys_link_state);
     let _ = std::fs::remove_dir_all(&base);
 }
 
