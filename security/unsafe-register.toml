@@ -3058,8 +3058,26 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_adopt.rs"
 symbol = "adopt_unix_listener_fd"
-lines = "9-112"
-invariant = "Rejects fd < 3, sets FD_CLOEXEC, validates S_IFSOCK, AF_UNIX, SOCK_STREAM, and SO_ACCEPTCONN before transferring ownership to UnixListener via from_raw_fd."
+lines = "9-95"
+invariant = "Rejects fd < 3, sets FD_CLOEXEC, validates S_IFSOCK, AF_UNIX, SOCK_STREAM, and listening state before transferring ownership to UnixListener via from_raw_fd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "verify_unix_stream_listening_state"
+lines = "97-130"
+invariant = "Queries SO_ACCEPTCONN and rejects accept_conn == 0; falls back only on macOS ENOPROTOOPT because XNU does not expose SO_ACCEPTCONN on AF_UNIX."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "verify_macos_listening_fallback"
+lines = "132-186"
+invariant = "Validates AF_UNIX bound sun_path via getsockname and verifies unconnected state via getpeername returning ENOTCONN into stack buffers."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -3067,7 +3085,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_adopt.rs"
 symbol = "prepare_fd_for_exec"
-lines = "116-152"
+lines = "190-226"
 invariant = "Rejects fd < 3, validates socket fd via fstat S_IFMT == S_IFSOCK, and clears FD_CLOEXEC without taking descriptor ownership."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3076,7 +3094,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_adopt.rs"
 symbol = "prepare_listeners_for_exec"
-lines = "156-215"
+lines = "230-290"
 invariant = "Duplicates valid listening socket descriptors to disjoint temporary fds >= 3+N before atomic dup2 onto 3..3+N and wrapping resulting fds once with OwnedFd::from_raw_fd."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
