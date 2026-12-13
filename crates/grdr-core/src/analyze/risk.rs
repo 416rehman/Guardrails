@@ -316,7 +316,8 @@ pub(crate) fn apply_pattern_risk_with_catalog(
     risk_score: &mut u32,
 ) {
     use grdr_fastpath::{
-        contains_norm_icase as text, contains_path_pattern as path, contains_segment_icase as seg,
+        contains_norm_icase_lowered as text, contains_path_pattern_lowered as path,
+        contains_segment_icase_lowered as seg,
     };
     let h = |needles, f| matches_either(raw_lower, corpus, needles, f);
     if h(&signals.agent_control_risk_patterns, seg) {

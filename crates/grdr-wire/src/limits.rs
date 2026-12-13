@@ -17,11 +17,13 @@ pub struct EmbeddedLimits {
     pub max_frame_bytes: usize,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
+    pub child_startup_timeout_ms: u64,
     pub command_hold_max_ms: u64,
     pub child_queue_max: u32,
     pub child_required_queue_max: u32,
     pub child_hang_factor: u32,
     pub child_credit_skip_max: u32,
+    pub decide_field_max_bytes: usize,
     pub bundle_resend_initial_backoff_ms: u64,
     pub bundle_resend_max_backoff_ms: u64,
     pub bundle_resend_max_attempts: u32,
@@ -143,11 +145,13 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         max_frame_bytes,
         connect_timeout_ms: cfg.endpoint.ipc.connect_timeout_ms,
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
+        child_startup_timeout_ms: cfg.endpoint.ipc.child_startup_timeout_ms,
         command_hold_max_ms: cfg.endpoint.ipc.command_hold_max_ms,
         child_queue_max: cfg.endpoint.ipc.child_queue_max,
         child_required_queue_max: cfg.endpoint.ipc.child_required_queue_max,
         child_hang_factor: cfg.endpoint.ipc.child_hang_factor,
         child_credit_skip_max: cfg.endpoint.ipc.child_credit_skip_max,
+        decide_field_max_bytes: cfg.endpoint.ipc.decide_field_max_bytes,
         bundle_resend_initial_backoff_ms: cfg.endpoint.ipc.bundle_resend_initial_backoff_ms,
         bundle_resend_max_backoff_ms: cfg.endpoint.ipc.bundle_resend_max_backoff_ms,
         bundle_resend_max_attempts: cfg.endpoint.ipc.bundle_resend_max_attempts,
@@ -251,6 +255,10 @@ mod tests {
         assert_eq!(
             limits.lineage_query_timeout_ms,
             contract.cli.lineage_query_timeout_ms
+        );
+        assert_eq!(
+            limits.child_startup_timeout_ms,
+            contract.endpoint.ipc.child_startup_timeout_ms
         );
     }
 }

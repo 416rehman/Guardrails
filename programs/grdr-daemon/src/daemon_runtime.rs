@@ -19,15 +19,16 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
+    UpdaterSpecConfig, build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child,
+    resolve_engine_bin, retire_slot, supervise_children,
 };
 use crate::cli_startup::{has_protected_override, resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides, resolve_worker_bins,
+    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides,
+    resolve_effective_update_authority, resolve_worker_bins,
 };
 use crate::sensor_loop::SensorThread;
 use crate::state::{DaemonState, now_wall};
@@ -66,6 +67,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(DaemonError::InitFailed)?;
 
     let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let engine_bin =
+        resolve_engine_bin(args.engine_bin.clone(), install_profile, Some(&state_dir))?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
     crate::dir_guard::ensure_data_dir_for_state(
         &data_dir,
@@ -98,15 +101,17 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
+    let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
         WorkerOverrides {
             uplink: args.uplink_bin.as_ref(),
             infer: args.infer_bin.as_ref(),
-            engine: args.engine_bin.as_ref(),
+            engine: engine_bin.as_ref(),
             updater: args.updater_bin.as_ref(),
             proxy: args.proxy_bin.as_ref(),
         },
         is_protected,
+        &data_dir,
         &state_dir,
     );
     let mut uplink = UplinkLauncher::new(
@@ -152,8 +157,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             slot.last_ladder_rung = child.ladder.rung();
             slot.child = Some(child);
         }
-    } else if is_protected {
-        crate::state_health::mark_engine_binary_missing(&state);
     }
 
     if let Some(ref updater_path) = workers.updater {
@@ -163,10 +166,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             .map(ToOwned::to_owned);
         let spec = build_updater_spec(
             updater_path,
-            &state_dir,
-            &data_dir,
-            updater_dep_id.as_deref(),
-            is_protected,
+            UpdaterSpecConfig {
+                state_dir: &state_dir,
+                data_dir: &data_dir,
+                deployment_id: updater_dep_id.as_deref(),
+                is_protected,
+                authority: update_authority,
+            },
         )?;
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
@@ -242,11 +248,14 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             Ok(dep_id) => {
                 reconcile_updater_child(
                     &state,
-                    &state_dir,
-                    &data_dir,
                     workers.updater.as_deref(),
-                    is_protected,
-                    dep_id,
+                    UpdaterSpecConfig {
+                        state_dir: &state_dir,
+                        data_dir: &data_dir,
+                        deployment_id: dep_id,
+                        is_protected,
+                        authority: update_authority,
+                    },
                     now_wall(),
                 );
             }

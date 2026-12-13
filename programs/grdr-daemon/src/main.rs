@@ -18,6 +18,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod cli;
 mod cli_startup;
 mod daemon_runtime;
 mod data_dir_lock;
@@ -72,13 +73,13 @@ mod uplink;
 mod uplink_launch;
 mod uplink_transport;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use grdr_model::InstallProfile;
 use thiserror::Error;
 
+pub(crate) use crate::cli::{Args, CliProfile};
 #[cfg(test)]
 pub(crate) use crate::cli_startup::has_protected_override;
 use crate::cli_startup::{resolve_dirs, resolve_profile};
@@ -90,69 +91,10 @@ pub(crate) enum DaemonError {
     InitFailed(String),
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum CliProfile {
-    Protected,
-    User,
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "grdr-daemon",
-    about = "Guardrails ADR privileged endpoint daemon"
-)]
-// grdr:allow-s4 independent CLI boolean flags parsed by clap
-pub(crate) struct Args {
-    #[arg(long, value_enum)]
-    pub(crate) profile: Option<CliProfile>,
-    #[arg(long)]
-    pub(crate) data_dir: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) state_dir: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) decide_endpoint: Option<String>,
-    #[arg(long)]
-    pub(crate) local_endpoint: Option<String>,
-    #[arg(long)]
-    pub(crate) sensor_ingest_endpoint: Option<String>,
-    #[arg(long)]
-    pub(crate) engine_bin: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) uplink_bin: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) updater_bin: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) proxy_bin: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) infer_bin: Option<PathBuf>,
-    #[arg(long)]
-    pub(crate) server: Option<String>,
-    /// Connect to the Windows Service Control Manager.
-    #[cfg(windows)]
-    #[arg(long, conflicts_with = "self_test")]
-    pub(crate) service: bool,
-    #[arg(long)]
-    pub(crate) isolated: bool,
-    #[arg(long)]
-    pub(crate) deployment_id: Option<String>,
-    #[arg(long)]
-    pub(crate) pinned_key: Vec<String>,
-    /// Register a public Windows Hello credential from an elevated terminal.
-    #[arg(long, value_name = "FILE", conflicts_with = "self_test")]
-    pub(crate) enrol_approver: Option<PathBuf>,
-    /// Device ID shown by the daemon whose Windows Hello key is being registered.
-    #[arg(long, requires = "enrol_approver")]
-    pub(crate) approval_device_id: Option<String>,
-    #[arg(long = "spki-pin")]
-    pub(crate) spki_pin: Vec<String>,
-    #[arg(long)]
-    pub(crate) self_test: bool,
-    /// Ask the daemon to move its saved state aside and seal an empty one at its next start; run
-    /// with the service stopped.
-    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
-    pub(crate) reset_state: bool,
+    #[error(
+        "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
+    )]
+    EngineMissing(String),
 }
 
 fn main() -> ExitCode {
