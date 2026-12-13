@@ -156,22 +156,18 @@ where
     F: FnMut(&Path, Option<&Path>) -> std::io::Result<OfflineQueueOutcome>,
 {
     let total_attempts = max_attempts.max(1);
-    let mut avoid_dir: Option<PathBuf> = None;
+    let mut avoid_dirs: Vec<PathBuf> = Vec::new();
     for attempt in 0..total_attempts {
         let can_retry = protected && attempt.saturating_add(1) < total_attempts;
-        let prepared: PreparedSpoolDir = match prepare_or_fallback_spool_dir(
-            protected,
-            spool_dir,
-            pointer_dir,
-            avoid_dir.as_deref(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
-                std::thread::yield_now();
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
+        let prepared: PreparedSpoolDir =
+            match prepare_or_fallback_spool_dir(protected, spool_dir, pointer_dir, &avoid_dirs) {
+                Ok(prepared) => prepared,
+                Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
+                    std::thread::yield_now();
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
         drop(prepared.handle);
         let dropbox_dir = protected_dropbox_dir_for(protected, &prepared.dir);
         match writer(&prepared.dir, dropbox_dir) {
@@ -185,12 +181,11 @@ where
                 return Ok(outcome);
             }
             Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
-                avoid_dir = None;
                 std::thread::yield_now();
                 continue;
             }
             Err(err) if can_retry && err.kind() == std::io::ErrorKind::PermissionDenied => {
-                avoid_dir = Some(prepared.dir);
+                push_avoided_dir(&mut avoid_dirs, prepared.dir);
                 std::thread::yield_now();
                 continue;
             }
@@ -201,6 +196,12 @@ where
         std::io::ErrorKind::NotFound,
         "offline spool bucket vanished during write",
     ))
+}
+
+fn push_avoided_dir(avoid_dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !avoid_dirs.iter().any(|p| p == &dir) {
+        avoid_dirs.push(dir);
+    }
 }
 
 fn write_to_prepared_dir(
@@ -488,6 +489,57 @@ mod tests {
     use grdr_wire::hook_spool::{
         HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_DROPBOX_DIR, parse_protected_bucket_name,
     };
+
+    struct AvoidRetryFixture {
+        base: PathBuf,
+        pointer_dir: PathBuf,
+        canonical: PathBuf,
+        cached_fb: PathBuf,
+        cached_name: String,
+    }
+
+    impl Drop for AvoidRetryFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn setup_avoid_retry_fixture(label: &str) -> AvoidRetryFixture {
+        use grdr_peer_os::hook_spool_fs::{
+            allocate_protected_fallback_bucket_dir, prepare_hook_offline_spool_dir,
+        };
+
+        let base =
+            private_test_base().join(format!(".grdr-hook-{label}-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        let canon_handle =
+            prepare_hook_offline_spool_dir(true, Some(&dropbox), &canonical).expect("prep canon");
+        drop(canon_handle);
+        fs::create_dir_all(canonical.join(HOOK_OFFLINE_SPOOL_LOCK_FILE))
+            .expect("plant unusable dir at canonical lock");
+
+        let (cached_name, cached_fb, cached_handle) =
+            allocate_protected_fallback_bucket_dir(&dropbox, &principal)
+                .expect("allocate cached fallback");
+        drop(cached_handle);
+        write_cached_bucket_name(&pointer_dir, &cached_name).expect("cache fallback pointer");
+
+        AvoidRetryFixture {
+            base,
+            pointer_dir,
+            canonical,
+            cached_fb,
+            cached_name,
+        }
+    }
 
     fn private_test_base() -> PathBuf {
         let mut candidates = Vec::new();
@@ -994,5 +1046,120 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn permission_denied_across_canonical_and_cached_fallback_allocates_new_bucket() {
+        let fixture = setup_avoid_retry_fixture("avoid-multi");
+        let entry = OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-avoid-multi",
+            target: "echo avoid-multi",
+            verdict: "allow",
+            reason: "avoid-multi",
+            ts_unix_ms: 500,
+        };
+        let cap_bytes = hook_offline_spool_cap_bytes().expect("cap");
+        let mut seen_dirs = Vec::new();
+        let outcome = enqueue_with_writer(
+            true,
+            &fixture.canonical,
+            Some(&fixture.pointer_dir),
+            4,
+            |dir, db| {
+                seen_dirs.push(dir.to_path_buf());
+                if dir == fixture.cached_fb.as_path() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "simulated cached fallback permission denied",
+                    ));
+                }
+                write_to_prepared_dir(true, dir, db, cap_bytes, entry)
+            },
+        )
+        .expect("fresh fallback write succeeds without oscillating");
+
+        assert_eq!(seen_dirs.len(), 3, "seen dirs: {seen_dirs:?}");
+        assert_eq!(seen_dirs[0], fixture.canonical);
+        assert_eq!(seen_dirs[1], fixture.cached_fb);
+        let fresh_fb = &seen_dirs[2];
+        assert_ne!(fresh_fb.as_path(), fixture.canonical.as_path());
+        assert_ne!(fresh_fb.as_path(), fixture.cached_fb.as_path());
+        assert_eq!(outcome.path.parent(), Some(fresh_fb.as_path()));
+        assert!(outcome.path.exists());
+
+        let fresh_name = fresh_fb
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("fresh fallback name");
+        let cached_pointer =
+            fs::read_to_string(fixture.pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE))
+                .expect("read updated pointer");
+        assert_eq!(cached_pointer.trim(), fresh_name);
+        assert_ne!(cached_pointer.trim(), fixture.cached_name);
+    }
+
+    #[test]
+    fn not_found_after_permission_denied_keeps_avoided_buckets() {
+        let fixture = setup_avoid_retry_fixture("reap-keep-avoid");
+        let entry = OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-reap-keep",
+            target: "echo reap-keep",
+            verdict: "allow",
+            reason: "reap-keep",
+            ts_unix_ms: 600,
+        };
+        let cap_bytes = hook_offline_spool_cap_bytes().expect("cap");
+        let mut seen_dirs = Vec::new();
+        let mut reaped_once = false;
+        let outcome = enqueue_with_writer(
+            true,
+            &fixture.canonical,
+            Some(&fixture.pointer_dir),
+            4,
+            |dir, db| {
+                seen_dirs.push(dir.to_path_buf());
+                if dir == fixture.cached_fb.as_path() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "simulated cached fallback permission denied",
+                    ));
+                }
+                if dir != fixture.canonical.as_path() && !reaped_once {
+                    reaped_once = true;
+                    let _ = fs::remove_dir_all(dir);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "simulated daemon reap mid-write",
+                    ));
+                }
+                write_to_prepared_dir(true, dir, db, cap_bytes, entry)
+            },
+        )
+        .expect("second fresh fallback succeeds without revisiting avoided buckets");
+
+        assert_eq!(seen_dirs.len(), 4, "seen dirs: {seen_dirs:?}");
+        assert_eq!(seen_dirs[0], fixture.canonical);
+        assert_eq!(seen_dirs[1], fixture.cached_fb);
+        let reaped_fb = &seen_dirs[2];
+        let surviving_fb = &seen_dirs[3];
+        assert_ne!(reaped_fb.as_path(), fixture.canonical.as_path());
+        assert_ne!(reaped_fb.as_path(), fixture.cached_fb.as_path());
+        assert_ne!(surviving_fb.as_path(), fixture.canonical.as_path());
+        assert_ne!(surviving_fb.as_path(), fixture.cached_fb.as_path());
+        assert_ne!(surviving_fb.as_path(), reaped_fb.as_path());
+        assert_eq!(outcome.path.parent(), Some(surviving_fb.as_path()));
+        assert!(outcome.path.exists());
+
+        let surviving_name = surviving_fb
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("surviving fallback name");
+        let cached_pointer =
+            fs::read_to_string(fixture.pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE))
+                .expect("read surviving pointer");
+        assert_eq!(cached_pointer.trim(), surviving_name);
+        assert_ne!(cached_pointer.trim(), fixture.cached_name);
     }
 }

@@ -72,10 +72,10 @@ pub(crate) fn prepare_or_fallback_spool_dir(
     protected: bool,
     spool_dir: &Path,
     pointer_dir: Option<&Path>,
-    avoid_dir: Option<&Path>,
+    avoid_dirs: &[PathBuf],
 ) -> std::io::Result<PreparedSpoolDir> {
     let dropbox_dir = protected_dropbox_dir_for(protected, spool_dir);
-    let primary_result = if protected && avoid_dir == Some(spool_dir) {
+    let primary_result = if protected && avoid_dirs.iter().any(|p| p.as_path() == spool_dir) {
         Err(PeerError::PathForeign)
     } else {
         prepare_hook_offline_spool_dir(protected, dropbox_dir, spool_dir)
@@ -98,7 +98,9 @@ pub(crate) fn prepare_or_fallback_spool_dir(
             {
                 let cached_dir = dropbox.join(&cached_name);
                 if cached_dir != spool_dir
-                    && avoid_dir != Some(cached_dir.as_path())
+                    && !avoid_dirs
+                        .iter()
+                        .any(|p| p.as_path() == cached_dir.as_path())
                     && let Ok(handle) =
                         prepare_hook_offline_spool_dir(true, Some(dropbox), &cached_dir)
                     && cached_bucket_entries_usable(&cached_dir, dropbox)
