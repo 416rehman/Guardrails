@@ -583,6 +583,7 @@ async fn protected_passthrough_works_with_mitm_off_and_early_tcp_close_does_not_
             lifecycle: AgentLifecycle::Active,
             expected_phantom_tokens: BTreeMap::new(),
             routes: BTreeMap::new(),
+            session_owner: None,
         })
         .unwrap();
     let listener_off = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
