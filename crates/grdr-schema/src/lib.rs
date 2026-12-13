@@ -43,6 +43,7 @@ mod limits_validate_windows;
 pub mod registry;
 pub mod special_actions;
 pub mod tokens;
+pub mod windows_services;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -64,6 +65,10 @@ pub use brand_windows::{
 pub use tokens::{
     is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
     max_deployment_id_bytes,
+};
+pub use windows_services::{
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
+    WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";

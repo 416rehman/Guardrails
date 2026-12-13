@@ -23,6 +23,7 @@ mod key_file_acl_win;
 mod key_file_acl_win_sd;
 #[cfg(windows)]
 mod key_file_acl_win_sec;
+pub mod win_sid;
 pub use aead::{AeadKey, open_token, seal_token};
 pub use aes_gcm::{AES_256_KEY_LEN, Aes256GcmKey};
 pub use asymmetric::{
@@ -39,6 +40,7 @@ pub use key_file_acl_rw::{
 };
 #[cfg(windows)]
 pub use key_file_acl_win_sd::verify_win32_security_descriptor;
+pub use win_sid::derive_windows_service_sid;
 pub use zeroize::Zeroizing;
 pub mod approver;
 #[cfg(feature = "test-keys")]

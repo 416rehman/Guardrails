@@ -3106,7 +3106,9 @@ struct TestPreScm {
 fn probe_pre_scm() -> TestPreScm {
     #[cfg(windows)]
     {
-        grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+        let names = grdr_wire::windows_identity::declared_scm_probe_names().unwrap_or_default();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        grdr_peer_os::win_peer::probe_scm_services(&refs)
     }
     #[cfg(not(windows))]
     {
@@ -3117,7 +3119,8 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..600 {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    while std::time::Instant::now() < deadline {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
@@ -3137,10 +3140,12 @@ fn read_server_claims(
     #[cfg(windows)]
     {
         let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
+        let names = grdr_wire::windows_identity::declared_scm_probe_names()?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             Profile::User,
-            &["Guardrails", "GuardrailsHandover"],
+            &refs,
             pre,
         )?;
         Ok((OsPeerClaims::Windows(claims), connected_at, ()))

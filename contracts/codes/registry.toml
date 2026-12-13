@@ -173,6 +173,7 @@ GRDR-DAEM-0017 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/engin
 GRDR-DAEM-0018 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0019 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor_compiler.rs" }
 GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
+GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_transport.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -370,6 +371,8 @@ GRDR-KEYS-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" 
 GRDR-KEYS-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" }
 GRDR-KEYS-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" }
 GRDR-KEYS-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" }
+GRDR-KITSCHEMA-0001 = { owner = "grdr-kit-schema", file = "crates/grdr-kit-schema/src/lib.rs" }
+GRDR-KITSCHEMA-0002 = { owner = "grdr-kit-schema", file = "crates/grdr-kit-schema/src/lib.rs" }
 GRDR-LAKE-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
