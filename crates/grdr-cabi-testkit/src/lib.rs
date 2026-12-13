@@ -98,7 +98,7 @@ mod tests {
 
         let spdx = concat!("SPDX-", "License-Identifier");
         let copyright = concat!("SPDX-", "FileCopyrightText");
-        let holder = grdr_schema::brand::embedded()
+        let holder = &grdr_schema::brand::embedded()
             .unwrap()
             .legal
             .copyright_holder;
