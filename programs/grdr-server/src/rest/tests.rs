@@ -1471,4 +1471,118 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
             "CONFIRM_PREVIEW_NOT_REQUIRED"
         );
     }
+
+    // Percent-encoded `:` (%3A / %3a) must not bypass ConfirmClass::None preview refusal, If-Match, or parameter extraction.
+    for (uri, body) in [
+        ("/v1/rules/r1%3Areplay", b"{}".to_vec()),
+        ("/v1/rules/r1%3areplay", b"{}".to_vec()),
+        ("/v1/policy-changes/pc1%3Acheck", Vec::new()),
+        ("/v1/policy-changes/pc1%3Asimulate", Vec::new()),
+        (
+            &format!("/v1/webhook-endpoints/{ep_id}%3Asend-test"),
+            Vec::new(),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post(uri)
+                    .header(header::AUTHORIZATION, "Bearer human-admin")
+                    .header(PREVIEW_HEADER, "true")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "encoded None endpoint {uri} bypassed preview refusal"
+        );
+        let err_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            err_val["details"][0]["debug"]["reason"],
+            "CONFIRM_PREVIEW_NOT_REQUIRED"
+        );
+    }
+
+    let enc_mode_preview = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/rules/rule-encoded-7%3Amode")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(PREVIEW_HEADER, "true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{}".to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enc_mode_preview.status(), StatusCode::OK);
+    let enc_mode_val: Value = serde_json::from_slice(
+        &axum::body::to_bytes(enc_mode_preview.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        enc_mode_val["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("(rule-encoded-7)"),
+        "encoded path failed to decode id into preview summary: {enc_mode_val}"
+    );
+    let enc_mode_nonce = enc_mode_val["nonce"].as_str().unwrap().to_owned();
+
+    let enc_etag_mismatch = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/rules/rule-encoded-7%3Amode")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("idempotency-key", "idem-enc-etag-1")
+                .header("if-match", "\"stale-etag\"")
+                .header(NONCE_HEADER, &enc_mode_nonce)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{}".to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enc_etag_mismatch.status(), StatusCode::PRECONDITION_FAILED);
+
+    for bad_uri in [
+        "/v1/rules/r1%ZZ:replay",
+        "/v1/rules/r1%FF:replay",
+        "/v1/rules/r1%00:replay",
+    ] {
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::post(bad_uri)
+                    .header(header::AUTHORIZATION, "Bearer human-admin")
+                    .header(PREVIEW_HEADER, "true")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(b"{}".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+        let bad_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(bad_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bad_val["details"][0]["debug"]["reason"],
+            "INVALID_PATH_ENCODING"
+        );
+    }
 }

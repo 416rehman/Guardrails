@@ -212,6 +212,7 @@ impl AppState {
                 policy::DowngradeProposal {
                     tenant_id: &auth.tenant_id,
                     actor: &actor,
+                    auth,
                     presets: &presets,
                     caller_basis: &caller_basis,
                     requested_capture_str: &requested_capture_str,
@@ -220,6 +221,7 @@ impl AppState {
             )?;
             if let Some(summary) = staged_summary {
                 self.persist_store(&guard)?;
+                auth.mark_confirm_audit_recorded();
                 drop(guard);
                 self.emit_live(
                     &auth.tenant_id,

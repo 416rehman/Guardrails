@@ -183,7 +183,11 @@ export function OperatorRuntimeConfigPanel({
     void previewAction(CONNECT_PATHS.applyConfigRevision, { revisionId: rev.revision_id })
       .then((prev) => {
         setDialog((curr) =>
-          curr.kind === "confirming" && curr.action === "apply" && curr.revisionId === rev.revision_id
+          curr.kind === "confirming" &&
+          curr.action === "apply" &&
+          curr.revisionId === rev.revision_id &&
+          !curr.submitting &&
+          !curr.error
             ? { ...curr, previewSummary: prev.summary, previewNonce: prev.nonce }
             : curr,
         );
@@ -213,7 +217,12 @@ export function OperatorRuntimeConfigPanel({
     })
       .then((prev) => {
         setDialog((curr) =>
-          curr.kind === "confirming" && curr.action === "rollback" && curr.revisionId === targetRevisionId
+          curr.kind === "confirming" &&
+          curr.action === "rollback" &&
+          curr.revisionId === targetRevisionId &&
+          curr.rollbackReason === defaultReason &&
+          !curr.submitting &&
+          !curr.error
             ? { ...curr, previewSummary: prev.summary, previewNonce: prev.nonce }
             : curr,
         );
@@ -258,6 +267,7 @@ export function OperatorRuntimeConfigPanel({
           ? {
               ...prev,
               submitting: false,
+              previewNonce: undefined,
               error: err instanceof Error ? err.message : "Configuration transition failed",
             }
           : prev,

@@ -112,6 +112,7 @@ impl GitopsStore {
         match self.op_kv.put(NS_BINDING, BINDING_KEY, expect, &next) {
             Ok(version) => {
                 next.version = version;
+                auth.mark_confirm_audit_recorded();
                 Ok(next)
             }
             Err(err) => {
@@ -268,6 +269,7 @@ impl GitopsStore {
             },
         )
         .await?;
+        auth.mark_confirm_audit_recorded();
 
         let now = Timestamp::now().to_string();
         binding.bundle_version = bundle.version;

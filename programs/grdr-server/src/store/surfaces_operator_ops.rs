@@ -87,6 +87,7 @@ impl AppState {
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok(RunUpgradePreflightResponse {
             target_version: trimmed,
             overall_compatible: overall,
@@ -169,6 +170,7 @@ impl AppState {
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok(target_to_proto(&updated))
     }
 
@@ -347,6 +349,7 @@ impl AppState {
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok(drill_to_proto(&rec))
     }
 }

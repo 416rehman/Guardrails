@@ -677,6 +677,44 @@ async fn operator_rest_gitops_mutations_require_nonce_and_record_confirmation_ev
     )
     .await;
     assert_eq!(st_chg, StatusCode::OK, "{chg_op}");
+    let chg_op_id = chg_op["operation"]["id"].as_str().unwrap().to_owned();
+    let chg_diff_hash = chg_op["operation"]["diffHash"].as_str().unwrap().to_owned();
+
+    // Unconfirmed :challenge and :attest requests must fail closed without confirmation nonce.
+    let (st_chal_bypass, _) = send_req_with(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{chg_op_id}:challenge"),
+        "op-alice",
+        Some("idem-b4-chal-bypass"),
+        Some(json!({})),
+        &[("x-grdr-confirm", "confirmed".to_owned())],
+    )
+    .await;
+    assert_eq!(st_chal_bypass, StatusCode::PRECONDITION_FAILED);
+
+    let (st_att_bypass, _) = send_req_with(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{chg_op_id}:attest"),
+        "op-alice",
+        Some("idem-b4-att-bypass"),
+        Some(json!({ "diffHash": chg_diff_hash, "challenge": "c", "proof": "p" })),
+        &[("x-grdr-confirm", "confirmed".to_owned())],
+    )
+    .await;
+    assert_eq!(st_att_bypass, StatusCode::PRECONDITION_FAILED);
+
+    // First operator (:challenge + non-final :attest) and second operator (:challenge + final :attest).
+    let (st_first_attest, first_attest) =
+        prove(&op_app, "op-alice", "op-alice", &chg_op_id, &chg_diff_hash).await;
+    assert_eq!(st_first_attest, StatusCode::OK, "{first_attest}");
+    assert!(first_attest["binding"].is_null());
+
+    let (st_second_attest, second_attest) =
+        prove(&op_app, "op-bob", "op-bob", &chg_op_id, &chg_diff_hash).await;
+    assert_eq!(st_second_attest, StatusCode::OK, "{second_attest}");
+    assert_eq!(second_attest["binding"]["source"], "none");
 
     let ledger = state
         .operator_realm
@@ -687,19 +725,41 @@ async fn operator_rest_gitops_mutations_require_nonce_and_record_confirmation_ev
         "policy.gitops.applied",
         "policy.gitops.edit_anyway.requested",
         "policy.gitops.binding_change.requested",
+        "policy.gitops.challenge.issued",
+        "policy.gitops.attestation.recorded",
+        "policy.gitops.binding.changed",
     ] {
-        let entry = ledger
+        let matching: Vec<_> = ledger
             .entries()
             .iter()
-            .find(|e| e.kind == expected_kind)
-            .unwrap_or_else(|| panic!("missing operator ledger entry `{expected_kind}`"));
+            .filter(|e| e.kind == expected_kind)
+            .collect();
         assert!(
-            entry.summary.contains("[confirm:")
-                && entry.summary.contains("class=consequence")
-                && entry.summary.contains("nonce=")
-                && entry.summary.contains("digest="),
-            "operator audit `{expected_kind}` missing confirmation evidence: {}",
-            entry.summary
+            !matching.is_empty(),
+            "missing operator ledger entry `{expected_kind}`"
         );
+        for entry in matching {
+            assert!(
+                entry.summary.contains("[confirm:")
+                    && entry.summary.contains("class=consequence")
+                    && entry.summary.contains("nonce=")
+                    && entry.summary.contains("digest="),
+                "operator audit `{expected_kind}` missing confirmation evidence: {}",
+                entry.summary
+            );
+        }
     }
+    let challenge_entries: Vec<_> = ledger
+        .entries()
+        .iter()
+        .filter(|e| e.kind == "policy.gitops.challenge.issued")
+        .collect();
+    assert_eq!(challenge_entries.len(), 2);
+    assert!(
+        !ledger
+            .entries()
+            .iter()
+            .any(|e| e.kind == "operator.action.confirmed"),
+        "operator gitops mutations should attach confirmation evidence directly without fallback duplicates"
+    );
 }

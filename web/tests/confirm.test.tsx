@@ -3,16 +3,12 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  api,
-  CONNECT_PATHS,
-  connectConfirmedPost,
-  previewAction,
-  setApiToken,
-} from "@grdr/api";
-import { ConnectWaveKeysSection } from "../apps/console/src/pages/ConnectWaveKeysSection";
+import { CONNECT_PATHS, api, connectConfirmedPost, previewAction, setApiToken } from "@grdr/api";
+import { ConnectWaveKeysSection, type RevokeKeyResult } from "../apps/console/src/pages/ConnectWaveKeysSection";
 import { KillSwitchSection } from "../apps/console/src/pages/KillSwitchControls";
 import { ProtectDeleteDialog } from "../apps/console/src/pages/ProtectDeleteDialog";
+import { OperatorRuntimeConfigPanel } from "../apps/operator/src/OperatorRuntimeConfigPanel";
+import type { OperatorSnapshot } from "../apps/operator/src/queries";
 
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -224,9 +220,12 @@ describe("Server-checked confirmations web client and UI", () => {
 
   it("keeps ConnectWaveKeysSection revoke dialog open with inline error banner when confirmation fails", async () => {
     let attempts = 0;
-    const onRevokeKey = vi.fn(async (_id: string, typedText: string) => {
+    const onRevokeKey = vi.fn(async (_id: string, typedText: string): Promise<RevokeKeyResult> => {
       attempts += 1;
-      return typedText === "key-wave-01";
+      if (typedText === "server-error") {
+        return { ok: false, error: "412 GRDR-AUTH-0011: Confirmation nonce has expired." };
+      }
+      return typedText === "key-wave-01" ? { ok: true } : { ok: false };
     });
 
     render(
@@ -265,12 +264,22 @@ describe("Server-checked confirmations web client and UI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     const input = await screen.findByLabelText("Type key ID to confirm");
-    fireEvent.change(input, { target: { value: "wrong-key-id" } });
+    fireEvent.change(input, { target: { value: "server-error" } });
     fireEvent.click(screen.getByRole("button", { name: "Revoke deployment key" }));
 
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect((screen.getByLabelText("Type key ID to confirm") as HTMLInputElement).value).toBe("wrong-key-id");
+    const serverAlert = await screen.findByRole("alert");
+    expect(serverAlert.textContent).toContain("412 GRDR-AUTH-0011: Confirmation nonce has expired.");
     expect(attempts).toBe(1);
+
+    fireEvent.change(screen.getByLabelText("Type key ID to confirm"), {
+      target: { value: "wrong-key-id" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Revoke deployment key" }));
+
+    const fallbackAlert = await screen.findByRole("alert");
+    expect(fallbackAlert.textContent).toContain("Typed confirmation did not match this key ID.");
+    expect((screen.getByLabelText("Type key ID to confirm") as HTMLInputElement).value).toBe("wrong-key-id");
+    expect(attempts).toBe(2);
 
     fireEvent.change(screen.getByLabelText("Type key ID to confirm"), {
       target: { value: "key-wave-01" },
@@ -280,7 +289,153 @@ describe("Server-checked confirmations web client and UI", () => {
     await waitFor(() => {
       expect(screen.queryByLabelText("Type key ID to confirm")).toBeNull();
     });
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(3);
+  });
+
+  it("invalidates rollback previewNonce when editing rollbackReason and clears stale nonces on retry", async () => {
+    setApiToken("operator-test-token");
+    let previewSeq = 0;
+    let rollbackCalls = 0;
+    const submittedNonces: string[] = [];
+    const previewReasons: string[] = [];
+
+    const baselineCfg = {
+      revision_id: "cfg-rev-1",
+      version: 1,
+      capture_level: "metadata-only",
+      privacy_profile: "standard",
+      retention_preset: "default",
+      hot_days: 30,
+      activity_days: 90,
+      decision_days: 365,
+      audit_days: 365,
+      otlp_enabled: false,
+      release_channel: "stable",
+      summary: "Baseline",
+    };
+    const activeCfg = {
+      ...baselineCfg,
+      revision_id: "cfg-rev-2",
+      version: 2,
+      summary: "Updated",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as { reason?: string };
+
+      if (url === CONNECT_PATHS.rollbackConfigRevision && headers.get("x-grdr-confirm-preview") === "true") {
+        previewSeq += 1;
+        previewReasons.push(parsedBody.reason ?? "");
+        return jsonResp({
+          nonce: `nonce-rb-${previewSeq}`,
+          confirm_class: "consequence",
+          method: CONNECT_PATHS.rollbackConfigRevision,
+          request_digest: `sha256:rb-${previewSeq}`,
+          summary: `Preview restore: ${parsedBody.reason ?? ""}`,
+          expires_in_secs: 300,
+        });
+      }
+
+      if (url === CONNECT_PATHS.rollbackConfigRevision) {
+        rollbackCalls += 1;
+        submittedNonces.push(headers.get("x-grdr-confirm-nonce") ?? "");
+        if (rollbackCalls === 1) {
+          return jsonResp(
+            {
+              code: "failed_precondition",
+              message: "Simulated transient confirmation failure",
+              details: [{ debug: { reason: "CONFIRMATION_NONCE_INVALID", metadata: { code: "GRDR-AUTH-0011" } } }],
+            },
+            412,
+          );
+        }
+        return jsonResp({
+          runtimeConfig: baselineCfg,
+          rolledBackRevision: {
+            revision_id: "cfg-rev-1",
+            version: 1,
+            state: "applied",
+            author: "op-admin",
+            summary: "Baseline",
+            created_at: "2026-11-24T10:00:00Z",
+            applied_at: "2026-11-24T10:05:00Z",
+            diff_lines: [],
+            config: baselineCfg,
+          },
+        });
+      }
+      return jsonResp({});
+    });
+
+    const snapshot: OperatorSnapshot = {
+      signIn: "bearer",
+      session: null,
+      passkeys: [],
+      health: { status: "ok", version: "0.2.0", timestamp: "2026-11-24T10:00:00Z" },
+      keys: [],
+      operatorState: {
+        runtime_config: activeCfg,
+        revisions: [
+          {
+            revision_id: "cfg-rev-2",
+            version: 2,
+            state: "applied",
+            author: "op-admin",
+            summary: "Updated",
+            created_at: "2026-11-24T10:01:00Z",
+            applied_at: "2026-11-24T10:02:00Z",
+            diff_lines: [],
+            config: activeCfg,
+          },
+          {
+            revision_id: "cfg-rev-1",
+            version: 1,
+            state: "superseded",
+            author: "op-admin",
+            summary: "Baseline",
+            created_at: "2026-11-24T10:00:00Z",
+            applied_at: "2026-11-24T10:00:30Z",
+            diff_lines: [],
+            config: baselineCfg,
+          },
+        ],
+        preflight_matrix: [],
+        target_version: "0.2.0",
+        overall_compatible: true,
+        targets: [],
+        drills: [],
+      },
+    };
+
+    render(<OperatorRuntimeConfigPanel snapshot={snapshot} onMutated={async () => {}} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Rollback to previous" }));
+    expect(await screen.findByText("Preview restore: Reverting to verified runtime revision")).toBeTruthy();
+
+    // Editing rollbackReason clears previewSummary and invalidates nonce-rb-1.
+    fireEvent.change(screen.getByLabelText("Rollback reason"), {
+      target: { value: "Incident containment restore" },
+    });
+    expect(screen.queryByText("Preview restore: Reverting to verified runtime revision")).toBeNull();
+
+    // First submit fetches nonce-rb-2 for the edited reason and fails with 412.
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restore" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(submittedNonces).toEqual(["nonce-rb-2"]);
+
+    // Retrying fetches a fresh nonce-rb-3 instead of reusing failed nonce-rb-2.
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restore" }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Rollback reason")).toBeNull();
+    });
+    expect(previewReasons).toEqual([
+      "Reverting to verified runtime revision",
+      "Incident containment restore",
+      "Incident containment restore",
+    ]);
+    expect(submittedNonces).toEqual(["nonce-rb-2", "nonce-rb-3"]);
   });
 
   it("forwards typed rule ID from ProtectDeleteDialog verbatim", () => {

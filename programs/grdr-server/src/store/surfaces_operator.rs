@@ -245,22 +245,21 @@ impl AppState {
                 };
                 op.revisions.insert(0, entry.clone());
                 prune_revisions(&mut op.revisions, max_revisions);
-                let confirm_suffix = auth
-                    .confirmation
-                    .audit_note()
-                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: actor.clone(),
                     kind: "operator.config.staged".to_owned(),
-                    summary: format!(
-                        "Staged operator revision {rev_id} (v{next_ver}){confirm_suffix}"
-                    ),
+                    summary: auth.with_confirm_note(format!(
+                        "Staged operator revision {rev_id} (v{next_ver})"
+                    )),
                     target: rev_id,
                 };
                 Ok((revision_to_proto(&entry), spec))
             })
             .await
-            .map(|(entry, _)| entry)
+            .map(|(entry, _)| {
+                auth.mark_confirm_audit_recorded();
+                entry
+            })
     }
 
     pub async fn apply_config_revision(
@@ -333,22 +332,19 @@ impl AppState {
                 slot.state = ConfigRevLifecycle::Applied;
                 slot.applied_at = Some(now.to_string());
                 op.current = slot.config.clone();
-                let confirm_suffix = auth
-                    .confirmation
-                    .audit_note()
-                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.config.applied".to_owned(),
-                    summary: format!(
-                        "Applied operator configuration revision {target_id}{confirm_suffix}"
-                    ),
+                    summary: auth.with_confirm_note(format!(
+                        "Applied operator configuration revision {target_id}"
+                    )),
                     target: target_id.to_owned(),
                 };
                 Ok((slot.clone(), spec))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         self.refresh_operator_ceiling(&governance.current).await;
         Ok((
             config_to_proto(&applied_record.config),
@@ -448,23 +444,20 @@ impl AppState {
                 slot.state = ConfigRevLifecycle::Applied;
                 slot.applied_at = Some(now.to_string());
                 op.current = slot.config.clone();
-                let confirm_suffix = auth
-                    .confirmation
-                    .audit_note()
-                    .map_or_else(String::new, |n| format!(" [confirm: {n}]"));
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.config.rolled_back".to_owned(),
-                    summary: format!(
-                        "Rolled back operator config to {}: {reason_clean}{confirm_suffix}",
+                    summary: auth.with_confirm_note(format!(
+                        "Rolled back operator config to {}: {reason_clean}",
                         slot.revision_id
-                    ),
+                    )),
                     target: slot.revision_id.clone(),
                 };
                 Ok((slot.clone(), spec))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         self.refresh_operator_ceiling(&governance.current).await;
         Ok((
             config_to_proto(&restored_record.config),

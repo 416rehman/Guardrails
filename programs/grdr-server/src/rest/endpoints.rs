@@ -11,7 +11,8 @@ use grdr_proto::common::{AuditClass, ConfirmClass, MethodDescriptor, find_method
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::connect_codec::percent_decode_segment;
+use crate::connect_codec::percent_decode_segment_strict;
+use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 
 use super::rate_limit::TrafficClass;
 
@@ -136,6 +137,14 @@ struct EndpointManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointManifestError(pub String);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidPathEncoding;
+
+struct PathSegment<'a> {
+    raw: &'a str,
+    decoded: String,
+}
+
 type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
 
 impl std::fmt::Display for EndpointManifestError {
@@ -239,13 +248,13 @@ impl EndpointSpec {
     }
 
     pub fn path_param_values(&self, request_path: &str) -> Map<String, Value> {
-        let stripped = request_path
-            .strip_prefix(API_PREFIX)
-            .unwrap_or(request_path);
+        let Ok(segments) = decode_segments(request_path) else {
+            return Map::new();
+        };
         let mut out = Map::new();
-        for (template, actual) in self.path.split('/').zip(stripped.split('/')) {
-            if let Some((name, raw)) = segment_param(template, actual) {
-                out.insert(name.to_owned(), Value::String(percent_decode_segment(raw)));
+        for (template, actual) in self.path.split('/').zip(segments.iter()) {
+            if let Some((name, value)) = segment_param(template, &actual.decoded) {
+                out.insert(name.to_owned(), Value::String(value.to_owned()));
             }
         }
         out
@@ -375,15 +384,49 @@ pub fn rest_endpoints() -> Result<&'static [EndpointSpec], &'static EndpointMani
         .map(Vec::as_slice)
 }
 
-pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
-    let path = request_path
-        .strip_prefix(API_PREFIX)
-        .unwrap_or(request_path);
-    rest_endpoints()
-        .ok()?
+pub(crate) fn validate_path_encoding(request_path: &str) -> Result<(), InvalidPathEncoding> {
+    decode_segments(request_path).map(|_| ())
+}
+
+pub(crate) fn canonical_idempotency_path(
+    request_path: &str,
+) -> Result<String, InvalidPathEncoding> {
+    let segments = decode_segments(request_path)?;
+    let mut out = String::new();
+    for (idx, seg) in segments.iter().enumerate() {
+        if idx > 0 {
+            out.push('\x1f');
+        }
+        out.push_str(&seg.decoded);
+    }
+    Ok(out)
+}
+
+pub(crate) fn invalid_path_encoding_err() -> ApiError {
+    ApiError::invalid_argument(
+        CODE_API_BAD_REQUEST,
+        "INVALID_PATH_ENCODING",
+        "Request path contains malformed percent-encoding.",
+        "Use valid UTF-8 percent-encoding in the request URI path.",
+    )
+}
+
+pub(crate) fn try_find_endpoint(
+    method: &Method,
+    request_path: &str,
+) -> Result<Option<&'static EndpointSpec>, InvalidPathEncoding> {
+    let segments = decode_segments(request_path)?;
+    let Ok(endpoints) = rest_endpoints() else {
+        return Ok(None);
+    };
+    Ok(endpoints
         .iter()
-        .filter(|e| e.method.matches(method) && template_matches(&e.path, path))
-        .max_by_key(|e| e.literal_weight())
+        .filter(|e| e.method.matches(method) && template_matches(&e.path, &segments))
+        .max_by_key(|e| e.literal_weight()))
+}
+
+pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
+    try_find_endpoint(method, request_path).ok().flatten()
 }
 
 /// Every mutating request needs a key unless its endpoint is a pure evaluation (guard, check,
@@ -410,9 +453,21 @@ pub fn traffic_class(method: &Method, request_path: &str) -> TrafficClass {
         })
 }
 
-fn template_matches(template: &str, path: &str) -> bool {
+fn decode_segments(request_path: &str) -> Result<Vec<PathSegment<'_>>, InvalidPathEncoding> {
+    let path = request_path
+        .strip_prefix(API_PREFIX)
+        .unwrap_or(request_path);
+    path.split('/')
+        .map(|raw| {
+            let decoded = percent_decode_segment_strict(raw).ok_or(InvalidPathEncoding)?;
+            Ok(PathSegment { raw, decoded })
+        })
+        .collect()
+}
+
+fn template_matches(template: &str, segments: &[PathSegment<'_>]) -> bool {
     let mut template_segments = template.split('/');
-    let mut path_segments = path.split('/');
+    let mut path_segments = segments.iter();
     loop {
         match (template_segments.next(), path_segments.next()) {
             (None, None) => return true,
@@ -432,11 +487,11 @@ fn segment_param<'a>(template: &'a str, segment: &'a str) -> Option<(&'a str, &'
     Some((name, value))
 }
 
-fn segment_matches(template: &str, segment: &str) -> bool {
+fn segment_matches(template: &str, segment: &PathSegment<'_>) -> bool {
     if !template.contains('{') {
-        return template == segment;
+        return template == segment.raw;
     }
-    segment_param(template, segment).is_some()
+    segment_param(template, &segment.decoded).is_some()
 }
 
 #[cfg(test)]
@@ -595,5 +650,23 @@ mod tests {
         let session = find_endpoint(&Method::GET, "/v1/sessions/sess%2042").unwrap();
         let params = session.path_param_values("/sessions/sess%2042");
         assert_eq!(params.get("id").and_then(Value::as_str), Some("sess 42"));
+
+        let replay = find_endpoint(&Method::POST, "/v1/rules/rule-9%3Areplay").unwrap();
+        assert_eq!(replay.operation_id, "replay_rule");
+        assert_eq!(
+            replay
+                .path_param_values("/v1/rules/rule-9%3Areplay")
+                .get("id")
+                .and_then(Value::as_str),
+            Some("rule-9")
+        );
+        assert!(!requires_idempotency_key(
+            &Method::POST,
+            "/v1/rules/rule-9%3Areplay"
+        ));
+        assert!(find_endpoint(&Method::POST, "/v1/rules/rule-9%3areplay").is_some());
+        assert!(try_find_endpoint(&Method::POST, "/v1/rules/rule-9%ZZ:replay").is_err());
+        assert!(try_find_endpoint(&Method::POST, "/v1/rules/rule-9%FF:replay").is_err());
+        assert!(try_find_endpoint(&Method::POST, "/v1/rules/rule-9%00:replay").is_err());
     }
 }

@@ -80,7 +80,15 @@ export function OperatorRuntimeConfirmDialog({
             <TextInput
               label="Rollback reason"
               value={dialog.rollbackReason}
-              onChange={(val) => onChange({ ...dialog, rollbackReason: val })}
+              onChange={(val) =>
+                onChange({
+                  ...dialog,
+                  rollbackReason: val,
+                  previewNonce: undefined,
+                  previewSummary: undefined,
+                  error: undefined,
+                })
+              }
               width="100%"
             />
           )}

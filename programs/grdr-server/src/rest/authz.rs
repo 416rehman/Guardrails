@@ -20,12 +20,13 @@ use crate::confirm::{
 use crate::confirm_targets::{canonicalize_json_bytes, confirm_requirement, preview_json_response};
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, ConnectCode};
 use crate::routes::gitops::api_error_json_response;
-use crate::routes::rest::endpoints::find_endpoint;
+use crate::routes::rest::endpoints::{
+    EndpointPlane, invalid_path_encoding_err, try_find_endpoint, validate_path_encoding,
+};
 use crate::store::AppState;
 
 use super::super::gitops::GitopsStore;
 use super::authz_confirm::{authorize_confirmed_spec, resolve_rest_confirm_spec};
-use super::endpoints::EndpointPlane;
 
 const TRANSFER_SPONSOR_PATH: &str = "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor";
 
@@ -226,6 +227,10 @@ async fn enforce_listener_confirm(
         ));
     };
 
+    if validate_path_encoding(&uri_path).is_err() {
+        return reject_pre_execution(&invalid_path_encoding_err());
+    }
+
     if uri_path.starts_with("/grdr.") {
         return handle_federation_confirm(
             &state,
@@ -240,8 +245,10 @@ async fn enforce_listener_confirm(
         .await;
     }
 
-    let Some(spec) = find_endpoint(&method, &uri_path) else {
-        return next.run(request).await;
+    let spec = match try_find_endpoint(&method, &uri_path) {
+        Ok(Some(spec)) => spec,
+        Ok(None) => return next.run(request).await,
+        Err(_) => return reject_pre_execution(&invalid_path_encoding_err()),
     };
     if !spec.has_plane(listener_plane) {
         return next.run(request).await;
@@ -386,14 +393,35 @@ async fn enforce_rest_confirmation(
             let resp = next
                 .run(Request::from_parts(parts, Body::from(raw_bytes)))
                 .await;
-            if resp.status().is_success()
-                && updated_auth.plane == AuthPlane::Console
-                && !updated_auth.confirmation.was_audit_recorded()
-                && let Err(err) = state
-                    .record_confirmed_action_audit(&updated_auth.principal_id, method_key, &note)
-                    .await
-            {
-                return api_error_json_response(&err.into());
+            if resp.status().is_success() && !updated_auth.confirmation.was_audit_recorded() {
+                let audit_res = match updated_auth.plane {
+                    AuthPlane::Console => {
+                        state
+                            .record_confirmed_action_audit(
+                                &updated_auth.principal_id,
+                                method_key,
+                                &note,
+                            )
+                            .await
+                    }
+                    AuthPlane::Operator => {
+                        let summary =
+                            format!("Confirmed operator action {method_key} [confirm: {note}]");
+                        state
+                            .record_operator_audit(
+                                &updated_auth.principal_id,
+                                "operator.action.confirmed",
+                                &summary,
+                                method_key,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
+                    AuthPlane::Device => Ok(()),
+                };
+                if let Err(err) = audit_res {
+                    return api_error_json_response(&err.into());
+                }
             }
             resp
         }

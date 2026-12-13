@@ -2074,3 +2074,126 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
         concurrent.summary
     );
 }
+
+#[tokio::test]
+async fn push_grc_evidence_and_staged_downgrade_tag_primary_audit_without_fallback_duplicates() {
+    let mut state = AppState::init(StorageBackend::Memory, true).unwrap();
+    state.ephemeral_outbox = true;
+    let (console, _) = routers(state.clone(), confirm_security());
+    let auth = format!("Bearer {ADMIN_TOK}");
+    let bob_auth = format!("Bearer {STEPUP_B_TOK}");
+
+    let push_path = "/grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence";
+    let push_body = serde_json::to_vec(&json!({ "target": "ciso-assistant" })).unwrap();
+    let push_prev = rpc_preview(&console, ADMIN_TOK, push_path, &push_body).await;
+    let push_nonce = push_prev.nonce.unwrap();
+
+    let (st_push, _, push_val) = send_raw(
+        &console,
+        Method::POST,
+        push_path,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, &push_nonce),
+        ],
+        push_body,
+    )
+    .await;
+    assert_eq!(st_push, StatusCode::OK, "{push_val}");
+
+    // Stage works-council -> standard downgrade (1/2 quorum) via UpdateCompliancePolicy.
+    let comply_path = "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy";
+    let wc_body = serde_json::to_vec(&json!({
+        "privacyProfile": "works-council",
+        "presets": ["default"],
+        "captureLevel": "metadata-only"
+    }))
+    .unwrap();
+    let wc_prev = rpc_preview(&console, ADMIN_TOK, comply_path, &wc_body).await;
+    let (st_wc, _, wc_val) = send_raw(
+        &console,
+        Method::POST,
+        comply_path,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, wc_prev.nonce.as_deref().unwrap()),
+        ],
+        wc_body,
+    )
+    .await;
+    assert_eq!(st_wc, StatusCode::OK, "{wc_val}");
+
+    let down_body = serde_json::to_vec(&json!({
+        "privacyProfile": "standard",
+        "presets": ["default"],
+        "overrideLegalBasis": "Art. 6(1)(f) documented review"
+    }))
+    .unwrap();
+    let down_prev = rpc_preview(&console, STEPUP_B_TOK, comply_path, &down_body).await;
+    let down_nonce = down_prev.nonce.unwrap();
+    let (chal, sig) = cli_step_up_headers(
+        &console,
+        STEPUP_B_TOK,
+        "bob",
+        "bob@acme.example",
+        comply_path,
+        &down_body,
+    )
+    .await;
+    let (st_down, _, down_val) = send_raw(
+        &console,
+        Method::POST,
+        comply_path,
+        &[
+            ("authorization", &bob_auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            (NONCE_HEADER, &down_nonce),
+            (CHALLENGE_HEADER, &chal),
+            (PROOF_HEADER, &sig),
+        ],
+        down_body,
+    )
+    .await;
+    assert_eq!(st_down, StatusCode::OK, "{down_val}");
+
+    let g = state.inner.read().await;
+    let grc_entry = g
+        .audit
+        .iter()
+        .find(|a| a.kind == "compliance.grc.requested")
+        .expect("compliance.grc.requested audit entry");
+    assert!(
+        grc_entry.summary.contains("[confirm:")
+            && grc_entry.summary.contains(&format!("nonce={push_nonce}")),
+        "compliance.grc.requested missing confirmation evidence: {}",
+        grc_entry.summary
+    );
+
+    let staged_entry = g
+        .audit
+        .iter()
+        .find(|a| a.kind == "compliance.retention.downgrade_proposed")
+        .expect("compliance.retention.downgrade_proposed audit entry");
+    assert!(
+        staged_entry.summary.contains("[confirm:")
+            && staged_entry
+                .summary
+                .contains(&format!("nonce={down_nonce}")),
+        "compliance.retention.downgrade_proposed missing confirmation evidence: {}",
+        staged_entry.summary
+    );
+
+    assert!(
+        !g.audit.iter().any(|a| a.kind == "action.confirmed"),
+        "confirmed handlers must not emit duplicate action.confirmed entries: {:?}",
+        g.audit
+            .iter()
+            .map(|a| (&a.kind, &a.target))
+            .collect::<Vec<_>>()
+    );
+}

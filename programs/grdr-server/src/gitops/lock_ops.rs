@@ -164,6 +164,7 @@ impl GitopsStore {
         match self.op_kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op) {
             Ok(version) => {
                 op.version = version;
+                auth.mark_confirm_audit_recorded();
                 Ok(op)
             }
             Err(err) => {
@@ -177,6 +178,7 @@ impl GitopsStore {
     /// the operator's previous one.
     pub async fn issue_challenge(
         &self,
+        app_state: &AppState,
         auth: &AuthContext,
         has_registered_key: bool,
         operation_id: &str,
@@ -204,8 +206,25 @@ impl GitopsStore {
             nonce: nonce.clone(),
             expires_unix,
         });
-        self.op_kv
-            .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
+        let summary =
+            auth.with_confirm_note(format!("Issued GitOps attestation challenge for {}", op.id));
+        let intent = app_state
+            .record_operator_audit(
+                &auth.principal_id,
+                "policy.gitops.challenge.issued",
+                &summary,
+                &op.id,
+            )
+            .await
+            .map_err(ApiError::from_coded)?;
+        if let Err(err) = self
+            .op_kv
+            .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)
+        {
+            app_state.record_operator_abort(&intent).await;
+            return Err(err.into());
+        }
+        auth.mark_confirm_audit_recorded();
         Ok(ChallengeOut {
             challenge: nonce,
             expires_unix,
@@ -291,13 +310,37 @@ impl GitopsStore {
             .iter()
             .any(|a| a.principal_id != op.requested_by);
         if !(requester_proved && other_proved) {
-            op.version =
-                self.op_kv
-                    .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
-            return Ok(AttestOutcome {
-                operation: op,
-                binding: None,
-            });
+            let summary = auth.with_confirm_note(format!(
+                "Recorded GitOps attestation for {} ({}/2)",
+                op.id,
+                op.attestations.len()
+            ));
+            let intent = app_state
+                .record_operator_audit(
+                    &auth.principal_id,
+                    "policy.gitops.attestation.recorded",
+                    &summary,
+                    &op.id,
+                )
+                .await
+                .map_err(ApiError::from_coded)?;
+            match self
+                .op_kv
+                .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)
+            {
+                Ok(next_version) => {
+                    op.version = next_version;
+                    auth.mark_confirm_audit_recorded();
+                    return Ok(AttestOutcome {
+                        operation: op,
+                        binding: None,
+                    });
+                }
+                Err(err) => {
+                    app_state.record_operator_abort(&intent).await;
+                    return Err(err.into());
+                }
+            }
         }
 
         let outcome = self.apply_operation(app_state, auth, &op).await;
@@ -307,6 +350,7 @@ impl GitopsStore {
                 op.version =
                     self.op_kv
                         .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
+                auth.mark_confirm_audit_recorded();
                 Ok(AttestOutcome {
                     operation: op,
                     binding: Some(binding),

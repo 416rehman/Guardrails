@@ -26,7 +26,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { ConnectMdmAndIntegrations } from "./ConnectMdmAndIntegrations";
-import { ConnectWaveKeysSection } from "./ConnectWaveKeysSection";
+import { ConnectWaveKeysSection, type RevokeKeyResult } from "./ConnectWaveKeysSection";
 
 type ConnectLoadState =
   | { kind: "loading" }
@@ -57,7 +57,6 @@ type CopyState =
 
 export function ConnectSection() {
   const [loadState, setLoadState] = useState<ConnectLoadState>({ kind: "loading" });
-  const [revokeError, setRevokeError] = useState<string | undefined>();
   const [platform, setPlatform] = useState<string>("macos");
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
 
@@ -196,16 +195,14 @@ export function ConnectSection() {
     }
   }
 
-  async function handleRevokeKey(id: string, typedText?: string): Promise<boolean> {
-    setRevokeError(undefined);
+  async function handleRevokeKey(id: string, typedText?: string): Promise<RevokeKeyResult> {
     try {
       await api.revokeDeploymentKey(id, typedText);
       await loadConfig();
-      return true;
+      return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed revoking deployment key.";
-      setRevokeError(message);
-      return false;
+      return { ok: false, error: message };
     }
   }
 
@@ -484,7 +481,6 @@ export function ConnectSection() {
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
         onRevokeKey={handleRevokeKey}
-        revokeError={revokeError}
       />
 
       <ConnectMdmAndIntegrations

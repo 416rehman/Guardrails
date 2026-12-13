@@ -23,6 +23,8 @@ import {
   VStack,
 } from "@grdr/ui";
 
+export type RevokeKeyResult = { ok: true } | { ok: false; error?: string };
+
 interface ConnectWaveKeysSectionProps {
   keys: DeploymentKey[];
   profileOptions: readonly ConfigOption[];
@@ -38,8 +40,7 @@ interface ConnectWaveKeysSectionProps {
   onChangeKeyTtlDays: (v: string) => void;
   issuingKey: boolean;
   onIssueKey: () => void;
-  onRevokeKey: (id: string, typedText: string) => Promise<boolean>;
-  revokeError?: string;
+  onRevokeKey: (id: string, typedText: string) => Promise<RevokeKeyResult>;
 }
 
 export function ConnectWaveKeysSection({
@@ -58,13 +59,11 @@ export function ConnectWaveKeysSection({
   issuingKey,
   onIssueKey,
   onRevokeKey,
-  revokeError,
 }: ConnectWaveKeysSectionProps) {
   const [revokeTarget, setRevokeTarget] = useState<DeploymentKey | null>(null);
   const [revokePhrase, setRevokePhrase] = useState("");
   const [revoking, setRevoking] = useState(false);
   const [localError, setLocalError] = useState<string | undefined>();
-  const activeError = localError ?? revokeError;
 
   function closeRevokeDialog() {
     if (revoking) return;
@@ -78,13 +77,15 @@ export function ConnectWaveKeysSection({
     setRevoking(true);
     setLocalError(undefined);
     try {
-      const ok = await onRevokeKey(revokeTarget.id, revokePhrase.trim());
-      if (ok) {
+      const result = await onRevokeKey(revokeTarget.id, revokePhrase.trim());
+      if (result.ok) {
         setRevokeTarget(null);
         setRevokePhrase("");
         setLocalError(undefined);
-      } else if (!revokeError) {
-        setLocalError("Typed confirmation did not match this key ID. Check the ID and retry.");
+      } else {
+        setLocalError(
+          result.error ?? "Typed confirmation did not match this key ID. Check the ID and retry.",
+        );
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Failed revoking deployment key.");
@@ -254,8 +255,8 @@ export function ConnectWaveKeysSection({
               {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected. Type the key ID to confirm:`}
             </Text>
             <Quoted text={revokeTarget.id} />
-            {activeError && (
-              <Banner status="error" title={activeError} collapsible={false} role="alert" />
+            {localError && (
+              <Banner status="error" title={localError} collapsible={false} role="alert" />
             )}
             <TextInput
               label="Type key ID to confirm"

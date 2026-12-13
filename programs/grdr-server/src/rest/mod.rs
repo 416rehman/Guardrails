@@ -116,7 +116,15 @@ fn attach_v1_layers(router: Router<AppState>, auth_state: &AuthLayerState) -> Ro
             auth_state.app.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(validate_path_encoding_middleware))
         .layer(middleware::from_fn(access_audit::request_id_middleware))
+}
+
+async fn validate_path_encoding_middleware(request: Request<Body>, next: Next) -> Response {
+    if endpoints::validate_path_encoding(request.uri().path()).is_err() {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    }
+    next.run(request).await
 }
 
 /// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its
@@ -225,11 +233,14 @@ async fn idempotency_middleware(
             "Authentication context required.",
         );
     };
+    let Ok(canonical_path) = endpoints::canonical_idempotency_path(&path) else {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    };
     let composite = IdempotencyCache::composite_key(
         &auth.tenant_id,
         &auth.principal_id,
         method.as_str(),
-        &path,
+        &canonical_path,
         &idem_key,
     );
 
