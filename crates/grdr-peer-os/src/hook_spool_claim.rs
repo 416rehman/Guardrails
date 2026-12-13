@@ -295,7 +295,7 @@ fn claim_spool_pinned(
     remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
     use std::os::unix::fs::MetadataExt as _;
-    use std::os::unix::io::AsRawFd as _;
+    use std::os::unix::io::{AsFd as _, AsRawFd as _};
 
     let src_dir = match open_nofollow_dir(source_dir) {
         Ok(dir) => dir,
@@ -333,7 +333,10 @@ fn claim_spool_pinned(
     } else {
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() == Some(libc::ENOENT) {
-            if !can_reap || !bucket_has_only_lock_or_empty(source_dir) {
+            let can_reap_empty = can_reap && bucket_has_only_lock_or_empty(source_dir);
+            let has_protected_lock =
+                protected && crate::unix_at_sys::fstatat_nofollow(src_dir.as_fd(), &lock_c).is_ok();
+            if !can_reap_empty && !has_protected_lock {
                 return Ok(false);
             }
             false
@@ -375,6 +378,9 @@ fn claim_spool_pinned(
         }
         foreign_daemon_lock =
             protected && my_uid.is_some_and(|uid| lock_meta.uid() == uid && src_meta.uid() != uid);
+        if !spool_preexists && !can_reap && !foreign_daemon_lock {
+            return Ok(UnixClaimExit::Keep(false));
+        }
         if !lock_spool_within(&lock, lock_wait)
             .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
         {
@@ -439,23 +445,16 @@ fn claim_spool_pinned(
 
     let should_unlink = protected
         && (lock_origin == UnixLockOrigin::Created || (lock_acquired && foreign_daemon_lock));
+    if !matches!(outcome, Ok(UnixClaimExit::ReapBucket(_))) && should_unlink {
+        unlink_unix_lock_if_same_inode(&src_dir, &lock_c, &lock);
+    }
     match outcome {
         Ok(UnixClaimExit::ReapBucket(claimed)) => {
             reap_empty_unix_bucket(src_fd, &lock_c, lock, src_dir, source_dir);
             Ok(claimed)
         }
-        Ok(UnixClaimExit::Keep(claimed)) => {
-            if should_unlink {
-                unlink_unix_lock_if_same_inode(&src_dir, &lock_c, &lock);
-            }
-            Ok(claimed)
-        }
-        Err(err) => {
-            if should_unlink {
-                unlink_unix_lock_if_same_inode(&src_dir, &lock_c, &lock);
-            }
-            Err(err)
-        }
+        Ok(UnixClaimExit::Keep(claimed)) => Ok(claimed),
+        Err(err) => Err(err),
     }
 }
 
@@ -479,7 +478,7 @@ mod tests {
     use super::*;
     use crate::fs_open::{OpenNofollowAccess, open_nofollow_file};
     #[cfg(windows)]
-    use crate::hook_spool_claim_win::unlink_windows_lock_file_posix;
+    use crate::hook_spool_claim_win::tests::unlink_windows_lock_file_posix;
     use crate::hook_spool_fs::set_offline_spool_file_mode;
     #[cfg(not(unix))]
     use grdr_wire::hook_spool::{HOOK_OFFLINE_SPOOL_FILE, lock_spool_within};
@@ -697,6 +696,24 @@ mod tests {
                 .join(HOOK_OFFLINE_SPOOL_LOCK_FILE)
                 .exists(),
             "pre-existing lock on canonical bucket must be preserved"
+        );
+        assert!(
+            !claim_spool_dir_entries_for_bucket(
+                &user_locked_canon,
+                &state_dir,
+                Duration::ZERO,
+                "pending-ul.jsonl",
+                "pending-ul.count",
+                true,
+                false,
+            )
+            .expect("empty canonical with user lock returns false")
+        );
+        assert!(
+            user_locked_canon
+                .join(HOOK_OFFLINE_SPOOL_LOCK_FILE)
+                .exists(),
+            "pre-existing lock on canonical bucket must remain preserved when spool is absent"
         );
 
         let err_fb = root.join("error-fb");

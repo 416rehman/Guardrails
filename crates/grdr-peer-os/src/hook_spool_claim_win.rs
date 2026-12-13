@@ -4,6 +4,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::fs::{self, File};
+use std::os::windows::io::AsHandle as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
     lock_spool_within,
 };
+use grdr_wire::windows_identity::DeclaredWindowsIdentities;
 
 use crate::PeerError;
 use crate::fs_open::{
@@ -26,6 +28,18 @@ use crate::fs_open_win::{
 use crate::hook_spool_claim::bucket_has_only_lock_or_empty;
 use crate::hook_spool_claim_win_copy::commit_protected_ingest_copies;
 use crate::hook_spool_fs::verify_open_dropbox_claim_file_trust;
+use crate::win_acl::query_handle_security_sddl;
+use crate::win_acl_sddl::is_foreign_daemon_lock_owner_for;
+
+struct WinClaimRequest<'a> {
+    source_dir: &'a Path,
+    state_dir: &'a Path,
+    lock_wait: Duration,
+    pending_spool_name: &'a str,
+    pending_drops_name: &'a str,
+    protected: bool,
+    remove_empty_after_claim: bool,
+}
 
 enum WinClaimExit {
     Keep(bool),
@@ -37,35 +51,6 @@ pub(crate) fn windows_lock_file_id_and_pending(
     path: &Path,
 ) -> Result<Option<(u32, u32, u32)>, PeerError> {
     windows_file_id_if_linked(file, path)
-}
-
-#[cfg(test)]
-pub(crate) fn unlink_windows_lock_file_posix(lock_path: &Path, lock: &File) {
-    use crate::fs_open_win::open_nofollow_reparse_delete_handle;
-    let Ok(meta) = fs::symlink_metadata(lock_path) else {
-        return;
-    };
-    if is_reparse_or_symlink(&meta) || !meta.is_file() {
-        return;
-    }
-    let Ok(Some(lock_id)) = windows_lock_file_id_and_pending(lock, lock_path) else {
-        return;
-    };
-    let Ok(del_handle) = open_nofollow_reparse_delete_handle(lock_path) else {
-        let _ = fs::remove_file(lock_path);
-        return;
-    };
-    if windows_lock_file_id_and_pending(&del_handle, lock_path)
-        .ok()
-        .flatten()
-        != Some(lock_id)
-    {
-        return;
-    }
-    if windows_set_dispose_on_close(&del_handle, FileDisposition::DeletePosix).is_err() {
-        drop(del_handle);
-        let _ = fs::remove_file(lock_path);
-    }
 }
 
 fn reap_dir_if_empty_no_lock(source_dir: &Path) {
@@ -97,6 +82,20 @@ fn reap_empty_windows_bucket(
     }
 }
 
+fn check_windows_foreign_daemon_lock(
+    lock_handle: &File,
+    src_handle: &File,
+) -> Result<bool, PeerError> {
+    let lock_sec = query_handle_security_sddl(lock_handle.as_handle())?;
+    let src_sec = query_handle_security_sddl(src_handle.as_handle())?;
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    Ok(is_foreign_daemon_lock_owner_for(
+        &lock_sec.owner_sid,
+        &src_sec.owner_sid,
+        identities,
+    ))
+}
+
 pub(crate) fn claim_spool_pinned(
     source_dir: &Path,
     state_dir: &Path,
@@ -106,47 +105,74 @@ pub(crate) fn claim_spool_pinned(
     protected: bool,
     remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
-    if !is_valid_single_entry_name(pending_spool_name)
-        || !is_valid_single_entry_name(pending_drops_name)
-        || pending_spool_name.eq_ignore_ascii_case(pending_drops_name)
+    claim_spool_pinned_with_lock_check(
+        &WinClaimRequest {
+            source_dir,
+            state_dir,
+            lock_wait,
+            pending_spool_name,
+            pending_drops_name,
+            protected,
+            remove_empty_after_claim,
+        },
+        check_windows_foreign_daemon_lock,
+    )
+}
+
+fn claim_spool_pinned_with_lock_check<F>(
+    req: &WinClaimRequest<'_>,
+    is_foreign_daemon_lock: F,
+) -> Result<bool, PeerError>
+where
+    F: FnOnce(&File, &File) -> Result<bool, PeerError>,
+{
+    if !is_valid_single_entry_name(req.pending_spool_name)
+        || !is_valid_single_entry_name(req.pending_drops_name)
+        || req
+            .pending_spool_name
+            .eq_ignore_ascii_case(req.pending_drops_name)
     {
         return Err(PeerError::PathUnsafe(
             "pending spool entry names must be distinct single filenames".to_string(),
         ));
     }
 
-    let src_handle = match open_nofollow_dir_pinned(source_dir) {
+    let src_handle = match open_nofollow_dir_pinned(req.source_dir) {
         Ok(handle) => handle,
         Err(PeerError::PathNotFound(_)) => return Ok(false),
         Err(err) => return Err(err),
     };
-    let src_pre = verify_pinned_dir_handle(&src_handle, source_dir, "spool source")?;
-    let dst_handle = open_nofollow_dir_pinned(state_dir)?;
-    let dst_pre = verify_pinned_dir_handle(&dst_handle, state_dir, "spool destination")?;
+    let src_pre = verify_pinned_dir_handle(&src_handle, req.source_dir, "spool source")?;
+    let dst_handle = open_nofollow_dir_pinned(req.state_dir)?;
+    let dst_pre = verify_pinned_dir_handle(&dst_handle, req.state_dir, "spool destination")?;
 
-    let can_reap = remove_empty_after_claim
-        && source_dir != state_dir
+    let can_reap = req.remove_empty_after_claim
+        && req.source_dir != req.state_dir
         && !src_pre
             .final_nt_path
             .eq_ignore_ascii_case(&dst_pre.final_nt_path);
 
-    let spool = source_dir.join(HOOK_OFFLINE_SPOOL_FILE);
+    let spool = req.source_dir.join(HOOK_OFFLINE_SPOOL_FILE);
     let spool_preexists = precheck_required_regular_file(&spool)?;
-    if !spool_preexists && (!can_reap || !bucket_has_only_lock_or_empty(source_dir)) {
+    let lock_path = req.source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
+    let has_protected_lock = req.protected && fs::symlink_metadata(&lock_path).is_ok();
+    if !spool_preexists
+        && !(can_reap && bucket_has_only_lock_or_empty(req.source_dir))
+        && !has_protected_lock
+    {
         return Ok(false);
     }
-    let drops = source_dir.join(HOOK_OFFLINE_DROPS_FILE);
+    let drops = req.source_dir.join(HOOK_OFFLINE_DROPS_FILE);
     check_optional_regular_file(&drops)?;
 
-    let lock_path = source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
-    let lock_access = if can_reap {
+    let lock_access = if can_reap || req.protected {
         ClaimLockAccess::LockAndDelete
     } else {
         ClaimLockAccess::LockOnly
     };
     let missing_policy = if !spool_preexists {
         MissingLockPolicy::DoNotCreate
-    } else if protected {
+    } else if req.protected {
         MissingLockPolicy::CreateExclusiveDeletable
     } else {
         MissingLockPolicy::CreateShared
@@ -157,26 +183,36 @@ pub(crate) fn claim_spool_pinned(
         if !spool_preexists && can_reap {
             drop(dst_handle);
             drop(src_handle);
-            reap_dir_if_empty_no_lock(source_dir);
+            reap_dir_if_empty_no_lock(req.source_dir);
         }
         return Ok(false);
     };
 
+    let mut lock_acquired = false;
+    let mut foreign_daemon_lock = false;
+
     let outcome = (|| -> Result<WinClaimExit, PeerError> {
         verify_lock_handle(&opened_lock.file, &lock_path, &src_pre)?;
-        if !lock_spool_within(&opened_lock.file, lock_wait)
+        if req.protected && opened_lock.origin == ClaimLockOrigin::Existing {
+            foreign_daemon_lock = is_foreign_daemon_lock(&opened_lock.file, &src_handle)?;
+        }
+        if !spool_preexists && !can_reap && !foreign_daemon_lock {
+            return Ok(WinClaimExit::Keep(false));
+        }
+        if !lock_spool_within(&opened_lock.file, req.lock_wait)
             .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
         {
             return Ok(WinClaimExit::Keep(false));
         }
+        lock_acquired = true;
 
-        let src_post = verify_pinned_dir_handle(&src_handle, source_dir, "spool source")?;
+        let src_post = verify_pinned_dir_handle(&src_handle, req.source_dir, "spool source")?;
         if src_post != src_pre {
             return Err(PeerError::PathUnsafe(
                 "spool source identity changed while pinned".to_string(),
             ));
         }
-        let dst_post = verify_pinned_dir_handle(&dst_handle, state_dir, "spool destination")?;
+        let dst_post = verify_pinned_dir_handle(&dst_handle, req.state_dir, "spool destination")?;
         if dst_post != dst_pre {
             return Err(PeerError::PathUnsafe(
                 "spool destination identity changed while pinned".to_string(),
@@ -185,73 +221,66 @@ pub(crate) fn claim_spool_pinned(
         verify_lock_handle(&opened_lock.file, &lock_path, &src_post)?;
 
         let Some(spool_handle) =
-            open_and_verify_claim_file(&spool, &src_post, HOOK_OFFLINE_SPOOL_FILE, protected)?
+            open_and_verify_claim_file(&spool, &src_post, HOOK_OFFLINE_SPOOL_FILE, req.protected)?
         else {
-            if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+            if can_reap && bucket_has_only_lock_or_empty(req.source_dir) {
                 return Ok(WinClaimExit::ReapBucket(false));
             }
             return Ok(WinClaimExit::Keep(false));
         };
         let drops_handle =
-            open_and_verify_claim_file(&drops, &src_post, HOOK_OFFLINE_DROPS_FILE, protected)?;
+            open_and_verify_claim_file(&drops, &src_post, HOOK_OFFLINE_DROPS_FILE, req.protected)?;
 
-        check_optional_regular_file(&state_dir.join(pending_spool_name))?;
+        check_optional_regular_file(&req.state_dir.join(req.pending_spool_name))?;
         clear_stale_pending_file(
-            &state_dir.join(pending_drops_name),
+            &req.state_dir.join(req.pending_drops_name),
             &dst_post,
-            pending_drops_name,
+            req.pending_drops_name,
         )?;
 
-        if protected {
+        if req.protected {
             commit_protected_ingest_copies(
-                state_dir,
+                req.state_dir,
                 &dst_handle,
                 &dst_post,
                 &spool_handle,
                 drops_handle.as_ref(),
-                pending_spool_name,
-                pending_drops_name,
+                req.pending_spool_name,
+                req.pending_drops_name,
             )?;
         } else {
-            windows_rename_handle_into_dir(&spool_handle, &dst_handle, pending_spool_name)?;
+            windows_rename_handle_into_dir(&spool_handle, &dst_handle, req.pending_spool_name)?;
             if let Some(ref drops_file) = drops_handle {
-                windows_rename_handle_into_dir(drops_file, &dst_handle, pending_drops_name)?;
+                windows_rename_handle_into_dir(drops_file, &dst_handle, req.pending_drops_name)?;
             }
         }
         drop(drops_handle);
         drop(spool_handle);
-        if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+        if can_reap && bucket_has_only_lock_or_empty(req.source_dir) {
             return Ok(WinClaimExit::ReapBucket(true));
         }
         Ok(WinClaimExit::Keep(true))
     })();
 
-    let should_unlink_created =
-        protected && opened_lock.origin == ClaimLockOrigin::Created && opened_lock.deletable;
+    let should_unlink_lock = req.protected
+        && opened_lock.deletable
+        && (opened_lock.origin == ClaimLockOrigin::Created
+            || (lock_acquired && foreign_daemon_lock));
+    if !matches!(outcome, Ok(WinClaimExit::ReapBucket(_))) && should_unlink_lock {
+        let _ = windows_set_dispose_on_close(&opened_lock.file, FileDisposition::DeletePosix);
+    }
     match outcome {
         Ok(WinClaimExit::ReapBucket(claimed)) => {
             reap_empty_windows_bucket(
                 opened_lock.file,
                 opened_lock.deletable,
                 src_handle,
-                source_dir,
+                req.source_dir,
             );
             Ok(claimed)
         }
-        Ok(WinClaimExit::Keep(claimed)) => {
-            if should_unlink_created {
-                let _ =
-                    windows_set_dispose_on_close(&opened_lock.file, FileDisposition::DeletePosix);
-            }
-            Ok(claimed)
-        }
-        Err(err) => {
-            if should_unlink_created {
-                let _ =
-                    windows_set_dispose_on_close(&opened_lock.file, FileDisposition::DeletePosix);
-            }
-            Err(err)
-        }
+        Ok(WinClaimExit::Keep(claimed)) => Ok(claimed),
+        Err(err) => Err(err),
     }
 }
 
@@ -465,10 +494,9 @@ fn clear_stale_pending_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write as _;
-    use std::os::windows::io::AsHandle as _;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -478,12 +506,39 @@ mod tests {
         OpenNofollowAccess, create_private_dir_all, open_nofollow_dir, open_nofollow_file,
         verify_open_dir_trust, verify_open_file_trust,
     };
-    use crate::fs_open_win::open_nofollow_claim_lock;
+    use crate::fs_open_win::{open_nofollow_claim_lock, open_nofollow_reparse_delete_handle};
     use crate::hook_spool_claim::{claim_spool_dir_entries, claim_spool_dir_entries_for_bucket};
     use crate::hook_spool_fs::{
         current_spool_principal_key, ensure_protected_spool_dropbox_dir,
         prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
     };
+
+    pub(crate) fn unlink_windows_lock_file_posix(lock_path: &Path, lock: &File) {
+        let Ok(meta) = fs::symlink_metadata(lock_path) else {
+            return;
+        };
+        if is_reparse_or_symlink(&meta) || !meta.is_file() {
+            return;
+        }
+        let Ok(Some(lock_id)) = windows_lock_file_id_and_pending(lock, lock_path) else {
+            return;
+        };
+        let Ok(del_handle) = open_nofollow_reparse_delete_handle(lock_path) else {
+            let _ = fs::remove_file(lock_path);
+            return;
+        };
+        if windows_lock_file_id_and_pending(&del_handle, lock_path)
+            .ok()
+            .flatten()
+            != Some(lock_id)
+        {
+            return;
+        }
+        if windows_set_dispose_on_close(&del_handle, FileDisposition::DeletePosix).is_err() {
+            drop(del_handle);
+            let _ = fs::remove_file(lock_path);
+        }
+    }
 
     struct ScratchRoot(PathBuf);
 
@@ -1421,6 +1476,122 @@ mod tests {
         assert!(
             !err_fb.join(HOOK_OFFLINE_SPOOL_LOCK_FILE).exists(),
             "daemon-created lock must be unlinked even when Windows claim fails"
+        );
+    }
+
+    #[test]
+    fn windows_protected_claim_cleans_preexisting_daemon_owned_lock_and_preserves_busy_lock() {
+        let (_scratch, state_dir, dropbox, bucket) = setup_protected_layout("orphan-daemon-lock");
+        let pending_spool = format!("{HOOK_OFFLINE_SPOOL_FILE}.ingest");
+        let pending_drops = format!("{HOOK_OFFLINE_DROPS_FILE}.ingest");
+        let lock_path = bucket.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
+        let spool = bucket.join(HOOK_OFFLINE_SPOOL_FILE);
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded windows identities");
+
+        let simulate_foreign_daemon_lock = |lock_handle: &File, src_handle: &File| {
+            let lock_sec = query_handle_security_sddl(lock_handle.as_handle())?;
+            let src_sec = query_handle_security_sddl(src_handle.as_handle())?;
+            assert!(
+                !lock_sec.owner_sid.is_empty() && lock_sec.owner_sid == src_sec.owner_sid,
+                "live test handles should expose valid owner SIDs"
+            );
+            Ok(is_foreign_daemon_lock_owner_for(
+                grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+                "S-1-5-21-100-200-300-1001",
+                embedded,
+            ))
+        };
+
+        let make_req = |remove_empty| WinClaimRequest {
+            source_dir: &bucket,
+            state_dir: &state_dir,
+            lock_wait: Duration::ZERO,
+            pending_spool_name: &pending_spool,
+            pending_drops_name: &pending_drops,
+            protected: true,
+            remove_empty_after_claim: remove_empty,
+        };
+
+        write_protected_file(&dropbox, &lock_path, "");
+        write_protected_file(&dropbox, &spool, "{\"ts_ms\":30}\n");
+        assert!(
+            claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+                .expect("claim canonical with pre-existing daemon lock")
+        );
+        assert!(
+            !lock_path.exists(),
+            "pre-existing daemon-owned lock must be unlinked after canonical claim"
+        );
+
+        write_protected_file(&dropbox, &lock_path, "");
+        assert!(
+            !claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+                .expect("sweep canonical with orphaned daemon lock and no spool")
+        );
+        assert!(
+            !lock_path.exists(),
+            "orphaned daemon-owned lock without spool must be unlinked on canonical sweep"
+        );
+
+        write_protected_file(&dropbox, &lock_path, "");
+        let outside = state_dir.join("outside-daemon-lock-err.jsonl");
+        fs::write(&outside, "{\"ts_ms\":31}\n").expect("write outside");
+        fs::hard_link(&outside, &spool).expect("hardlink spool");
+        assert!(
+            claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+                .is_err(),
+            "hardlinked spool claim must fail"
+        );
+        assert!(
+            !lock_path.exists(),
+            "pre-existing daemon-owned lock must be unlinked even when claim errors"
+        );
+        fs::remove_file(&spool).expect("remove hardlinked spool");
+
+        write_protected_file(&dropbox, &lock_path, "");
+        write_protected_file(&dropbox, &spool, "{\"ts_ms\":32}\n");
+        let busy_lock = open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
+            .expect("open busy lock");
+        busy_lock.lock().expect("hold busy byte lock");
+        assert!(
+            !claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+                .expect("busy lock returns false without unlinking")
+        );
+        assert!(
+            lock_path.exists(),
+            "actively locked pre-existing lock must remain"
+        );
+        drop(busy_lock);
+        fs::remove_file(&lock_path).expect("remove busy lock");
+
+        let no_delete_lock = open_nofollow_claim_lock(&lock_path).expect("open no-delete lock");
+        assert!(
+            claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+                .expect("non-deletable sharing conflict claims without failing DeletePosix")
+        );
+        assert!(
+            lock_path.exists(),
+            "non-deletable handle must leave lock untouched"
+        );
+        drop(no_delete_lock);
+        fs::remove_file(&lock_path).expect("remove no-delete lock");
+
+        write_protected_file(&dropbox, &lock_path, "");
+        assert!(
+            !claim_spool_dir_entries_for_bucket(
+                &bucket,
+                &state_dir,
+                Duration::ZERO,
+                &pending_spool,
+                &pending_drops,
+                true,
+                false,
+            )
+            .expect("empty canonical with user lock returns false")
+        );
+        assert!(
+            lock_path.exists(),
+            "pre-existing user-owned lock without spool must be preserved"
         );
     }
 }

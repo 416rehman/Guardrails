@@ -18,8 +18,9 @@ use crate::win_acl::{
 };
 use crate::win_acl_sddl::{
     SDDL_ACE_FIELDS, ace_grants_write, ace_has_flag, is_broad_sddl_trustee,
-    is_declared_guardrails_service_sid_for, is_trusted_guardrails_service_principal_for,
-    is_valid_sddl_sid, parse_owner_sddl_token, sddl_ace_bodies,
+    is_bucket_privileged_trustee_for, is_declared_guardrails_service_sid_for,
+    is_trusted_guardrails_service_principal_for, is_valid_sddl_sid, parse_owner_sddl_token,
+    sddl_ace_bodies,
 };
 use crate::win_peer::current_process_sid;
 use crate::win_tcb_trust::{ByHandleFileInformation, GetFileInformationByHandle};
@@ -310,10 +311,6 @@ pub(crate) fn verify_windows_dropbox_dir_acl(
         return Err(PeerError::PathForeign);
     }
     validate_dropbox_dir_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, Some(&caller_sid))
-}
-
-fn is_bucket_privileged_trustee_for(sid: &str, identities: &DeclaredWindowsIdentities) -> bool {
-    matches!(sid, "S-1-5-32-544" | "BA") || identities.is_trusted_service_sid(sid)
 }
 
 fn is_allowed_bucket_owner_for(

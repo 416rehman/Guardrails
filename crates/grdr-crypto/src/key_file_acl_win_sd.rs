@@ -6,13 +6,22 @@
 use std::path::Path;
 use std::ptr::null_mut;
 
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HLOCAL};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    ACL, GetSecurityDescriptorDacl, GetSecurityDescriptorLength, GetSecurityDescriptorOwner,
-    IsValidSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID, SE_SELF_RELATIVE,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorLength,
+    GetSecurityDescriptorOwner, IsValidSecurityDescriptor, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_SELF_RELATIVE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
 };
 
 use crate::CryptoError;
 use crate::key_file_acl::KeyFileScope;
+use crate::key_file_acl_win::{LocalFreeGuard, Win32OpenSpec, open_win32_handle};
 use crate::key_file_acl_win_sec::{
     current_token_principal, validate_raw_sid_bounds, verify_security_descriptor_handles,
 };
@@ -183,6 +192,81 @@ pub fn verify_win32_security_descriptor(
     }
     let principal = current_token_principal()?;
     verify_security_descriptor_handles(sd_ptr, owner_sid, dacl, label, scope, &principal)
+}
+
+/// Verifies an existing directory handle's attributes, owner SID, and protected DACL.
+pub(crate) fn verify_private_dir_windows(
+    dir: &Path,
+    scope: KeyFileScope,
+) -> Result<(), CryptoError> {
+    let Some(guard) = open_win32_handle(
+        dir,
+        Win32OpenSpec {
+            access: READ_CONTROL,
+            share_mode: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            sa: None,
+            disposition: OPEN_EXISTING,
+            flags: FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            missing_returns_none: false,
+            access_denied_msg: "access denied opening directory",
+        },
+    )?
+    else {
+        return Err(CryptoError::Io(format!(
+            "directory {} disappeared",
+            dir.display()
+        )));
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    #[allow(
+        unsafe_code,
+        reason = "Inspect open directory handle attributes atomically without path TOCTOU."
+    )]
+    // SAFETY: guard.0 is a valid open directory HANDLE and info is stack storage.
+    let info_ok = unsafe { GetFileInformationByHandle(guard.0, &mut info) };
+    if info_ok == 0 {
+        return Err(CryptoError::Io(format!(
+            "GetFileInformationByHandle failed for {}",
+            dir.display()
+        )));
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+    {
+        return Err(CryptoError::InsecurePermissions(format!(
+            "refusing symlink, reparse point, or non-directory {}",
+            dir.display()
+        )));
+    }
+    let principal = current_token_principal()?;
+    let mut owner_sid: PSID = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd_ptr: PSECURITY_DESCRIPTOR = null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Query owner SID and DACL directly on the open directory handle."
+    )]
+    // SAFETY: guard.0 is open and out-pointers live on stack; sd_ptr is freed by LocalFreeGuard.
+    let sec_err = unsafe {
+        GetSecurityInfo(
+            guard.0,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner_sid,
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd_ptr,
+        )
+    };
+    if sec_err != ERROR_SUCCESS || sd_ptr.is_null() {
+        return Err(CryptoError::InsecurePermissions(format!(
+            "failed inspecting security descriptor on {} (error {sec_err})",
+            dir.display()
+        )));
+    }
+    let _sd_guard = LocalFreeGuard(sd_ptr as HLOCAL);
+    verify_security_descriptor_handles(sd_ptr, owner_sid, dacl, dir, scope, &principal)
 }
 
 #[cfg(test)]
