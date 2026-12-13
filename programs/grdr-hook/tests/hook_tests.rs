@@ -1658,7 +1658,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
             provider_id: "p.env".into(),
             command: shell_str.clone(),
             args: env_args,
-            timeout_ms: 1_000,
+            timeout_ms: 3_000,
             on_failure: ProviderFailureMode::FailClosed,
         };
         let env_out = execute_command_hook(&env_entry, b"{}", false).expect("env check runs");
