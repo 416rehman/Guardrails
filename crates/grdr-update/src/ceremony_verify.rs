@@ -130,7 +130,11 @@ fn verify_own_signer(req: &SignDraftRequest<'_>) -> Result<(), UpdateError> {
 }
 
 fn verify_root_shape(draft: &RootDraft) -> Result<(), UpdateError> {
-    if draft.root.keys.len() != draft.contributions.len() {
+    let expected_keys = draft
+        .contributions
+        .len()
+        .saturating_add(draft.online_keys.len());
+    if draft.root.keys.len() != expected_keys {
         return Err(UpdateError::MixAndMatchDetected(
             "draft root key count does not match its contributions".into(),
         ));
@@ -149,6 +153,7 @@ fn verify_root_shape(draft: &RootDraft) -> Result<(), UpdateError> {
             )));
         }
     }
+    crate::ceremony_online::verify_draft_online_keys(draft)?;
     if draft.root.root_kind == TufRootKind::Project {
         check_project_root_separation(&draft.root)?;
         let expected_roles = project_roles(&draft.contributions)?;

@@ -40,3 +40,4 @@ workspace = true
 
 [dev-dependencies]
 grdr-model = { workspace = true, features = ["testkit"] }
+prost = { workspace = true }

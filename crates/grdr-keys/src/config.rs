@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Keys back end selection from server settings. With nothing configured the server uses a
-//! `local` root key file in its data directory, created on first start.
+//! `local` root key file at the path its state layout names, created on first start.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use grdr_ports::{KeyError, KeyPort};
+use grdr_ports::{KeyBackendKind, KeyError, KeyPort};
 use grdr_schema::limits::ServerKeysLimits;
 
 use crate::aws_kms::AwsKms;
@@ -21,8 +21,8 @@ use crate::gcp_rest::GcpRestKms;
 use crate::local::{LocalRootKeys, LocalRootSource};
 use crate::openbao::OpenBaoTransit;
 use crate::openbao_http::{HttpTransit, OpenBaoEndpoint};
+use crate::pkcs11::{Pkcs11Endpoint, Pkcs11Helper};
 
-const DEFAULT_ROOT_KEY_FILE: &str = "root.key";
 const DEFAULT_TRANSIT_MOUNT: &str = "transit";
 const CREDENTIALS_DIRECTORY_ENV: &str = "CREDENTIALS_DIRECTORY";
 
@@ -30,7 +30,8 @@ const CREDENTIALS_DIRECTORY_ENV: &str = "CREDENTIALS_DIRECTORY";
 #[serde(tag = "backend", rename_all = "snake_case", deny_unknown_fields)]
 pub enum KeyBackendConfig {
     Local {
-        /// Root key file; defaults to `root.key` in the server data directory.
+        /// Root key file; defaults to the file the caller names (`root.key` in the server's
+        /// state directory).
         #[serde(default)]
         key_file: Option<PathBuf>,
         /// Name of a systemd credential holding the root key file instead (TPM-sealed).
@@ -51,6 +52,11 @@ pub enum KeyBackendConfig {
         #[serde(default)]
         client_identity_file: Option<PathBuf>,
     },
+    /// A hardware security module, reached through the `grdr-keys-pkcs11` helper.
+    Pkcs11 {
+        /// The helper's Unix socket.
+        socket: PathBuf,
+    },
     /// An AWS KMS key. The region comes from the ARN and credentials from the AWS SDK's
     /// default chain.
     AwsKms {
@@ -70,6 +76,12 @@ pub enum KeyBackendConfig {
     },
 }
 
+#[derive(Clone, Copy)]
+enum LocalRootOpenMode {
+    CreateIfMissing,
+    ExistingOnly,
+}
+
 impl Default for KeyBackendConfig {
     fn default() -> Self {
         Self::Local {
@@ -79,10 +91,53 @@ impl Default for KeyBackendConfig {
     }
 }
 
+impl KeyBackendConfig {
+    #[must_use]
+    pub const fn backend_kind(&self) -> KeyBackendKind {
+        match self {
+            Self::Local { .. } => KeyBackendKind::Local,
+            Self::OpenbaoTransit { .. } => KeyBackendKind::OpenbaoTransit,
+            Self::Pkcs11 { .. } => KeyBackendKind::Pkcs11,
+            Self::AwsKms { .. } => KeyBackendKind::AwsKms,
+            Self::GcpKms { .. } => KeyBackendKind::GcpKms,
+        }
+    }
+}
+
+/// Opens the configured back end, creating `default_root_key_file` when using a new `local`
+/// file.
 pub fn open_key_port(
     config: &KeyBackendConfig,
-    data_dir: &Path,
+    default_root_key_file: &Path,
     limits: &ServerKeysLimits,
+) -> Result<Arc<dyn KeyPort>, KeyError> {
+    open_key_port_with_mode(
+        config,
+        default_root_key_file,
+        limits,
+        LocalRootOpenMode::CreateIfMissing,
+    )
+}
+
+/// Opens an already-initialized Keys back end without creating a new `local` root key file.
+pub fn open_existing_key_port(
+    config: &KeyBackendConfig,
+    default_root_key_file: &Path,
+    limits: &ServerKeysLimits,
+) -> Result<Arc<dyn KeyPort>, KeyError> {
+    open_key_port_with_mode(
+        config,
+        default_root_key_file,
+        limits,
+        LocalRootOpenMode::ExistingOnly,
+    )
+}
+
+fn open_key_port_with_mode(
+    config: &KeyBackendConfig,
+    default_root_key_file: &Path,
+    limits: &ServerKeysLimits,
+    local_mode: LocalRootOpenMode,
 ) -> Result<Arc<dyn KeyPort>, KeyError> {
     match config {
         KeyBackendConfig::Local {
@@ -98,12 +153,17 @@ pub fn open_key_port(
                 }
                 (_, Some(name)) => LocalRootSource::Credential(credential_path(name)?),
                 (Some(path), None) => LocalRootSource::File(path.clone()),
-                (None, None) => LocalRootSource::File(data_dir.join(DEFAULT_ROOT_KEY_FILE)),
+                (None, None) => LocalRootSource::File(default_root_key_file.to_path_buf()),
             };
-            Ok(Arc::new(LocalRootKeys::open(
-                source,
-                limits.max_root_key_versions,
-            )?))
+            let port = match local_mode {
+                LocalRootOpenMode::CreateIfMissing => {
+                    LocalRootKeys::open(source, limits.max_root_key_versions)?
+                }
+                LocalRootOpenMode::ExistingOnly => {
+                    LocalRootKeys::open_existing(source, limits.max_root_key_versions)?
+                }
+            };
+            Ok(Arc::new(port))
         }
         KeyBackendConfig::OpenbaoTransit {
             address,
@@ -128,6 +188,14 @@ pub fn open_key_port(
             let port = OpenBaoTransit::new(transport, namespace.as_deref(), mount, key_name)?;
             port.verify()?;
             Ok(Arc::new(port))
+        }
+        KeyBackendConfig::Pkcs11 { socket } => {
+            Ok(Arc::new(Pkcs11Helper::connect(Pkcs11Endpoint {
+                socket: socket.clone(),
+                request_timeout_ms: limits.kms_request_timeout_ms,
+                max_frame_bytes: usize::try_from(limits.kms_max_response_bytes)
+                    .unwrap_or(usize::MAX),
+            })?))
         }
         KeyBackendConfig::AwsKms { key_arn, endpoint } => {
             let api = AwsSdkKms::new(key_arn, endpoint.as_ref(), limits)?;
@@ -182,6 +250,16 @@ mod tests {
         let unknown =
             serde_json::from_str::<KeyBackendConfig>(r#"{"backend":"local","key_fiel":"/x"}"#);
         assert!(unknown.is_err());
+        let hsm: KeyBackendConfig =
+            serde_json::from_str(r#"{"backend":"pkcs11","socket":"/run/grdr/keys/pkcs11.sock"}"#)
+                .unwrap();
+        assert_eq!(
+            hsm,
+            KeyBackendConfig::Pkcs11 {
+                socket: "/run/grdr/keys/pkcs11.sock".into()
+            }
+        );
+        assert_eq!(hsm.backend_kind(), KeyBackendKind::Pkcs11);
     }
 
     #[test]

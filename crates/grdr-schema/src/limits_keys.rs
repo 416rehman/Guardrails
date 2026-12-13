@@ -28,6 +28,8 @@ pub(crate) const KEYS_KEYS: &[&str] = &[
     "kms_connect_timeout_ms",
     "kms_request_timeout_ms",
     "kms_max_response_bytes",
+    "max_deployment_id_bytes",
+    "max_deployment_key_set_bytes",
     "kms_rotation_timeout_s",
     "kms_rotation_poll_ms",
 ];
@@ -51,6 +53,8 @@ pub struct ServerKeysLimits {
     pub kms_connect_timeout_ms: u64,
     pub kms_request_timeout_ms: u64,
     pub kms_max_response_bytes: u64,
+    pub max_deployment_id_bytes: u64,
+    pub max_deployment_key_set_bytes: u64,
     pub kms_rotation_timeout_s: u64,
     pub kms_rotation_poll_ms: u64,
 }
@@ -75,6 +79,8 @@ pub(crate) fn parse_keys(sections: &SectionMap<'_>) -> Result<ServerKeysLimits, 
         kms_connect_timeout_ms: req_u64(sections, s, "kms_connect_timeout_ms")?,
         kms_request_timeout_ms: req_u64(sections, s, "kms_request_timeout_ms")?,
         kms_max_response_bytes: req_u64(sections, s, "kms_max_response_bytes")?,
+        max_deployment_id_bytes: req_u64(sections, s, "max_deployment_id_bytes")?,
+        max_deployment_key_set_bytes: req_u64(sections, s, "max_deployment_key_set_bytes")?,
         kms_rotation_timeout_s: req_u64(sections, s, "kms_rotation_timeout_s")?,
         kms_rotation_poll_ms: req_u64(sections, s, "kms_rotation_poll_ms")?,
     })
@@ -156,6 +162,18 @@ pub(crate) fn validate_keys(k: &ServerKeysLimits) -> Result<(), LimitsError> {
             "kms_max_response_bytes",
             k.kms_max_response_bytes,
             1_024,
+            1_048_576,
+        ),
+        (
+            "max_deployment_id_bytes",
+            k.max_deployment_id_bytes,
+            16,
+            4_096,
+        ),
+        (
+            "max_deployment_key_set_bytes",
+            k.max_deployment_key_set_bytes,
+            4_096,
             1_048_576,
         ),
         (

@@ -184,7 +184,7 @@ async fn handle_base_url<C: ProxyDecisionClient + 'static>(
         Err(err) => return denial_403(&ProxyError::Sr39Rejected(err.to_string())),
     };
 
-    let receipt = match state.decision_client.decide(&attempt).await {
+    let receipt = match state.decide_action(&attempt).await {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };

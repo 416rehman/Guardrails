@@ -99,26 +99,14 @@ pub fn default_data_dir() -> PathBuf {
     {
         return PathBuf::from(env_dir);
     }
-    #[cfg(windows)]
-    {
-        if detect_install_profile() != InstallProfile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join("Guardrails").join("data");
-        }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
-    }
-    #[cfg(not(windows))]
-    {
-        if detect_install_profile() != InstallProfile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home).join(".local/state/guardrails/data");
-        }
-        PathBuf::from("/var/lib/guardrails")
-    }
+    let active = if detect_install_profile() == InstallProfile::Protected {
+        grdr_wire::peer_auth::Profile::Protected
+    } else {
+        grdr_wire::peer_auth::Profile::User
+    };
+    grdr_wire::data_dirs::data_dirs(active)
+        .map(|dirs| dirs.data_dir)
+        .unwrap_or_default()
 }
 
 pub fn load_local_receipts(data_dir: &Path) -> Result<Vec<DecisionReceipt>, String> {

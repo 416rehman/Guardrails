@@ -385,17 +385,12 @@ async fn mediate_single_relay_rpc<C: ProxyDecisionClient + 'static>(
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
             attempt.provenance = ProvenanceSource::Mediated;
             attempt.summary = sanitize_untrusted_text(&attempt.summary);
-            let receipt = st
-                .state
-                .decision_client
-                .decide(&attempt)
-                .await
-                .map_err(|e| {
-                    io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!("GRDR-PROXY-0003: McpRelay SSE request policy failed closed: {e}"),
-                    )
-                })?;
+            let receipt = st.state.decide_action(&attempt).await.map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("GRDR-PROXY-0003: McpRelay SSE request policy failed closed: {e}"),
+                )
+            })?;
             if receipt.verdict != Verdict::Allow {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
