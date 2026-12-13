@@ -26,8 +26,22 @@ use crate::supervisor::{RestartSpec, SupervisedChild};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionOrigin {
     Interactive,
+    SupervisedProxy,
     BuiltInSensor,
     ExternalSensor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub started_at_ticks: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SupervisedProxyIdentity {
+    #[default]
+    Inactive,
+    Running(ProcessIdentity),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +101,7 @@ pub enum LocalAccess {
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
     pub local_access: LocalAccess,
+    pub decide_origin: DecisionOrigin,
 }
 
 pub struct ChildSlot {
@@ -320,5 +335,22 @@ impl ChildSlot {
             retry_not_before_s: 0,
             last_ladder_rung: LadderRung::Normal,
         }
+    }
+}
+
+impl SupervisedProxyIdentity {
+    #[must_use]
+    pub fn matches(self, pid: Option<u32>, started_at_ticks: Option<u64>) -> bool {
+        let (Some(pid), Some(started_at_ticks)) = (pid, started_at_ticks) else {
+            return false;
+        };
+        if pid == 0 || started_at_ticks == 0 {
+            return false;
+        }
+        matches!(
+            self,
+            Self::Running(ident)
+                if ident.pid == pid && ident.started_at_ticks == started_at_ticks
+        )
     }
 }
