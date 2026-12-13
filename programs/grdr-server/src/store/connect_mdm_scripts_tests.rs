@@ -148,13 +148,22 @@ fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
         "the macOS package installs its programs outside {macos_bin}"
     );
     let wix = read("wix/Package.wxs");
+    let wix_gen = read("wix/generate-services-wxi.mjs");
+    let win_services = read("windows/grdr-services.json");
+    let cli_exe = format!("{}.exe", brand.namespace);
     assert!(
-        wix.contains(&format!(
-            "<Directory Id=\"INSTALLDIR\" Name=\"{}\">",
-            brand.windows_program_dir
-        )) && wix.contains(&format!(
-            "<Directory Id=\"BinDir\" Name=\"{PACKAGE_BIN_DIR}\" />"
-        )),
+        wix.contains("<StandardDirectory Id=\"ProgramFiles64Folder\">")
+            && wix.contains("<Directory Id=\"INSTALLDIR\" Name=\"$(var.WindowsProgramDir)\">")
+            && wix.contains(&format!(
+                "<Directory Id=\"BinDir\" Name=\"{PACKAGE_BIN_DIR}\" />"
+            ))
+            && wix.contains(&format!(r"$(var.BinDir)\{cli_exe}"))
+            && wix_gen.contains(r#"requireBrandField(osId, "os_identity", "windows_program_dir")"#)
+            && wix_gen.contains(r#"wixDefine("WindowsProgramDir", windowsProgramDir)"#)
+            && win_services.contains(&format!(
+                r#""program_dir": "%ProgramFiles%\\{}""#,
+                brand.windows_program_dir
+            )),
         "the MSI installs its programs outside {}",
         cli.windows
     );
