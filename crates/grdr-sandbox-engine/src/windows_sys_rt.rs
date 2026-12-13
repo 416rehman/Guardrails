@@ -393,7 +393,7 @@ pub(crate) fn launch_and_wait_windows_contained(
                 | MITIGATION_IMAGE_LOAD_NO_REMOTE
                 | MITIGATION_IMAGE_LOAD_NO_LOW_LABEL
                 | MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32;
-            Some(&mut child_policy_val)
+            (!is_ac).then_some(&mut child_policy_val)
         }
         WinMitigationProfile::Baseline => None,
     };

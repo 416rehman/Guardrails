@@ -316,8 +316,10 @@ pub(crate) fn spawn_windows_contained_worker(
             | MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32;
     }
 
-    let restrict_children =
-        plan.spec.active_process_limit == 1 || (is_strict && plan.spec.read_only_paths.len() <= 1);
+    // AppContainer initialization fails (0xC0000142) when combined with CHILD_PROCESS_RESTRICTED.
+    let restrict_children = !use_ac
+        && (plan.spec.active_process_limit == 1
+            || (is_strict && plan.spec.read_only_paths.len() <= 1));
     let mut child_policy_val = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     let child_policy_opt = restrict_children.then_some(&mut child_policy_val);
 

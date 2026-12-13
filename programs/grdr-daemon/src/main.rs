@@ -283,23 +283,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let listeners = ListenerGroup::new(
-        Arc::clone(&stop),
-        start_listeners(
-            profile,
-            &[
-                (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
-                (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
-                (
-                    EndpointServiceKind::SensorIngest,
-                    args.sensor_ingest_endpoint.as_deref(),
-                ),
-            ],
-            &state,
-            &stop,
-        )?,
-    );
     let is_protected = profile == Profile::Protected;
     let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
@@ -382,6 +365,24 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             slot.child = Some(child);
         }
     }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let listeners = ListenerGroup::new(
+        Arc::clone(&stop),
+        start_listeners(
+            profile,
+            &[
+                (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
+                (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
+                (
+                    EndpointServiceKind::SensorIngest,
+                    args.sensor_ingest_endpoint.as_deref(),
+                ),
+            ],
+            &state,
+            &stop,
+        )?,
+    );
 
     let mut proxy_slot = ProxyProcessSlot::empty();
     if let Some(proxy_path) = workers.proxy {
