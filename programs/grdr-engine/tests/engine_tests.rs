@@ -2552,17 +2552,22 @@ fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_t
     ))?;
     seq = seq.saturating_add(1);
     let claimed_res = recv_engine_result(&mut chan)?;
-    assert_eq!(claimed_res.verdict, WireVerdict::Block as i32);
+    if claimed_res.verdict != WireVerdict::Block as i32 {
+        return Err(format!("expected Block for Claimed proxy, got {claimed_res:?}").into());
+    }
     let claimed_spine: grdr_model::ActionAttempt = claimed_res
         .authored_records
         .iter()
         .find(|r| r.lane == "spine" && r.record_type == "action_attempt")
         .and_then(|r| serde_json::from_slice(&r.payload).ok())
         .ok_or("missing Claimed Spine record")?;
-    assert_eq!(
-        claimed_spine.provenance,
-        grdr_model::ProvenanceSource::Claimed
-    );
+    if claimed_spine.provenance != grdr_model::ProvenanceSource::Claimed {
+        return Err(format!(
+            "expected Claimed provenance, got {:?}",
+            claimed_spine.provenance
+        )
+        .into());
+    }
 
     // 2. Proxy + Unspecified defaults fail-closed to Unverified (never Mediated).
     chan.send_frame(WireFrame::with_payload(
@@ -2587,17 +2592,22 @@ fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_t
     ))?;
     seq = seq.saturating_add(1);
     let unspec_res = recv_engine_result(&mut chan)?;
-    assert_eq!(unspec_res.verdict, WireVerdict::Block as i32);
+    if unspec_res.verdict != WireVerdict::Block as i32 {
+        return Err(format!("expected Block for Unspecified proxy, got {unspec_res:?}").into());
+    }
     let unspec_spine: grdr_model::ActionAttempt = unspec_res
         .authored_records
         .iter()
         .find(|r| r.lane == "spine" && r.record_type == "action_attempt")
         .and_then(|r| serde_json::from_slice(&r.payload).ok())
         .ok_or("missing Unspecified Spine record")?;
-    assert_eq!(
-        unspec_spine.provenance,
-        grdr_model::ProvenanceSource::Unverified
-    );
+    if unspec_spine.provenance != grdr_model::ProvenanceSource::Unverified {
+        return Err(format!(
+            "expected Unverified provenance, got {:?}",
+            unspec_spine.provenance
+        )
+        .into());
+    }
 
     // 3. Proxy + Mediated satisfies tenant.verified -> Allow and Spine records Mediated.
     chan.send_frame(WireFrame::with_payload(
@@ -2621,17 +2631,22 @@ fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_t
         }),
     ))?;
     let mediated_res = recv_engine_result(&mut chan)?;
-    assert_eq!(mediated_res.verdict, WireVerdict::Allow as i32);
+    if mediated_res.verdict != WireVerdict::Allow as i32 {
+        return Err(format!("expected Allow for Mediated proxy, got {mediated_res:?}").into());
+    }
     let mediated_spine: grdr_model::ActionAttempt = mediated_res
         .authored_records
         .iter()
         .find(|r| r.lane == "spine" && r.record_type == "action_attempt")
         .and_then(|r| serde_json::from_slice(&r.payload).ok())
         .ok_or("missing Mediated Spine record")?;
-    assert_eq!(
-        mediated_spine.provenance,
-        grdr_model::ProvenanceSource::Mediated
-    );
+    if mediated_spine.provenance != grdr_model::ProvenanceSource::Mediated {
+        return Err(format!(
+            "expected Mediated provenance, got {:?}",
+            mediated_spine.provenance
+        )
+        .into());
+    }
 
     Ok(())
 }

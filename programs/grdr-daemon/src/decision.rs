@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use grdr_model::ApprovalGrade;
 use grdr_wire::messages::{
     DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
-    WireControlPoint, WireProvenanceSource, WireVerdict,
+    WireProvenanceSource, WireVerdict,
 };
 
 use crate::decision_outcome::{EngineMiss, resolve_outcome};
@@ -421,7 +421,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use grdr_model::{ControlPoint, InstallProfile, ProvenanceSource};
-    use grdr_wire::messages::WireActionClass;
+    use grdr_wire::messages::{WireActionClass, WireControlPoint};
 
     use super::*;
     use crate::decision_outcome::EngineOutcome;
