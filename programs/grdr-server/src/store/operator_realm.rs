@@ -474,7 +474,7 @@ mod tests {
             .await
             .err()
             .expect("conflict exhausts cas_attempts");
-        assert_eq!(err.grdr_code, CODE_STORE_IO);
+        assert_eq!(err.reason(), "STORE_IO");
         assert_eq!(exhausted_calls.load(Ordering::Relaxed), 2);
     }
 }
