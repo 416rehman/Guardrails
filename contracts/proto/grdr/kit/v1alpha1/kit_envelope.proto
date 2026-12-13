@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Verdict-free telemetry kit envelope and actor/process identity messages (docs/design/26, ADR-0058).
+syntax = "proto3";
+
+package grdr.kit.v1alpha1;
+
+import "google/protobuf/timestamp.proto";
+import "grdr/common/v1alpha1/enums.proto";
+import "grdr/common/v1alpha1/ids.proto";
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/redaction.proto";
+import "grdr/event/v1alpha1/envelope.proto";
+
+// Shared telemetry kit event header omitting tenant, lane, epoch, integrity chain, and verdict fields.
+message KitEnvelope {
+  // Unique event identifier for deduplication and stream correlation (evt_...).
+  string event_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Published schema revision number governing payload semantics (D-71).
+  uint32 schema_rev = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Guardrails telemetry kit semantic version string (for example "0.1.0").
+  string kit_version = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Vendor-keyed HMAC-SHA256 pseudonym identifying the endpoint host (P8).
+  string host_pseudonym = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // UTC wall-clock observation timestamp.
+  google.protobuf.Timestamp observed_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Endpoint monotonic clock reading in nanoseconds.
+  uint64 monotonic_ns = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Monotonic per-stream sequence number; gaps are reported explicitly through KitHealth.
+  uint64 seq = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Originating control point, transport channel, and observation provenance.
+  grdr.event.v1alpha1.Source source = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective P8 capture ceiling applied before queuing this event.
+  grdr.common.v1alpha1.CaptureLevel capture_level = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Explicit redaction metadata recording withheld commitment classes and field paths (P9).
+  grdr.common.v1alpha1.Redaction redaction = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Agent, session-lineage, and OS process identity attached to every KitEvent.
+message KitIdentity {
+  // Catalogued or vendor-declared agent type identifier (agt_...).
+  string agent_type_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Concrete observed agent instance identifier (agi_...).
+  string agent_instance_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Nested session identifier stack ordered root-to-leaf (ses_...).
+  repeated string session_stack = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active harness tool call identifier when the observation occurs inside a tool call (tc_...).
+  optional string tool_call_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operating system process identifier when observed by host sensors or hooks.
+  optional uint32 pid = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operating system parent process identifier when observed.
+  optional uint32 parent_pid = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Normalised executable binary reference when observed.
+  grdr.common.v1alpha1.ExecutableRef executable = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Vendor-keyed HMAC-SHA256 pseudonym of the initiating OS or harness user, if observed.
+  optional string user_pseudonym = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Top-level telemetry kit event wrapper pairing envelope, identity, and typed payload (docs/design/26).
+syntax = "proto3";
+
+package grdr.kit.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/kit/v1alpha1/kit_envelope.proto";
+import "grdr/kit/v1alpha1/kit_payload.proto";
+
+// Output-only telemetry kit event delivered to integrating security vendors (ADR-0058).
+message KitEvent {
+  // Verdict-free header envelope with host pseudonym, clock, source, capture level, and redaction.
+  KitEnvelope envelope = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Attributed agent, session stack, and operating system process identity.
+  KitIdentity identity = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Typed observation or kit health payload; verdict, finding, and assurance records are absent by construction.
+  oneof payload {
+    // AI coding agent installation or live process discovered on the endpoint.
+    AgentDetected agent_detected = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Monitored agent exited, expired, or disappeared from discovery.
+    AgentRemoved agent_removed = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Agent execution session opened.
+    SessionStarted session_started = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Agent execution session closed or terminated.
+    SessionEnded session_ended = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Prompt submitted by a user or harness turn toward a model endpoint.
+    PromptSubmitted prompt_submitted = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Harness tool invocation or process execution activity.
+    ToolCall tool_call = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Model Context Protocol server method invocation or tool call.
+    McpCall mcp_call = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Filesystem read, write, create, delete, rename, or permission change.
+    FileAccess file_access = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Secret locator access metadata without exposing secret values.
+    SecretAccess secret_access = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Outbound network socket, DNS lookup, HTTP request, or LLM API egress.
+    NetworkEgress network_egress = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Telemetry source availability gap or subscriber queue overflow accounting record.
+    KitHealth kit_health = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  }
+  reserved 900 to 999;
+}

@@ -48,6 +48,7 @@ const REQUIRED_FILES = [
   "deploy/packaging/systemd/grdr-local.socket",
   "deploy/packaging/systemd/grdr-server.service",
   "deploy/packaging/systemd/user/grdr-daemon.service",
+  "deploy/packaging/homebrew/grdr.rb.in",
   "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
   "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist",
   "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist",
