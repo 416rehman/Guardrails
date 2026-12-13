@@ -250,6 +250,7 @@ impl DaemonState {
             &packs,
             &prior_rules,
             &forced_deny_rule_ids,
+            crate::child_loop::engine_required(profile),
             epoch,
             now_ts.as_second(),
             &state_dir,
@@ -402,6 +403,7 @@ impl DaemonState {
             &guard.packs,
             &guard.prior_floor_rules,
             &guard.forced_deny_rule_ids,
+            crate::child_loop::engine_required(guard.install_profile),
             guard.epoch,
             now_ts.as_second(),
             &guard.state_dir,
@@ -805,6 +807,7 @@ mod tests {
                 now_wall(),
                 crate::dir_guard::default_principal(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .expect_err("SafeRecovery must reject interactive Ask even with approval=None");
             assert!(ask_err.contains("GRDR-DAEM-0012"), "{ask_err}");

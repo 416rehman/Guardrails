@@ -8,16 +8,21 @@ mod brand_windows;
 pub mod capture;
 pub mod cedar;
 pub mod codes;
+pub mod defaults;
+mod defaults_parse;
+pub mod defaults_types;
 pub mod json_scan;
 pub mod limits;
 mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;
+mod limits_docs;
 mod limits_egress;
 mod limits_federation;
 mod limits_hook;
 mod limits_ipc;
 mod limits_keys;
+mod limits_linux_sensor;
 mod limits_local_identity;
 mod limits_mcp;
 mod limits_model;
@@ -36,9 +41,12 @@ mod limits_validate;
 mod limits_validate_endpoint;
 mod limits_validate_enrolment;
 mod limits_validate_outbox;
+mod limits_validate_seccheck;
 mod limits_validate_windows;
 pub mod registry;
 pub mod special_actions;
+pub mod tokens;
+pub mod windows_services;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,6 +64,14 @@ pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml}
 pub use brand_windows::{
     BrandWindowsIdentity, WfpRuleNames, WindowsDisplayStrings, load_embedded_brand_windows,
     parse_brand_windows_toml,
+};
+pub use tokens::{
+    is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
+    max_deployment_id_bytes,
+};
+pub use windows_services::{
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
+    WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
