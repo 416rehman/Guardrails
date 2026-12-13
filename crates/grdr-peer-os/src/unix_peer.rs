@@ -15,6 +15,8 @@ pub use crate::unix_path::{
 
 use crate::PeerError;
 pub use crate::unix_peer_hold::UnixPeerHold;
+#[cfg(unix)]
+pub use crate::unix_peer_ids::read_unix_socket_peer_ids;
 
 /// When the peer connected. Linux compares the peer start against `boot_uptime_ms`; macOS
 /// measures the peer's age on the Mach continuous clock and expresses its start relative to

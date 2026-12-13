@@ -94,6 +94,7 @@ programs/grdr-run/**
 programs/grdr-wsl-plugin/**
 programs/grdr-wsl-guest/**
 programs/grdr-amsi/**
+programs/grdr-keys-pkcs11/**
 programs/grdr-server/src/auth.rs
 programs/grdr-server/src/outbox*.rs
 programs/grdr-server/src/federation/**
