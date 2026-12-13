@@ -55,6 +55,8 @@ offline_ingest_records_per_pass = 4096
 max_frame_bytes = 1048576
 connect_timeout_ms = 500
 read_timeout_ms = 1500
+# Peer-handshake deadline for a newly spawned helper process, including cold binary load.
+child_startup_timeout_ms = 15000
 command_hold_max_ms = 1000
 # Decisions the daemon queues for one helper before it refuses more as busy.
 child_queue_max = 64
@@ -65,6 +67,9 @@ child_required_queue_max = 64
 child_hang_factor = 3
 # Flow-control frames the daemon skips while it waits for one helper reply.
 child_credit_skip_max = 16
+# Largest single decision field (target, command line, working directory, summary, tool name).
+# A larger field is refused with a coded Block, never shortened; four whole fields fit one frame.
+decide_field_max_bytes = 262144
 # Bounded backoff and retry cap before supervision restarts an engine that keeps missing bundles.
 bundle_resend_initial_backoff_ms = 1000
 bundle_resend_max_backoff_ms = 30000
@@ -221,7 +226,6 @@ erasure_cancel_window_days = 30
 payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90
-structural_default_retention_days = 184
 
 [server.preflight]
 backup_max_age_hours = 24

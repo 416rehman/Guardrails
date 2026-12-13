@@ -21,11 +21,6 @@ ceilings:
 presets:
   - preset: default
     clause_id: "default (D-51 baseline)"
-    content_days: 30
-    activity_days: 184
-    decision_days: 396
-    audit_days: 396
-    hot_days: 30
     legal_basis: "Security monitoring baseline (D-51)"
     requires_recorded_basis: false
   - preset: eu-ai-act-deployer

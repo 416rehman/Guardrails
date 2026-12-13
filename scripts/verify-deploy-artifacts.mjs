@@ -48,6 +48,7 @@ const REQUIRED_FILES = [
   "deploy/packaging/systemd/grdr-local.socket",
   "deploy/packaging/systemd/grdr-server.service",
   "deploy/packaging/systemd/user/grdr-daemon.service",
+  "deploy/packaging/homebrew/grdr.rb.in",
   "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
   "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist",
   "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist",
@@ -206,7 +207,7 @@ brand = tomls["contracts/interface/brand/brand.toml"]
 assert brand["schema"] == "grdr.brand.v1alpha1"
 assert brand["identity"]["namespace"] == "grdr"
 assert brand["legal"]["copyright_holder"] == "The Guardrails ADR Authors"
-assert brand["os_identity"]["windows_msi_upgrade_code"] in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
+assert "$(var.WindowsMsiUpgradeCode)" in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
 
 limits = tomls["contracts/limits.toml"]
 for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
@@ -766,8 +767,8 @@ function checkPackagingUnits(errors) {
     errors.push("deploy/packaging/systemd/grdr-local.socket: must enforce SocketMode=0660, SocketGroup=grdr, and FileDescriptorName=local");
   }
   const sysusers = readRel("deploy/packaging/systemd/sysusers.d/grdr.conf");
-  if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || sysusers.includes("grdr-server")) {
-    errors.push("deploy/packaging/systemd/sysusers.d/grdr.conf: must define grdr and grdr-engine only");
+  if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || !sysusers.includes("u grdr-uplink") || sysusers.includes("grdr-server")) {
+    errors.push("deploy/packaging/systemd/sysusers.d/grdr.conf: must define grdr, grdr-engine, and grdr-uplink only");
   }
   const sysusersServer = readRel("deploy/packaging/systemd/sysusers.d/grdr-server.conf");
   if (!sysusersServer.includes("u grdr-server") || sysusersServer.includes("grdr-engine")) {
@@ -795,6 +796,21 @@ function checkPackagingUnits(errors) {
   const wxs = readRel("deploy/packaging/wix/Package.wxs");
   if (!wxs.includes('Hidden="yes"') || wxs.includes("MsiHiddenProperties") || !wxs.includes("Administrators")) {
     errors.push("deploy/packaging/wix/Package.wxs: missing Hidden properties, no duplicate MsiHiddenProperties, or DataDir ACLs");
+  }
+  if (!/<Environment\b[^>]*Name="PATH"[^>]*Value="\[BinDir\]"[^>]*System="yes"/.test(wxs)) {
+    errors.push('deploy/packaging/wix/Package.wxs: missing machine PATH Environment element for [BinDir]');
+  }
+  const decl = JSON.parse(readRel("deploy/packaging/windows/grdr-services.json"));
+  const wxsServiceInstallCount = (wxs.match(/<ServiceInstall\b/g) || []).length;
+  const wxsServiceSidCount = (wxs.match(/<ServiceConfig\b[^>]*ServiceSid=/g) || []).length;
+  if (wxsServiceInstallCount !== decl.services.length || wxsServiceSidCount !== decl.services.length) {
+    errors.push("deploy/packaging/wix/Package.wxs: ServiceInstall and ServiceConfig ServiceSid count must match grdr-services.json");
+  }
+  if (/\b(?:Account|Name|User|ServiceSid)="(?:LocalSystem|NT SERVICE\\|grdr-daemon|grdr-engine|grdr-uplink|grdr-proxy|restricted|unrestricted)/.test(wxs)
+    || /worker-service-aces\.wxi/.test(wxs)
+    || wxs.includes('Name="Guardrails ADR"')
+    || wxs.includes('Manufacturer="Loonaro"')) {
+    errors.push("deploy/packaging/wix/Package.wxs: must derive service names, accounts, SID types, brand metadata, and per-service ACEs from generated .wxi");
   }
   if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
     errors.push('deploy/packaging/wix/Package.wxs: Feature Core must require Level="1" AllowAbsent="no"');

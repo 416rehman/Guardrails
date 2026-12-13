@@ -265,12 +265,7 @@ fn apply_protected_key_dacl(
     if scope != KeyFileScope::Protected {
         return Ok(());
     }
-    let sddl = grdr_crypto::protected_key_sddl_for_current_principal().map_err(|err| {
-        DeviceKeyError::StoreFailed {
-            detail: format!("build CNG protected key DACL SDDL: {err}"),
-        }
-    })?;
-    let sddl_w = encode_wide_nul(&sddl)?;
+    let sddl_w = encode_wide_nul("D:P(A;;FA;;;SY)(A;;FA;;;BA)")?;
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     #[allow(
         unsafe_code,

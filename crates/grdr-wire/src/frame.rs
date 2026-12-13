@@ -219,6 +219,17 @@ impl WireFrame {
     }
 }
 
+/// Bytes a channel may add to a frame when it stamps it for sending (sequence number and credit
+/// delta), so a size check made before sending holds after it.
+pub const SEND_STAMP_SLACK_BYTES: usize = 32;
+
+/// Whether `frame` still fits `max_frame_bytes` once the channel stamps it for sending. A frame
+/// that does not is refused as one oversized request, before it can fail a channel.
+#[must_use]
+pub fn fits_after_send_stamp(frame: &WireFrame, max_frame_bytes: usize) -> bool {
+    frame.encoded_len().saturating_add(SEND_STAMP_SLACK_BYTES) <= max_frame_bytes
+}
+
 pub fn embedded_max_frame_bytes() -> Result<usize, IpcFrameError> {
     Ok(embedded_limits()?.max_frame_bytes)
 }
