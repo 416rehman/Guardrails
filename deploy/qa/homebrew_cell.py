@@ -29,6 +29,7 @@ import release_tools as rt  # noqa: E402
 
 DEFAULT_CMD_TIMEOUT_S = 300.0
 SMOKE_ZSTD_LEVEL = 1
+ZSTD_UNZSTD_REL = pathlib.Path("opt") / "zstd" / "bin" / "unzstd"
 BREW_ENV = {
     "HOMEBREW_NO_AUTO_UPDATE": "1",
     "HOMEBREW_NO_INSTALL_CLEANUP": "1",
@@ -190,14 +191,8 @@ def _run(
         merged_env.update(env)
     try:
         proc = subprocess.run(
-            cmd,
-            env=merged_env,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
+            cmd, env=merged_env, cwd=cwd, stdin=subprocess.DEVNULL,
+            text=True, capture_output=True, timeout=timeout_s, check=False,
         )
     except subprocess.TimeoutExpired as exc:
         stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
@@ -213,11 +208,7 @@ def _run(
 
 
 def _run_brew_step(
-    label: str,
-    cmd: list[str],
-    *,
-    env: dict[str, str],
-    timeout_s: float = DEFAULT_CMD_TIMEOUT_S,
+    label: str, cmd: list[str], *, env: dict[str, str], timeout_s: float = DEFAULT_CMD_TIMEOUT_S,
 ) -> subprocess.CompletedProcess[str]:
     print(f"[homebrew-cell] -> {label}", flush=True)
     t0 = time.monotonic()
@@ -227,13 +218,34 @@ def _run_brew_step(
 
 
 def _brew_install_cmd(formula_ref: str, brew_prefix: pathlib.Path) -> list[str]:
-    # Homebrew dropped Intel macOS bottles; when zstd is already present in
-    # the brew prefix, skip dependency resolution so brew install does not
-    # rebuild cmake and zstd from source while UnpackStrategy::Zstd still
-    # extracts the .tar.zst archive using opt/zstd/bin/unzstd.
-    if (brew_prefix / "opt" / "zstd" / "bin" / "unzstd").is_file():
+    # Skip unbottled Intel dep upgrades when zstd is already in the brew prefix.
+    if (brew_prefix / ZSTD_UNZSTD_REL).is_file():
         return ["brew", "install", "--ignore-dependencies", formula_ref]
     return ["brew", "install", formula_ref]
+
+
+def _run_brew_test_step(
+    formula_ref: str, brew_prefix: pathlib.Path, cli_name: str, version: str, test_dir: pathlib.Path, *, env: dict[str, str], run_fn: Any = _run,
+) -> None:
+    print("[homebrew-cell] -> brew test", flush=True)
+    t0 = time.monotonic()
+    proc = run_fn(["brew", "test", formula_ref], env=env, check=False)
+    if proc.returncode != 0:
+        if "has outdated test dependencies:" not in f"{proc.stdout}\n{proc.stderr}" or not (brew_prefix / ZSTD_UNZSTD_REL).is_file():
+            raise RuntimeError(f"command failed ({proc.returncode}): brew test {formula_ref}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        # Unbottled Intel runners ship older zstd/lz4/xz; run the formula CLI checks directly.
+        print("[homebrew-cell] brew test blocked by outdated unbottled deps; running CLI checks", flush=True)
+        test_dir.mkdir(parents=True, exist_ok=True)
+        cli = str(brew_prefix / "bin" / cli_name)
+        cli_env = {"HOME": str(test_dir), "USERPROFILE": str(test_dir), "XDG_STATE_HOME": str(test_dir / "state"), "XDG_DATA_HOME": str(test_dir / "data")}
+        ver = run_fn([cli, "--version"], env=cli_env, cwd=test_dir)
+        if version not in ver.stdout:
+            raise AssertionError(f"{cli} --version missing {version!r}: {ver.stdout!r}")
+        doc = run_fn([cli, "doctor", "--json", "--profile", "user"], env=cli_env, cwd=test_dir, check=False)
+        data = json.loads(doc.stdout).get("data", {}) if doc.returncode == 1 else {}
+        if doc.returncode != 1 or not str(data.get("schema_version", "")).endswith(".doctor.v1") or data.get("install_profile") != "user":
+            raise AssertionError(f"unexpected doctor test result (rc={doc.returncode}): {doc.stdout}\n{doc.stderr}")
+    print(f"[homebrew-cell] ok brew test ({time.monotonic() - t0:.1f}s)", flush=True)
 
 
 def trust_ephemeral_formula(
@@ -411,7 +423,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
                     f"command -v {hook_bin_name} resolved to {hook_path}, expected under {brew_prefix / 'bin'}"
                 )
 
-            _run_brew_step("brew test", ["brew", "test", formula_ref], env=brew_env)
+            _run_brew_test_step(formula_ref, brew_prefix, ns, version, tmp_path / "brew-test", env=brew_env)
 
             doctor_cwd = tmp_path / "doctor-cwd"
             doctor_cwd.mkdir(exist_ok=True)

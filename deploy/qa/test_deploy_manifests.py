@@ -1476,6 +1476,93 @@ class DeployManifestTests(unittest.TestCase):
                 ["brew", "install", "--ignore-dependencies", "416rehman/guardrails/grdr"],
             )
 
+            pass_calls: list[list[str]] = []
+
+            def fake_brew_test_pass(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+                del env, check
+                pass_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+            hc._run_brew_test_step(
+                "416rehman/guardrails/grdr",
+                brew_prefix,
+                "grdr",
+                "0.4.2",
+                tmp_path / "brew-test-pass",
+                env={"CI": "1"},
+                run_fn=fake_brew_test_pass,
+            )
+            self.assertEqual(pass_calls, [["brew", "test", "416rehman/guardrails/grdr"]])
+
+            fallback_calls: list[tuple[list[str], object]] = []
+
+            def fake_brew_test_outdated_deps(
+                cmd: list[str],
+                *,
+                env: dict[str, str] | None = None,
+                cwd: object = None,
+                check: bool = True,
+            ):
+                del env, check
+                fallback_calls.append((cmd, cwd))
+                if cmd[:2] == ["brew", "test"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "Error: grdr has outdated test dependencies: lz4 xz zstd")
+                if cmd[-1] == "--version":
+                    return subprocess.CompletedProcess(cmd, 0, "grdr 0.4.2\n", "")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    json.dumps({"data": {"schema_version": "grdr.doctor.v1", "install_profile": "user"}}),
+                    "",
+                )
+
+            test_dir = tmp_path / "brew-test-fallback"
+            hc._run_brew_test_step(
+                "416rehman/guardrails/grdr",
+                brew_prefix,
+                "grdr",
+                "0.4.2",
+                test_dir,
+                env={"CI": "1"},
+                run_fn=fake_brew_test_outdated_deps,
+            )
+            expected_cli = str(brew_prefix / "bin" / "grdr")
+            self.assertEqual(
+                fallback_calls,
+                [
+                    (["brew", "test", "416rehman/guardrails/grdr"], None),
+                    ([expected_cli, "--version"], test_dir),
+                    ([expected_cli, "doctor", "--json", "--profile", "user"], test_dir),
+                ],
+            )
+
+            def fake_brew_test_real_failure(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+                del env, check
+                return subprocess.CompletedProcess(cmd, 1, "", "Error: assertion failed in formula test")
+
+            with self.assertRaisesRegex(RuntimeError, "brew test 416rehman/guardrails/grdr"):
+                hc._run_brew_test_step(
+                    "416rehman/guardrails/grdr",
+                    brew_prefix,
+                    "grdr",
+                    "0.4.2",
+                    tmp_path / "brew-test-fail",
+                    env={"CI": "1"},
+                    run_fn=fake_brew_test_real_failure,
+                )
+
+            unzstd_bin.unlink()
+            with self.assertRaisesRegex(RuntimeError, "brew test 416rehman/guardrails/grdr"):
+                hc._run_brew_test_step(
+                    "416rehman/guardrails/grdr",
+                    brew_prefix,
+                    "grdr",
+                    "0.4.2",
+                    tmp_path / "brew-test-no-zstd",
+                    env={"CI": "1"},
+                    run_fn=fake_brew_test_outdated_deps,
+                )
+
     def test_user_install_templates_and_systemd_containers(self) -> None:
         install_tpl = (ROOT / "deploy/packaging/user-install/install.sh.in").read_text("utf-8")
         self.assertTrue(install_tpl.startswith("#!/bin/sh\n"))
