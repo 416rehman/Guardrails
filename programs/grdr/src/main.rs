@@ -48,6 +48,7 @@ mod uninstall_host;
 mod uninstall_plan;
 mod uninstall_restore;
 mod version;
+mod version_install;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
