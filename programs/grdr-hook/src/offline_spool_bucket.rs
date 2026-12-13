@@ -168,7 +168,31 @@ mod tests {
         let temp_hijack_data = std::env::temp_dir().join("hijack-data");
         let temp_hijack_state = std::env::temp_dir().join("hijack-state");
 
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        {
+            let mac_env = DirEnv {
+                home: Some(PathBuf::from("/Users/isolated-grdr-user")),
+                data_dir_override: Some(temp_hijack_data),
+                state_dir_override: Some(temp_hijack_state),
+                ..DirEnv::default()
+            };
+            let resolved = resolve_user_pointer_state_dir(PlatformKind::MacOs, &mac_env)
+                .expect("macOS pointer state dir");
+            assert!(
+                resolved.starts_with(Path::new("/Users/isolated-grdr-user")),
+                "expected /Users-rooted path, got {}",
+                resolved.display()
+            );
+            assert!(
+                resolved
+                    .to_string_lossy()
+                    .contains("Library/Application Support"),
+                "expected Library/Application Support in path, got {}",
+                resolved.display()
+            );
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             let unix_env = DirEnv {
                 home: Some(PathBuf::from("/home/isolated-grdr-user")),
@@ -176,12 +200,17 @@ mod tests {
                 state_dir_override: Some(temp_hijack_state),
                 ..DirEnv::default()
             };
-            let resolved_unix = resolve_user_pointer_state_dir(PlatformKind::Linux, &unix_env)
+            let resolved = resolve_user_pointer_state_dir(PlatformKind::Linux, &unix_env)
                 .expect("unix pointer state dir");
             assert!(
-                resolved_unix.starts_with(Path::new("/home/isolated-grdr-user")),
+                resolved.starts_with(Path::new("/home/isolated-grdr-user")),
                 "expected home-rooted path, got {}",
-                resolved_unix.display()
+                resolved.display()
+            );
+            assert!(
+                resolved.to_string_lossy().contains(".local/state"),
+                "expected .local/state in path, got {}",
+                resolved.display()
             );
         }
 
