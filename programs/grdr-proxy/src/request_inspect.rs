@@ -332,7 +332,7 @@ pub(crate) async fn enforce_a2a_push_webhook_if_present<C: ProxyDecisionClient +
         provenance: ProvenanceSource::Mediated,
         ..Default::default()
     };
-    let receipt = state.decision_client.decide(&webhook_attempt).await?;
+    let receipt = state.decide_action(&webhook_attempt).await?;
     if receipt.verdict != Verdict::Allow {
         return Err(ProxyError::PolicyDenied(format!(
             "GRDR-PROXY-0003: A2A push_webhook_url `{host}` denied by egress policy ({})",

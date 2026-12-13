@@ -21,6 +21,7 @@ use crate::gcp_rest::GcpRestKms;
 use crate::local::{LocalRootKeys, LocalRootSource};
 use crate::openbao::OpenBaoTransit;
 use crate::openbao_http::{HttpTransit, OpenBaoEndpoint};
+use crate::pkcs11::{Pkcs11Endpoint, Pkcs11Helper};
 
 const DEFAULT_TRANSIT_MOUNT: &str = "transit";
 const CREDENTIALS_DIRECTORY_ENV: &str = "CREDENTIALS_DIRECTORY";
@@ -50,6 +51,11 @@ pub enum KeyBackendConfig {
         /// PEM client certificate chain and private key for OpenBao TLS certificate auth.
         #[serde(default)]
         client_identity_file: Option<PathBuf>,
+    },
+    /// A hardware security module, reached through the `grdr-keys-pkcs11` helper.
+    Pkcs11 {
+        /// The helper's Unix socket.
+        socket: PathBuf,
     },
     /// An AWS KMS key. The region comes from the ARN and credentials from the AWS SDK's
     /// default chain.
@@ -91,6 +97,7 @@ impl KeyBackendConfig {
         match self {
             Self::Local { .. } => KeyBackendKind::Local,
             Self::OpenbaoTransit { .. } => KeyBackendKind::OpenbaoTransit,
+            Self::Pkcs11 { .. } => KeyBackendKind::Pkcs11,
             Self::AwsKms { .. } => KeyBackendKind::AwsKms,
             Self::GcpKms { .. } => KeyBackendKind::GcpKms,
         }
@@ -182,6 +189,14 @@ fn open_key_port_with_mode(
             port.verify()?;
             Ok(Arc::new(port))
         }
+        KeyBackendConfig::Pkcs11 { socket } => {
+            Ok(Arc::new(Pkcs11Helper::connect(Pkcs11Endpoint {
+                socket: socket.clone(),
+                request_timeout_ms: limits.kms_request_timeout_ms,
+                max_frame_bytes: usize::try_from(limits.kms_max_response_bytes)
+                    .unwrap_or(usize::MAX),
+            })?))
+        }
         KeyBackendConfig::AwsKms { key_arn, endpoint } => {
             let api = AwsSdkKms::new(key_arn, endpoint.as_ref(), limits)?;
             let port = AwsKms::new(api, key_arn, RotationWait::from_limits(limits))?;
@@ -235,6 +250,16 @@ mod tests {
         let unknown =
             serde_json::from_str::<KeyBackendConfig>(r#"{"backend":"local","key_fiel":"/x"}"#);
         assert!(unknown.is_err());
+        let hsm: KeyBackendConfig =
+            serde_json::from_str(r#"{"backend":"pkcs11","socket":"/run/grdr/keys/pkcs11.sock"}"#)
+                .unwrap();
+        assert_eq!(
+            hsm,
+            KeyBackendConfig::Pkcs11 {
+                socket: "/run/grdr/keys/pkcs11.sock".into()
+            }
+        );
+        assert_eq!(hsm.backend_kind(), KeyBackendKind::Pkcs11);
     }
 
     #[test]

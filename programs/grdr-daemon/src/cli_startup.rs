@@ -61,7 +61,35 @@ pub(crate) fn has_protected_override(args: &Args) -> bool {
         || args.uplink_bin.is_some()
         || args.updater_bin.is_some()
         || args.proxy_bin.is_some()
+        || args.proxy_http_port.is_some()
+        || args.proxy_tunnel_port.is_some()
+        || args.proxy_control_endpoint.is_some()
         || args.infer_bin.is_some()
         || args.server.is_some()
         || args.deployment_id.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[test]
+    fn has_protected_override_rejects_proxy_overrides() {
+        let base = Args::parse_from(["grdr-daemon", "--profile", "protected"]);
+        assert!(!has_protected_override(&base));
+
+        for flag_args in [
+            ["grdr-daemon", "--proxy-http-port", "19080"].as_slice(),
+            ["grdr-daemon", "--proxy-tunnel-port", "19081"].as_slice(),
+            ["grdr-daemon", "--proxy-control-endpoint", "ctrl-ep"].as_slice(),
+        ] {
+            let parsed = Args::parse_from(flag_args);
+            assert!(
+                has_protected_override(&parsed),
+                "expected protected override rejection for {flag_args:?}"
+            );
+        }
+    }
 }
