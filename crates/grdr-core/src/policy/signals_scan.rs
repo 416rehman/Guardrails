@@ -20,7 +20,7 @@ pub(crate) fn contains_any<S: AsRef<str>>(
 }
 
 pub(crate) fn contains_path_segment(haystack: &str, segment: &str) -> bool {
-    grdr_fastpath::contains_segment_icase(haystack, segment)
+    grdr_fastpath::contains_segment_icase_lowered(haystack, segment)
 }
 
 fn has_rec_and_force_flags(args: &[&str]) -> bool {
