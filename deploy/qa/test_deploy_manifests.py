@@ -3,6 +3,7 @@
 """Manifest, packaging, container, Helm, Terraform, and QA security tests for W5-2."""
 
 import fnmatch
+import inspect
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 
@@ -1359,6 +1361,107 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("x86_64-apple-darwin", smoke_yml)
         self.assertIn("macos-26", smoke_yml)
         self.assertIn("macos-15-intel", smoke_yml)
+        self.assertIn("python3 -u -I -B deploy/qa/homebrew_cell.py", smoke_yml)
+
+    def test_homebrew_cell_timeout_noninteractive_env_and_fast_archive(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        release_dir = str(ROOT / "deploy" / "release")
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import archive_tools as at  # noqa: PLC0415
+        import component_tools as ct  # noqa: PLC0415
+        import homebrew_cell as hc  # noqa: PLC0415
+
+        self.assertEqual(
+            inspect.signature(hc.pack_local_user_archive).parameters["zstd_level"].default,
+            1,
+        )
+        self.assertEqual(
+            inspect.signature(at.write_reproducible_archive).parameters["zstd_level"].default,
+            19,
+        )
+        for key in (
+            "HOMEBREW_NO_AUTO_UPDATE",
+            "HOMEBREW_NO_INSTALL_CLEANUP",
+            "HOMEBREW_NO_ENV_HINTS",
+            "HOMEBREW_NO_ANALYTICS",
+            "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK",
+            "HOMEBREW_NO_INSTALL_UPGRADE",
+            "CI",
+        ):
+            self.assertEqual(hc.BREW_ENV.get(key), "1")
+
+        seen_run_kwargs: list[dict[str, object]] = []
+
+        def fake_subproc_ok(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_run_kwargs.append(dict(kwargs))
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        with unittest.mock.patch.object(hc.subprocess, "run", side_effect=fake_subproc_ok):
+            proc = hc._run(["brew", "--prefix"], timeout_s=42.0)
+        self.assertEqual(proc.stdout, "ok")
+        self.assertEqual(seen_run_kwargs[0]["stdin"], subprocess.DEVNULL)
+        self.assertEqual(seen_run_kwargs[0]["timeout"], 42.0)
+
+        def fake_subproc_timeout_bytes(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            del kwargs
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=12.5,
+                output=b"partial stdout",
+                stderr=b"partial stderr",
+            )
+
+        with unittest.mock.patch.object(hc.subprocess, "run", side_effect=fake_subproc_timeout_bytes):
+            with self.assertRaises(RuntimeError) as ctx:
+                hc._run(["brew", "install", "416rehman/guardrails/grdr"], timeout_s=12.5)
+        msg = str(ctx.exception)
+        self.assertIn("brew install 416rehman/guardrails/grdr", msg)
+        self.assertIn("12.5", msg)
+        self.assertIn("partial stdout", msg)
+        self.assertIn("partial stderr", msg)
+
+        cfg = ct.load_components_config(ROOT)
+        expected_bins = [
+            ct.component_filename(comp, "macos", cfg)
+            for comp in ct.components_for_os(cfg, "macos", archive="user", scope="workspace")
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            bin_dir = tmp_path / "bin"
+            out_dir = tmp_path / "out"
+            bin_dir.mkdir()
+            out_dir.mkdir()
+            for fname in expected_bins:
+                (bin_dir / fname).write_bytes(b"stub-macho")
+
+            captured_levels: list[int] = []
+
+            def fake_write_archive(
+                archive_path: pathlib.Path,
+                fmt: str,
+                top_dir: str,
+                files: list[tuple[str, pathlib.Path, int]],
+                source_date_epoch: int,
+                *,
+                zstd_level: int = 19,
+            ) -> None:
+                del fmt, top_dir, files, source_date_epoch
+                captured_levels.append(zstd_level)
+                archive_path.write_bytes(f"zstd-{zstd_level}".encode("utf-8"))
+
+            with unittest.mock.patch.object(hc.at, "write_reproducible_archive", side_effect=fake_write_archive):
+                arc_path, arc_sha, bin_names = hc.pack_local_user_archive(
+                    "x86_64-apple-darwin",
+                    "0.4.2",
+                    bin_dir,
+                    out_dir,
+                )
+            self.assertEqual(bin_names, expected_bins)
+            self.assertEqual(captured_levels, [1])
+            self.assertEqual(arc_sha, ct.sha256_file(arc_path))
 
     def test_user_install_templates_and_systemd_containers(self) -> None:
         install_tpl = (ROOT / "deploy/packaging/user-install/install.sh.in").read_text("utf-8")

@@ -8,13 +8,18 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import inspect
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
@@ -927,6 +932,93 @@ class ReleaseToolsTests(unittest.TestCase):
             uploads = at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist_dir, bundle_dir)
             self.assertIn(script_out, uploads)
             self.assertIn(bundle_dir / "install.sh.sigstore.json", uploads)
+
+    def test_write_reproducible_archive_zstd_level_and_streaming(self) -> None:
+        sig = inspect.signature(at.write_reproducible_archive)
+        zstd_param = sig.parameters["zstd_level"]
+        self.assertEqual(zstd_param.kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertEqual(zstd_param.default, 19)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src_a = tmp_path / "src_a" / "alpha"
+            src_b = tmp_path / "src_b" / "beta"
+            src_a.parent.mkdir(parents=True)
+            src_b.parent.mkdir(parents=True)
+            src_a.write_bytes(b"alpha-payload-" * 64)
+            src_b.write_bytes(b"beta-payload-" * 64)
+
+            for bad_level in (0, 20, -1, True, False, "1"):
+                with self.assertRaisesRegex(ValueError, "zstd_level"):
+                    at.write_reproducible_archive(
+                        tmp_path / "bad.tar.zst",
+                        "tar.zst",
+                        "grdr-test",
+                        [("alpha", src_a, 0o755)],
+                        1700000000,
+                        zstd_level=bad_level,  # type: ignore[arg-type]
+                    )
+
+            def fail_read_bytes(self_path: Path) -> bytes:
+                raise AssertionError(f"write_deterministic_tar must stream {self_path}, not read_bytes()")
+
+            tar_one = tmp_path / "one.tar"
+            tar_two = tmp_path / "two.tar"
+            with unittest.mock.patch.object(Path, "read_bytes", fail_read_bytes):
+                at.write_deterministic_tar(
+                    tar_one, "grdr-test", [("beta", src_b, 0o755), ("alpha", src_a, 0o755)], 1700000000
+                )
+                os.utime(src_a, (1700000100, 1700000100))
+                at.write_deterministic_tar(
+                    tar_two, "grdr-test", [("alpha", src_a, 0o755), ("beta", src_b, 0o755)], 1700000000
+                )
+            self.assertEqual(ct.sha256_file(tar_one), ct.sha256_file(tar_two))
+
+            captured_args: list[list[str]] = []
+
+            def fake_run_zstd(args: list[str], failure_label: str) -> None:
+                captured_args.append(list(args))
+                out_idx = args.index("-o") + 1
+                in_path = Path(args[out_idx - 2])
+                out_path = Path(args[out_idx])
+                if failure_label == "compress .tar.zst":
+                    level = next(a for a in args if a.startswith("-") and a[1:].isdigit())
+                    z_lvl = min(9, int(level[1:]))
+                    out_path.write_bytes(zlib.compress(in_path.read_bytes(), level=z_lvl))
+                elif failure_label == "decompress .tar.zst":
+                    out_path.write_bytes(zlib.decompress(in_path.read_bytes()))
+                else:
+                    raise AssertionError(f"unexpected zstd label: {failure_label!r}")
+
+            files = [("alpha", src_a, 0o755), ("beta", src_b, 0o755)]
+            arc_default = tmp_path / "default.tar.zst"
+            arc_fast_1 = tmp_path / "fast1.tar.zst"
+            arc_fast_2 = tmp_path / "fast2.tar.zst"
+            with unittest.mock.patch.object(at, "_run_zstd", side_effect=fake_run_zstd):
+                at.write_reproducible_archive(arc_default, "tar.zst", "grdr-test", files, 1700000000)
+                at.write_reproducible_archive(arc_fast_1, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                at.write_reproducible_archive(arc_fast_2, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                self.assertEqual(ct.sha256_file(arc_fast_1), ct.sha256_file(arc_fast_2))
+                unpacked = tmp_path / "unpacked_mock"
+                at.unpack_archive(arc_fast_1, unpacked)
+
+            self.assertIn("-19", captured_args[0])
+            self.assertIn("--threads=1", captured_args[0])
+            self.assertIn("-1", captured_args[1])
+            self.assertIn("--threads=1", captured_args[1])
+            self.assertEqual((unpacked / "grdr-test" / "alpha").read_bytes(), src_a.read_bytes())
+            self.assertEqual((unpacked / "grdr-test" / "beta").read_bytes(), src_b.read_bytes())
+
+            if shutil.which("zstd") is not None:
+                real_1 = tmp_path / "real1.tar.zst"
+                real_2 = tmp_path / "real2.tar.zst"
+                at.write_reproducible_archive(real_1, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                at.write_reproducible_archive(real_2, "tar.zst", "grdr-test", files, 1700000000, zstd_level=1)
+                self.assertEqual(ct.sha256_file(real_1), ct.sha256_file(real_2))
+                unpacked_real = tmp_path / "unpacked_real"
+                at.unpack_archive(real_1, unpacked_real)
+                self.assertEqual((unpacked_real / "grdr-test" / "alpha").read_bytes(), src_a.read_bytes())
+                self.assertEqual((unpacked_real / "grdr-test" / "beta").read_bytes(), src_b.read_bytes())
 
 
 if __name__ == "__main__":

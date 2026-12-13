@@ -271,4 +271,4 @@ jobs:
       - name: Verify Homebrew formula, brew test, brew services start/restart/stop, and uninstall
         env:
           TARGET: ${{ matrix.target }}
-        run: python3 -I -B deploy/qa/homebrew_cell.py --target "$TARGET" --profile debug
+        run: python3 -u -I -B deploy/qa/homebrew_cell.py --target "$TARGET" --profile debug

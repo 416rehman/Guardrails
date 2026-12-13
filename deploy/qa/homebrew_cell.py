@@ -27,6 +27,18 @@ import archive_tools as at  # noqa: E402
 import component_tools as ct  # noqa: E402
 import release_tools as rt  # noqa: E402
 
+DEFAULT_CMD_TIMEOUT_S = 300.0
+SMOKE_ZSTD_LEVEL = 1
+BREW_ENV = {
+    "HOMEBREW_NO_AUTO_UPDATE": "1",
+    "HOMEBREW_NO_INSTALL_CLEANUP": "1",
+    "HOMEBREW_NO_ENV_HINTS": "1",
+    "HOMEBREW_NO_ANALYTICS": "1",
+    "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK": "1",
+    "HOMEBREW_NO_INSTALL_UPGRADE": "1",
+    "CI": "1",
+}
+
 
 def detect_macos_target(explicit: str | None = None) -> tuple[str, str]:
     if explicit:
@@ -50,6 +62,7 @@ def pack_local_user_archive(
     cargo_bin_dir: pathlib.Path,
     out_dir: pathlib.Path,
     root: pathlib.Path = ROOT,
+    zstd_level: int = SMOKE_ZSTD_LEVEL,
 ) -> tuple[pathlib.Path, str, list[str]]:
     cfg = ct.load_components_config(root)
     brand = ct.load_brand_contract(root, cfg)
@@ -69,7 +82,9 @@ def pack_local_user_archive(
     )
     fmt = str(cfg["archives"]["user"]["formats"]["macos"])
     arc_path = out_dir / f"{stem}.{fmt}"
-    at.write_reproducible_archive(arc_path, fmt, stem, members, source_date_epoch=1700000000)
+    at.write_reproducible_archive(
+        arc_path, fmt, stem, members, source_date_epoch=1700000000, zstd_level=zstd_level
+    )
     digest = ct.sha256_file(arc_path)
     return arc_path, digest, installed_names
 
@@ -168,15 +183,46 @@ def _run(
     env: dict[str, str] | None = None,
     cwd: pathlib.Path | None = None,
     check: bool = True,
+    timeout_s: float = DEFAULT_CMD_TIMEOUT_S,
 ) -> subprocess.CompletedProcess[str]:
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
-    proc = subprocess.run(cmd, env=merged_env, cwd=cwd, text=True, capture_output=True, check=False)
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=merged_env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        raise RuntimeError(
+            f"command timed out after {timeout_s}s: {' '.join(cmd)}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        ) from exc
     if check and proc.returncode != 0:
         raise RuntimeError(
             f"command failed ({proc.returncode}): {' '.join(cmd)}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
+    return proc
+
+
+def _run_brew_step(
+    label: str,
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    timeout_s: float = DEFAULT_CMD_TIMEOUT_S,
+) -> subprocess.CompletedProcess[str]:
+    print(f"[homebrew-cell] -> {label}", flush=True)
+    t0 = time.monotonic()
+    proc = _run(cmd, env=env, timeout_s=timeout_s)
+    print(f"[homebrew-cell] ok {label} ({time.monotonic() - t0:.1f}s)", flush=True)
     return proc
 
 
@@ -297,11 +343,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
     target_root = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or (ROOT / "target"))
     cargo_bin_dir = target_root / triple / cargo_profile
 
-    brew_env = {
-        "HOMEBREW_NO_AUTO_UPDATE": "1",
-        "HOMEBREW_NO_INSTALL_CLEANUP": "1",
-        "HOMEBREW_NO_ENV_HINTS": "1",
-    }
+    brew_env = dict(BREW_ENV)
     brew_prefix = pathlib.Path(_run(["brew", "--prefix"], env=brew_env).stdout.strip())
     brew_repo = pathlib.Path(_run(["brew", "--repository"], env=brew_env).stdout.strip())
     tap_path = brew_repo / "Library" / "Taps" / owner / tap_dir_name
@@ -319,17 +361,24 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
+            print("[homebrew-cell] -> pack_local_user_archive", flush=True)
+            t0 = time.monotonic()
             arc_path, arc_sha, bin_names = pack_local_user_archive(triple, version, cargo_bin_dir, tmp_path)
+            arc_mb = arc_path.stat().st_size / (1024 * 1024)
+            print(
+                f"[homebrew-cell] ok pack_local_user_archive ({arc_mb:.1f} MB, {time.monotonic() - t0:.1f}s)",
+                flush=True,
+            )
             manifest = build_test_manifest(version, triple, host_arch, arc_path, arc_sha)
             manifest_path = tmp_path / "release-manifest.json"
             manifest_path.write_text(json.dumps(manifest, indent=2), "utf-8")
 
-            _run(["brew", "tap-new", "--no-git", tap_slug], env=brew_env)
+            _run_brew_step("brew tap-new", ["brew", "tap-new", "--no-git", tap_slug], env=brew_env)
             rt.render_homebrew_formula(manifest_path, formula_path)
             trusted_formula = trust_ephemeral_formula(formula_ref, env=brew_env)
 
-            _run(["brew", "style", str(formula_path)], env=brew_env)
-            _run(["brew", "audit", "--strict", "--formula", formula_ref], env=brew_env)
+            _run_brew_step("brew style", ["brew", "style", str(formula_path)], env=brew_env)
+            _run_brew_step("brew audit", ["brew", "audit", "--strict", "--formula", formula_ref], env=brew_env)
 
             cache_target = pathlib.Path(
                 _run(["brew", "--cache", "-s", formula_ref], env=brew_env).stdout.strip()
@@ -338,7 +387,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
             shutil.copy2(arc_path, cache_target)
             cached_download = cache_target
 
-            _run(["brew", "install", formula_ref], env=brew_env)
+            _run_brew_step("brew install", ["brew", "install", formula_ref], env=brew_env)
 
             for bin_name in bin_names:
                 resolved = shutil.which(bin_name, path=str(brew_prefix / "bin"))
@@ -352,31 +401,31 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
                     f"command -v {hook_bin_name} resolved to {hook_path}, expected under {brew_prefix / 'bin'}"
                 )
 
-            _run(["brew", "test", formula_ref], env=brew_env)
+            _run_brew_step("brew test", ["brew", "test", formula_ref], env=brew_env)
 
             doctor_cwd = tmp_path / "doctor-cwd"
             doctor_cwd.mkdir(exist_ok=True)
-            _run(["brew", "services", "start", formula_ref], env=brew_env)
+            _run_brew_step("brew services start", ["brew", "services", "start", formula_ref], env=brew_env)
             try:
                 pid1 = _wait_launchd_running(service_label)
-                print(f"brew services start PASS ({service_label} pid={pid1})")
+                print(f"brew services start PASS ({service_label} pid={pid1})", flush=True)
                 _wait_doctor_ready(brew_prefix / "bin" / ns, ns, service_label, cwd=doctor_cwd)
                 _verify_hook_answers(hook_path, cwd=doctor_cwd)
 
                 if (slots_dir / "slot_a.bin").exists() or (slots_dir / "slot_b.bin").exists():
                     raise AssertionError(f"managed Homebrew install must create zero A/B slot binaries in {slots_dir}")
 
-                _run(["brew", "services", "restart", formula_ref], env=brew_env)
+                _run_brew_step("brew services restart", ["brew", "services", "restart", formula_ref], env=brew_env)
                 pid2 = _wait_launchd_running(service_label)
-                print(f"brew services restart PASS ({service_label} pid={pid2})")
+                print(f"brew services restart PASS ({service_label} pid={pid2})", flush=True)
                 _wait_doctor_ready(brew_prefix / "bin" / ns, ns, service_label, cwd=doctor_cwd)
                 _verify_hook_answers(hook_path, cwd=doctor_cwd)
             except Exception:
                 _dump_daemon_logs(brew_prefix, ns)
                 raise
 
-            _run(["brew", "services", "stop", formula_ref], env=brew_env)
-            _run(["brew", "uninstall", formula_ref], env=brew_env)
+            _run_brew_step("brew services stop", ["brew", "services", "stop", formula_ref], env=brew_env)
+            _run_brew_step("brew uninstall", ["brew", "uninstall", formula_ref], env=brew_env)
 
             uid = os.getuid()
             for target in launchd_user_targets(uid, service_label):
@@ -392,7 +441,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
             if (brew_prefix / "bin" / ns).exists() or (brew_prefix / "bin" / hook_bin_name).exists():
                 raise AssertionError("Homebrew bin symlinks remained after brew uninstall")
 
-            print(f"homebrew-cell PASS ({triple}, {len(bin_names)} binaries verified)")
+            print(f"homebrew-cell PASS ({triple}, {len(bin_names)} binaries verified)", flush=True)
             return 0
     finally:
         _run(["brew", "services", "stop", formula_ref], env=brew_env, check=False)
