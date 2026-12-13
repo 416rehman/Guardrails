@@ -399,7 +399,7 @@ async fn stream_intercepted_response<C: ProxyDecisionClient + 'static>(
         Err(err) => return mitm_denial_response(&err),
     };
     if !encodings.is_empty() && (is_sse || is_aws) {
-        return mitm_denial_response(&ProxyError::Sr39Rejected(
+        return mitm_denial_response(&ProxyError::UpstreamPayloadRejected(
             "compressed SSE or AWS EventStream responses are forbidden".into(),
         ));
     }

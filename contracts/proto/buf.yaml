@@ -5,3 +5,7 @@ lint:
   use:
     - STANDARD
     - COMMENTS
+  disallow_comment_ignores: true
+breaking:
+  use:
+    - WIRE_JSON

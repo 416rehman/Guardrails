@@ -15,7 +15,7 @@ use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
 pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
-pub use crate::peer_types::decision_target;
+pub use crate::decision_target::{decision_target, resolved_decision_target};
 pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,

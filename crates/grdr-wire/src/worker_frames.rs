@@ -44,23 +44,26 @@ pub struct EngineForwardFrame {
     pub eligible_grant_ids: Vec<String>,
     #[prost(btree_map = "string, string", tag = "15")]
     pub attributes: BTreeMap<String, String>,
+    /// `Restricted`: caller working directory, used to resolve relative targets.
     #[prost(string, tag = "16")]
-    pub resolved_root_session: String,
+    pub cwd: String,
     #[prost(string, tag = "17")]
-    pub claimed_session_id: String,
+    pub resolved_root_session: String,
     #[prost(string, tag = "18")]
-    pub parent_session_id: String,
+    pub claimed_session_id: String,
     #[prost(string, tag = "19")]
+    pub parent_session_id: String,
+    #[prost(string, tag = "20")]
     pub caller_principal: String,
-    #[prost(uint32, optional, tag = "20")]
-    pub os_logon_session_id: Option<u32>,
     #[prost(uint32, optional, tag = "21")]
+    pub os_logon_session_id: Option<u32>,
+    #[prost(uint32, optional, tag = "22")]
     pub peer_pid: Option<u32>,
-    #[prost(uint64, optional, tag = "22")]
+    #[prost(uint64, optional, tag = "23")]
     pub peer_started_at_ticks: Option<u64>,
-    #[prost(string, tag = "23")]
+    #[prost(string, tag = "24")]
     pub peer_boot_id: String,
-    #[prost(bool, tag = "24")]
+    #[prost(bool, tag = "25")]
     pub session_claim_mismatch: bool,
 }
 

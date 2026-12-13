@@ -20,7 +20,7 @@ use grdr_wire::messages::{DecideRequestFrame, WireControlPoint};
 use jiff::Timestamp;
 
 use crate::catalogue_guard::{CatalogueAgentSpec, is_script_interpreter, match_agent_spec};
-use crate::runtime_loops::{discover_trusted_sibling, resolve_worker_lookup_context};
+use crate::runtime_loops::discover_trusted_worker_for_dirs;
 pub(crate) use crate::session_claims::ProcessSessionTracker;
 use crate::session_claims::check_claims_and_record;
 use crate::state::{CallerPrincipal, DaemonData};
@@ -157,11 +157,16 @@ pub(crate) fn validate_decide_control_point(
     let canon_peer =
         std::fs::canonicalize(Path::new(raw_exe)).unwrap_or_else(|_| PathBuf::from(raw_exe));
     let protected = guard.install_profile == InstallProfile::Protected;
-    let lookup = resolve_worker_lookup_context(Some(&guard.state_dir));
     let trusted_match = sibling_candidates.iter().any(|stem| {
-        discover_trusted_sibling(stem, protected, lookup.as_ref())
-            .and_then(|sib| std::fs::canonicalize(sib).ok())
-            .is_some_and(|canon_sib| canon_sib == canon_peer)
+        discover_trusted_worker_for_dirs(
+            stem,
+            protected,
+            Some(&guard.data_dir),
+            Some(&guard.state_dir),
+        )
+        .ok()
+        .and_then(|sib| std::fs::canonicalize(sib).ok())
+        .is_some_and(|canon_sib| canon_sib == canon_peer)
     });
     if !trusted_match {
         return Err(
