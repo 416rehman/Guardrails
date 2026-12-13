@@ -28,7 +28,8 @@ fn local_key_file_passes_port_kit() {
 
 #[test]
 fn openbao_transit_passes_port_kit() {
-    let port = OpenBaoTransit::new(TransitServer::new(), None, "transit", "grdr-root").unwrap();
+    let port =
+        OpenBaoTransit::new(TransitServer::new().unwrap(), None, "transit", "grdr-root").unwrap();
     assert_eq!(port.key_ref(), "openbao:root/transit/grdr-root");
     port.verify().unwrap();
     assert_key_port_contract(&port).unwrap();
@@ -42,7 +43,7 @@ fn openbao_refuses_a_transit_key_that_could_drop_or_leak_the_binding() {
         ("allow_plaintext_backup", serde_json::json!(true)),
         ("deletion_allowed", serde_json::json!(true)),
     ] {
-        let server = TransitServer::new();
+        let server = TransitServer::new().unwrap();
         server
             .key_info
             .lock()
@@ -54,19 +55,25 @@ fn openbao_refuses_a_transit_key_that_could_drop_or_leak_the_binding() {
         let err = port.verify().unwrap_err();
         assert_eq!(err.failure, KeyFailure::Invalid, "{field}");
     }
-    let port =
-        OpenBaoTransit::new(TransitServer::ignoring_aad(), None, "transit", "grdr-root").unwrap();
+    let port = OpenBaoTransit::new(
+        TransitServer::ignoring_aad().unwrap(),
+        None,
+        "transit",
+        "grdr-root",
+    )
+    .unwrap();
     assert_eq!(port.verify().unwrap_err().failure, KeyFailure::Invalid);
 }
 
 #[test]
-fn default_config_creates_a_local_root_key_in_the_data_dir() {
+fn default_config_creates_the_named_local_root_key() {
     let dir = temp_dir();
+    let key_file = dir.join("root.key");
     let limits = load_embedded_limits().unwrap().server.keys;
-    let port = open_key_port(&KeyBackendConfig::default(), &dir, &limits).unwrap();
-    assert!(dir.join("root.key").is_file());
+    let port = open_key_port(&KeyBackendConfig::default(), &key_file, &limits).unwrap();
+    assert!(key_file.is_file());
     let wrapped = port.root_wrap(&BINDING, b"secret").unwrap();
-    let reopened = open_key_port(&KeyBackendConfig::default(), &dir, &limits).unwrap();
+    let reopened = open_key_port(&KeyBackendConfig::default(), &key_file, &limits).unwrap();
     assert_eq!(reopened.key_ref(), port.key_ref());
     assert_eq!(
         reopened.root_unwrap(&BINDING, &wrapped).unwrap().expose(),
@@ -248,7 +255,9 @@ fn openbao_requires_https_off_loopback() {
         ca_cert_file: None,
         client_identity_file: None,
     };
-    let err = open_key_port(&cfg, &temp_dir(), &limits).err().unwrap();
+    let err = open_key_port(&cfg, &temp_dir().join("root.key"), &limits)
+        .err()
+        .unwrap();
     assert_eq!(err.failure, KeyFailure::Invalid);
 }
 
@@ -292,6 +301,6 @@ fn openbao_dev_server_passes_port_kit() {
         ca_cert_file: None,
         client_identity_file: None,
     };
-    let port = open_key_port(&cfg, &temp_dir(), &limits).unwrap();
+    let port = open_key_port(&cfg, &temp_dir().join("root.key"), &limits).unwrap();
     assert_key_port_contract(port.as_ref()).unwrap();
 }

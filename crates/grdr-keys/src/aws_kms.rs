@@ -193,7 +193,8 @@ impl<A: AwsKmsApi> KeyPort for AwsKms<A> {
             return Err(KeyError::unavailable(
                 "AWS KMS started rotating the key but did not finish within \
                  server.keys.kms_rotation_timeout_s.",
-                "The rotation finishes on its own in AWS KMS; rotate again once it has.",
+                "The rotation finishes on its own in AWS KMS; once it finishes, run \
+                 `grdr server keys rotate-root --rewrap-only` instead of starting another rotation.",
             ));
         }
         Ok(after.saturating_add(1))
