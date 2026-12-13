@@ -66,6 +66,14 @@ contents:
     dst: "/usr/bin/grdr-tray"
     file_info:
       mode: 0755
+  - src: "deploy/packaging/grdr.desktop"
+    dst: "/usr/share/applications/grdr.desktop"
+    file_info:
+      mode: 0644
+  - src: "deploy/packaging/grdr-tray.desktop"
+    dst: "/etc/xdg/autostart/grdr-tray.desktop"
+    file_info:
+      mode: 0644
   - src: "${GRDR_BIN_DIR}/grdr-infer"
     dst: "/usr/bin/grdr-infer"
     file_info:
