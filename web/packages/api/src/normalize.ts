@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import { enumWireValue } from "./enum_helpers";
+import {
+  ACTION_CLASS_VALUES,
+  ARTIFACT_KIND_VALUES,
+  ARTIFACT_RISK_FLAG_VALUES,
+  ARTIFACT_SCOPE_VALUES,
+  ASSURANCE_LEVEL_VALUES,
+  CONTROL_POINT_VALUES,
+  CONTROL_STRENGTH_VALUES,
+  INSTALL_PROFILE_VALUES,
+  MODE_VALUES,
+  ON_FAILURE_VALUES,
+  PROVENANCE_SOURCE_VALUES,
+  RISK_TIER_VALUES,
+  SESSION_LABEL_VALUES,
+  SPAN_KIND_VALUES,
+  TAMPER_GRADE_VALUES,
+  VERDICT_VALUES,
+  VISIBILITY_VALUES,
+} from "./enum_tables";
 import type {
   ActionAttempt,
   ActionClass,
@@ -59,66 +79,20 @@ export function boolOpt(v: unknown): boolean | null {
   return typeof v === "boolean" ? v : null;
 }
 
-export function stripEnum(raw: unknown, prefix: string, fallback: string): string {
-  if (typeof raw !== "string" || !raw) return fallback;
-  const upper = raw.toUpperCase();
-  if (upper.startsWith(prefix)) {
-    return upper.slice(prefix.length).toLowerCase();
-  }
-  return raw.toLowerCase();
-}
-
 export function normMode(v: unknown): Mode {
-  const s = stripEnum(v, "MODE_", "watch");
-  if (s === "off" || s === "watch" || s === "ask" || s === "block") return s;
-  return "watch";
+  return enumWireValue(MODE_VALUES, v, "watch") as Mode;
 }
 
 export function normVerdict(v: unknown): Verdict {
-  const s = stripEnum(v, "VERDICT_", "allow");
-  if (s === "allow" || s === "modify" || s === "step_up" || s === "defer" || s === "deny") return s;
-  return "allow";
+  return enumWireValue(VERDICT_VALUES, v, "allow") as Verdict;
 }
 
 export function normActionClass(v: unknown): ActionClass {
-  const map: Record<string, ActionClass> = {
-    exec: "exec",
-    file_read: "file.read",
-    "file.read": "file.read",
-    file_write: "file.write",
-    "file.write": "file.write",
-    file_delete: "file.delete",
-    "file.delete": "file.delete",
-    net_connect: "net.connect",
-    "net.connect": "net.connect",
-    net_request: "net.request",
-    "net.request": "net.request",
-    llm_request: "llm.request",
-    "llm.request": "llm.request",
-    mcp_connect: "mcp.connect",
-    "mcp.connect": "mcp.connect",
-    mcp_call: "mcp.call",
-    "mcp.call": "mcp.call",
-    cred_use: "cred.use",
-    "cred.use": "cred.use",
-    agent_spawn: "agent.spawn",
-    "agent.spawn": "agent.spawn",
-    config_change: "config.change",
-    "config.change": "config.change",
-    elevate: "elevate",
-    ui_act: "ui.act",
-    "ui.act": "ui.act",
-    data_flow: "data.flow",
-    "data.flow": "data.flow",
-  };
-  const s = stripEnum(v, "ACTION_CLASS_", "exec");
-  return map[s] ?? "exec";
+  return enumWireValue(ACTION_CLASS_VALUES, v, "exec") as ActionClass;
 }
 
 export function normAssurance(v: unknown): AssuranceLevel {
-  const s = stripEnum(v, "ASSURANCE_LEVEL_", "al0").toUpperCase();
-  if (s === "AL0" || s === "AL1" || s === "AL2" || s === "AL3" || s === "AL4") return s;
-  return "AL0";
+  return enumWireValue(ASSURANCE_LEVEL_VALUES, v, "al0").toUpperCase() as AssuranceLevel;
 }
 
 export function normPageInfo(raw: unknown): PageInfo {
@@ -152,10 +126,10 @@ export function normAgent(raw: RawRecord): DiscoveredAgent {
     hook_installed: Boolean(raw.hookInstalled ?? raw.hook_installed),
     mcp_count: num(raw.mcpCount ?? raw.mcp_count),
     assurance: {
-      visibility: stripEnum(a.visibility, "VISIBILITY_", "none"),
-      control: stripEnum(a.control, "CONTROL_STRENGTH_", "none").replace(/_/g, "-"),
-      on_failure: stripEnum(a.onFailure ?? a.on_failure, "ON_FAILURE_", "open"),
-      tamper: stripEnum(a.tamper, "TAMPER_GRADE_", "user"),
+      visibility: enumWireValue(VISIBILITY_VALUES, a.visibility, "none"),
+      control: enumWireValue(CONTROL_STRENGTH_VALUES, a.control, "none").replace(/_/g, "-"),
+      on_failure: enumWireValue(ON_FAILURE_VALUES, a.onFailure ?? a.on_failure, "open"),
+      tamper: enumWireValue(TAMPER_GRADE_VALUES, a.tamper, "user"),
     },
     assurance_level: normAssurance(raw.assuranceLevel ?? raw.assurance_level),
     sponsor: optStr(raw.sponsor),
@@ -175,11 +149,11 @@ export function normMcpServer(raw: RawRecord): McpServerEntry {
 }
 
 export function normArtifact(raw: RawRecord): ArtifactEntry {
-  const kind = stripEnum(raw.kind, "ARTIFACT_KIND_", "skill") as ArtifactKind;
-  const scope = stripEnum(raw.scope, "ARTIFACT_SCOPE_", "user") as ArtifactScope;
+  const kind = enumWireValue(ARTIFACT_KIND_VALUES, raw.kind, "skill") as ArtifactKind;
+  const scope = enumWireValue(ARTIFACT_SCOPE_VALUES, raw.scope, "user") as ArtifactScope;
   const rawFlags = raw.riskFlags ?? raw.risk_flags;
   const flags = (Array.isArray(rawFlags) ? rawFlags : []).map((f: unknown) =>
-    stripEnum(f, "ARTIFACT_RISK_FLAG_", "unpinned-digest").replace(/_/g, "-"),
+    enumWireValue(ARTIFACT_RISK_FLAG_VALUES, f, "unpinned_digest").replace(/_/g, "-"),
   ) as ArtifactRiskFlag[];
   return {
     id: str(raw.id),
@@ -207,7 +181,11 @@ export function normDevice(raw: RawRecord): Device {
     hostname: str(raw.hostname),
     os: str(raw.os),
     arch: str(raw.arch),
-    install_profile: stripEnum(raw.installProfile ?? raw.install_profile, "INSTALL_PROFILE_", "user") as InstallProfile,
+    install_profile: enumWireValue(
+      INSTALL_PROFILE_VALUES,
+      raw.installProfile ?? raw.install_profile,
+      "user",
+    ) as InstallProfile,
     daemon_version: str(raw.daemonVersion ?? raw.daemon_version),
     online: Boolean(raw.online),
     hook_effective: Boolean(raw.hookEffective ?? raw.hook_effective),
@@ -239,22 +217,14 @@ export function normSession(raw: RawRecord): SessionSummary {
     watch_hits: num(raw.watchHits ?? raw.watch_hits),
     assurance_level: normAssurance(raw.assuranceLevel ?? raw.assurance_level),
     labels: (Array.isArray(rawLabels) ? rawLabels : []).map(
-      (l: unknown) => stripEnum(l, "SESSION_LABEL_", "credential_accessed") as SessionLabel,
+      (l: unknown) =>
+        enumWireValue(SESSION_LABEL_VALUES, l, "credential_accessed") as SessionLabel,
     ),
   };
 }
 
 function normProvenance(raw: unknown): ProvenanceSource {
-  const value = stripEnum(raw, "PROVENANCE_SOURCE_", "unverified");
-  switch (value) {
-    case "claimed":
-    case "observed":
-    case "mediated":
-    case "reconciled":
-      return value;
-    default:
-      return "unverified";
-  }
+  return enumWireValue(PROVENANCE_SOURCE_VALUES, raw, "unverified") as ProvenanceSource;
 }
 
 export function normAttempt(raw: RawRecord): ActionAttempt {
@@ -265,7 +235,11 @@ export function normAttempt(raw: RawRecord): ActionAttempt {
     device_name: str(raw.deviceName ?? raw.device_name),
     agent_name: str(raw.agentName ?? raw.agent_name),
     action_class: normActionClass(raw.actionClass ?? raw.action_class),
-    control_point: stripEnum(raw.controlPoint ?? raw.control_point, "CONTROL_POINT_", "hook").replace(/_/g, "-"),
+    control_point: enumWireValue(
+      CONTROL_POINT_VALUES,
+      raw.controlPoint ?? raw.control_point,
+      "hook",
+    ).replace(/_/g, "-"),
     target: str(raw.target),
     summary: str(raw.summary),
     timestamp: str(raw.timestamp),
@@ -274,7 +248,7 @@ export function normAttempt(raw: RawRecord): ActionAttempt {
     turn_index: num(raw.turnIndex ?? raw.turn_index, 1),
     span_id: optStr(raw.spanId ?? raw.span_id),
     parent_span_id: optStr(raw.parentSpanId ?? raw.parent_span_id),
-    span_kind: stripEnum(raw.spanKind ?? raw.span_kind, "SPAN_KIND_", "execute_tool") as SpanKind,
+    span_kind: enumWireValue(SPAN_KIND_VALUES, raw.spanKind ?? raw.span_kind, "execute_tool") as SpanKind,
     duration_ms: num(raw.durationMs ?? raw.duration_ms),
     provenance: normProvenance(raw.provenance),
     secondary_actions: recArr(raw.secondaryActions ?? raw.secondary_actions).map((s) => ({
@@ -297,7 +271,11 @@ export function normReceipt(raw: RawRecord): DecisionReceipt {
     device_id: str(raw.deviceId ?? raw.device_id),
     agent_name: str(raw.agentName ?? raw.agent_name),
     action_class: normActionClass(raw.actionClass ?? raw.action_class),
-    control_point: stripEnum(raw.controlPoint ?? raw.control_point, "CONTROL_POINT_", "hook").replace(/_/g, "-"),
+    control_point: enumWireValue(
+      CONTROL_POINT_VALUES,
+      raw.controlPoint ?? raw.control_point,
+      "hook",
+    ).replace(/_/g, "-"),
     target: str(raw.target),
     verdict: normVerdict(raw.verdict),
     would_be: wb ? normVerdict(wb) : null,
@@ -346,7 +324,7 @@ export function normUser(raw: RawRecord): UserProfile {
     watch_count: num(raw.watchCount ?? raw.watch_count),
     finding_count: num(raw.findingCount ?? raw.finding_count),
     risk_score: num(raw.riskScore ?? raw.risk_score),
-    risk_tier: stripEnum(raw.riskTier ?? raw.risk_tier, "RISK_TIER_", "low") as RiskTier,
+    risk_tier: enumWireValue(RISK_TIER_VALUES, raw.riskTier ?? raw.risk_tier, "low") as RiskTier,
     risk_factors: recArr(raw.riskFactors ?? raw.risk_factors).map(
       (f): UserRiskFactor => ({
         code: str(f.code),

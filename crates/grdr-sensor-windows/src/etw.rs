@@ -12,12 +12,9 @@ use grdr_model::{
 use crate::WindowsSensorError;
 use crate::etw_tamper::{lineage_event_finding, user_mode_identity_finding};
 
-pub const ETW_SESSION_NAME: &str = "Grdr-Sensor-Trace";
-pub const MAX_OS_ETW_SESSIONS: u32 = 64;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EtwProviderKind {
+pub enum EtwDecoderId {
     KernelProcess,
     KernelNetwork,
     KernelFile,
@@ -32,27 +29,6 @@ pub enum EtwProviderKind {
 pub enum EtwProvenanceGrade {
     ObservedKernel,
     ObservedUser,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EtwProviderSpec {
-    pub kind: EtwProviderKind,
-    pub provider_name: String,
-    pub provider_guid: String,
-    pub grade: EtwProvenanceGrade,
-    pub agent_lineage_only: bool,
-    /// The payload carries the emitting process id, which must equal the header's.
-    pub carries_claimed_pid: bool,
-    /// `MatchAnyKeyword` the session enables the provider with: the union of the keywords
-    /// the manifest says Guardrails consumes.
-    pub match_any_keyword: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EtwSessionDescriptor {
-    pub session_name: String,
-    pub max_os_sessions_limit: u32,
-    pub providers: Vec<EtwProviderSpec>,
 }
 
 /// What an event says about the process that emitted it. `Missing` means the provider is
@@ -80,7 +56,9 @@ pub enum LineageStanding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawEtwRecord {
-    pub provider: EtwProviderKind,
+    pub provider: EtwDecoderId,
+    pub grade: EtwProvenanceGrade,
+    pub agent_lineage_only: bool,
     pub event_id: u16,
     pub kernel_header_pid: u32,
     pub claimed_pid: ClaimedPid,
@@ -137,25 +115,7 @@ pub trait EtwSource: Send {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoopEtwSource;
-
-impl EtwProviderKind {
-    pub const fn grade(self) -> EtwProvenanceGrade {
-        match self {
-            Self::KernelProcess
-            | Self::KernelNetwork
-            | Self::KernelFile
-            | Self::KernelRegistry
-            | Self::WfpDrop => EtwProvenanceGrade::ObservedKernel,
-            Self::DnsClient | Self::PowerShellScriptBlock => EtwProvenanceGrade::ObservedUser,
-        }
-    }
-
-    pub const fn agent_lineage_only(self) -> bool {
-        !matches!(self, Self::KernelProcess | Self::KernelRegistry)
-    }
-
+impl EtwDecoderId {
     pub const fn action_class(self) -> ActionClass {
         match self {
             Self::KernelProcess => ActionClass::Exec,
@@ -199,34 +159,12 @@ impl EtwDegradation {
     }
 }
 
-impl EtwSource for NoopEtwSource {
-    fn session_name(&self) -> &str {
-        ETW_SESSION_NAME
-    }
-
-    fn poll_records(
-        &mut self,
-        _max_records: usize,
-    ) -> Result<Vec<RawEtwRecord>, WindowsSensorError> {
-        Ok(Vec::new())
-    }
-}
-
-/// The sensor's ETW session with the providers of the embedded manifest.
-pub fn default_etw_session_descriptor() -> Result<EtwSessionDescriptor, WindowsSensorError> {
-    Ok(EtwSessionDescriptor {
-        session_name: ETW_SESSION_NAME.into(),
-        max_os_sessions_limit: MAX_OS_ETW_SESSIONS,
-        providers: crate::etw_manifest::manifest_providers()?,
-    })
-}
-
 pub fn normalize_etw_record(
     record: &RawEtwRecord,
     device_id: &str,
     device_name: &str,
 ) -> EtwNormalizationOutcome {
-    if record.provider.agent_lineage_only() && !record.lineage.is_member() {
+    if record.agent_lineage_only && !record.lineage.is_member() {
         return EtwNormalizationOutcome::DroppedOutOfInterest;
     }
     if let Some(finding) = user_mode_identity_finding(record, device_id, device_name) {
@@ -249,10 +187,7 @@ pub fn normalize_etw_record(
         target: record.target.clone(),
         summary: format!(
             "ETW {:?} ({:?}) pid={} ppid={}",
-            record.provider,
-            record.provider.grade(),
-            record.kernel_header_pid,
-            record.parent_pid
+            record.provider, record.grade, record.kernel_header_pid, record.parent_pid
         ),
         timestamp: record.timestamp,
         ..Default::default()
@@ -306,7 +241,7 @@ pub fn etw_degradation_finding(
             degradation.callback_panics,
             degradation.lineage_saturations
         ),
-        target: ETW_SESSION_NAME.into(),
+        target: session_id.into(),
         detected_at,
     }
 }
@@ -328,7 +263,9 @@ mod tests {
     fn rejects_spoofed_powershell_and_dns_client_etw_events_with_tamper_finding() {
         let ts = Timestamp::from_second(1_700_000_000).unwrap();
         let spoof_ps = RawEtwRecord {
-            provider: EtwProviderKind::PowerShellScriptBlock,
+            provider: EtwDecoderId::PowerShellScriptBlock,
+            grade: EtwProvenanceGrade::ObservedUser,
+            agent_lineage_only: true,
             event_id: 4104,
             kernel_header_pid: 9999,
             claimed_pid: ClaimedPid::Claimed(4100),
@@ -346,7 +283,9 @@ mod tests {
         ));
 
         let spoof_dns = RawEtwRecord {
-            provider: EtwProviderKind::DnsClient,
+            provider: EtwDecoderId::DnsClient,
+            grade: EtwProvenanceGrade::ObservedUser,
+            agent_lineage_only: true,
             event_id: 3008,
             kernel_header_pid: 9999,
             claimed_pid: ClaimedPid::Claimed(4100),
@@ -364,7 +303,9 @@ mod tests {
         ));
 
         let reg_non_lineage = RawEtwRecord {
-            provider: EtwProviderKind::KernelRegistry,
+            provider: EtwDecoderId::KernelRegistry,
+            grade: EtwProvenanceGrade::ObservedKernel,
+            agent_lineage_only: false,
             event_id: 1,
             kernel_header_pid: 555,
             claimed_pid: ClaimedPid::NotCarried,
@@ -384,7 +325,9 @@ mod tests {
 
     fn dns_record(claimed_pid: ClaimedPid) -> RawEtwRecord {
         RawEtwRecord {
-            provider: EtwProviderKind::DnsClient,
+            provider: EtwDecoderId::DnsClient,
+            grade: EtwProvenanceGrade::ObservedUser,
+            agent_lineage_only: true,
             event_id: 3008,
             kernel_header_pid: 4100,
             claimed_pid,
@@ -440,7 +383,9 @@ mod tests {
     #[test]
     fn parent_spoofed_process_start_keeps_the_attempt_and_raises_a_finding() {
         let mut record = dns_record(ClaimedPid::Claimed(4100));
-        record.provider = EtwProviderKind::KernelProcess;
+        record.provider = EtwDecoderId::KernelProcess;
+        record.grade = EtwProvenanceGrade::ObservedKernel;
+        record.agent_lineage_only = false;
         record.event_id = 1;
         record.lineage = LineageStanding::MemberWithForeignParent;
         assert!(matches!(
@@ -452,14 +397,34 @@ mod tests {
     }
 
     #[test]
-    fn default_providers_declare_a_claimed_pid_only_where_the_payload_has_one() {
-        let descriptor = default_etw_session_descriptor().expect("ETW manifest");
-        for spec in &descriptor.providers {
+    fn default_providers_declare_expected_manifest_flags() {
+        let descriptor = crate::default_etw_session_descriptor().expect("ETW manifest");
+        for spec in descriptor.providers() {
             assert_eq!(
                 spec.carries_claimed_pid,
-                spec.kind == EtwProviderKind::KernelProcess,
+                spec.decoder_id == EtwDecoderId::KernelProcess,
                 "{:?}",
-                spec.kind
+                spec.decoder_id
+            );
+            assert_eq!(
+                spec.agent_lineage_only,
+                !matches!(
+                    spec.decoder_id,
+                    EtwDecoderId::KernelProcess | EtwDecoderId::KernelRegistry
+                ),
+                "{:?}",
+                spec.decoder_id
+            );
+            assert_eq!(
+                spec.grade,
+                match spec.decoder_id {
+                    EtwDecoderId::DnsClient | EtwDecoderId::PowerShellScriptBlock => {
+                        EtwProvenanceGrade::ObservedUser
+                    }
+                    _ => EtwProvenanceGrade::ObservedKernel,
+                },
+                "{:?}",
+                spec.decoder_id
             );
         }
     }

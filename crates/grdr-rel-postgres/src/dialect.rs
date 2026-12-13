@@ -22,6 +22,7 @@ pub enum PostgresStatementId {
     ListFindings,
     UpsertPolicyPack,
     DeletePolicyPack,
+    DeletePolicyPackById,
     GetPolicyPack,
     ListPolicyPacks,
     UpsertUser,
@@ -39,6 +40,7 @@ pub enum PostgresStatementId {
     GetOperatorKv,
     ListOperatorKv,
     DeleteOperatorKv,
+    DeleteOperatorKvIfUnchanged,
     ConsumeTokenUse,
     RecordTokenRevocation,
     CheckTokenUseActive,
@@ -71,6 +73,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
         PostgresStatementId::DeletePolicyPack,
+        PostgresStatementId::DeletePolicyPackById,
         PostgresStatementId::GetPolicyPack,
         PostgresStatementId::ListPolicyPacks,
         PostgresStatementId::UpsertUser,
@@ -88,6 +91,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetOperatorKv,
         PostgresStatementId::ListOperatorKv,
         PostgresStatementId::DeleteOperatorKv,
+        PostgresStatementId::DeleteOperatorKvIfUnchanged,
         PostgresStatementId::ConsumeTokenUse,
         PostgresStatementId::RecordTokenRevocation,
         PostgresStatementId::CheckTokenUseActive,
@@ -181,6 +185,9 @@ impl PostgresSqlRegistry {
             }
             PostgresStatementId::ListFindings => {
                 "SELECT payload_json::text FROM finding WHERE organisation_id = ANY($1::text[]) ORDER BY detected_at DESC, finding_id ASC"
+            }
+            PostgresStatementId::DeletePolicyPackById => {
+                "DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2"
             }
             PostgresStatementId::UpsertPolicyPack => {
                 "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
@@ -279,6 +286,9 @@ impl PostgresSqlRegistry {
             }
             PostgresStatementId::DeleteOperatorKv => {
                 "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
+            }
+            PostgresStatementId::DeleteOperatorKvIfUnchanged => {
+                "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2 AND value_json = $3::jsonb RETURNING 1"
             }
             // Expiry is judged against the earlier of the caller's clock and the database
             // clock, so a replica whose clock runs ahead cannot treat a live record as expired.
@@ -434,6 +444,10 @@ mod tests {
         let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutOperatorKvIfUnchanged);
         assert!(sql.contains("AND value_json = $4::jsonb"));
         assert!(!sql.contains("value_json::text = $4"));
+        let del_sql =
+            PostgresSqlRegistry::sql_for(PostgresStatementId::DeleteOperatorKvIfUnchanged);
+        assert!(del_sql.contains("AND value_json = $3::jsonb"));
+        assert!(!del_sql.contains("value_json::text = $3"));
     }
 
     #[test]

@@ -121,6 +121,9 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn("aarch64-apple-darwin", targets)
         self.assertIn("x86_64-pc-windows-msvc", targets)
         self.assertEqual(matrix["postgresql_major"], 18)
+        self.assertIn("claude-code", matrix["agents_tier1"])
+        self.assertIn("github-copilot", matrix["agents_tier1"])
+        self.assertNotIn("copilot-cli", matrix["agents_tier1"])
 
         hops = rt.compute_upgrade_hops("1.0.0", "1.5.2", lts_versions=["1.3.0"])
         self.assertEqual(hops, ["1.2.0", "1.3.0", "1.5.2"])
@@ -212,6 +215,12 @@ class ReleaseToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.validate_tuf_root_doc(tampered_exp)
 
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            rt.validate_tuf_root_doc(real_tuf, max_expires_days=1)
+        for bad_cap in (0, -1, True, 1.5):
+            with self.assertRaisesRegex(ValueError, "positive integer"):
+                rt.validate_tuf_root_doc(real_tuf, max_expires_days=bad_cap)  # type: ignore[arg-type]
+
         tampered_sig = copy.deepcopy(real_tuf)
         sig_raw = bytearray(base64.b64decode(tampered_sig["signatures"][0]["sig"]))
         sig_raw[0] ^= 0x01
@@ -250,8 +259,11 @@ class ReleaseToolsTests(unittest.TestCase):
             "size_bytes": 567,
             "platform_signature_present": False,
         }
-        manifest = rt.build_release_manifest("0.4.0", "1" * 40, "broad", [art_a, art_b])
+        manifest = rt.build_release_manifest("0.4.0", "1" * 40, "stable", [art_a, art_b])
         _assert_matches_schema(manifest, schema)
+        for legacy_channel in ("broad", "edge"):
+            with self.assertRaises(ValueError):
+                rt.build_release_manifest("0.4.0", "1" * 40, legacy_channel, [art_a, art_b])
         expected_agg = hashlib.sha256(
             f"{art_b['name']}:{'a' * 64}\n{art_a['name']}:{'b' * 64}".encode("utf-8")
         ).hexdigest()
@@ -368,6 +380,57 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertEqual(items[f"{stem}.sha256"]["kind"], "checksums")
             self.assertEqual(items[f"{stem}.manifest.json"]["kind"], "kernel-object-manifest")
             self.assertEqual(items[f"{stem}.manifest.sig"]["kind"], "kernel-object-manifest")
+
+    def test_lifecycle_and_support_drift_checks_fail_closed(self) -> None:
+        rt.check_release_configs(rt.ROOT)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp)
+            (fake / "deploy" / "release").mkdir(parents=True)
+            (fake / "contracts").mkdir(parents=True)
+            (fake / "web" / "apps" / "operator" / "src").mkdir(parents=True)
+            for rel in (
+                "lifecycle.toml",
+                "Cargo.lock",
+                "contracts/support.toml",
+                "contracts/upgrade-path.json",
+                "deploy/release/VERSION",
+                "deploy/release/dist.toml",
+                "deploy/release/release-manifest.schema.json",
+                "web/apps/operator/src/operatorFormat.ts",
+            ):
+                (fake / rel).write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
+
+            rt.check_lifecycle_and_support_drift(fake)
+
+            # Root upgrade-path.json must be rejected.
+            (fake / "upgrade-path.json").write_text("{}", "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
+            (fake / "upgrade-path.json").unlink()
+
+            # Cargo.lock rusqlite version drift must fail.
+            sup_path = fake / "contracts" / "support.toml"
+            orig_sup = sup_path.read_text("utf-8")
+            sup_path.write_text(orig_sup.replace("rusqlite-0.43.0", "rusqlite-0.31.0"), "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
+            sup_path.write_text(orig_sup, "utf-8")
+
+            # dist.toml channel_default drift must fail.
+            dist_path = fake / "deploy" / "release" / "dist.toml"
+            orig_dist = dist_path.read_text("utf-8")
+            dist_path.write_text(orig_dist.replace('channel_default = "stable"', 'channel_default = "broad"'), "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
+            dist_path.write_text(orig_dist, "utf-8")
+
+            # release-manifest.schema.json channel enum drift must fail.
+            sch_path = fake / "deploy" / "release" / "release-manifest.schema.json"
+            orig_sch = sch_path.read_text("utf-8")
+            sch_path.write_text(orig_sch.replace('"stable"', '"broad"'), "utf-8")
+            with self.assertRaises(ValueError):
+                rt.check_lifecycle_and_support_drift(fake)
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
         summary = ct.validate_components_config()
@@ -524,7 +587,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 f.with_name(f"{f.name}.sigstore.json").write_text("{}", "utf-8")
 
             items = rt.collect_release_artefacts(dist1, "0.4.0", "416rehman/Guardrails")
-            manifest = rt.build_release_manifest("0.4.0", "a" * 40, "broad", items)
+            manifest = rt.build_release_manifest("0.4.0", "a" * 40, "stable", items)
             schema = json.loads((rt.ROOT / "deploy" / "release" / "release-manifest.schema.json").read_text("utf-8"))
             _assert_matches_schema(manifest, schema)
 
@@ -575,6 +638,144 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertNotIn(".tar.gz", release_yml)
         self.assertNotIn(".tar.gz", release_py)
         self.assertNotIn("github.com", release_py)
+
+    def test_user_install_render_fills_all_placeholders_and_produces_unit(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        template_text = (rt.ROOT / "deploy" / "packaging" / "user-install" / "install.sh.in").read_text("utf-8")
+        brand_text = (rt.ROOT / "contracts" / "interface" / "brand" / "brand.toml").read_text("utf-8")
+        domain_match = re.search(r'^\s*domain\s*=\s*"([^"]+)"', brand_text, re.MULTILINE)
+        self.assertIsNotNone(domain_match)
+        for forbidden in ("Guardrails", "grdr", "github.com", domain_match.group(1), "daemon.service"):
+            self.assertNotIn(forbidden, template_text, f"template leaked literal {forbidden!r}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "user-install"
+            script_out, unit_out = rt.render_user_install(fixture, out_dir)
+            self.assertEqual(script_out.name, "install.sh")
+            self.assertEqual(unit_out.name, "grdr-daemon.service")
+            script_text = script_out.read_text("utf-8")
+            unit_text = unit_out.read_text("utf-8")
+
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(script_text), [])
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(unit_text), [])
+            self.assertIn("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", script_text)
+            self.assertIn("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", script_text)
+            self.assertIn("grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst", script_text)
+            self.assertIn("grdr-0.4.0-aarch64-unknown-linux-musl-user.tar.zst", script_text)
+            self.assertIn("ExecStart=/usr/bin/env %h/.local/share/grdr/bin/grdr-daemon --profile user", unit_text)
+            self.assertIn("Description=Guardrails ADR User-Profile Endpoint Daemon", unit_text)
+            self.assertNotIn("\r\n", script_text)
+            self.assertNotIn("\r\n", unit_text)
+
+    def test_user_install_refuses_manifest_without_linux_user_archive(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        doc = json.loads(fixture.read_text("utf-8"))
+        doc["artefacts"] = [
+            {
+                "name": "grdr-0.4.0-x86_64-pc-windows-msvc-user.zip",
+                "kind": "user-archive",
+                "os": "windows",
+                "arch": "x86_64",
+                "uri": "https://example.invalid/win.zip",
+                "sha256": "c" * 64,
+                "size_bytes": 512,
+                "platform_signature_present": False,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_manifest = Path(tmp) / "manifest.json"
+            bad_manifest.write_text(json.dumps(doc), "utf-8")
+            with self.assertRaisesRegex(ValueError, "no Linux user-archive"):
+                rt.render_user_install(bad_manifest, Path(tmp) / "out")
+
+    def test_user_install_honors_custom_brand_and_dist_without_code_edits(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        doc = json.loads(fixture.read_text("utf-8"))
+        doc["artefacts"] = [doc["artefacts"][0]]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_path = tmp_path / "manifest.json"
+            manifest_path.write_text(json.dumps(doc), "utf-8")
+
+            brand_copy = tmp_path / "brand.toml"
+            brand_text = (rt.ROOT / "contracts" / "interface" / "brand" / "brand.toml").read_text("utf-8")
+            brand_text = brand_text.replace('namespace = "grdr"', 'namespace = "shield"', 1)
+            brand_text = brand_text.replace('product_name = "Guardrails ADR"', 'product_name = "Shield ADR"', 1)
+            brand_text = brand_text.replace('\nname = "Guardrails ADR"', '\nname = "Shield ADR"', 1)
+            brand_text = brand_text.replace(
+                'linux_systemd_unit_prefix = "grdr"',
+                'linux_systemd_unit_prefix = "shield-agent"',
+                1,
+            )
+            brand_copy.write_text(brand_text, "utf-8")
+
+            dist_copy = tmp_path / "dist.toml"
+            dist_text = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
+            dist_text = dist_text.replace(
+                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
+                'release_origin = "https://downloads.shield.example/releases"',
+                1,
+            )
+            dist_text = dist_text.replace('workflow_repository = "416rehman/Guardrails"', 'workflow_repository = "acme/Shield"', 1)
+            dist_text = dist_text.replace('source_ref = "refs/heads/main"', 'source_ref = "refs/tags/shield-v0.4.0"', 1)
+            dist_copy.write_text(dist_text, "utf-8")
+
+            out_dir = tmp_path / "rendered"
+            script_out, unit_out = rt.render_user_install(
+                manifest_path,
+                out_dir,
+                brand_path=brand_copy,
+                dist_path=dist_copy,
+            )
+            self.assertEqual(unit_out.name, "shield-agent-daemon.service")
+            script_text = script_out.read_text("utf-8")
+            unit_text = unit_out.read_text("utf-8")
+
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(script_text), [])
+            self.assertEqual(rt.PLACEHOLDER_TOKEN_RE.findall(unit_text), [])
+            self.assertIn("DISPLAY_NAME='Shield ADR'", script_text)
+            self.assertIn("NAMESPACE='shield'", script_text)
+            self.assertIn("CLI_BIN='shield'", script_text)
+            self.assertIn("HOOK_BIN='shield-hook'", script_text)
+            self.assertIn("DAEMON_BIN='shield-daemon'", script_text)
+            self.assertIn("SYSTEMD_UNIT_NAME='shield-agent-daemon.service'", script_text)
+            self.assertIn("RELEASE_ORIGIN='https://downloads.shield.example/releases'", script_text)
+            self.assertIn("ARCHIVE_AARCH64=''", script_text)
+            self.assertIn("https://downloads\\.shield\\.example/acme/Shield/\\.github/workflows/release\\.yml@refs/tags/shield-v0\\.4\\.0", script_text)
+            self.assertNotIn("Guardrails ADR", script_text)
+            self.assertNotIn("grdr-daemon.service", script_text)
+            self.assertIn("Description=Shield ADR User-Profile Endpoint Daemon", unit_text)
+            self.assertIn("ExecStart=/usr/bin/env %h/.local/share/shield/bin/shield-daemon --profile user", unit_text)
+
+    def test_user_install_bundle_completeness_requires_install_script_and_sig(self) -> None:
+        fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
+        doc = json.loads(fixture.read_text("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist_dir = tmp_path / "dist"
+            bundle_dir = tmp_path / "bundle"
+            dist_dir.mkdir()
+            bundle_dir.mkdir()
+            for entry in doc["artefacts"]:
+                payload = f"payload-{entry['arch']}".encode("utf-8")
+                entry["sha256"] = hashlib.sha256(payload).hexdigest()
+                entry["size_bytes"] = len(payload)
+                (dist_dir / entry["name"]).write_bytes(payload)
+                (dist_dir / entry["sigstore_bundle"]).write_text("{}", "utf-8")
+            (bundle_dir / "release-manifest.json").write_text(json.dumps(doc), "utf-8")
+            (bundle_dir / "upgrade-path.json").write_text("{}", "utf-8")
+            (bundle_dir / "support-matrix.json").write_text("{}", "utf-8")
+            for bname in ("release-manifest.json", "upgrade-path.json", "support-matrix.json"):
+                (bundle_dir / f"{bname}.sigstore.json").write_text("{}", "utf-8")
+
+            with self.assertRaises(FileNotFoundError):
+                at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist_dir, bundle_dir)
+
+            script_out, _ = rt.render_user_install(bundle_dir / "release-manifest.json", bundle_dir)
+            (bundle_dir / "install.sh.sigstore.json").write_text("{}", "utf-8")
+            uploads = at.check_release_bundle_completeness(bundle_dir / "release-manifest.json", dist_dir, bundle_dir)
+            self.assertIn(script_out, uploads)
+            self.assertIn(bundle_dir / "install.sh.sigstore.json", uploads)
 
 
 if __name__ == "__main__":

@@ -11,12 +11,15 @@ use prost::Message as _;
 use serde::Serialize;
 
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_UNAUTHORIZED};
+use grdr_model::error::{
+    CODE_CONFLICT, CODE_DAEMON_UNREACHABLE, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_STORE_CORRUPT,
+    CODE_STORE_IO, CODE_UNAUTHORIZED,
+};
 use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
-use crate::store::CODE_STORE_WRITER_STANDBY;
 use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
+use crate::store::{CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY};
 use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
 pub const REQUEST_ID_HEADER: &str = "grdr-request-id";
@@ -207,7 +210,10 @@ impl ApiError {
                     "RESOURCE_NOT_FOUND",
                     ErrorClass::NotFound,
                 )
-            } else if matches!(err.code.as_str(), CODE_UNAUTHORIZED | CODE_DEVICE_PROOF) {
+            } else if err.code == CODE_UNAUTHORIZED
+                || err.code == CODE_DEVICE_PROOF
+                || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
+            {
                 (
                     ConnectCode::Unauthenticated,
                     "UNAUTHENTICATED",
@@ -217,6 +223,22 @@ impl ApiError {
                 (
                     ConnectCode::Unavailable,
                     "REPLICA_STANDBY",
+                    ErrorClass::Internal,
+                )
+            } else if err.code == CODE_DAEMON_UNREACHABLE {
+                (
+                    ConnectCode::Unavailable,
+                    "DAEMON_UNREACHABLE",
+                    ErrorClass::Internal,
+                )
+            } else if err.code == CODE_STORE_IO {
+                (ConnectCode::Internal, "STORE_IO", ErrorClass::Internal)
+            } else if err.code == CODE_STORE_CORRUPT {
+                (ConnectCode::Internal, "STORE_CORRUPT", ErrorClass::Internal)
+            } else if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
+                (
+                    ConnectCode::FailedPrecondition,
+                    "OPERATOR_AUDIT_TAMPERED",
                     ErrorClass::Internal,
                 )
             } else if err.code == CODE_CONFLICT {

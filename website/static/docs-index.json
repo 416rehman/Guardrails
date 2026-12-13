@@ -29,8 +29,8 @@
     {
       "path": "docs/product/lifecycle/releases-and-upgrades.md",
       "title": "Releases, Support Windows, and Upgrades",
-      "sha256": "a4bf1d1f934c866e0fc47c2bfbbc31cd0a0fe03e13730cd9b8c87e9144716762",
-      "bytes": 1620
+      "sha256": "2df144427e292aabc4daa735a6af2ccf6f968ee01484c4766258812c988dd9a1",
+      "bytes": 1662
     },
     {
       "path": "docs/product/MANDATE.md",
@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "3c1f36ea10978853dafee336143f9a831da19b18604b204d37369dac8d626ba5",
-      "bytes": 10887
+      "sha256": "17887b81aad5e696ad3ca384d0cc5f30301db623df6da5ae9d3267f61f506f30",
+      "bytes": 10991
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -83,8 +83,8 @@
     {
       "path": "docs/runbooks/RB-02-release-upgrade-rollback.md",
       "title": "RB-02: Release Upgrade and Minor Rollback",
-      "sha256": "26a26b77200b3955be6a5e4d362311d1ac0c880719a2197ede63f45bdef8318e",
-      "bytes": 4870
+      "sha256": "758c9f894fd0980d603bc9fa7abcd67b74d156fcf72b16c81b77e2ee95d7b2c8",
+      "bytes": 4892
     },
     {
       "path": "docs/runbooks/RB-03-org-cell-migration-and-export.md",
@@ -173,8 +173,8 @@
     {
       "path": "docs/extending/adding-an-agent-manifest.md",
       "title": "Adding an Agent Harness Manifest",
-      "sha256": "0ab44b137a5fe7c2e1afb670d545a2a91a349b60d1745b3ff7e334d22f354ae2",
-      "bytes": 840
+      "sha256": "eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2",
+      "bytes": 1386
     },
     {
       "path": "docs/extending/adding-an-integration-destination.md",
@@ -197,8 +197,8 @@
     {
       "path": "docs/training/operator-lab.md",
       "title": "Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells",
-      "sha256": "e778b5011958dd91ff96ac343179a71a5e33be28db53704ef664e0b39a5f4521",
-      "bytes": 893
+      "sha256": "60c3f5254f1c62490f8979910bbfc29a12f9887047187c8cf8be1c2d4f751bbd",
+      "bytes": 884
     },
     {
       "path": "docs/training/README.md",
@@ -209,20 +209,20 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "a4d6469b033ceda60383355ba3ab8baa5bc4b735b32add804554e3cb20bc5506",
-      "bytes": 51154
+      "sha256": "30ccde0d6c447706c57a0e81ccf31b1db36676755a416672ee19b0157ebf424a",
+      "bytes": 51568
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "79ae72751abbbefd0b35017e12832878dc6106657d6c3d076643d6ff5f0b5b4b",
-      "bytes": 2178
+      "sha256": "b84429400fec0f69967ccdf1cdabe26b6e45cd5877a3bacc938a4b4acc9d3a65",
+      "bytes": 2211
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c",
-      "bytes": 5244
+      "sha256": "1a603d13f09cb2f03a3722c8ee8f660c27268cfd2897aedefcf77d459a2ffbb7",
+      "bytes": 5263
     }
   ]
 }
