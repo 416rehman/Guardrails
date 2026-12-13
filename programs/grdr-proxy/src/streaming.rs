@@ -17,15 +17,15 @@ use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::stream::LlmStreamInspector;
 use grdr_llm_proto::strict_json::MAX_SSE_EVENT_BYTES;
 
-use crate::response_scan::{
-    ResponseMarkdownTracker, find_sse_event_boundary, inspect_aws_eventstream_buffer,
-};
+use crate::response_eventstream::inspect_aws_eventstream_buffer;
+use crate::response_scan::{ResponseMarkdownTracker, find_sse_event_boundary};
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::router_http::{denial_403, resolve_route_spec};
 use crate::streaming_policy::{
     UnaryDecompressArgs, build_safe_response, check_egress_alive, decompress_and_forward_unary,
     enforce_sse_deltas_with_tracker, enforce_uncompressed_unary_json, first_non_ascii_ws_byte,
     inspect_and_decompress_request, is_json_leading_byte, parse_response_encodings,
+    proxy_error_to_io,
 };
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -131,7 +131,7 @@ pub async fn stream_upstream_response_with_options<C: ProxyDecisionClient + 'sta
         Err(err) => return denial_403(&err),
     };
     if !encodings.is_empty() && (is_sse || is_aws_eventstream) {
-        return denial_403(&ProxyError::Sr39Rejected(
+        return denial_403(&ProxyError::UpstreamPayloadRejected(
             "compressed SSE or AWS EventStream responses are forbidden".to_string(),
         ));
     }
@@ -284,7 +284,8 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
                         &deltas,
                         markdown,
                     )
-                    .await?;
+                    .await
+                    .map_err(proxy_error_to_io)?;
                 }
                 let tail = insp.finish_sse().map_err(|err| {
                     std::io::Error::new(
@@ -299,7 +300,8 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
                     tail.as_slice(),
                     markdown,
                 )
-                .await?;
+                .await
+                .map_err(proxy_error_to_io)?;
             }
             if !raw_event_buf.is_empty() {
                 st.pending_out
@@ -322,19 +324,17 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
         }
         StreamInspectionMode::BufferedUnaryJson { body_buf } => {
             if !body_buf.is_empty() {
+                let body_bytes = Bytes::from(std::mem::take(body_buf));
                 enforce_uncompressed_unary_json(
                     &st.state,
                     &st.session_id,
                     &st.route_id,
                     st.max_bytes,
-                    body_buf,
+                    &body_bytes,
                 )
                 .await
-                .map_err(|err| {
-                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
-                })?;
-                st.pending_out
-                    .push_back(Bytes::from(std::mem::take(body_buf)));
+                .map_err(proxy_error_to_io)?;
+                st.pending_out.push_back(body_bytes);
             }
             Ok(())
         }
@@ -421,7 +421,8 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
                         &deltas,
                         markdown,
                     )
-                    .await?;
+                    .await
+                    .map_err(proxy_error_to_io)?;
                 }
                 st.pending_out.push_back(Bytes::from(event_bytes));
             }
@@ -450,7 +451,7 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
                 markdown,
             )
             .await
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))?
+            .map_err(proxy_error_to_io)?
             else {
                 return Ok(());
             };

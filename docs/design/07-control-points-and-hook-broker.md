@@ -365,6 +365,10 @@ A version with no housekeeping profile reports "cross-check not calibrated": und
 
 Fail-closed at the OS control point applies only to processes inside session containers (D-15); a person's own shell is never denied because our engine is down.
 
+**Engine unavailable (Protected installs).** The floor file also carries one engine-unavailable row per action class that an enabled Block rule enforces, scoped to that rule's agents, with rule id `system.engine-unavailable.<class>` and verdict Deny. The daemon applies a row only when the engine gives no verdict, and the shims apply it when the daemon is unreachable; an action a pattern row decides more strictly keeps that row. Ask rules add no row, since a denial with nobody to approve is a dead end (D-44). The rows never apply at the OS sensor, are rebuilt from the current packs on every compile and are never carried over from a prior floor, so removing a Block rule also removes its row. A User install, which may run without an engine, has none.
+
+**Oversized requests.** A decision field (target, command line, working directory, summary or tool name) longer than `endpoint.ipc.decide_field_max_bytes` is blocked whole with a coded reason that names the field and its size, never its content: the hook refuses it before connecting (`GRDR-HOOK-0008`, spooled, no floor fallback), the daemon refuses it before forwarding (`GRDR-DAEM-0018`, rule `system.request-too-large`), and an engine reply that would not fit one frame becomes the same Block (`GRDR-ENGINE-0008`). No request is shortened, and none faults the engine link.
+
 **Achievable failure mode** is published per agent version from the conformance suite and feeds `on_failure`. Expected results from the briefs, to be confirmed by S-06: Claude Code closed for the strict handler when the flag is set, otherwise open; Codex open in every case, so its fail-closed classes are `on_failure: open` unless a boundary backs them; Cursor closed with `failClosed` on file-based installs, open on dashboard team hooks; Copilot CLI open (timeouts run the tool).
 
 ### 11. Assurance record and level
