@@ -72,7 +72,9 @@ pub enum DeviceLifecycleState {
 pub enum EnrolmentRecordError {
     #[error("server_url must be a plain https://host[:port][/path] origin")]
     ServerUrl,
-    #[error("deployment_id must be non-empty text without surrounding blanks")]
+    #[error(
+        "deployment_id must be a bounded printable ASCII identifier without spaces, quotes, or backslashes"
+    )]
     DeploymentId,
     #[error("spki_pins entries must be {SPKI_PIN_HEX_LEN} hex characters")]
     SpkiPin,
@@ -125,10 +127,8 @@ impl FleetTrust {
     }
 }
 
-/// Validates a deployment identifier so blank, whitespace, or control-character values fail closed.
-pub fn is_valid_deployment_id(id: &str) -> bool {
-    !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
-}
+/// Validates a deployment identifier against the RFC 9421 token rules and contract length bound.
+pub use grdr_schema::is_valid_deployment_id;
 
 fn validate_server_url(url: &str) -> Result<(), EnrolmentRecordError> {
     let Some(rest) = url.strip_prefix(HTTPS_SCHEME) else {
