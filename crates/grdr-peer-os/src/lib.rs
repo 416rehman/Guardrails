@@ -11,6 +11,8 @@ mod fs_open_win;
 mod hook_spool_claim;
 #[cfg(windows)]
 mod hook_spool_claim_win;
+#[cfg(windows)]
+mod hook_spool_claim_win_copy;
 pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;
@@ -107,6 +109,7 @@ pub const CODE_PEER_SERVICE_RESTARTING: &str = "GRDR-PEER-0004";
 pub const CODE_PEER_UNVERIFIABLE: &str = "GRDR-PEER-0005";
 pub const CODE_PEER_PID_REUSE: &str = "GRDR-PEER-0006";
 pub const CODE_PEER_PROCESS_EXITED: &str = "GRDR-PEER-0007";
+pub const CODE_PEER_PATH_NOT_FOUND: &str = "GRDR-PEER-0008";
 const PROC_STAT_STARTTIME_OFFSET_AFTER_COMM: usize = 19;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -127,6 +130,8 @@ pub enum PeerError {
     ProcessExited(u32),
     #[error("GRDR-PEER-0005: process belongs to a more privileged account and cannot be opened")]
     HiddenByPrivilegedOwner(HiddenProcess),
+    #[error("GRDR-PEER-0008: path not found: {0}")]
+    PathNotFound(String),
 }
 
 pub trait PeerReader: Send + Sync {
@@ -166,6 +171,7 @@ impl From<PeerError> for CodedError {
             }
             PeerError::PidReuse => CODE_PEER_PID_REUSE,
             PeerError::ProcessExited(_) => CODE_PEER_PROCESS_EXITED,
+            PeerError::PathNotFound(_) => CODE_PEER_PATH_NOT_FOUND,
         };
         CodedError::new(
             code,

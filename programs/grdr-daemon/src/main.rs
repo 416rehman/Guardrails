@@ -501,6 +501,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
     scheduler.finish_checkin();
+    scheduler.finish_hook_spool_ingest();
     kill_slot(&state.updater_child);
     if let Some(plan) = handover_plan {
         let handover_params = update_handover::HandoverChildParams {
