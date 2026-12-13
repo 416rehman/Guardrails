@@ -31,6 +31,7 @@ pub enum ControlPoint {
 }
 
 wire_enum_codec!(
+    closed,
     ControlPoint,
     control_point_serde,
     ControlPoint::Unspecified => "CONTROL_POINT_UNSPECIFIED",
@@ -69,6 +70,7 @@ pub enum ChannelKind {
 }
 
 wire_enum_codec!(
+    open,
     ChannelKind,
     channel_kind_serde,
     ChannelKind::Unspecified => "CHANNEL_KIND_UNSPECIFIED",
@@ -100,6 +102,7 @@ pub enum ProvenanceKind {
 }
 
 wire_enum_codec!(
+    closed,
     ProvenanceKind,
     provenance_kind_serde,
     ProvenanceKind::Unspecified => "PROVENANCE_KIND_UNSPECIFIED",
@@ -128,6 +131,7 @@ pub enum CaptureLevel {
 }
 
 wire_enum_codec!(
+    closed,
     CaptureLevel,
     capture_level_serde,
     CaptureLevel::Unspecified => "CAPTURE_LEVEL_UNSPECIFIED",
@@ -152,6 +156,7 @@ pub enum ActionPhase {
 }
 
 wire_enum_codec!(
+    closed,
     ActionPhase,
     action_phase_serde,
     ActionPhase::Unspecified => "ACTION_PHASE_UNSPECIFIED",
@@ -180,6 +185,7 @@ pub enum ActionOutcome {
 }
 
 wire_enum_codec!(
+    closed,
     ActionOutcome,
     action_outcome_serde,
     ActionOutcome::Unspecified => "ACTION_OUTCOME_UNSPECIFIED",
@@ -213,6 +219,7 @@ pub enum PathClass {
 }
 
 wire_enum_codec!(
+    closed,
     PathClass,
     path_class_serde,
     PathClass::Unspecified => "PATH_CLASS_UNSPECIFIED",
@@ -245,6 +252,7 @@ pub enum GapReason {
 }
 
 wire_enum_codec!(
+    open,
     GapReason,
     gap_reason_serde,
     GapReason::Unspecified => "GAP_REASON_UNSPECIFIED",
@@ -259,7 +267,7 @@ wire_enum_codec!(
 
 /// Mirror of `grdr.common.v1alpha1.PathRef`.
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct PathRef {
     /// Normalised path category.
     #[prost(enumeration = "PathClass", tag = "1")]
@@ -267,9 +275,11 @@ pub struct PathRef {
     pub path_class: i32,
     /// Templated path prefix hiding local user home names.
     #[prost(string, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub prefix_template: String,
     /// Keyed HMAC-SHA256 digest of the canonicalised full path.
     #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub path_digest: String,
     /// Clear or redacted target path gated by capture level.
     #[prost(string, optional, tag = "4")]
@@ -278,13 +288,15 @@ pub struct PathRef {
 
 /// Mirror of `grdr.common.v1alpha1.ExecutableRef`.
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ExecutableRef {
     /// Basename or catalogue executable label.
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub name: String,
     /// Typed executable digest identity (`exe_sha256:...`).
     #[prost(string, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub identity: String,
     /// Signing subject or bundle identifier when verified on the host.
     #[prost(string, optional, tag = "3")]
@@ -296,18 +308,22 @@ pub struct ExecutableRef {
 
 /// Mirror of `grdr.common.v1alpha1.Redaction`.
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Redaction {
     /// Wire names of withheld commitment data classes.
     #[prost(string, repeated, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub withheld_classes: Vec<String>,
     /// Field paths stripped at the capture boundary.
     #[prost(string, repeated, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub withheld_fields: Vec<String>,
     /// Capture reason explaining why fields were withheld.
     #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub reason: String,
     /// Active capture level applied at the boundary.
     #[prost(string, tag = "4")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub capture_level: String,
 }

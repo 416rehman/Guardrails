@@ -10,6 +10,13 @@ use serde::{Deserialize, Deserializer, Serializer};
 
 /// Codec mapping protobuf `i32` enum tags to canonical `(wire_name)` and variant names.
 pub trait WireEnumCodec: Sized {
+    /// Whether this enum is closed (`grdr.kit.v1alpha1` / closed `common` enums) and rejects
+    /// undefined integer tags during ProtoJSON encoding and decoding.
+    const IS_CLOSED: bool;
+
+    /// Returns all defined `(tag, wire_name, proto_name)` entries for this Rust enum.
+    fn all_variants() -> &'static [(i32, &'static str, &'static str)];
+
     /// Returns the preferred ProtoJSON string (`wire_name` for non-zero variants, or the
     /// `*_UNSPECIFIED` name for `0`).
     fn to_wire_str(value: i32) -> Option<&'static str>;
@@ -34,11 +41,17 @@ impl<E: WireEnumCodec> Visitor<'_> for EnumVisitor<E> {
     }
 
     fn visit_i64<Err: de::Error>(self, value: i64) -> Result<i32, Err> {
-        i32::try_from(value).map_err(|_| Err::custom("enum integer out of i32 range"))
+        let tag = i32::try_from(value).map_err(|_| Err::custom("enum integer out of i32 range"))?;
+        validate_enum_tag::<E, Err>(tag)
     }
 
     fn visit_u64<Err: de::Error>(self, value: u64) -> Result<i32, Err> {
-        i32::try_from(value).map_err(|_| Err::custom("enum integer out of i32 range"))
+        let tag = i32::try_from(value).map_err(|_| Err::custom("enum integer out of i32 range"))?;
+        validate_enum_tag::<E, Err>(tag)
+    }
+
+    fn visit_unit<Err: de::Error>(self) -> Result<i32, Err> {
+        Ok(0)
     }
 
     fn visit_str<Err: de::Error>(self, value: &str) -> Result<i32, Err> {
@@ -79,6 +92,10 @@ impl<'de, E: WireEnumCodec> Visitor<'de> for VecVisitor<E> {
         formatter.write_str("a sequence of protobuf enum values")
     }
 
+    fn visit_unit<Err: de::Error>(self) -> Result<Vec<i32>, Err> {
+        Ok(Vec::new())
+    }
+
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<i32>, A::Error> {
         let mut out = Vec::new();
         while let Some(elem) = seq.next_element::<EnumElem<E>>()? {
@@ -88,15 +105,42 @@ impl<'de, E: WireEnumCodec> Visitor<'de> for VecVisitor<E> {
     }
 }
 
+fn validate_enum_tag<E: WireEnumCodec, Err: de::Error>(tag: i32) -> Result<i32, Err> {
+    if E::IS_CLOSED && E::to_wire_str(tag).is_none() {
+        return Err(Err::custom(format!("undefined closed enum tag {tag}")));
+    }
+    Ok(tag)
+}
+
+fn encode_enum_value<E: WireEnumCodec, Err: serde::ser::Error>(
+    value: i32,
+) -> Result<Result<&'static str, i32>, Err> {
+    if let Some(name) = E::to_wire_str(value) {
+        Ok(Ok(name))
+    } else if E::IS_CLOSED {
+        Err(Err::custom(format!("undefined closed enum tag {value}")))
+    } else {
+        Ok(Err(value))
+    }
+}
+
+/// Deserializes a JSON value or `null` into `T::default()` per ProtoJSON semantics.
+pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Serializes an `i32` protobuf enum tag as its `(wire_name)` string when defined.
 pub fn serialize_enum<E: WireEnumCodec, S: Serializer>(
     value: &i32,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if let Some(name) = E::to_wire_str(*value) {
-        serializer.serialize_str(name)
-    } else {
-        serializer.serialize_i32(*value)
+    match encode_enum_value::<E, S::Error>(*value)? {
+        Ok(name) => serializer.serialize_str(name),
+        Err(raw) => serializer.serialize_i32(raw),
     }
 }
 
@@ -133,10 +177,9 @@ pub fn serialize_vec_enum<E: WireEnumCodec, S: Serializer>(
     use serde::ser::SerializeSeq;
     let mut seq = serializer.serialize_seq(Some(values.len()))?;
     for v in values {
-        if let Some(name) = E::to_wire_str(*v) {
-            seq.serialize_element(name)?;
-        } else {
-            seq.serialize_element(v)?;
+        match encode_enum_value::<E, S::Error>(*v)? {
+            Ok(name) => seq.serialize_element(name)?,
+            Err(raw) => seq.serialize_element(&raw)?,
         }
     }
     seq.end()
@@ -152,6 +195,41 @@ pub fn deserialize_vec_enum<'de, E: WireEnumCodec, D: Deserializer<'de>>(
 #[macro_export]
 macro_rules! wire_enum_codec {
     (
+        closed,
+        $ty:ty,
+        $mod_name:ident,
+        $unspec:path => $unspec_proto:literal,
+        [
+            $( $variant:path => $wire_name:literal | $proto_name:literal ),* $(,)?
+        ]
+    ) => {
+        $crate::wire_enum_codec!(
+            @impl true,
+            $ty,
+            $mod_name,
+            $unspec => $unspec_proto,
+            [ $( $variant => $wire_name | $proto_name ),* ]
+        );
+    };
+    (
+        open,
+        $ty:ty,
+        $mod_name:ident,
+        $unspec:path => $unspec_proto:literal,
+        [
+            $( $variant:path => $wire_name:literal | $proto_name:literal ),* $(,)?
+        ]
+    ) => {
+        $crate::wire_enum_codec!(
+            @impl false,
+            $ty,
+            $mod_name,
+            $unspec => $unspec_proto,
+            [ $( $variant => $wire_name | $proto_name ),* ]
+        );
+    };
+    (
+        @impl $is_closed:expr,
         $ty:ty,
         $mod_name:ident,
         $unspec:path => $unspec_proto:literal,
@@ -160,6 +238,15 @@ macro_rules! wire_enum_codec {
         ]
     ) => {
         impl $crate::serde_kit::WireEnumCodec for $ty {
+            const IS_CLOSED: bool = $is_closed;
+
+            fn all_variants() -> &'static [(i32, &'static str, &'static str)] {
+                &[
+                    ($unspec as i32, $unspec_proto, $unspec_proto),
+                    $( ($variant as i32, $wire_name, $proto_name), )*
+                ]
+            }
+
             fn to_wire_str(value: i32) -> Option<&'static str> {
                 match <$ty>::try_from(value).ok()? {
                     $unspec => Some($unspec_proto),
@@ -169,12 +256,20 @@ macro_rules! wire_enum_codec {
 
             fn from_wire_str(raw: &str) -> Option<i32> {
                 let trimmed = raw.trim();
-                if trimmed == $unspec_proto || trimmed.eq_ignore_ascii_case("unspecified") {
-                    return Some($unspec as i32);
+                if trimmed.is_empty() {
+                    return None;
                 }
                 let upper = trimmed.to_ascii_uppercase().replace(['-', '.'], "_");
+                if trimmed == $unspec_proto
+                    || upper == $unspec_proto
+                    || trimmed.eq_ignore_ascii_case("unspecified")
+                {
+                    return Some($unspec as i32);
+                }
+                let lower = trimmed.to_ascii_lowercase();
                 $(
                     if trimmed == $wire_name
+                        || lower == $wire_name
                         || trimmed == $proto_name
                         || upper == $proto_name
                     {

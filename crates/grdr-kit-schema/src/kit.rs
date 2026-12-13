@@ -24,28 +24,34 @@ use crate::serde_time::ProtoTimestamp;
 /// Shared telemetry kit event header omitting tenant, lane, epoch, integrity chain, and verdict fields.
 // grdr:allow-s4 prost enum wire representation backed by CaptureLevel codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct KitEnvelope {
     /// Unique event identifier (`evt_...`).
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub event_id: String,
     /// Published schema revision number (`D-71`).
     #[prost(uint32, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub schema_rev: u32,
     /// Guardrails telemetry kit semantic version string.
     #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub kit_version: String,
     /// Vendor-keyed HMAC-SHA256 pseudonym identifying the endpoint host.
     #[prost(string, tag = "4")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub host_pseudonym: String,
     /// UTC wall-clock observation timestamp.
     #[prost(message, optional, tag = "5")]
     pub observed_time: Option<ProtoTimestamp>,
     /// Endpoint monotonic clock reading in nanoseconds.
     #[prost(uint64, tag = "6")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub monotonic_ns: u64,
     /// Monotonic per-stream sequence number.
     #[prost(uint64, tag = "7")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub seq: u64,
     /// Originating control point, channel, and provenance.
     #[prost(message, optional, tag = "8")]
@@ -61,16 +67,19 @@ pub struct KitEnvelope {
 
 /// Agent, session-lineage, and OS process identity attached to every `KitEvent`.
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct KitIdentity {
     /// Catalogued or vendor-declared agent type identifier (`agt_...`).
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub agent_type_id: String,
     /// Concrete observed agent instance identifier (`agi_...`).
     #[prost(string, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub agent_instance_id: String,
     /// Nested session identifier stack ordered root-to-leaf (`ses_...`).
     #[prost(string, repeated, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub session_stack: Vec<String>,
     /// Active harness tool call identifier when inside a tool call (`tc_...`).
     #[prost(string, optional, tag = "4")]
@@ -92,10 +101,11 @@ pub struct KitIdentity {
 /// Emitted when an AI coding agent appears on the host.
 // grdr:allow-s4 prost enum wire representation backed by AgentDiscoveryKind codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct AgentDetected {
     /// Canonical catalogue or vendor-declared agent slug.
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub agent_slug: String,
     /// Observed semantic version string when available.
     #[prost(string, optional, tag = "2")]
@@ -106,6 +116,7 @@ pub struct AgentDetected {
     pub discovery_kind: i32,
     /// True when matched from a vendor-supplied `AgentDeclaration`.
     #[prost(bool, tag = "4")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub vendor_declared: bool,
     /// Normalised installation or configuration path reference.
     #[prost(message, optional, tag = "5")]
@@ -115,10 +126,11 @@ pub struct AgentDetected {
 /// Emitted when a monitored agent instance exits or disappears from active discovery.
 // grdr:allow-s4 prost enum wire representation backed by AgentRemovalReason codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct AgentRemoved {
     /// Canonical catalogue or vendor-declared agent slug.
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub agent_slug: String,
     /// Typed reason explaining why the agent instance was removed.
     #[prost(enumeration = "AgentRemovalReason", tag = "2")]
@@ -132,10 +144,11 @@ pub struct AgentRemoved {
 /// Emitted when an agent execution session starts.
 // grdr:allow-s4 prost enum wire representation backed by SessionStartReason codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct SessionStarted {
     /// Unique session identifier (`ses_...`).
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub session_id: String,
     /// Parent session identifier when spawned as a subagent.
     #[prost(string, optional, tag = "2")]
@@ -155,10 +168,11 @@ pub struct SessionStarted {
 /// Emitted when an agent execution session completes or terminates.
 // grdr:allow-s4 prost enum wire representation backed by SessionEndReason codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct SessionEnded {
     /// Unique session identifier (`ses_...`).
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub session_id: String,
     /// Typed reason explaining how the session ended.
     #[prost(enumeration = "SessionEndReason", tag = "2")]
@@ -166,6 +180,7 @@ pub struct SessionEnded {
     pub reason: i32,
     /// Elapsed session duration in milliseconds when measured.
     #[prost(uint64, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub duration_ms: u64,
     /// Backing process exit code when ended by process exit.
     #[prost(int32, optional, tag = "4")]
@@ -174,16 +189,19 @@ pub struct SessionEnded {
 
 /// Emitted when a user or harness turn submits a prompt.
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct PromptSubmitted {
     /// Vendor-keyed HMAC-SHA256 digest of the canonical prompt body.
     #[prost(string, tag = "1")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub prompt_digest: String,
     /// Prompt byte length prior to any capture redaction.
     #[prost(uint64, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub byte_size: u64,
     /// Requested or active model identifier.
     #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub model: String,
     /// Destination model provider host classification when observed.
     #[prost(string, optional, tag = "4")]
@@ -202,7 +220,7 @@ pub struct PromptSubmitted {
 /// Emitted for harness tool execution intents and process execution outcomes.
 // grdr:allow-s4 prost enum wire representation backed by ActionPhase/ActionOutcome codecs
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ToolCall {
     /// Pre-execution intent or post-execution outcome phase.
     #[prost(enumeration = "ActionPhase", tag = "1")]
@@ -214,6 +232,7 @@ pub struct ToolCall {
     pub outcome: i32,
     /// Harness-native tool name.
     #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub tool_name: String,
     /// Tool call elapsed duration in milliseconds when phase is `outcome`.
     #[prost(uint64, optional, tag = "4")]
@@ -229,7 +248,7 @@ pub struct ToolCall {
 /// Emitted for Model Context Protocol server calls observed across kit control points.
 // grdr:allow-s4 prost enum wire representation backed by ActionPhase/ActionOutcome/McpMethod/ControlPoint codecs
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct McpCall {
     /// Pre-execution intent or post-execution outcome phase.
     #[prost(enumeration = "ActionPhase", tag = "1")]
@@ -249,15 +268,19 @@ pub struct McpCall {
     pub observed_by: i32,
     /// True when a pinned or discovered tool manifest matched this call.
     #[prost(bool, tag = "5")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub manifest_seen: bool,
     /// Canonical SHA-256 digest identifying the MCP server and tool tuple.
     #[prost(string, tag = "6")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub canonical_tool_digest: String,
     /// Number of top-level argument fields provided in the MCP request.
     #[prost(uint32, tag = "7")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub argument_count: u32,
     /// Structural top-level argument key names.
     #[prost(string, repeated, tag = "8")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub argument_keys: Vec<String>,
     /// Reused MCP server, tool, and redacted argument preview detail.
     #[prost(message, optional, tag = "9")]
@@ -267,7 +290,7 @@ pub struct McpCall {
 /// Emitted for filesystem reads, writes, creations, deletions, renames, or permission changes.
 // grdr:allow-s4 prost enum wire representation backed by ActionPhase/ActionOutcome/FileAccessOperation codecs
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct FileAccess {
     /// Pre-execution intent or post-execution outcome phase.
     #[prost(enumeration = "ActionPhase", tag = "1")]
@@ -289,7 +312,7 @@ pub struct FileAccess {
 /// Emitted when an agent accesses a matched secret locator without exposing secret values.
 // grdr:allow-s4 prost enum wire representation backed by ActionPhase/ActionOutcome/CredentialClass/SecretStoreKind codecs
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct SecretAccess {
     /// Pre-execution intent or post-execution outcome phase.
     #[prost(enumeration = "ActionPhase", tag = "1")]
@@ -301,6 +324,7 @@ pub struct SecretAccess {
     pub outcome: i32,
     /// Stable locator rule identifier matching the accessed secret location.
     #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub locator_id: String,
     /// Sensitivity tier of the accessed credential.
     #[prost(enumeration = "CredentialClass", tag = "4")]
@@ -318,7 +342,7 @@ pub struct SecretAccess {
 /// Emitted for outbound socket connections, DNS queries, HTTP requests, or LLM API egress.
 // grdr:allow-s4 prost enum wire representation backed by ActionPhase/ActionOutcome/NetworkEgressKind codecs
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct NetworkEgress {
     /// Pre-execution intent or post-execution outcome phase.
     #[prost(enumeration = "ActionPhase", tag = "1")]
@@ -346,7 +370,7 @@ pub struct NetworkEgress {
 /// Per-source collector health state and dropped-sequence range record.
 // grdr:allow-s4 prost enum wire representation backed by ControlPoint/ChannelKind/KitSourceStatus/KitSourceDegradationReason/GapReason codecs
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct KitSourceGap {
     /// Affected control point.
     #[prost(enumeration = "ControlPoint", tag = "1")]
@@ -376,6 +400,7 @@ pub struct KitSourceGap {
     pub gap_reason_other: Option<String>,
     /// Number of dropped events attributed to this source in the window.
     #[prost(uint64, tag = "8")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub drop_count: u64,
     /// Inclusive first missing sequence number in this source gap window.
     #[prost(uint64, optional, tag = "9")]
@@ -394,7 +419,7 @@ pub struct KitSourceGap {
 /// Emitted periodically and on source state transitions or per-subscriber drop recovery.
 // grdr:allow-s4 prost enum wire representation backed by KitHealthKind codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct KitHealth {
     /// Typed health condition summary kind.
     #[prost(enumeration = "KitHealthKind", tag = "1")]
@@ -402,6 +427,7 @@ pub struct KitHealth {
     pub kind: i32,
     /// Total dropped event count across this subscriber or reported window.
     #[prost(uint64, tag = "2")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub total_drop_count: u64,
     /// Inclusive first dropped stream sequence number across the overflow window.
     #[prost(uint64, optional, tag = "3")]
@@ -417,6 +443,7 @@ pub struct KitHealth {
     pub window_end: Option<ProtoTimestamp>,
     /// Per-source availability and drop breakdown.
     #[prost(message, repeated, tag = "7")]
+    #[serde(deserialize_with = "crate::serde_kit::deserialize_null_default")]
     pub source_gaps: Vec<KitSourceGap>,
 }
 

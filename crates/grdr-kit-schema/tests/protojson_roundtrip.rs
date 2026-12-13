@@ -496,3 +496,354 @@ fn protojson_accepts_canonical_proto_names_and_rejects_invalid_inputs() -> Resul
     )?;
     Ok(())
 }
+
+#[test]
+fn protojson_rejects_unknown_snake_case_and_duplicate_fields_in_nested_structs()
+-> Result<(), String> {
+    let cases = [
+        ("envelope unknown", r#"{"envelope":{"extra":1}}"#),
+        (
+            "envelope snake_case",
+            r#"{"envelope":{"event_id":"evt_1"}}"#,
+        ),
+        (
+            "envelope duplicate",
+            r#"{"envelope":{"eventId":"evt_1","eventId":"evt_2"}}"#,
+        ),
+        ("identity unknown", r#"{"identity":{"extra":1}}"#),
+        (
+            "identity snake_case",
+            r#"{"identity":{"agent_type_id":"agt_1"}}"#,
+        ),
+        (
+            "source snake_case",
+            r#"{"envelope":{"source":{"control_point":"hook"}}}"#,
+        ),
+        (
+            "redaction snake_case",
+            r#"{"envelope":{"redaction":{"withheld_classes":[]}}}"#,
+        ),
+        (
+            "executable snake_case",
+            r#"{"identity":{"executable":{"executable_path":"/bin/sh"}}}"#,
+        ),
+        (
+            "observedTime duplicate",
+            r#"{"envelope":{"observedTime":{"seconds":1,"seconds":2}}}"#,
+        ),
+        (
+            "agentDetected snake_case",
+            r#"{"agentDetected":{"agent_slug":"codex"}}"#,
+        ),
+        (
+            "pathRef snake_case",
+            r#"{"agentDetected":{"installPath":{"path_class":"home"}}}"#,
+        ),
+        (
+            "agentRemoved snake_case",
+            r#"{"agentRemoved":{"agent_slug":"codex"}}"#,
+        ),
+        (
+            "sessionStarted snake_case",
+            r#"{"sessionStarted":{"session_id":"ses_1"}}"#,
+        ),
+        (
+            "sessionEnded snake_case",
+            r#"{"sessionEnded":{"session_id":"ses_1"}}"#,
+        ),
+        (
+            "promptSubmitted snake_case",
+            r#"{"promptSubmitted":{"prompt_digest":"d"}}"#,
+        ),
+        (
+            "toolCall snake_case",
+            r#"{"toolCall":{"tool_name":"Bash"}}"#,
+        ),
+        (
+            "execAction snake_case",
+            r#"{"toolCall":{"exec":{"command_classes":[]}}}"#,
+        ),
+        (
+            "mcpCall snake_case",
+            r#"{"mcpCall":{"canonical_tool_digest":"d"}}"#,
+        ),
+        (
+            "mcpAction snake_case",
+            r#"{"mcpCall":{"mcp":{"manifest_digest":"d"}}}"#,
+        ),
+        (
+            "fileAccess snake_case",
+            r#"{"fileAccess":{"operation":"read","file":{"byte_count":1}}}"#,
+        ),
+        (
+            "secretAccess snake_case",
+            r#"{"secretAccess":{"locator_id":"loc"}}"#,
+        ),
+        (
+            "credAction snake_case",
+            r#"{"secretAccess":{"cred":{"credential_ref":"crd_1"}}}"#,
+        ),
+        (
+            "networkEgress snake_case",
+            r#"{"networkEgress":{"bytes_sent":10}}"#,
+        ),
+        (
+            "netAction snake_case",
+            r#"{"networkEgress":{"net":{"destination_class":"llm"}}}"#,
+        ),
+        (
+            "kitHealth snake_case",
+            r#"{"kitHealth":{"total_drop_count":1}}"#,
+        ),
+        (
+            "kitSourceGap snake_case",
+            r#"{"kitHealth":{"sourceGaps":[{"drop_count":1}]}}"#,
+        ),
+    ];
+
+    for (label, raw) in cases {
+        let res = KitEvent::from_proto_json(raw);
+        ensure(
+            matches!(res, Err(KitSchemaError::ProtoJson(_))),
+            format!("expected ProtoJson error for {label}, got {res:?}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn protojson_handles_null_oneof_arms_and_null_field_defaults() -> Result<(), String> {
+    let all_null = KitEvent::from_proto_json(
+        r#"{
+            "envelope": null,
+            "identity": null,
+            "agentDetected": null
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    ensure(
+        all_null == KitEvent::default(),
+        format!("expected default KitEvent for null top-level fields, got {all_null:?}"),
+    )?;
+
+    let second_arm_set = KitEvent::from_proto_json(
+        r#"{
+            "agentDetected": null,
+            "agentRemoved": {"agentSlug": "codex", "reason": "exited"}
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    ensure(
+        matches!(
+            second_arm_set.payload,
+            Some(kit_event::Payload::AgentRemoved(ref r)) if r.agent_slug == "codex"
+        ),
+        format!("expected AgentRemoved with null sibling arm, got {second_arm_set:?}"),
+    )?;
+
+    let first_arm_set = KitEvent::from_proto_json(
+        r#"{
+            "agentDetected": {"agentSlug": "codex"},
+            "agentRemoved": null
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    ensure(
+        matches!(
+            first_arm_set.payload,
+            Some(kit_event::Payload::AgentDetected(ref d)) if d.agent_slug == "codex"
+        ),
+        format!("expected AgentDetected with trailing null sibling arm, got {first_arm_set:?}"),
+    )?;
+
+    for (label, dup_json) in [
+        (
+            "null then value on same oneof arm",
+            r#"{"agentDetected": null, "agentDetected": {"agentSlug": "codex"}}"#,
+        ),
+        (
+            "value then null on same oneof arm",
+            r#"{"agentDetected": {"agentSlug": "codex"}, "agentDetected": null}"#,
+        ),
+    ] {
+        let res = KitEvent::from_proto_json(dup_json);
+        ensure(
+            matches!(res, Err(KitSchemaError::ProtoJson(_))),
+            format!("expected duplicate field error for {label}, got {res:?}"),
+        )?;
+    }
+
+    let null_nested = KitEvent::from_proto_json(
+        r#"{
+            "envelope": {
+                "eventId": null,
+                "schemaRev": null,
+                "kitVersion": null,
+                "hostPseudonym": null,
+                "observedTime": {"seconds": null, "nanos": null},
+                "monotonicNs": null,
+                "seq": null,
+                "source": {"controlPoint": null, "channel": null, "provenance": null, "component": null},
+                "captureLevel": null,
+                "redaction": {"withheldClasses": null, "withheldFields": null, "reason": null, "captureLevel": null}
+            },
+            "identity": {
+                "agentTypeId": null,
+                "agentInstanceId": null,
+                "sessionStack": null
+            },
+            "kitHealth": {
+                "kind": null,
+                "totalDropCount": null,
+                "sourceGaps": null
+            }
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let env = null_nested
+        .envelope
+        .as_ref()
+        .ok_or("missing envelope after null field defaults")?;
+    ensure(
+        env.event_id.is_empty()
+            && env.schema_rev == 0
+            && env.capture_level == CaptureLevel::Unspecified as i32
+            && env.observed_time
+                == Some(ProtoTimestamp {
+                    seconds: 0,
+                    nanos: 0,
+                }),
+        format!("unexpected envelope defaults from null fields: {env:?}"),
+    )?;
+    ensure(
+        matches!(
+            null_nested.payload,
+            Some(kit_event::Payload::KitHealth(ref h))
+                if h.kind == KitHealthKind::Unspecified as i32
+                    && h.total_drop_count == 0
+                    && h.source_gaps.is_empty()
+        ),
+        format!(
+            "unexpected kitHealth defaults from null fields: {:?}",
+            null_nested.payload
+        ),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn protojson_enforces_closed_vs_open_enum_rules_and_case_insensitive_unspecified()
+-> Result<(), String> {
+    let unspec = KitEvent::from_proto_json(
+        r#"{
+            "envelope": {
+                "captureLevel": "capture_level_unspecified",
+                "source": {
+                    "controlPoint": "control_point_unspecified",
+                    "channel": "channel_kind_unspecified",
+                    "provenance": "unspecified"
+                }
+            },
+            "agentDetected": {
+                "agentSlug": "codex",
+                "discoveryKind": "agent_discovery_kind_unspecified"
+            }
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let env = unspec.envelope.as_ref().ok_or("missing envelope")?;
+    ensure(
+        env.capture_level == CaptureLevel::Unspecified as i32,
+        "expected CaptureLevel::Unspecified",
+    )?;
+    let src = env.source.as_ref().ok_or("missing source")?;
+    ensure(
+        src.control_point == ControlPoint::Unspecified as i32
+            && src.channel == ChannelKind::Unspecified as i32
+            && src.provenance == ProvenanceKind::Unspecified as i32,
+        format!("unexpected source enum defaults: {src:?}"),
+    )?;
+
+    // Valid integer tags decode and serialize to canonical wire_name on closed enums.
+    let int_closed =
+        KitEvent::from_proto_json(r#"{"agentRemoved":{"agentSlug":"codex","reason":1}}"#)
+            .map_err(|e| e.to_string())?;
+    ensure(
+        matches!(
+            int_closed.payload,
+            Some(kit_event::Payload::AgentRemoved(ref r)) if r.reason == AgentRemovalReason::Exited as i32
+        ),
+        format!("expected Exited from tag 1, got {int_closed:?}"),
+    )?;
+
+    // Reject negative, undefined positive, and blank values on closed enums.
+    for (label, raw) in [
+        (
+            "negative closed kit enum tag",
+            r#"{"agentRemoved":{"agentSlug":"codex","reason":-1}}"#,
+        ),
+        (
+            "undefined closed kit enum tag",
+            r#"{"agentRemoved":{"agentSlug":"codex","reason":99}}"#,
+        ),
+        (
+            "undefined closed common enum tag",
+            r#"{"envelope":{"captureLevel":42}}"#,
+        ),
+        (
+            "undefined closed ControlPoint tag",
+            r#"{"envelope":{"source":{"controlPoint":99}}}"#,
+        ),
+        (
+            "undefined closed McpMethod tag",
+            r#"{"mcpCall":{"method":999}}"#,
+        ),
+        (
+            "undefined closed SecretStoreKind tag",
+            r#"{"secretAccess":{"storeKind":999}}"#,
+        ),
+        (
+            "whitespace enum string",
+            r#"{"agentRemoved":{"agentSlug":"codex","reason":"   "}}"#,
+        ),
+    ] {
+        let res = KitEvent::from_proto_json(raw);
+        ensure(
+            matches!(res, Err(KitSchemaError::ProtoJson(_))),
+            format!("expected closed-enum rejection for {label}, got {res:?}"),
+        )?;
+    }
+
+    // Serialization also rejects undefined closed enum integer tags.
+    let invalid_closed = KitEvent {
+        payload: Some(kit_event::Payload::AgentRemoved(AgentRemoved {
+            agent_slug: "codex".into(),
+            reason: 999,
+            exit_code: None,
+        })),
+        ..Default::default()
+    };
+    ensure(
+        matches!(
+            invalid_closed.to_proto_json(),
+            Err(KitSchemaError::ProtoJson(_))
+        ),
+        "expected serialization failure for undefined closed enum tag 999",
+    )?;
+
+    // Open enums (ChannelKind, GapReason) preserve unknown numeric tags on ProtoJSON round-trip.
+    let open_evt = KitEvent::from_proto_json(
+        r#"{
+            "envelope":{"source":{"controlPoint":"hook","channel":42,"provenance":"observed"}},
+            "kitHealth":{"kind":"heartbeat","sourceGaps":[{"controlPoint":"sensor","channel":42,"status":"degraded","statusReason":"sensor_error","gapReason":77}]}
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let roundtrip = open_evt.to_proto_json().map_err(|e| e.to_string())?;
+    let reparsed = KitEvent::from_proto_json(&roundtrip).map_err(|e| e.to_string())?;
+    ensure(
+        reparsed == open_evt,
+        "open enum unknown tags should round-trip identically",
+    )?;
+    Ok(())
+}

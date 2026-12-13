@@ -23,6 +23,7 @@ pub enum AgentDiscoveryKind {
 }
 
 wire_enum_codec!(
+    closed,
     AgentDiscoveryKind,
     agent_discovery_kind_serde,
     AgentDiscoveryKind::Unspecified => "AGENT_DISCOVERY_KIND_UNSPECIFIED",
@@ -54,6 +55,7 @@ pub enum AgentRemovalReason {
 }
 
 wire_enum_codec!(
+    closed,
     AgentRemovalReason,
     agent_removal_reason_serde,
     AgentRemovalReason::Unspecified => "AGENT_REMOVAL_REASON_UNSPECIFIED",
@@ -83,6 +85,7 @@ pub enum SessionStartReason {
 }
 
 wire_enum_codec!(
+    closed,
     SessionStartReason,
     session_start_reason_serde,
     SessionStartReason::Unspecified => "SESSION_START_REASON_UNSPECIFIED",
@@ -115,6 +118,7 @@ pub enum SessionEndReason {
 }
 
 wire_enum_codec!(
+    closed,
     SessionEndReason,
     session_end_reason_serde,
     SessionEndReason::Unspecified => "SESSION_END_REASON_UNSPECIFIED",
@@ -159,6 +163,7 @@ pub enum McpMethod {
 }
 
 wire_enum_codec!(
+    closed,
     McpMethod,
     mcp_method_serde,
     McpMethod::Unspecified => "MCP_METHOD_UNSPECIFIED",
@@ -198,6 +203,7 @@ pub enum FileAccessOperation {
 }
 
 wire_enum_codec!(
+    closed,
     FileAccessOperation,
     file_access_operation_serde,
     FileAccessOperation::Unspecified => "FILE_ACCESS_OPERATION_UNSPECIFIED",
@@ -232,6 +238,7 @@ pub enum CredentialClass {
 }
 
 wire_enum_codec!(
+    closed,
     CredentialClass,
     credential_class_serde,
     CredentialClass::Unspecified => "CREDENTIAL_CLASS_UNSPECIFIED",
@@ -288,6 +295,7 @@ pub enum SecretStoreKind {
 }
 
 wire_enum_codec!(
+    closed,
     SecretStoreKind,
     secret_store_kind_serde,
     SecretStoreKind::Unspecified => "SECRET_STORE_KIND_UNSPECIFIED",
@@ -329,6 +337,7 @@ pub enum NetworkEgressKind {
 }
 
 wire_enum_codec!(
+    closed,
     NetworkEgressKind,
     network_egress_kind_serde,
     NetworkEgressKind::Unspecified => "NETWORK_EGRESS_KIND_UNSPECIFIED",
@@ -357,6 +366,7 @@ pub enum KitHealthKind {
 }
 
 wire_enum_codec!(
+    closed,
     KitHealthKind,
     kit_health_kind_serde,
     KitHealthKind::Unspecified => "KIT_HEALTH_KIND_UNSPECIFIED",
@@ -383,6 +393,7 @@ pub enum KitSourceStatus {
 }
 
 wire_enum_codec!(
+    closed,
     KitSourceStatus,
     kit_source_status_serde,
     KitSourceStatus::Unspecified => "KIT_SOURCE_STATUS_UNSPECIFIED",
@@ -414,6 +425,7 @@ pub enum KitSourceDegradationReason {
 }
 
 wire_enum_codec!(
+    closed,
     KitSourceDegradationReason,
     kit_source_degradation_reason_serde,
     KitSourceDegradationReason::Unspecified => "KIT_SOURCE_DEGRADATION_REASON_UNSPECIFIED",

@@ -48,13 +48,15 @@ impl<'de> Visitor<'de> for TsVisitor {
                     if seconds.is_some() {
                         return Err(de::Error::duplicate_field("seconds"));
                     }
-                    seconds = Some(map.next_value()?);
+                    let val: Option<i64> = map.next_value()?;
+                    seconds = Some(val.unwrap_or(0));
                 }
                 "nanos" => {
                     if nanos.is_some() {
                         return Err(de::Error::duplicate_field("nanos"));
                     }
-                    nanos = Some(map.next_value()?);
+                    let val: Option<i32> = map.next_value()?;
+                    nanos = Some(val.unwrap_or(0));
                 }
                 other => {
                     return Err(de::Error::unknown_field(other, &["seconds", "nanos"]));

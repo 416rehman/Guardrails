@@ -45,6 +45,29 @@ fn set_payload<E: de::Error>(
     Ok(())
 }
 
+fn read_oneof_arm<'de, T, A, F>(
+    map: &mut A,
+    payload: &mut Option<kit_event::Payload>,
+    seen_arms: &mut u16,
+    arm_bit: u16,
+    field: &'static str,
+    wrap: F,
+) -> Result<(), A::Error>
+where
+    T: Deserialize<'de>,
+    A: MapAccess<'de>,
+    F: FnOnce(T) -> kit_event::Payload,
+{
+    if (*seen_arms & arm_bit) != 0 {
+        return Err(de::Error::duplicate_field(field));
+    }
+    *seen_arms |= arm_bit;
+    if let Some(val) = map.next_value::<Option<T>>()? {
+        set_payload(payload, field, wrap(val))?;
+    }
+    Ok(())
+}
+
 impl<'de> Visitor<'de> for KitEventVisitor {
     type Value = KitEvent;
 
@@ -56,6 +79,8 @@ impl<'de> Visitor<'de> for KitEventVisitor {
         let mut envelope: Option<Option<KitEnvelope>> = None;
         let mut identity: Option<Option<KitIdentity>> = None;
         let mut payload: Option<kit_event::Payload> = None;
+
+        let mut seen_arms = 0u16;
 
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
@@ -71,82 +96,94 @@ impl<'de> Visitor<'de> for KitEventVisitor {
                     }
                     identity = Some(map.next_value()?);
                 }
-                "agentDetected" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "agentDetected",
-                        kit_event::Payload::AgentDetected(v),
-                    )?;
-                }
-                "agentRemoved" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "agentRemoved",
-                        kit_event::Payload::AgentRemoved(v),
-                    )?;
-                }
-                "sessionStarted" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "sessionStarted",
-                        kit_event::Payload::SessionStarted(v),
-                    )?;
-                }
-                "sessionEnded" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "sessionEnded",
-                        kit_event::Payload::SessionEnded(v),
-                    )?;
-                }
-                "promptSubmitted" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "promptSubmitted",
-                        kit_event::Payload::PromptSubmitted(v),
-                    )?;
-                }
-                "toolCall" => {
-                    let v = map.next_value()?;
-                    set_payload(&mut payload, "toolCall", kit_event::Payload::ToolCall(v))?;
-                }
-                "mcpCall" => {
-                    let v = map.next_value()?;
-                    set_payload(&mut payload, "mcpCall", kit_event::Payload::McpCall(v))?;
-                }
-                "fileAccess" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "fileAccess",
-                        kit_event::Payload::FileAccess(v),
-                    )?;
-                }
-                "secretAccess" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "secretAccess",
-                        kit_event::Payload::SecretAccess(v),
-                    )?;
-                }
-                "networkEgress" => {
-                    let v = map.next_value()?;
-                    set_payload(
-                        &mut payload,
-                        "networkEgress",
-                        kit_event::Payload::NetworkEgress(v),
-                    )?;
-                }
-                "kitHealth" => {
-                    let v = map.next_value()?;
-                    set_payload(&mut payload, "kitHealth", kit_event::Payload::KitHealth(v))?;
-                }
+                "agentDetected" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 0,
+                    "agentDetected",
+                    kit_event::Payload::AgentDetected,
+                )?,
+                "agentRemoved" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 1,
+                    "agentRemoved",
+                    kit_event::Payload::AgentRemoved,
+                )?,
+                "sessionStarted" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 2,
+                    "sessionStarted",
+                    kit_event::Payload::SessionStarted,
+                )?,
+                "sessionEnded" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 3,
+                    "sessionEnded",
+                    kit_event::Payload::SessionEnded,
+                )?,
+                "promptSubmitted" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 4,
+                    "promptSubmitted",
+                    kit_event::Payload::PromptSubmitted,
+                )?,
+                "toolCall" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 5,
+                    "toolCall",
+                    kit_event::Payload::ToolCall,
+                )?,
+                "mcpCall" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 6,
+                    "mcpCall",
+                    kit_event::Payload::McpCall,
+                )?,
+                "fileAccess" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 7,
+                    "fileAccess",
+                    kit_event::Payload::FileAccess,
+                )?,
+                "secretAccess" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 8,
+                    "secretAccess",
+                    kit_event::Payload::SecretAccess,
+                )?,
+                "networkEgress" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 9,
+                    "networkEgress",
+                    kit_event::Payload::NetworkEgress,
+                )?,
+                "kitHealth" => read_oneof_arm(
+                    &mut map,
+                    &mut payload,
+                    &mut seen_arms,
+                    1 << 10,
+                    "kitHealth",
+                    kit_event::Payload::KitHealth,
+                )?,
                 other => {
                     return Err(de::Error::unknown_field(other, KNOWN_FIELDS));
                 }
