@@ -3,11 +3,13 @@
 
 use std::sync::Arc;
 
-use grdr_crypto::{AeadKey, SigningKeypair, open_token, seal_token};
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{JobRecord, OrgId, SingleCtx};
-use grdr_rel_postgres::{OutboxMetadata, OutboxMetadataKind, PostgresRelationalStore};
+use grdr_rel_postgres::{
+    OutboxMetadata, OutboxMetadataKind, OutboxSeal, OutboxSealDomain, PostgresRelationalStore,
+    outbox_endpoint_error as endpoint_error, outbox_protected_data_error as protected_data_error,
+};
 use zeroize::Zeroizing;
 
 use super::{
@@ -18,20 +20,8 @@ use super::{
 #[path = "outbox_store_shared_tests.rs"]
 mod tests;
 
-const ENDPOINT_DOMAIN: &str = "grdr.outbox.endpoint.v1";
-const JOB_DOMAIN: &str = "grdr.outbox.job.v1";
-const DEAD_LETTER_DOMAIN: &str = "grdr.outbox.dead-letter.v1";
-const SIGNING_SEED_DOMAIN: &str = "grdr.outbox.signing-seed.v1";
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SharedDeadLetter {
-    item_id: String,
-    destination_id: String,
-    sealed: String,
-}
-
 pub(crate) trait SharedMetadata: Send + Sync {
-    fn outbox_signing_seed(&self, sealed: &str) -> Result<String, CodedError>;
+    fn outbox_delivery_signer(&self, seal: &OutboxSeal) -> Result<SigningKeypair, CodedError>;
     fn outbox_organisations(&self) -> Result<Vec<OrgId>, CodedError>;
     fn outbox_metadata(
         &self,
@@ -43,17 +33,17 @@ pub(crate) trait SharedMetadata: Send + Sync {
 pub(super) struct SharedOutbox {
     pub(super) postgres: Arc<PostgresRelationalStore>,
     metadata: Arc<dyn SharedMetadata>,
-    key: AeadKey,
+    seal: OutboxSeal,
     pub(super) signer: SigningKeypair,
 }
 
 impl SharedMetadata for PostgresRelationalStore {
-    fn outbox_signing_seed(&self, sealed: &str) -> Result<String, CodedError> {
-        Self::outbox_signing_seed(self, sealed)
+    fn outbox_delivery_signer(&self, seal: &OutboxSeal) -> Result<SigningKeypair, CodedError> {
+        PostgresRelationalStore::outbox_delivery_signer(self, seal)
     }
 
     fn outbox_organisations(&self) -> Result<Vec<OrgId>, CodedError> {
-        Self::outbox_organisations(self)
+        PostgresRelationalStore::outbox_organisations(self)
     }
 
     fn outbox_metadata(
@@ -61,7 +51,7 @@ impl SharedMetadata for PostgresRelationalStore {
         ctx: &SingleCtx,
         kind: OutboxMetadataKind,
     ) -> Result<Vec<String>, CodedError> {
-        Self::outbox_metadata(self, ctx, kind)
+        PostgresRelationalStore::outbox_metadata(self, ctx, kind)
     }
 }
 
@@ -74,8 +64,8 @@ impl OutboxStore {
     ) -> Result<String, CodedError> {
         let json = serde_json::to_string(&env).map_err(|_| protected_data_error())?;
         match &self.storage {
-            OutboxStorage::Shared(shared) => shared.seal(
-                JOB_DOMAIN,
+            OutboxStorage::Shared(shared) => shared.seal.seal(
+                OutboxSealDomain::Job,
                 ctx.organisation_id(),
                 key,
                 Zeroizing::new(json).as_bytes(),
@@ -91,7 +81,7 @@ impl OutboxStore {
     ) -> Result<StoredJobEnvelope, CodedError> {
         match &self.storage {
             OutboxStorage::Shared(shared) => shared.open_json(
-                JOB_DOMAIN,
+                OutboxSealDomain::Job,
                 ctx.organisation_id(),
                 &job.idempotency_key,
                 &job.payload_json,
@@ -109,13 +99,9 @@ impl OutboxStore {
             return Err(super::super::bootstrap::missing_postgres());
         };
         let json = Zeroizing::new(serde_json::to_vec(entry).map_err(|_| protected_data_error())?);
-        let sealed = shared.seal(DEAD_LETTER_DOMAIN, org, &entry.item_id, &json)?;
-        serde_json::to_string(&SharedDeadLetter {
-            item_id: entry.item_id.clone(),
-            destination_id: entry.destination_id.clone(),
-            sealed,
-        })
-        .map_err(|_| protected_data_error())
+        shared
+            .seal
+            .seal_dead_letter(org, &entry.item_id, &entry.destination_id, &json)
     }
 
     pub(in crate::store::surfaces_exports::outbox) fn decode_shared_dead_letter(
@@ -126,10 +112,9 @@ impl OutboxStore {
         let OutboxStorage::Shared(shared) = &self.storage else {
             return Err(super::super::bootstrap::missing_postgres());
         };
-        let stored: SharedDeadLetter =
-            serde_json::from_str(json).map_err(|_| protected_data_error())?;
+        let stored = shared.seal.open_dead_letter(org, json)?;
         let entry: DeadLetterEntry =
-            shared.open_json(DEAD_LETTER_DOMAIN, org, &stored.item_id, &stored.sealed)?;
+            serde_json::from_slice(&stored.entry_json).map_err(|_| protected_data_error())?;
         if entry.item_id != stored.item_id || entry.destination_id != stored.destination_id {
             return Err(protected_data_error());
         }
@@ -164,37 +149,24 @@ impl SharedOutbox {
         metadata: Arc<dyn SharedMetadata>,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
-        let signer = cluster_signer(&key, |sealed| metadata.outbox_signing_seed(sealed))?;
+        let seal = OutboxSeal::new(key);
+        let signer = metadata.outbox_delivery_signer(&seal)?;
         Ok(Self {
             postgres,
             metadata,
-            key,
+            seal,
             signer,
         })
     }
 
-    fn seal(
-        &self,
-        domain: &str,
-        org: &OrgId,
-        id: &str,
-        bytes: &[u8],
-    ) -> Result<String, CodedError> {
-        seal_token(&self.key, domain, scoped_aad(org, id).as_bytes(), bytes)
-            .map_err(|_| protected_data_error())
-    }
-
     fn open_json<T: serde::de::DeserializeOwned>(
         &self,
-        domain: &str,
+        domain: OutboxSealDomain,
         org: &OrgId,
         id: &str,
         value: &str,
     ) -> Result<T, CodedError> {
-        let plaintext = Zeroizing::new(
-            open_token(&self.key, domain, scoped_aad(org, id).as_bytes(), value)
-                .map_err(|_| protected_data_error())?,
-        );
+        let plaintext = self.seal.open(domain, org, id, value)?;
         serde_json::from_slice(&plaintext).map_err(|_| protected_data_error())
     }
 
@@ -203,15 +175,8 @@ impl SharedOutbox {
         ctx: &SingleCtx,
         spec: &OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
-        let sealed = self.seal(
-            ENDPOINT_DOMAIN,
-            ctx.organisation_id(),
-            &spec.destination_id,
-            spec.endpoint_url.as_bytes(),
-        )?;
-        let mut stored = spec.clone();
-        stored.endpoint_url = sealed;
-        let json = serde_json::to_string(&stored).map_err(|_| endpoint_error())?;
+        let plain = serde_json::to_value(spec).map_err(|_| protected_data_error())?;
+        let json = self.seal.seal_destination(ctx.organisation_id(), plain)?;
         self.postgres.save_outbox_metadata(
             ctx,
             OutboxMetadata::Destination {
@@ -267,59 +232,6 @@ impl SharedOutbox {
         org: &OrgId,
         json: &str,
     ) -> Result<OutboxDestinationSpec, CodedError> {
-        let mut spec: OutboxDestinationSpec =
-            serde_json::from_str(json).map_err(|_| endpoint_error())?;
-        let aad = scoped_aad(org, &spec.destination_id);
-        let opened = Zeroizing::new(
-            open_token(
-                &self.key,
-                ENDPOINT_DOMAIN,
-                aad.as_bytes(),
-                &spec.endpoint_url,
-            )
-            .map_err(|_| endpoint_error())?,
-        );
-        spec.endpoint_url = std::str::from_utf8(&opened)
-            .map_err(|_| endpoint_error())?
-            .to_owned();
-        Ok(spec)
+        serde_json::from_value(self.seal.open_destination(org, json)?).map_err(|_| endpoint_error())
     }
-}
-
-fn scoped_aad(org: &OrgId, id: &str) -> String {
-    format!("{}\0{id}", org.as_str())
-}
-
-fn protected_data_error() -> CodedError {
-    CodedError::new(
-        CODE_STORE_IO,
-        "Could not protect or read shared delivery data.",
-        "Check the shared outbox key and relational store.",
-    )
-}
-
-fn endpoint_error() -> CodedError {
-    CodedError::new(
-        CODE_STORE_IO,
-        "The shared delivery endpoint could not be protected or read.",
-        "Check the shared outbox key and destination settings.",
-    )
-}
-
-/// The cluster's outbox signing key. `store_seed` saves the sealed candidate when no seed is
-/// stored yet and returns the stored one; a key that cannot open it is refused.
-fn cluster_signer(
-    key: &AeadKey,
-    store_seed: impl FnOnce(&str) -> Result<String, CodedError>,
-) -> Result<SigningKeypair, CodedError> {
-    let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
-    let seed = Zeroizing::new(candidate.seed_b64());
-    let sealed = seal_token(key, SIGNING_SEED_DOMAIN, &[], seed.as_bytes())
-        .map_err(|_| protected_data_error())?;
-    let stored = store_seed(&sealed)?;
-    let seed = Zeroizing::new(
-        open_token(key, SIGNING_SEED_DOMAIN, &[], &stored).map_err(|_| protected_data_error())?,
-    );
-    let decoded = std::str::from_utf8(&seed).map_err(|_| protected_data_error())?;
-    SigningKeypair::from_seed_b64(decoded).map_err(|_| protected_data_error())
 }
