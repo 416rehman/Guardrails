@@ -121,6 +121,7 @@ pub(crate) fn ingest_hook_offline_sweep_with_budget_and_cursor(
     })?;
     let started = Instant::now();
     let time_budget = Duration::from_millis(budget.pass_budget_ms);
+    let deadline = started.checked_add(time_budget).unwrap_or(started);
     let mut total = IngestReport::default();
     let mut remaining_records = budget.per_pass.max(1);
 
@@ -141,14 +142,17 @@ pub(crate) fn ingest_hook_offline_sweep_with_budget_and_cursor(
             return Ok(total);
         }
         remaining_records = remaining_records.saturating_sub(total.sealed);
-        if remaining_records == 0 || started.elapsed() >= time_budget {
+        if remaining_records == 0 || Instant::now() >= deadline {
             return Ok(total);
         }
     }
 
-    let candidates = claim::plan_candidates(state_dir, protected, budget, cursor)?;
+    if Instant::now() >= deadline {
+        return Ok(total);
+    }
+    let candidates = claim::plan_candidates(state_dir, protected, budget, cursor, deadline)?;
     for candidate in &candidates {
-        if remaining_records == 0 || started.elapsed() >= time_budget {
+        if remaining_records == 0 || Instant::now() >= deadline {
             break;
         }
         match claim::claim_from_candidate(candidate, state_dir, protected) {

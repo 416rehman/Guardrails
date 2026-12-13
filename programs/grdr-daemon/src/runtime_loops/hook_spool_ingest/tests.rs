@@ -783,9 +783,10 @@ fn fair_owner_planner_caps_noisy_owner_rotates_and_honors_scan_and_time_bounds()
         max_buckets_per_pass: 10,
         ..default_test_budget()
     };
+    let generous_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut cursor = DropboxScanCursor::default();
-    let scanned =
-        plan_protected_candidates(&dropbox, scan_capped, &mut cursor).expect("scan capped");
+    let scanned = plan_protected_candidates(&dropbox, scan_capped, &mut cursor, generous_deadline)
+        .expect("scan capped");
     assert_eq!(scanned.len(), 3, "read_dir respects max_scan_entries");
     assert_eq!(
         cursor.cycle(),
@@ -793,7 +794,8 @@ fn fair_owner_planner_caps_noisy_owner_rotates_and_honors_scan_and_time_bounds()
         "cursor stays within cycle 0 mid-directory"
     );
     let next_scanned =
-        plan_protected_candidates(&dropbox, scan_capped, &mut cursor).expect("scan resume");
+        plan_protected_candidates(&dropbox, scan_capped, &mut cursor, generous_deadline)
+            .expect("scan resume");
     assert_eq!(
         next_scanned.len(),
         3,
@@ -992,8 +994,10 @@ fn plan_protected_candidates_multi_pass_traverses_past_max_scan_entries() {
     };
     let mut cursor = DropboxScanCursor::default();
     let mut discovered = BTreeSet::new();
+    let generous_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for _ in 0..5 {
-        let pass = plan_protected_candidates(&dropbox, scan_capped, &mut cursor).expect("scan");
+        let pass = plan_protected_candidates(&dropbox, scan_capped, &mut cursor, generous_deadline)
+            .expect("scan");
         assert!(pass.len() <= 4);
         for candidate in pass {
             discovered.insert(candidate.path);
@@ -1112,6 +1116,121 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
         "unlocked canonical sealed on next pass"
     );
     assert!(canonical.exists(), "canonical bucket directory remains");
+
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn plan_protected_candidates_rejects_symlink_or_junction_ancestor_on_root() {
+    use super::protected_buckets::{DropboxScanCursor, plan_protected_candidates};
+    use std::time::{Duration, Instant};
+
+    let fx = new_protected_fixture();
+    let link_parent = fx.base.join("symlink-parent");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&fx.state_dir, &link_parent).expect("create symlink parent");
+    }
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_parent)
+            .arg(&fx.state_dir)
+            .status()
+            .expect("run mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+    }
+
+    let linked_dropbox = link_parent.join(grdr_wire::hook_spool::HOOK_OFFLINE_DROPBOX_DIR);
+    let mut cursor = DropboxScanCursor::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let err = plan_protected_candidates(
+        &linked_dropbox,
+        default_test_budget(),
+        &mut cursor,
+        deadline,
+    )
+    .expect_err("ancestor symlink or junction on root must fail");
+    assert!(err.contains("GRDR-DAEM-0002"), "{err}");
+    assert_eq!(cursor.cycle(), 0);
+
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn plan_protected_candidates_respects_expired_deadline_without_advancing_cursor() {
+    use super::protected_buckets::{
+        BucketCandidate, DropboxScanCursor, plan_protected_candidates, scan_dropbox_chunk,
+    };
+    use grdr_peer_os::hook_spool_fs::{
+        current_spool_principal_key, prepare_hook_offline_spool_dir,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_DROPBOX_DIR, generate_protected_fallback_bucket_name,
+    };
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    let fx = new_protected_fixture();
+    let dropbox = fx.state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    let principal = current_spool_principal_key().expect("principal");
+    for _ in 0..4 {
+        let fb = generate_protected_fallback_bucket_name(&principal).expect("fb");
+        let bdir = dropbox.join(fb);
+        let _d = prepare_hook_offline_spool_dir(true, Some(&dropbox), &bdir).expect("prep");
+    }
+
+    let mut raw_entries = std::fs::read_dir(&dropbox).expect("read_dir");
+    let mut grouped: BTreeMap<String, Vec<BucketCandidate>> = BTreeMap::new();
+    let expired = Instant::now();
+    let (scanned, hit_eof) = scan_dropbox_chunk(&mut raw_entries, 10, expired, &mut grouped);
+    assert_eq!(
+        scanned, 0,
+        "expired deadline stops scan_dropbox_chunk before iterating"
+    );
+    assert!(!hit_eof);
+    assert!(grouped.is_empty());
+
+    let mut cursor = DropboxScanCursor::default();
+    let empty_pass =
+        plan_protected_candidates(&dropbox, default_test_budget(), &mut cursor, expired)
+            .expect("expired deadline yields empty");
+    assert!(empty_pass.is_empty());
+    assert_eq!(cursor.cycle(), 0);
+    assert!(matches!(cursor, DropboxScanCursor::AtStart { cycle: 0 }));
+
+    let active_deadline = Instant::now() + Duration::from_secs(10);
+    let partial_budget = IngestBudget {
+        max_scan_entries: 2,
+        ..default_test_budget()
+    };
+    let first_two =
+        plan_protected_candidates(&dropbox, partial_budget, &mut cursor, active_deadline)
+            .expect("partial scan");
+    assert_eq!(first_two.len(), 2);
+    assert!(matches!(
+        cursor,
+        DropboxScanCursor::Scanning { cycle: 0, .. }
+    ));
+
+    let expired_resume =
+        plan_protected_candidates(&dropbox, partial_budget, &mut cursor, Instant::now())
+            .expect("expired mid-scan yields empty");
+    assert!(expired_resume.is_empty());
+    assert!(
+        matches!(cursor, DropboxScanCursor::Scanning { cycle: 0, .. }),
+        "expired deadline mid-scan preserves Scanning cursor without advancing ReadDir"
+    );
+
+    let rest = plan_protected_candidates(&dropbox, partial_budget, &mut cursor, active_deadline)
+        .expect("resume after expired pass");
+    assert_eq!(
+        rest.len(),
+        2,
+        "resuming after expired deadline must yield the remaining 2 buckets"
+    );
 
     let _ = std::fs::remove_dir_all(&fx.base);
 }

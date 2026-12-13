@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
 use grdr_peer_os::hook_spool_fs::inspect_protected_bucket_owner;
 use grdr_store_local::fs_hardening::is_symlink_or_reparse;
 use grdr_wire::hook_spool::{HOOK_OFFLINE_SPOOL_FILE, parse_protected_bucket_name};
@@ -142,13 +144,14 @@ fn open_dropbox_entries(root: &Path) -> Result<Box<std::fs::ReadDir>, String> {
         .map_err(|e| format!("GRDR-DAEM-0002: scan protected hook spool dropbox: {e}"))
 }
 
-fn scan_dropbox_chunk(
+pub(super) fn scan_dropbox_chunk(
     entries: &mut std::fs::ReadDir,
     max_scan: usize,
+    deadline: Instant,
     grouped: &mut BTreeMap<String, Vec<BucketCandidate>>,
 ) -> (usize, bool) {
     let mut scanned = 0usize;
-    while scanned < max_scan {
+    while scanned < max_scan && Instant::now() < deadline {
         match entries.next() {
             None => return (scanned, true),
             Some(entry) => {
@@ -164,8 +167,13 @@ pub(super) fn plan_protected_candidates(
     root: &Path,
     budget: IngestBudget,
     cursor: &mut DropboxScanCursor,
+    deadline: Instant,
 ) -> Result<Vec<BucketCandidate>, String> {
     let reset_cycle = cursor.cycle();
+    if let Err(err) = check_no_ancestor_symlinks(root) {
+        *cursor = DropboxScanCursor::AtStart { cycle: reset_cycle };
+        return Err(format!("GRDR-DAEM-0002: {err}"));
+    }
     let meta = match std::fs::symlink_metadata(root) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -184,6 +192,9 @@ pub(super) fn plan_protected_candidates(
             "GRDR-DAEM-0002: protected hook spool dropbox is not a regular directory".into(),
         );
     }
+    if Instant::now() >= deadline {
+        return Ok(Vec::new());
+    }
 
     let previous = std::mem::replace(cursor, DropboxScanCursor::AtStart { cycle: reset_cycle });
     let (mut active_cycle, mut entries, resumed) = match previous {
@@ -199,12 +210,12 @@ pub(super) fn plan_protected_candidates(
 
     let max_scan = budget.max_scan_entries.max(1);
     let mut grouped: BTreeMap<String, Vec<BucketCandidate>> = BTreeMap::new();
-    let (scanned, mut hit_eof) = scan_dropbox_chunk(&mut entries, max_scan, &mut grouped);
+    let (scanned, mut hit_eof) = scan_dropbox_chunk(&mut entries, max_scan, deadline, &mut grouped);
 
-    if hit_eof && scanned == 0 && resumed {
+    if hit_eof && scanned == 0 && resumed && Instant::now() < deadline {
         active_cycle = active_cycle.wrapping_add(1);
         entries = open_dropbox_entries(root)?;
-        (_, hit_eof) = scan_dropbox_chunk(&mut entries, max_scan, &mut grouped);
+        (_, hit_eof) = scan_dropbox_chunk(&mut entries, max_scan, deadline, &mut grouped);
     }
 
     *cursor = if hit_eof {
@@ -219,13 +230,13 @@ pub(super) fn plan_protected_candidates(
         }
     };
 
-    let direct_root = std::fs::symlink_metadata(root.join(HOOK_OFFLINE_SPOOL_FILE))
-        .is_ok()
-        .then(|| BucketCandidate {
-            path: root.to_path_buf(),
-            owner_key: String::new(),
-            kind: BucketKind::DropboxRoot,
-        });
+    let direct_root = (Instant::now() < deadline
+        && std::fs::symlink_metadata(root.join(HOOK_OFFLINE_SPOOL_FILE)).is_ok())
+    .then(|| BucketCandidate {
+        path: root.to_path_buf(),
+        owner_key: String::new(),
+        kind: BucketKind::DropboxRoot,
+    });
 
     Ok(interleave_owner_buckets(
         grouped,

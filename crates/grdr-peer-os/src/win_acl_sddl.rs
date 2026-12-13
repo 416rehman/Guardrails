@@ -90,6 +90,7 @@ pub(crate) fn is_privileged_os_filesystem_sid_for(
 
 /// Administrators and declared Guardrails service identities; never admits `TrustedInstaller` or
 /// undeclared service accounts into spool/private-file peer trust.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn is_trusted_guardrails_service_principal(sid: &str) -> bool {
     let Ok(identities) = DeclaredWindowsIdentities::embedded() else {

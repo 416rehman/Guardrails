@@ -10,6 +10,8 @@ mod fs_open_win;
 mod hook_spool_claim;
 #[cfg(windows)]
 mod hook_spool_claim_win;
+#[cfg(windows)]
+mod hook_spool_claim_win_copy;
 pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;

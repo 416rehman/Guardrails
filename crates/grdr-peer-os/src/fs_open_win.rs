@@ -43,6 +43,25 @@ pub(crate) enum ClaimLockAccess {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum MissingLockPolicy {
+    DoNotCreate,
+    CreateShared,
+    CreateExclusiveDeletable,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimLockOrigin {
+    Existing,
+    Created,
+}
+
+pub(crate) struct OpenedClaimLock {
+    pub(crate) file: File,
+    pub(crate) deletable: bool,
+    pub(crate) origin: ClaimLockOrigin,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum FileDisposition {
     DeleteOnClose,
     DeletePosix,
@@ -110,13 +129,61 @@ pub(crate) fn open_nofollow_claim_file_exclusive(
 
 #[cfg(test)]
 pub(crate) fn open_nofollow_claim_lock(path: &Path) -> Result<File, PeerError> {
-    open_nofollow_claim_lock_with_access(path, ClaimLockAccess::LockOnly).map(|(file, _)| file)
+    open_nofollow_claim_lock_with_policy(
+        path,
+        ClaimLockAccess::LockOnly,
+        MissingLockPolicy::CreateShared,
+    )?
+    .map(|opened| opened.file)
+    .ok_or_else(|| PeerError::PathNotFound(format!("claim lock {} missing", path.display())))
 }
 
-pub(crate) fn open_nofollow_claim_lock_with_access(
+fn open_claim_lock_attempt(
     path: &Path,
     access: ClaimLockAccess,
-) -> Result<(File, bool), PeerError> {
+    create_if_missing: bool,
+) -> Result<Option<(File, bool)>, PeerError> {
+    let open_mask = |mask: u32| {
+        let mut opts = OpenOptions::new();
+        opts.create(create_if_missing).read(true).write(true);
+        opts.access_mode(mask);
+        opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        opts.open(path)
+    };
+    let map_err = |err: std::io::Error| -> Result<Option<(File, bool)>, PeerError> {
+        if !create_if_missing && err.kind() == std::io::ErrorKind::NotFound {
+            Ok(None)
+        } else {
+            Err(PeerError::PathUnsafe(format!(
+                "open claim lock {} failed: {err}",
+                path.display()
+            )))
+        }
+    };
+    match access {
+        ClaimLockAccess::LockOnly => match open_mask(CLAIM_LOCK_BASE_ACCESS) {
+            Ok(file) => Ok(Some((file, false))),
+            Err(err) => map_err(err),
+        },
+        ClaimLockAccess::LockAndDelete => match open_mask(DELETE | CLAIM_LOCK_BASE_ACCESS) {
+            Ok(file) => Ok(Some((file, true))),
+            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                match open_mask(CLAIM_LOCK_BASE_ACCESS) {
+                    Ok(file) => Ok(Some((file, false))),
+                    Err(e) => map_err(e),
+                }
+            }
+            Err(err) => map_err(err),
+        },
+    }
+}
+
+pub(crate) fn open_nofollow_claim_lock_with_policy(
+    path: &Path,
+    existing_access: ClaimLockAccess,
+    missing: MissingLockPolicy,
+) -> Result<Option<OpenedClaimLock>, PeerError> {
     if let Ok(pre) = fs::symlink_metadata(path)
         && (is_reparse_or_symlink(&pre) || !pre.is_file())
     {
@@ -125,39 +192,52 @@ pub(crate) fn open_nofollow_claim_lock_with_access(
             path.display()
         )));
     }
-    let open_with_mask = |mask: u32| {
-        let mut opts = OpenOptions::new();
-        opts.create(true).read(true).write(true);
-        opts.access_mode(mask);
-        opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        opts.open(path)
-    };
-    let (file, deletable) = match access {
-        ClaimLockAccess::LockOnly => {
-            let opened = open_with_mask(CLAIM_LOCK_BASE_ACCESS).map_err(|e| {
-                PeerError::PathUnsafe(format!("open claim lock {} failed: {e}", path.display()))
-            })?;
-            (opened, false)
+    let (file, deletable, origin) = if let Some((file, deletable)) =
+        open_claim_lock_attempt(path, existing_access, false)?
+    {
+        (file, deletable, ClaimLockOrigin::Existing)
+    } else {
+        match missing {
+            MissingLockPolicy::DoNotCreate => return Ok(None),
+            MissingLockPolicy::CreateShared => {
+                let Some((file, deletable)) = open_claim_lock_attempt(path, existing_access, true)?
+                else {
+                    return Ok(None);
+                };
+                (file, deletable, ClaimLockOrigin::Existing)
+            }
+            MissingLockPolicy::CreateExclusiveDeletable => {
+                let mut opts = OpenOptions::new();
+                opts.create_new(true).read(true).write(true);
+                opts.access_mode(DELETE | CLAIM_LOCK_BASE_ACCESS);
+                opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+                opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+                match opts.open(path) {
+                    Ok(file) => (file, true, ClaimLockOrigin::Created),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let Some((file, deletable)) =
+                            open_claim_lock_attempt(path, existing_access, false)?
+                        else {
+                            return Ok(None);
+                        };
+                        (file, deletable, ClaimLockOrigin::Existing)
+                    }
+                    Err(err) => {
+                        return Err(PeerError::PathUnsafe(format!(
+                            "create claim lock {} failed: {err}",
+                            path.display()
+                        )));
+                    }
+                }
+            }
         }
-        ClaimLockAccess::LockAndDelete => match open_with_mask(DELETE | CLAIM_LOCK_BASE_ACCESS) {
-            Ok(opened) => (opened, true),
-            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
-                let opened = open_with_mask(CLAIM_LOCK_BASE_ACCESS).map_err(|e| {
-                    PeerError::PathUnsafe(format!("open claim lock {} failed: {e}", path.display()))
-                })?;
-                (opened, false)
-            }
-            Err(err) => {
-                return Err(PeerError::PathUnsafe(format!(
-                    "open claim lock {} failed: {err}",
-                    path.display()
-                )));
-            }
-        },
     };
     let verified = verify_opened_regular_file(file, path, "claim lock")?;
-    Ok((verified, deletable))
+    Ok(Some(OpenedClaimLock {
+        file: verified,
+        deletable,
+        origin,
+    }))
 }
 
 #[cfg(test)]

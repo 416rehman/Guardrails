@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use grdr_peer_os::fs_open::verify_open_file_trust;
@@ -134,6 +134,7 @@ pub(super) fn plan_candidates(
     protected: bool,
     budget: IngestBudget,
     cursor: &mut DropboxScanCursor,
+    deadline: Instant,
 ) -> Result<Vec<BucketCandidate>, String> {
     if !protected {
         return Ok(vec![BucketCandidate {
@@ -143,7 +144,7 @@ pub(super) fn plan_candidates(
         }]);
     }
     let root = offline_spool_root(Profile::Protected, state_dir);
-    plan_protected_candidates(&root, budget, cursor)
+    plan_protected_candidates(&root, budget, cursor, deadline)
 }
 
 pub(super) fn claim_from_candidate(
@@ -174,13 +175,14 @@ fn claim_spool(
     budget: IngestBudget,
     pass_offset: usize,
 ) -> Result<bool, String> {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let pass_budget = Duration::from_millis(budget.pass_budget_ms);
+    let deadline = started.checked_add(pass_budget).unwrap_or(started);
     let mut cursor = DropboxScanCursor::AtStart { cycle: pass_offset };
-    let candidates = plan_candidates(state_dir, protected, budget, &mut cursor)?;
+    let candidates = plan_candidates(state_dir, protected, budget, &mut cursor, deadline)?;
     let mut deferred_error: Option<String> = None;
     for candidate in &candidates {
-        if started.elapsed() >= pass_budget {
+        if Instant::now() >= deadline {
             break;
         }
         match claim_from_candidate(candidate, state_dir, protected) {

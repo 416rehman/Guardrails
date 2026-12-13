@@ -4,14 +4,12 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::fs::{self, File};
-use std::io::Read as _;
-use std::os::windows::io::AsHandle as _;
 use std::path::Path;
 use std::time::Duration;
 
 use grdr_wire::hook_spool::{
-    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
-    HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE, lock_spool_within,
+    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
+    lock_spool_within,
 };
 
 use crate::PeerError;
@@ -20,15 +18,19 @@ use crate::fs_open::{
     open_nofollow_dir_pinned,
 };
 use crate::fs_open_win::{
-    ClaimHandleAccess, ClaimLockAccess, FileDisposition, WinHandleIdentity,
-    is_valid_single_entry_name, open_nofollow_claim_file_exclusive,
-    open_nofollow_claim_lock_with_access, open_nofollow_new_private_tmp, windows_file_id_if_linked,
-    windows_final_dos_path, windows_handle_identity, windows_rename_handle_into_dir,
-    windows_set_dispose_on_close,
+    ClaimHandleAccess, ClaimLockAccess, ClaimLockOrigin, FileDisposition, MissingLockPolicy,
+    WinHandleIdentity, is_valid_single_entry_name, open_nofollow_claim_file_exclusive,
+    open_nofollow_claim_lock_with_policy, windows_file_id_if_linked, windows_final_dos_path,
+    windows_handle_identity, windows_rename_handle_into_dir, windows_set_dispose_on_close,
 };
 use crate::hook_spool_claim::bucket_has_only_lock_or_empty;
+use crate::hook_spool_claim_win_copy::commit_protected_ingest_copies;
 use crate::hook_spool_fs::verify_open_dropbox_claim_file_trust;
-use crate::win_spool_acl::set_windows_protected_spool_acl;
+
+enum WinClaimExit {
+    Keep(bool),
+    ReapBucket(bool),
+}
 
 pub(crate) fn windows_lock_file_id_and_pending(
     file: &File,
@@ -63,6 +65,16 @@ pub(crate) fn unlink_windows_lock_file_posix(lock_path: &Path, lock: &File) {
     if windows_set_dispose_on_close(&del_handle, FileDisposition::DeletePosix).is_err() {
         drop(del_handle);
         let _ = fs::remove_file(lock_path);
+    }
+}
+
+fn reap_dir_if_empty_no_lock(source_dir: &Path) {
+    if bucket_has_only_lock_or_empty(source_dir)
+        && let Ok(meta) = fs::symlink_metadata(source_dir)
+        && !is_reparse_or_symlink(&meta)
+        && meta.is_dir()
+    {
+        let _ = fs::remove_dir(source_dir);
     }
 }
 
@@ -132,68 +144,115 @@ pub(crate) fn claim_spool_pinned(
     } else {
         ClaimLockAccess::LockOnly
     };
-    let (lock, lock_deletable) = open_nofollow_claim_lock_with_access(&lock_path, lock_access)?;
-    verify_lock_handle(&lock, &lock_path, &src_pre)?;
-    if !lock_spool_within(&lock, lock_wait)
-        .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
-    {
-        return Ok(false);
-    }
-
-    let src_post = verify_pinned_dir_handle(&src_handle, source_dir, "spool source")?;
-    if src_post != src_pre {
-        return Err(PeerError::PathUnsafe(
-            "spool source identity changed while pinned".to_string(),
-        ));
-    }
-    let dst_post = verify_pinned_dir_handle(&dst_handle, state_dir, "spool destination")?;
-    if dst_post != dst_pre {
-        return Err(PeerError::PathUnsafe(
-            "spool destination identity changed while pinned".to_string(),
-        ));
-    }
-    verify_lock_handle(&lock, &lock_path, &src_post)?;
-
-    let Some(spool_handle) =
-        open_and_verify_claim_file(&spool, &src_post, HOOK_OFFLINE_SPOOL_FILE, protected)?
+    let missing_policy = if !spool_preexists {
+        MissingLockPolicy::DoNotCreate
+    } else if protected {
+        MissingLockPolicy::CreateExclusiveDeletable
+    } else {
+        MissingLockPolicy::CreateShared
+    };
+    let Some(opened_lock) =
+        open_nofollow_claim_lock_with_policy(&lock_path, lock_access, missing_policy)?
     else {
-        if can_reap && bucket_has_only_lock_or_empty(source_dir) {
-            reap_empty_windows_bucket(lock, lock_deletable, src_handle, source_dir);
+        if !spool_preexists && can_reap {
+            drop(dst_handle);
+            drop(src_handle);
+            reap_dir_if_empty_no_lock(source_dir);
         }
         return Ok(false);
     };
-    let drops_handle =
-        open_and_verify_claim_file(&drops, &src_post, HOOK_OFFLINE_DROPS_FILE, protected)?;
 
-    check_optional_regular_file(&state_dir.join(pending_spool_name))?;
-    clear_stale_pending_file(
-        &state_dir.join(pending_drops_name),
-        &dst_post,
-        pending_drops_name,
-    )?;
+    let outcome = (|| -> Result<WinClaimExit, PeerError> {
+        verify_lock_handle(&opened_lock.file, &lock_path, &src_pre)?;
+        if !lock_spool_within(&opened_lock.file, lock_wait)
+            .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
+        {
+            return Ok(WinClaimExit::Keep(false));
+        }
 
-    if protected {
-        commit_protected_ingest_copies(
-            state_dir,
-            &dst_handle,
+        let src_post = verify_pinned_dir_handle(&src_handle, source_dir, "spool source")?;
+        if src_post != src_pre {
+            return Err(PeerError::PathUnsafe(
+                "spool source identity changed while pinned".to_string(),
+            ));
+        }
+        let dst_post = verify_pinned_dir_handle(&dst_handle, state_dir, "spool destination")?;
+        if dst_post != dst_pre {
+            return Err(PeerError::PathUnsafe(
+                "spool destination identity changed while pinned".to_string(),
+            ));
+        }
+        verify_lock_handle(&opened_lock.file, &lock_path, &src_post)?;
+
+        let Some(spool_handle) =
+            open_and_verify_claim_file(&spool, &src_post, HOOK_OFFLINE_SPOOL_FILE, protected)?
+        else {
+            if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+                return Ok(WinClaimExit::ReapBucket(false));
+            }
+            return Ok(WinClaimExit::Keep(false));
+        };
+        let drops_handle =
+            open_and_verify_claim_file(&drops, &src_post, HOOK_OFFLINE_DROPS_FILE, protected)?;
+
+        check_optional_regular_file(&state_dir.join(pending_spool_name))?;
+        clear_stale_pending_file(
+            &state_dir.join(pending_drops_name),
             &dst_post,
-            &spool_handle,
-            drops_handle.as_ref(),
-            pending_spool_name,
             pending_drops_name,
         )?;
-    } else {
-        windows_rename_handle_into_dir(&spool_handle, &dst_handle, pending_spool_name)?;
-        if let Some(ref drops_file) = drops_handle {
-            windows_rename_handle_into_dir(drops_file, &dst_handle, pending_drops_name)?;
+
+        if protected {
+            commit_protected_ingest_copies(
+                state_dir,
+                &dst_handle,
+                &dst_post,
+                &spool_handle,
+                drops_handle.as_ref(),
+                pending_spool_name,
+                pending_drops_name,
+            )?;
+        } else {
+            windows_rename_handle_into_dir(&spool_handle, &dst_handle, pending_spool_name)?;
+            if let Some(ref drops_file) = drops_handle {
+                windows_rename_handle_into_dir(drops_file, &dst_handle, pending_drops_name)?;
+            }
+        }
+        drop(drops_handle);
+        drop(spool_handle);
+        if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+            return Ok(WinClaimExit::ReapBucket(true));
+        }
+        Ok(WinClaimExit::Keep(true))
+    })();
+
+    let should_unlink_created =
+        protected && opened_lock.origin == ClaimLockOrigin::Created && opened_lock.deletable;
+    match outcome {
+        Ok(WinClaimExit::ReapBucket(claimed)) => {
+            reap_empty_windows_bucket(
+                opened_lock.file,
+                opened_lock.deletable,
+                src_handle,
+                source_dir,
+            );
+            Ok(claimed)
+        }
+        Ok(WinClaimExit::Keep(claimed)) => {
+            if should_unlink_created {
+                let _ =
+                    windows_set_dispose_on_close(&opened_lock.file, FileDisposition::DeletePosix);
+            }
+            Ok(claimed)
+        }
+        Err(err) => {
+            if should_unlink_created {
+                let _ =
+                    windows_set_dispose_on_close(&opened_lock.file, FileDisposition::DeletePosix);
+            }
+            Err(err)
         }
     }
-    drop(drops_handle);
-    drop(spool_handle);
-    if can_reap && bucket_has_only_lock_or_empty(source_dir) {
-        reap_empty_windows_bucket(lock, lock_deletable, src_handle, source_dir);
-    }
-    Ok(true)
 }
 
 fn verify_pinned_dir_handle(
@@ -405,122 +464,11 @@ fn clear_stale_pending_file(
     Ok(())
 }
 
-fn commit_protected_ingest_copies(
-    state_dir: &Path,
-    dst_handle: &File,
-    dst_post: &WinHandleIdentity,
-    spool_handle: &File,
-    drops_handle: Option<&File>,
-    pending_spool_name: &str,
-    pending_drops_name: &str,
-) -> Result<(), PeerError> {
-    let limits = grdr_wire::limits::embedded_limits()
-        .map_err(|e| PeerError::Unverifiable(format!("load embedded limits: {e}")))?;
-    let spool_cap = limits
-        .hook_offline_spool_cap_bytes
-        .saturating_add(HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES)
-        .saturating_add(1);
-    let drops_cap = HOOK_OFFLINE_DROPS_MAX_BYTES.saturating_add(1);
-
-    let tmp_spool = copy_to_private_ingest_tmp(state_dir, dst_post, spool_handle, spool_cap)?;
-    let tmp_drops = match drops_handle {
-        Some(drops) => match copy_to_private_ingest_tmp(state_dir, dst_post, drops, drops_cap) {
-            Ok(tmp) => Some(tmp),
-            Err(err) => {
-                let _ = windows_set_dispose_on_close(&tmp_spool, FileDisposition::DeleteOnClose);
-                return Err(err);
-            }
-        },
-        None => None,
-    };
-
-    if let Err(err) = mark_claim_sources_for_disposal(spool_handle, drops_handle) {
-        dispose_tmp_files(&tmp_spool, tmp_drops.as_ref());
-        return Err(err);
-    }
-    if let Err(err) = windows_rename_handle_into_dir(&tmp_spool, dst_handle, pending_spool_name) {
-        clear_claim_sources_disposal(spool_handle, drops_handle);
-        dispose_tmp_files(&tmp_spool, tmp_drops.as_ref());
-        return Err(err);
-    }
-    if let Some(ref tmp_drops_file) = tmp_drops
-        && let Err(err) =
-            windows_rename_handle_into_dir(tmp_drops_file, dst_handle, pending_drops_name)
-    {
-        clear_claim_sources_disposal(spool_handle, drops_handle);
-        dispose_tmp_files(&tmp_spool, Some(tmp_drops_file));
-        return Err(err);
-    }
-    Ok(())
-}
-
-fn copy_to_private_ingest_tmp(
-    state_dir: &Path,
-    dst_post: &WinHandleIdentity,
-    source_file: &File,
-    max_bytes: u64,
-) -> Result<File, PeerError> {
-    let tmp_name = format!(
-        ".grdr-ingest-{}-{}.tmp",
-        std::process::id(),
-        uuid::Uuid::now_v7().simple()
-    );
-    let tmp_path = state_dir.join(&tmp_name);
-    let mut tmp = open_nofollow_new_private_tmp(&tmp_path)?;
-    let write_res = (|| -> Result<(), PeerError> {
-        let id = windows_handle_identity(&tmp)?;
-        if !id.is_regular_non_reparse_file() || !id.matches_parent_and_leaf(dst_post, &tmp_name) {
-            return Err(PeerError::PathUnsafe(
-                "temporary ingest handle failed identity verification".to_string(),
-            ));
-        }
-        set_windows_protected_spool_acl(tmp.as_handle(), false, &[])?;
-        let mut reader = source_file.take(max_bytes);
-        std::io::copy(&mut reader, &mut tmp)
-            .map_err(|e| PeerError::PathUnsafe(format!("copy spool claim into state dir: {e}")))?;
-        tmp.sync_all()
-            .map_err(|e| PeerError::PathUnsafe(format!("sync temporary ingest file: {e}")))?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = windows_set_dispose_on_close(&tmp, FileDisposition::DeleteOnClose);
-        return Err(err);
-    }
-    Ok(tmp)
-}
-
-fn mark_claim_sources_for_disposal(
-    spool_handle: &File,
-    drops_handle: Option<&File>,
-) -> Result<(), PeerError> {
-    windows_set_dispose_on_close(spool_handle, FileDisposition::DeleteOnClose)?;
-    if let Some(drops) = drops_handle
-        && let Err(err) = windows_set_dispose_on_close(drops, FileDisposition::DeleteOnClose)
-    {
-        let _ = windows_set_dispose_on_close(spool_handle, FileDisposition::Keep);
-        return Err(err);
-    }
-    Ok(())
-}
-
-fn clear_claim_sources_disposal(spool_handle: &File, drops_handle: Option<&File>) {
-    let _ = windows_set_dispose_on_close(spool_handle, FileDisposition::Keep);
-    if let Some(drops) = drops_handle {
-        let _ = windows_set_dispose_on_close(drops, FileDisposition::Keep);
-    }
-}
-
-fn dispose_tmp_files(tmp_spool: &File, tmp_drops: Option<&File>) {
-    let _ = windows_set_dispose_on_close(tmp_spool, FileDisposition::DeleteOnClose);
-    if let Some(tmp_drops) = tmp_drops {
-        let _ = windows_set_dispose_on_close(tmp_drops, FileDisposition::DeleteOnClose);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write as _;
+    use std::os::windows::io::AsHandle as _;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -1346,5 +1294,133 @@ mod tests {
             .expect("unlocked empty fallback reaps cleanly")
         );
         assert!(!lock_only_fb.exists(), "unlocked empty fallback reaped");
+    }
+
+    #[test]
+    fn windows_protected_claim_does_not_leave_daemon_lock_on_reap_claim_or_error() {
+        let (_scratch, state_dir, dropbox, bucket) = setup_protected_layout("no-daemon-lock");
+        let principal = current_spool_principal_key().expect("principal");
+        let pending_spool = format!("{HOOK_OFFLINE_SPOOL_FILE}.ingest");
+        let pending_drops = format!("{HOOK_OFFLINE_DROPS_FILE}.ingest");
+
+        let empty_fb = dropbox.join(
+            grdr_wire::hook_spool::generate_protected_fallback_bucket_name(&principal)
+                .expect("empty fb name"),
+        );
+        let _edir =
+            prepare_hook_offline_spool_dir(true, Some(&dropbox), &empty_fb).expect("prep empty fb");
+        assert!(
+            !claim_spool_dir_entries_for_bucket(
+                &empty_fb,
+                &state_dir,
+                Duration::ZERO,
+                &pending_spool,
+                &pending_drops,
+                true,
+                true,
+            )
+            .expect("reap empty fallback without creating lock")
+        );
+        assert!(!empty_fb.exists(), "empty fallback bucket must be reaped");
+
+        let spool = bucket.join(HOOK_OFFLINE_SPOOL_FILE);
+        write_protected_file(&dropbox, &spool, "{\"ts_ms\":19}\n");
+        assert!(
+            claim_spool_dir_entries_for_bucket(
+                &bucket,
+                &state_dir,
+                Duration::ZERO,
+                &pending_spool,
+                &pending_drops,
+                true,
+                false,
+            )
+            .expect("claim canonical without pre-existing lock")
+        );
+        assert!(
+            !bucket.join(HOOK_OFFLINE_SPOOL_LOCK_FILE).exists(),
+            "daemon-created lock must be unlinked on Windows canonical claim"
+        );
+
+        let blocked_fb = dropbox.join(
+            grdr_wire::hook_spool::generate_protected_fallback_bucket_name(&principal)
+                .expect("blocked fb name"),
+        );
+        let _bdir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &blocked_fb)
+            .expect("prep blocked fb");
+        write_protected_file(
+            &dropbox,
+            &blocked_fb.join(HOOK_OFFLINE_SPOOL_FILE),
+            "{\"ts_ms\":20}\n",
+        );
+        write_protected_file(
+            &dropbox,
+            &blocked_fb.join("hook-offline-spool.jsonl.tmp.1"),
+            "tmp",
+        );
+        assert!(
+            claim_spool_dir_entries_for_bucket(
+                &blocked_fb,
+                &state_dir,
+                Duration::ZERO,
+                &pending_spool,
+                &pending_drops,
+                true,
+                true,
+            )
+            .expect("claim fallback with sibling tmp file")
+        );
+        assert!(blocked_fb.exists(), "fallback with tmp file remains");
+        assert!(
+            !blocked_fb.join(HOOK_OFFLINE_SPOOL_LOCK_FILE).exists(),
+            "daemon-created lock must be unlinked in non-reaped Windows fallback"
+        );
+
+        let pre_lock = bucket.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
+        write_protected_file(&dropbox, &pre_lock, "");
+        write_protected_file(&dropbox, &spool, "{\"ts_ms\":21}\n");
+        assert!(
+            claim_spool_dir_entries_for_bucket(
+                &bucket,
+                &state_dir,
+                Duration::ZERO,
+                &pending_spool,
+                &pending_drops,
+                true,
+                false,
+            )
+            .expect("claim canonical with pre-existing lock")
+        );
+        assert!(
+            pre_lock.exists(),
+            "pre-existing user lock on canonical must be preserved"
+        );
+
+        let err_fb = dropbox.join(
+            grdr_wire::hook_spool::generate_protected_fallback_bucket_name(&principal)
+                .expect("err fb name"),
+        );
+        let _err_dir =
+            prepare_hook_offline_spool_dir(true, Some(&dropbox), &err_fb).expect("prep err fb");
+        let outside = state_dir.join("outside-hardlink-src.jsonl");
+        fs::write(&outside, "{\"ts_ms\":22}\n").expect("write outside");
+        fs::hard_link(&outside, err_fb.join(HOOK_OFFLINE_SPOOL_FILE)).expect("hardlink spool");
+        assert!(
+            claim_spool_dir_entries_for_bucket(
+                &err_fb,
+                &state_dir,
+                Duration::ZERO,
+                &pending_spool,
+                &pending_drops,
+                true,
+                true,
+            )
+            .is_err(),
+            "hardlinked spool claim must fail"
+        );
+        assert!(
+            !err_fb.join(HOOK_OFFLINE_SPOOL_LOCK_FILE).exists(),
+            "daemon-created lock must be unlinked even when Windows claim fails"
+        );
     }
 }

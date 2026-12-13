@@ -17,12 +17,14 @@ use grdr_peer_os::fs_open::{
 };
 use grdr_peer_os::hook_spool_fs::{
     allocate_protected_fallback_bucket_dir, current_spool_principal_key,
-    prepare_hook_offline_spool_dir, verify_protected_dropbox_root,
+    prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+    verify_open_dropbox_claim_file_trust, verify_protected_dropbox_root,
 };
 use grdr_wire::data_dirs::{DirEnv, brand_data_dirs, current_platform, resolve_data_dirs};
 use grdr_wire::endpoint::PlatformKind;
 use grdr_wire::hook_spool::{
-    HOOK_OFFLINE_BUCKET_POINTER_FILE, parse_protected_bucket_name, protected_dropbox_dir_for,
+    HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
+    parse_protected_bucket_name, protected_dropbox_dir_for,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -64,9 +66,15 @@ pub(crate) fn prepare_or_fallback_spool_dir(
     protected: bool,
     spool_dir: &Path,
     pointer_dir: Option<&Path>,
+    avoid_dir: Option<&Path>,
 ) -> std::io::Result<(PathBuf, File)> {
     let dropbox_dir = protected_dropbox_dir_for(protected, spool_dir);
-    match prepare_hook_offline_spool_dir(protected, dropbox_dir, spool_dir) {
+    let primary_result = if protected && avoid_dir == Some(spool_dir) {
+        Err(PeerError::PathForeign)
+    } else {
+        prepare_hook_offline_spool_dir(protected, dropbox_dir, spool_dir)
+    };
+    match primary_result {
         Ok(dir) => Ok((spool_dir.to_path_buf(), dir)),
         Err(err @ (PeerError::PathForeign | PeerError::PathUnsafe(_))) if protected => {
             let Some(dropbox) = dropbox_dir.filter(|dir| *dir != spool_dir) else {
@@ -80,8 +88,10 @@ pub(crate) fn prepare_or_fallback_spool_dir(
             {
                 let cached_dir = dropbox.join(&cached_name);
                 if cached_dir != spool_dir
+                    && avoid_dir != Some(cached_dir.as_path())
                     && let Ok(dir) =
                         prepare_hook_offline_spool_dir(true, Some(dropbox), &cached_dir)
+                    && cached_bucket_entries_usable(&cached_dir, dropbox)
                 {
                     return Ok((cached_dir, dir));
                 }
@@ -96,6 +106,34 @@ pub(crate) fn prepare_or_fallback_spool_dir(
         }
         Err(err) => Err(peer_to_io(err)),
     }
+}
+
+fn cached_bucket_entries_usable(cached_dir: &Path, dropbox: &Path) -> bool {
+    let lock_path = cached_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
+    if fs::symlink_metadata(&lock_path).is_ok() {
+        let Ok(lock_file) =
+            open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
+        else {
+            return false;
+        };
+        if set_offline_spool_file_mode(&lock_file, true, Some(dropbox)).is_err() {
+            return false;
+        }
+    }
+    let spool_path = cached_dir.join(HOOK_OFFLINE_SPOOL_FILE);
+    if fs::symlink_metadata(&spool_path).is_ok() {
+        let Ok(spool_file) =
+            open_nofollow_file(&spool_path, OpenNofollowAccess::AppendCreate, 0o600)
+        else {
+            return false;
+        };
+        if set_offline_spool_file_mode(&spool_file, true, Some(dropbox)).is_err()
+            || verify_open_dropbox_claim_file_trust(&spool_file, true).is_err()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn read_cached_bucket_name(pointer_dir: &Path, expected_principal: &str) -> Option<String> {

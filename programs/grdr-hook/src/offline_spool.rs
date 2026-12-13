@@ -153,26 +153,33 @@ where
     F: FnMut(&Path, Option<&Path>) -> std::io::Result<OfflineQueueOutcome>,
 {
     let total_attempts = max_attempts.max(1);
+    let mut avoid_dir: Option<PathBuf> = None;
     for attempt in 0..total_attempts {
         let can_retry = protected && attempt.saturating_add(1) < total_attempts;
-        let (effective_dir, _dir) =
-            match prepare_or_fallback_spool_dir(protected, spool_dir, pointer_dir) {
-                Ok(prepared) => prepared,
-                Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
-                    std::thread::yield_now();
-                    continue;
-                }
-                Err(err) => return Err(err),
-            };
+        let (effective_dir, dir_handle) = match prepare_or_fallback_spool_dir(
+            protected,
+            spool_dir,
+            pointer_dir,
+            avoid_dir.as_deref(),
+        ) {
+            Ok(prepared) => prepared,
+            Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
+                std::thread::yield_now();
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        drop(dir_handle);
         let dropbox_dir = protected_dropbox_dir_for(protected, &effective_dir);
         match writer(&effective_dir, dropbox_dir) {
             Ok(outcome) => return Ok(outcome),
-            Err(err)
-                if can_retry
-                    && (err.kind() == std::io::ErrorKind::NotFound
-                        || (cfg!(windows)
-                            && err.kind() == std::io::ErrorKind::PermissionDenied)) =>
-            {
+            Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
+                avoid_dir = None;
+                std::thread::yield_now();
+                continue;
+            }
+            Err(err) if can_retry && err.kind() == std::io::ErrorKind::PermissionDenied => {
+                avoid_dir = Some(effective_dir);
                 std::thread::yield_now();
                 continue;
             }
@@ -700,6 +707,213 @@ mod tests {
         .expect("retry write succeeds");
         assert_eq!(calls, 2);
         assert!(outcome.path.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn permission_denied_on_canonical_or_cached_fallback_reallocates_bucket() {
+        let base = private_test_base().join(format!(".grdr-hook-perm-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        let entry = OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-perm",
+            target: "echo perm",
+            verdict: "allow",
+            reason: "perm-denied",
+            ts_unix_ms: 400,
+        };
+
+        // Case 1: canonical bucket exists and is user-owned, but its lock file is inaccessible.
+        fs::create_dir_all(canonical.join(HOOK_OFFLINE_SPOOL_LOCK_FILE))
+            .expect("plant inaccessible dir at canonical lock");
+        let from_canon =
+            enqueue_offline_entry_with_pointer_dir(true, &canonical, Some(&pointer_dir), entry)
+                .expect("canonical lock failure must fall back");
+        let first_fb = from_canon.path.parent().expect("first fallback dir");
+        assert_ne!(first_fb, canonical.as_path());
+        assert!(from_canon.path.exists());
+        let first_name = first_fb
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("first fb name")
+            .to_owned();
+        assert_eq!(
+            fs::read_to_string(pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE))
+                .expect("read cached pointer")
+                .trim(),
+            first_name
+        );
+
+        // Case 2: cached fallback bucket also develops an inaccessible lock file -> reallocates.
+        fs::remove_file(first_fb.join(HOOK_OFFLINE_SPOOL_LOCK_FILE)).expect("remove fb lock");
+        fs::create_dir_all(first_fb.join(HOOK_OFFLINE_SPOOL_LOCK_FILE))
+            .expect("plant inaccessible dir at cached fallback lock");
+        let reallocated = enqueue_offline_entry_with_pointer_dir(
+            true,
+            &canonical,
+            Some(&pointer_dir),
+            OfflineSpoolEntry {
+                ts_unix_ms: 401,
+                ..entry
+            },
+        )
+        .expect("cached fallback lock failure must reallocate");
+        let second_fb = reallocated.path.parent().expect("second fallback dir");
+        assert_ne!(second_fb, canonical.as_path());
+        assert_ne!(second_fb, first_fb);
+        assert!(reallocated.path.exists());
+        let second_name = second_fb
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("second fb name")
+            .to_owned();
+        assert_eq!(
+            fs::read_to_string(pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE))
+                .expect("read updated cached pointer")
+                .trim(),
+            second_name
+        );
+
+        let cap_bytes = hook_offline_spool_cap_bytes().expect("cap");
+        let mut calls = 0usize;
+        let retried = enqueue_with_writer(true, &canonical, Some(&pointer_dir), 2, |dir, db| {
+            calls = calls.saturating_add(1);
+            if calls == 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated daemon lock EACCES on Unix or Windows",
+                ));
+            }
+            write_to_prepared_dir(true, dir, db, cap_bytes, entry)
+        })
+        .expect("PermissionDenied retries across Unix and Windows");
+        assert_eq!(calls, 2);
+        assert!(retried.path.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn concurrent_claim_reap_and_protected_writes_drop_zero_entries() {
+        use grdr_peer_os::hook_spool_fs::claim_spool_dir_entries_for_bucket;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let base =
+            private_test_base().join(format!(".grdr-hook-contend-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        fs::write(&canonical, b"squatted").expect("squat canonical");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_claimer = Arc::clone(&stop);
+        let dropbox_claimer = dropbox.clone();
+        let state_claimer = state_dir.clone();
+
+        let claimer = std::thread::spawn(move || {
+            let mut claimed_lines = Vec::new();
+            let mut batch_idx = 0usize;
+            while !stop_claimer.load(Ordering::Relaxed) {
+                let Ok(entries) = fs::read_dir(&dropbox_claimer) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    let Some(name_str) = name.to_str() else {
+                        continue;
+                    };
+                    let Some(parsed) = parse_protected_bucket_name(name_str) else {
+                        continue;
+                    };
+                    let p_spool = format!("pending-{batch_idx}.jsonl");
+                    let p_drops = format!("pending-{batch_idx}.count");
+                    if let Ok(true) = claim_spool_dir_entries_for_bucket(
+                        &path,
+                        &state_claimer,
+                        Duration::ZERO,
+                        &p_spool,
+                        &p_drops,
+                        true,
+                        parsed.is_fallback,
+                    ) {
+                        batch_idx = batch_idx.saturating_add(1);
+                        let claimed_path = state_claimer.join(&p_spool);
+                        if let Ok(text) = fs::read_to_string(&claimed_path) {
+                            for line in text.lines() {
+                                claimed_lines.push(line.to_owned());
+                            }
+                        }
+                        let _ = fs::remove_file(&claimed_path);
+                        let _ = fs::remove_file(state_claimer.join(&p_drops));
+                    }
+                }
+                std::thread::yield_now();
+            }
+            claimed_lines
+        });
+
+        let total_writes = 24i64;
+        for idx in 0..total_writes {
+            let outcome = enqueue_offline_entry_with_pointer_dir(
+                true,
+                &canonical,
+                Some(&pointer_dir),
+                OfflineSpoolEntry {
+                    agent: "claude-code",
+                    session_id: &format!("sess-contend-{idx}"),
+                    target: "echo contend",
+                    verdict: "allow",
+                    reason: "contend",
+                    ts_unix_ms: 10_000 + idx,
+                },
+            );
+            assert!(
+                outcome.is_ok(),
+                "protected write {idx} dropped under claim/reap contention: {outcome:?}"
+            );
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        let mut observed_lines = claimer.join().expect("claimer thread");
+        if let Ok(entries) = fs::read_dir(&dropbox) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir()
+                    && let Ok(text) = fs::read_to_string(path.join(HOOK_OFFLINE_SPOOL_FILE))
+                {
+                    for line in text.lines() {
+                        observed_lines.push(line.to_owned());
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            i64::try_from(observed_lines.len()).unwrap_or(-1),
+            total_writes,
+            "every written record must be accounted for across claimed batches and remaining spools"
+        );
+
         let _ = fs::remove_dir_all(&base);
     }
 }
