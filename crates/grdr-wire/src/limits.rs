@@ -112,6 +112,13 @@ pub struct EmbeddedLimits {
     pub hook_offline_ingest_cadence_s: u64,
     pub hook_offline_ingest_records_per_lock: usize,
     pub hook_offline_ingest_records_per_pass: usize,
+    pub hook_offline_ingest_max_buckets_per_pass: usize,
+    pub hook_offline_ingest_max_buckets_per_owner: usize,
+    pub hook_offline_ingest_max_scan_entries: usize,
+    pub hook_offline_ingest_pass_budget_ms: u64,
+    pub hook_offline_fallback_alloc_rounds: usize,
+    pub hook_offline_bucket_pointer_max_bytes: u64,
+    pub hook_offline_write_max_attempts: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -252,6 +259,19 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         hook_offline_ingest_cadence_s: cfg.endpoint.hook.offline_ingest_cadence_s,
         hook_offline_ingest_records_per_lock: cfg.endpoint.hook.offline_ingest_records_per_lock,
         hook_offline_ingest_records_per_pass: cfg.endpoint.hook.offline_ingest_records_per_pass,
+        hook_offline_ingest_max_buckets_per_pass: cfg
+            .endpoint
+            .hook
+            .offline_ingest_max_buckets_per_pass,
+        hook_offline_ingest_max_buckets_per_owner: cfg
+            .endpoint
+            .hook
+            .offline_ingest_max_buckets_per_owner,
+        hook_offline_ingest_max_scan_entries: cfg.endpoint.hook.offline_ingest_max_scan_entries,
+        hook_offline_ingest_pass_budget_ms: cfg.endpoint.hook.offline_ingest_pass_budget_ms,
+        hook_offline_fallback_alloc_rounds: cfg.endpoint.hook.offline_fallback_alloc_rounds,
+        hook_offline_bucket_pointer_max_bytes: cfg.endpoint.hook.offline_bucket_pointer_max_bytes,
+        hook_offline_write_max_attempts: cfg.endpoint.hook.offline_write_max_attempts,
     })
 }
 
@@ -275,6 +295,34 @@ mod tests {
         assert_eq!(
             limits.child_startup_timeout_ms,
             contract.endpoint.ipc.child_startup_timeout_ms
+        );
+        assert_eq!(
+            limits.hook_offline_ingest_max_buckets_per_pass,
+            contract.endpoint.hook.offline_ingest_max_buckets_per_pass
+        );
+        assert_eq!(
+            limits.hook_offline_ingest_max_buckets_per_owner,
+            contract.endpoint.hook.offline_ingest_max_buckets_per_owner
+        );
+        assert_eq!(
+            limits.hook_offline_ingest_max_scan_entries,
+            contract.endpoint.hook.offline_ingest_max_scan_entries
+        );
+        assert_eq!(
+            limits.hook_offline_ingest_pass_budget_ms,
+            contract.endpoint.hook.offline_ingest_pass_budget_ms
+        );
+        assert_eq!(
+            limits.hook_offline_fallback_alloc_rounds,
+            contract.endpoint.hook.offline_fallback_alloc_rounds
+        );
+        assert_eq!(
+            limits.hook_offline_bucket_pointer_max_bytes,
+            contract.endpoint.hook.offline_bucket_pointer_max_bytes
+        );
+        assert_eq!(
+            limits.hook_offline_write_max_attempts,
+            contract.endpoint.hook.offline_write_max_attempts
         );
     }
 }
