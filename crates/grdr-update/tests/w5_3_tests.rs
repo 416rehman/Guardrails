@@ -306,7 +306,7 @@ fn deployment_root(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let draft = draft_deployment_root(ceremony_id, &contributions, threshold, expires, now)?;
+    let draft = draft_deployment_root(ceremony_id, &contributions, &[], threshold, expires, now)?;
     let expires_days =
         u32::try_from((expires.as_second() - now.as_second()).max(1) / 86_400).unwrap_or(1);
     let signatures = custodians
@@ -801,7 +801,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     ];
     check(
         matches!(
-            draft_deployment_root("dep-same", &same_dep_env, 2, expires, now),
+            draft_deployment_root("dep-same", &same_dep_env, &[], 2, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "deployment custodians sharing one environment must be rejected for threshold >= 2",
@@ -809,7 +809,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let excessive_expires = ts(now.as_second() + 731 * 86_400);
     let sample_dep = same_dep_env.get(..1).ok_or("missing deployment sample")?;
     check(
-        draft_deployment_root("dep-too-long", sample_dep, 1, excessive_expires, now).is_err(),
+        draft_deployment_root("dep-too-long", sample_dep, &[], 1, excessive_expires, now).is_err(),
         "deployment draft exceeding max_root_expires_days must be rejected",
     )?;
     let dep = deployment_root("dep-cer", &[&dep_k1, &dep_k2], 2, expires, now)?;
@@ -1142,7 +1142,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
     ];
     check(
         matches!(
-            draft_deployment_root("dep-2of3", &skewed, 2, expires, now),
+            draft_deployment_root("dep-2of3", &skewed, &[], 2, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "2-of-3 with single normalized environment holding >= threshold must be rejected",

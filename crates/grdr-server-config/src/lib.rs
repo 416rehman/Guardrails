@@ -6,6 +6,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod dir_lock;
+pub mod identity;
 mod io;
 pub mod outbox_key;
 pub mod outbox_keystore;

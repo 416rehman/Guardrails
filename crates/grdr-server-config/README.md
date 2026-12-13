@@ -12,6 +12,12 @@ where export secrets live in the OS keystore and environment, `outbox_key` reads
 file, `outbox_queries` shares the pending-job and event-feed SQL rules, and `outbox_sink` names where a destination keeps its sink and event feed streams, for the same reason. A cluster server refuses
 a database an embedded import has not finished (`GRDR-STORE-0004`).
 
+`identity` resolves the deployment identity directory (the data directory for
+`embedded`, the cluster state directory for `ha` and `distributed`) and reads or
+creates the deployment id in it. The server adopts its id there and
+`grdr server keys` binds the online deployment keys to the same id, so the two
+never disagree.
+
 The boot file holds paths to credentials. Keep credential values in protected
 files or use the documented environment overrides.
 

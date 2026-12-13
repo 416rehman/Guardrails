@@ -14,11 +14,11 @@ use crate::CryptoError;
 pub const MAX_KEY_FILE_BYTES: usize = 4096;
 
 #[cfg(unix)]
-const UNIX_OWNER_RW_MODE: u32 = 0o600;
+pub(crate) const UNIX_OWNER_RW_MODE: u32 = 0o600;
 #[cfg(unix)]
 const UNIX_OWNER_DIR_MODE: u32 = 0o700;
 #[cfg(unix)]
-const UNIX_GROUP_OTHER_MASK: u32 = 0o077;
+pub(crate) const UNIX_GROUP_OTHER_MASK: u32 = 0o077;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyFileScope {
@@ -214,7 +214,7 @@ fn walk_path_prefixes(
     Ok(())
 }
 
-fn create_scoped_dir(dir: &Path, scope: KeyFileScope) -> Result<(), CryptoError> {
+pub(crate) fn create_scoped_dir(dir: &Path, scope: KeyFileScope) -> Result<(), CryptoError> {
     let res = {
         #[cfg(unix)]
         {
@@ -353,7 +353,7 @@ pub(crate) fn unique_temp_path(target: &Path) -> Result<std::path::PathBuf, Cryp
 }
 
 #[cfg(unix)]
-fn current_euid() -> u32 {
+pub(crate) fn current_euid() -> u32 {
     #[allow(
         unsafe_code,
         reason = "geteuid takes no pointers and returns effective UID."
