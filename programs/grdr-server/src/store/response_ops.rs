@@ -17,6 +17,7 @@ use super::AppState;
 impl AppState {
     pub async fn decide_approval(
         &self,
+        org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
     ) -> Result<ApprovalRequest, CodedError> {
@@ -132,7 +133,7 @@ impl AppState {
                             decided.agent_name
                         ),
                         target: decided.id.clone(),
-                        org_id: None,
+                        org_id: Some(org_id.to_owned()),
                     },
                 );
 
@@ -141,7 +142,7 @@ impl AppState {
             };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             "response:read",
             "approval.decided",
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
@@ -152,6 +153,7 @@ impl AppState {
 
     pub async fn update_finding(
         &self,
+        org_id: &str,
         finding_id: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
@@ -187,7 +189,7 @@ impl AppState {
                             .unwrap_or_default()
                     ),
                     target: updated.id.clone(),
-                    org_id: None,
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
@@ -195,7 +197,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             "response:read",
             "finding.updated",
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
@@ -206,6 +208,7 @@ impl AppState {
 
     pub async fn set_kill_switch(
         &self,
+        org_id: &str,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let now = Timestamp::now();
@@ -243,14 +246,14 @@ impl AppState {
                     actor: "console-operator".into(),
                     summary: format!("Updated kill switch state: {next:?}"),
                     target: "kill-switch".into(),
-                    org_id: None,
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
         }
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             "response:read",
             "kill_switch.updated",
             "Kill switch state updated".into(),

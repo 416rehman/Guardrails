@@ -67,7 +67,8 @@ pub async fn rotate_device_key(
             };
             audit_denial(&state, "device.rotation_denied", &endpoint, result).await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    crate::auth::DEFAULT_TENANT,
                     "device.key_rotated",
                     &endpoint.proof.device_id,
                     &endpoint.proof.device_id,
@@ -91,7 +92,8 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
             require_device_administrator(&auth)?;
             state.revoke_endpoint(&req.device_id).await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &auth.tenant_id,
                     "device.revoked",
                     &auth.principal_id,
                     &req.device_id,
@@ -120,7 +122,8 @@ pub async fn allow_device_reenrolment(
                 .allow_endpoint_reenrolment(&req.device_id, &replacement)
                 .await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &auth.tenant_id,
                     "device.reenrolment_allowed",
                     &auth.principal_id,
                     &req.device_id,

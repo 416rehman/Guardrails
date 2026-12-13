@@ -146,7 +146,7 @@ impl AppState {
             ),
             target: key.id.clone(),
             timestamp: now,
-            org_id: None,
+            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -172,7 +172,7 @@ impl AppState {
             summary: format!("Revoked deployment key `{}`", updated.label),
             target: updated.id.clone(),
             timestamp: now,
-            org_id: None,
+            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -220,6 +220,7 @@ impl AppState {
 
     pub async fn check_integration_readiness(
         &self,
+        org_id: &str,
         id: &str,
     ) -> Result<IntegrationEntry, CodedError> {
         let now = Timestamp::now();
@@ -267,7 +268,7 @@ impl AppState {
                 summary: format!("Checked readiness for `{}`", updated.name),
                 target: updated.id.clone(),
                 timestamp: now,
-                org_id: None,
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.persist_store(&guard)?;

@@ -527,6 +527,27 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
         cancelled.body["operation"]["state"],
         "OPERATION_STATE_CANCELLED"
     );
+    {
+        let guard = state.inner.read().await;
+        let alpha_audit = state
+            .audit_snapshot_for(&guard, ALPHA_TENANT)
+            .expect("alpha audit");
+        let default_audit = state
+            .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+            .expect("default audit");
+        assert!(
+            alpha_audit.iter().any(|a| {
+                a.kind == "operation.cancelled" && a.org_id.as_deref() == Some(ALPHA_TENANT)
+            }),
+            "expected operation.cancelled in ALPHA_TENANT audit snapshot"
+        );
+        assert!(
+            !default_audit.iter().any(|a| {
+                a.kind == "operation.cancelled" || a.org_id.as_deref() == Some(ALPHA_TENANT)
+            }),
+            "unexpected operation.cancelled or alpha audit entry in DEFAULT_TENANT"
+        );
+    }
     let done = call(
         &app,
         ALPHA_TOK,
@@ -568,4 +589,266 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
     )
     .await;
     assert_eq!(reason(&bad_name), "INVALID_OPERATION_NAME");
+}
+
+#[tokio::test]
+async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_caller_org() {
+    use std::collections::BTreeSet;
+
+    use grdr_model::proto_conv::{
+        action_class_to_proto, finding_lifecycle_to_proto, grant_scope_to_proto, mode_to_proto,
+    };
+    use grdr_model::{
+        ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, Finding, FindingClass,
+        FindingLifecycle, FindingSeverity, GrantScope, Mode,
+    };
+    use grdr_proto::api::inventory::CheckIntegrationReadinessRequest;
+    use grdr_proto::api::policy::{CreateRuleRequest, UpdateRuleModeRequest, UpdateRuleRequest};
+    use grdr_proto::api::response::{
+        DecideApprovalRequest, SetKillSwitchRequest, UpdateFindingRequest,
+    };
+    use grdr_proto::common::{KillAction, KillScope, RuleMatch};
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = app_with(state.clone(), 1024 * 1024);
+    let mut rx = state.live_tx.subscribe();
+
+    let now = jiff::Timestamp::now();
+    let future = jiff::Timestamp::from_second(now.as_second() + 3600).unwrap();
+    let integration_id = {
+        let mut data = state.inner.write().await;
+        let integration_id = data
+            .integrations
+            .first()
+            .map(|i| i.id.clone())
+            .expect("demo integration");
+        data.approvals.push(ApprovalRequest {
+            id: "apr-alpha-neg-1".into(),
+            receipt_id: "rcpt-alpha-neg-1".into(),
+            session_id: "sess-alpha-neg-1".into(),
+            device_id: "dev-alpha-neg-1".into(),
+            device_name: "alpha-mac".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            target: "/Users/alpha/.ssh/id_rsa".into(),
+            rule_id: "rule-alpha-neg".into(),
+            rule_title: "Alpha SSH Guard".into(),
+            required_grade: ApprovalGrade::G2,
+            reason: "secret path read".into(),
+            requested_at: now,
+            state: ApprovalState::Pending { expires_at: future },
+        });
+        data.findings.push(Finding {
+            id: "fnd-alpha-neg-1".into(),
+            session_id: "sess-alpha-neg-1".into(),
+            device_id: "dev-alpha-neg-1".into(),
+            device_name: "alpha-mac".into(),
+            agent_name: "claude-code".into(),
+            class: FindingClass::PolicyViolation,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: Some("rule-alpha-neg".into()),
+            title: "Alpha secret probe".into(),
+            summary: "Agent touched SSH directory".into(),
+            target: "/Users/alpha/.ssh/id_rsa".into(),
+            detected_at: now,
+        });
+        integration_id
+    };
+
+    let default_before_ids: BTreeSet<String> = {
+        let guard = state.inner.read().await;
+        state
+            .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+            .expect("default audit before")
+            .into_iter()
+            .map(|a| a.id)
+            .collect()
+    };
+
+    let ready = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+        serde_json::to_value(CheckIntegrationReadinessRequest { id: integration_id }).unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(ready.status, StatusCode::OK, "{}", ready.body);
+
+    let created = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+        serde_json::to_value(CreateRuleRequest {
+            pack_id: None,
+            title: "Alpha Net Guard".into(),
+            description: "Ask before plaintext http".into(),
+            mode: mode_to_proto(Mode::Watch),
+            min_grade: None,
+            matcher: Some(RuleMatch {
+                action_classes: vec![action_class_to_proto(ActionClass::NetRequest)],
+                target_prefixes: vec!["http://".into()],
+                target_contains: vec![],
+                agents: vec![],
+            }),
+            reason_template: "Blocked HTTP".into(),
+            cedar: None,
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let rule_id = created.body["rule"]["id"]
+        .as_str()
+        .expect("rule id")
+        .to_owned();
+
+    let mode_updated = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
+        serde_json::to_value(UpdateRuleModeRequest {
+            id: rule_id.clone(),
+            mode: mode_to_proto(Mode::Ask),
+            replay_confirmed: Some(true),
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(mode_updated.status, StatusCode::OK, "{}", mode_updated.body);
+
+    let rule_updated = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+        serde_json::to_value(UpdateRuleRequest {
+            id: rule_id,
+            title: Some("Alpha Net Guard v2".into()),
+            ..Default::default()
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(rule_updated.status, StatusCode::OK, "{}", rule_updated.body);
+
+    let decided = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
+        serde_json::to_value(DecideApprovalRequest {
+            id: "apr-alpha-neg-1".into(),
+            approve: true,
+            scope: Some(grant_scope_to_proto(GrantScope::Once)),
+            note: Some("alpha approved".into()),
+            actor: None,
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+
+    let finding_updated = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
+        serde_json::to_value(UpdateFindingRequest {
+            id: "fnd-alpha-neg-1".into(),
+            lifecycle: finding_lifecycle_to_proto(FindingLifecycle::Acknowledged),
+            note: Some("alpha triaged".into()),
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        finding_updated.status,
+        StatusCode::OK,
+        "{}",
+        finding_updated.body
+    );
+
+    let ks = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        serde_json::to_value(SetKillSwitchRequest {
+            action: KillAction::Freeze as i32,
+            scope: KillScope::Session as i32,
+            target_id: "sess-alpha-neg-1".into(),
+            reason: "isolate alpha session".into(),
+            duration_minutes: Some(15),
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(ks.status, StatusCode::OK, "{}", ks.body);
+
+    let mut live_events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        live_events.push(ev);
+    }
+    let bad_tenants: Vec<(&str, &str)> = live_events
+        .iter()
+        .filter(|ev| ev.tenant != ALPHA_TENANT)
+        .map(|ev| (ev.tenant.as_str(), ev.event.topic.as_str()))
+        .collect();
+    assert!(
+        bad_tenants.is_empty(),
+        "unexpected non-alpha live events: {bad_tenants:?}"
+    );
+    for topic in [
+        "policy.changed",
+        "approval.decided",
+        "finding.updated",
+        "kill_switch.updated",
+    ] {
+        assert!(
+            live_events
+                .iter()
+                .any(|ev| ev.event.topic == topic && ev.tenant == ALPHA_TENANT),
+            "expected `{topic}` live event scoped to `{ALPHA_TENANT}`"
+        );
+    }
+
+    let guard = state.inner.read().await;
+    let alpha_audit = state
+        .audit_snapshot_for(&guard, ALPHA_TENANT)
+        .expect("alpha audit");
+    let default_after = state
+        .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+        .expect("default audit after");
+    let leaked_into_default: Vec<_> = default_after
+        .into_iter()
+        .filter(|a| !default_before_ids.contains(&a.id))
+        .collect();
+    assert!(
+        leaked_into_default.is_empty(),
+        "unexpected entries leaked into DEFAULT_TENANT: {leaked_into_default:?}"
+    );
+    assert!(
+        alpha_audit
+            .iter()
+            .all(|a| a.org_id.as_deref() == Some(ALPHA_TENANT))
+    );
+    for kind in [
+        "integration.readiness.checked",
+        "policy.rule.created",
+        "policy.rule.mode_updated",
+        "policy.rule.updated",
+        "approval.granted",
+        "finding.lifecycle_updated",
+        "kill_switch.updated",
+    ] {
+        assert!(
+            alpha_audit.iter().any(|a| a.kind == kind),
+            "expected `{kind}` in ALPHA_TENANT audit snapshot"
+        );
+    }
 }

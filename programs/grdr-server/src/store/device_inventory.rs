@@ -137,7 +137,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} refused a check-in reply ({code})", device.id),
                     target: device.id.clone(),
-                    org_id: None,
+                    org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
                     policy_change: None,
                 });
             }
@@ -160,7 +160,7 @@ impl AppState {
                             device.agents.len()
                         ),
                         target: device.id.clone(),
-                        org_id: None,
+                        org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
                         policy_change: None,
                     },
                 );

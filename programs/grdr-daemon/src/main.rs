@@ -218,8 +218,6 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
     Ok(())
 }
 
-}
-
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod chart_tests;

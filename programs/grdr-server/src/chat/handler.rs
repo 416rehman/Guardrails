@@ -194,7 +194,10 @@ pub(super) async fn callback(
         note: Some(APPROVAL_NOTE.to_owned()),
         actor: Some(principal.clone()),
     };
-    match state.decide_approval(&approval.id, input).await {
+    match state
+        .decide_approval(DEFAULT_TENANT, &approval.id, input)
+        .await
+    {
         Ok(_) => StatusCode::OK.into_response(),
         Err(err) => {
             tracing::warn!(code = %err.code, "chat approval could not be recorded");

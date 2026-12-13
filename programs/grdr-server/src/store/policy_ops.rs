@@ -95,6 +95,7 @@ impl AppState {
         })?;
         rule.cedar = Some(cedar_source);
 
+        let tenant_id = writer.tenant_id.to_owned();
         {
             let mut guard = self.inner.write().await;
             let Some(slot) = guard.packs.iter().position(|p| p.id == pack_id) else {
@@ -141,7 +142,7 @@ impl AppState {
         }
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &tenant_id,
             "policy:read",
             "policy.changed",
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
@@ -156,6 +157,7 @@ impl AppState {
         rule_id: &str,
         input: UpdateRuleModeInput,
     ) -> Result<PolicyRule, CodedError> {
+        let tenant_id = writer.tenant_id.to_owned();
         let updated = {
             let mut guard = self.inner.write().await;
             let (slot, mut pack) = rule_pack(&guard, rule_id)?;
@@ -206,7 +208,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &tenant_id,
             "policy:read",
             "policy.changed",
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
@@ -231,6 +233,7 @@ impl AppState {
             ));
         }
 
+        let tenant_id = writer.tenant_id.to_owned();
         let updated = {
             let mut guard = self.inner.write().await;
             let (slot, mut pack) = rule_pack(&guard, rule_id)?;
@@ -304,7 +307,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &tenant_id,
             "policy:read",
             "policy.changed",
             format!("Updated rule {}", updated.title),
@@ -318,6 +321,7 @@ impl AppState {
         writer: PolicyWriter<'_>,
         rule_id: &str,
     ) -> Result<PolicyRule, CodedError> {
+        let tenant_id = writer.tenant_id.to_owned();
         let removed = {
             let mut guard = self.inner.write().await;
             let (slot, mut pack) = rule_pack(&guard, rule_id)?;
@@ -352,7 +356,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &tenant_id,
             "policy:read",
             "policy.changed",
             format!("Deleted rule {}", removed.title),

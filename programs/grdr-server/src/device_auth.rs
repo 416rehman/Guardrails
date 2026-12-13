@@ -478,7 +478,13 @@ pub(crate) async fn audit_denial<T>(
         Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
         Err(error) => {
             state
-                .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)
+                .audit_org_endpoint(
+                    DEFAULT_TENANT,
+                    kind,
+                    "device",
+                    &endpoint.proof.device_id,
+                    &error.code,
+                )
                 .await?;
             Err(error.into())
         }

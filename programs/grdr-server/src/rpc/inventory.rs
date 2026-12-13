@@ -432,12 +432,14 @@ pub async fn check_integration_readiness(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
         state,
         request,
-        |state, req: CheckIntegrationReadinessRequest| async move {
-            let entry = state.check_integration_readiness(&req.id).await?;
+        |state, auth, req: CheckIntegrationReadinessRequest| async move {
+            let entry = state
+                .check_integration_readiness(&auth.tenant_id, &req.id)
+                .await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((
