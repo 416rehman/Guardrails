@@ -25,12 +25,14 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING, READ_CONTROL,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
 };
 use zeroize::Zeroizing;
 
 use crate::CryptoError;
-use crate::key_file_acl::{KeyFileScope, WriteOutcome, unique_temp_path};
+use crate::key_file_acl::{KeyFileScope, MAX_KEY_FILE_BYTES, WriteOutcome, unique_temp_path};
+use crate::key_file_acl_rw::PrivateFileCreate;
 use crate::key_file_acl_win_sec::{
     TokenPrincipal, current_token_principal, verify_handle_security,
 };
@@ -42,6 +44,16 @@ pub(crate) struct LocalFreeGuard(pub(crate) HLOCAL);
 pub(crate) struct HandleGuard(pub(crate) HANDLE);
 
 struct TempFileGuard<'a>(&'a Path);
+
+pub(crate) struct Win32OpenSpec<'a> {
+    pub(crate) access: u32,
+    pub(crate) share_mode: u32,
+    pub(crate) sa: Option<&'a SECURITY_ATTRIBUTES>,
+    pub(crate) disposition: u32,
+    pub(crate) flags: u32,
+    pub(crate) missing_returns_none: bool,
+    pub(crate) access_denied_msg: &'static str,
+}
 
 impl Drop for LocalFreeGuard {
     fn drop(&mut self) {
@@ -96,25 +108,25 @@ impl Drop for TempFileGuard<'_> {
     }
 }
 
-pub(crate) fn read_verified_windows(
+pub(crate) fn open_win32_handle(
     path: &Path,
-    max_bytes: usize,
-    scope: KeyFileScope,
-) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
+    spec: Win32OpenSpec<'_>,
+) -> Result<Option<HandleGuard>, CryptoError> {
     let wide = encode_wide_nul(path.as_os_str())?;
+    let sa_ptr = spec.sa.map_or(null(), std::ptr::from_ref);
     #[allow(
         unsafe_code,
-        reason = "Open key file with FILE_FLAG_OPEN_REPARSE_POINT to reject symlinks before read."
+        reason = "Open path via CreateFileW with caller-verified reparse flags and attributes."
     )]
-    // SAFETY: wide is NUL-terminated UTF-16 valid for the call duration.
+    // SAFETY: wide is NUL-terminated UTF-16 valid for the call duration and sa_ptr is null or a valid SECURITY_ATTRIBUTES reference.
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_READ | READ_CONTROL,
-            FILE_SHARE_READ,
-            null(),
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            spec.access,
+            spec.share_mode,
+            sa_ptr,
+            spec.disposition,
+            spec.flags,
             null_mut(),
         )
     };
@@ -125,12 +137,15 @@ pub(crate) fn read_verified_windows(
         )]
         // SAFETY: GetLastError takes no pointers and reads the calling thread error slot.
         let code = unsafe { GetLastError() };
-        if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
+        if spec.missing_returns_none
+            && (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
+        {
             return Ok(None);
         }
         if code == ERROR_ACCESS_DENIED {
             return Err(CryptoError::InsecurePermissions(format!(
-                "access denied opening key file {} for verification",
+                "{} {}",
+                spec.access_denied_msg,
                 path.display()
             )));
         }
@@ -139,7 +154,29 @@ pub(crate) fn read_verified_windows(
             path.display()
         )));
     }
-    let guard = HandleGuard::from_raw(raw)?;
+    HandleGuard::from_raw(raw).map(Some)
+}
+
+pub(crate) fn read_verified_windows(
+    path: &Path,
+    max_bytes: usize,
+    scope: KeyFileScope,
+) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
+    let Some(guard) = open_win32_handle(
+        path,
+        Win32OpenSpec {
+            access: GENERIC_READ | READ_CONTROL,
+            share_mode: FILE_SHARE_READ,
+            sa: None,
+            disposition: OPEN_EXISTING,
+            flags: FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            missing_returns_none: true,
+            access_denied_msg: "access denied opening key file",
+        },
+    )?
+    else {
+        return Ok(None);
+    };
     let size = verify_handle_security(guard.0, path, max_bytes, scope)?;
     #[allow(
         unsafe_code,
@@ -164,19 +201,70 @@ pub(crate) fn read_verified_windows(
     Ok(Some(buf))
 }
 
+fn scoped_security_attributes(
+    scope: KeyFileScope,
+) -> Result<(LocalFreeGuard, SECURITY_ATTRIBUTES), CryptoError> {
+    let principal = current_token_principal()?;
+    let sddl = build_scope_sddl(scope, &principal);
+    let guard = parse_sddl_descriptor(&sddl)?;
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
+        lpSecurityDescriptor: guard.0 as PSECURITY_DESCRIPTOR,
+        bInheritHandle: 0,
+    };
+    Ok((guard, attrs))
+}
+
+pub(crate) fn open_private_rw_windows(
+    path: &Path,
+    scope: KeyFileScope,
+    create: PrivateFileCreate,
+) -> Result<Option<fs::File>, CryptoError> {
+    let _sd_guard;
+    let sa = if create == PrivateFileCreate::CreateIfMissing {
+        let (guard, attrs) = scoped_security_attributes(scope)?;
+        _sd_guard = Some(guard);
+        Some(attrs)
+    } else {
+        _sd_guard = None;
+        None
+    };
+    let disposition = match create {
+        PrivateFileCreate::ExistingOnly => OPEN_EXISTING,
+        PrivateFileCreate::CreateIfMissing => OPEN_ALWAYS,
+    };
+    let Some(guard) = open_win32_handle(
+        path,
+        Win32OpenSpec {
+            access: GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
+            share_mode: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            sa: sa.as_ref(),
+            disposition,
+            flags: FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            missing_returns_none: create == PrivateFileCreate::ExistingOnly,
+            access_denied_msg: "access denied opening file",
+        },
+    )?
+    else {
+        return Ok(None);
+    };
+    let _ = verify_handle_security(guard.0, path, MAX_KEY_FILE_BYTES, scope)?;
+    #[allow(
+        unsafe_code,
+        reason = "Transfer verified HANDLE ownership from HandleGuard into std::fs::File."
+    )]
+    // SAFETY: guard.into_raw() transfers unique handle ownership cleanly with no double-close.
+    Ok(Some(unsafe {
+        fs::File::from_raw_handle(guard.into_raw() as RawHandle)
+    }))
+}
+
 pub(crate) fn create_scoped_dir_windows(
     dir: &Path,
     scope: KeyFileScope,
 ) -> Result<std::io::Result<()>, CryptoError> {
-    let principal = current_token_principal()?;
-    let sddl = build_scope_sddl(scope, &principal);
-    let sd_guard = parse_sddl_descriptor(&sddl)?;
+    let (_sd_guard, sa) = scoped_security_attributes(scope)?;
     let wide_dir = encode_wide_nul(dir.as_os_str())?;
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
-        lpSecurityDescriptor: sd_guard.0 as PSECURITY_DESCRIPTOR,
-        bInheritHandle: 0,
-    };
     #[allow(
         unsafe_code,
         reason = "Create missing private key ancestor directory with explicit owner-only DACL."
@@ -207,48 +295,27 @@ pub(crate) fn write_private_windows(
     {
         crate::key_file_acl::ensure_private_parent_dir(parent, scope)?;
     }
-    let principal = current_token_principal()?;
-    let sddl = build_scope_sddl(scope, &principal);
-    let sd_guard = parse_sddl_descriptor(&sddl)?;
-
+    let (_sd_guard, sa) = scoped_security_attributes(scope)?;
     let tmp = unique_temp_path(path)?;
     let _cleanup = TempFileGuard(&tmp);
-    let wide_tmp = encode_wide_nul(tmp.as_os_str())?;
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
-        lpSecurityDescriptor: sd_guard.0 as PSECURITY_DESCRIPTOR,
-        bInheritHandle: 0,
-    };
-
-    #[allow(
-        unsafe_code,
-        reason = "Create temporary key file atomically with protected owner-only DACL from creation."
-    )]
-    // SAFETY: wide_tmp is NUL-terminated and sa points to a valid security descriptor for CreateFileW.
-    let raw = unsafe {
-        CreateFileW(
-            wide_tmp.as_ptr(),
-            GENERIC_WRITE,
-            0,
-            &sa,
-            CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-            null_mut(),
-        )
-    };
-    if raw == INVALID_HANDLE_VALUE {
-        #[allow(
-            unsafe_code,
-            reason = "Read Win32 error code immediately after CreateFileW."
-        )]
-        // SAFETY: GetLastError has no pointer arguments.
-        let code = unsafe { GetLastError() };
+    let Some(handle_guard) = open_win32_handle(
+        &tmp,
+        Win32OpenSpec {
+            access: GENERIC_WRITE,
+            share_mode: 0,
+            sa: Some(&sa),
+            disposition: CREATE_NEW,
+            flags: FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            missing_returns_none: false,
+            access_denied_msg: "access denied creating temporary key file",
+        },
+    )?
+    else {
         return Err(CryptoError::Io(format!(
-            "create {}: win32 error {code}",
+            "temporary file handle missing for {}",
             tmp.display()
         )));
-    }
-    let handle_guard = HandleGuard::from_raw(raw)?;
+    };
     #[allow(
         unsafe_code,
         reason = "Transfer owned file handle to std::fs::File for buffered write."
@@ -263,6 +330,7 @@ pub(crate) fn write_private_windows(
         .map_err(|e| CryptoError::Io(format!("sync {}: {e}", tmp.display())))?;
     drop(file);
 
+    let wide_tmp = encode_wide_nul(tmp.as_os_str())?;
     let wide_dst = encode_wide_nul(path.as_os_str())?;
     let flags = if overwrite {
         MOVEFILE_REPLACE_EXISTING
