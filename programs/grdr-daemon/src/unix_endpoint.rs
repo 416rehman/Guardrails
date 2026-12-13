@@ -85,15 +85,7 @@ pub fn bind_platform_endpoint(
         use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 
         prepare_unix_socket_parent(&sock_path, profile)?;
-        let sock_mode = if profile == Profile::Protected {
-            if service == EndpointServiceKind::Decide {
-                0o666
-            } else {
-                0o660
-            }
-        } else {
-            0o600
-        };
+        let sock_mode = unix_socket_mode(service, profile, cfg!(target_os = "macos"));
         let bound = UnixDomainAcceptor::bind_with_mode(
             LocalEndpointAddress::UnixSocket {
                 path: sock_path.clone(),
@@ -245,6 +237,17 @@ fn prepare_unix_socket_parent(
     Ok(())
 }
 
+const fn unix_socket_mode(service: EndpointServiceKind, profile: Profile, macos_host: bool) -> u32 {
+    if profile != Profile::Protected {
+        return 0o600;
+    }
+    match service {
+        EndpointServiceKind::Decide => 0o666,
+        EndpointServiceKind::Local if macos_host => 0o666,
+        _ => 0o660,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +308,29 @@ mod tests {
 
         drop(replacement);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_unix_socket_mode_opens_macos_local_to_peer_auth() {
+        assert_eq!(
+            unix_socket_mode(EndpointServiceKind::Decide, Profile::Protected, false),
+            0o666
+        );
+        assert_eq!(
+            unix_socket_mode(EndpointServiceKind::Local, Profile::Protected, false),
+            0o660
+        );
+        assert_eq!(
+            unix_socket_mode(EndpointServiceKind::Local, Profile::Protected, true),
+            0o666
+        );
+        assert_eq!(
+            unix_socket_mode(EndpointServiceKind::SensorIngest, Profile::Protected, true),
+            0o660
+        );
+        assert_eq!(
+            unix_socket_mode(EndpointServiceKind::Local, Profile::User, true),
+            0o600
+        );
     }
 }

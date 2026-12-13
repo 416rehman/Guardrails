@@ -34,7 +34,7 @@
       <key>SockPathName</key>
       <string>/Library/Application Support/grdr/run/local.sock</string>
       <key>SockPathMode</key>
-      <integer>432</integer>
+      <integer>438</integer>
     </dict>
   </dict>
   <key>StandardOutPath</key>

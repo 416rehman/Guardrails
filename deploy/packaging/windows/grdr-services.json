@@ -22,7 +22,6 @@
       "description": "Core endpoint decision broker and sensor coordinator.",
       "binary": "grdr-daemon.exe",
       "args": ["--service", "--profile", "protected"],
-      "msi_args": ["--service", "--profile", "protected", "--data-dir", "\"[DataDir].\""],
       "account_kind": "local_system",
       "start_type": "auto",
       "started_by": "scm",

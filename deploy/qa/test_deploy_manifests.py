@@ -244,6 +244,8 @@ class DeployManifestTests(unittest.TestCase):
         )
         self.assertIn("decide", launchd_daemon["Sockets"])
         self.assertIn("local", launchd_daemon["Sockets"])
+        self.assertEqual(launchd_daemon["Sockets"]["decide"]["SockPathMode"], 0o666)
+        self.assertEqual(launchd_daemon["Sockets"]["local"]["SockPathMode"], 0o666)
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
@@ -480,6 +482,9 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertEqual(flat_defines[f"{p}Account"], expected_account)
                 self.assertEqual(flat_defines[f"{p}StartType"], svc["start_type"])
                 self.assertEqual(flat_defines[f"{p}SidType"], svc["sid_type"])
+                self.assertNotIn("--data-dir", flat_defines[f"{p}MsiArgs"])
+                self.assertNotIn("[DataDir].", flat_defines[f"{p}MsiArgs"])
+            self.assertEqual(flat_defines["DaemonMsiArgs"], "--service --profile protected")
 
             data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
