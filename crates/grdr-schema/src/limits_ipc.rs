@@ -14,6 +14,7 @@ pub(crate) const IPC_KEYS: &[&str] = &[
     "max_frame_bytes",
     "connect_timeout_ms",
     "read_timeout_ms",
+    "child_startup_timeout_ms",
     "command_hold_max_ms",
     "child_queue_max",
     "child_required_queue_max",
@@ -33,6 +34,7 @@ pub struct EndpointIpcLimits {
     pub max_frame_bytes: usize,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
+    pub child_startup_timeout_ms: u64,
     pub command_hold_max_ms: u64,
     pub child_queue_max: u32,
     pub child_required_queue_max: u32,
@@ -48,6 +50,7 @@ pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, 
         max_frame_bytes: req_usize(sections, IPC_SECTION, "max_frame_bytes")?,
         connect_timeout_ms: req_u64(sections, IPC_SECTION, "connect_timeout_ms")?,
         read_timeout_ms: req_u64(sections, IPC_SECTION, "read_timeout_ms")?,
+        child_startup_timeout_ms: req_u64(sections, IPC_SECTION, "child_startup_timeout_ms")?,
         command_hold_max_ms: req_u64(sections, IPC_SECTION, "command_hold_max_ms")?,
         child_queue_max: req_u32(sections, IPC_SECTION, "child_queue_max")?,
         child_required_queue_max: req_u32(sections, IPC_SECTION, "child_required_queue_max")?,
@@ -77,6 +80,10 @@ pub(crate) fn validate_ipc(ipc: &EndpointIpcLimits) -> Result<(), LimitsError> {
     for (k, v) in [
         ("endpoint.ipc.connect_timeout_ms", ipc.connect_timeout_ms),
         ("endpoint.ipc.read_timeout_ms", ipc.read_timeout_ms),
+        (
+            "endpoint.ipc.child_startup_timeout_ms",
+            ipc.child_startup_timeout_ms,
+        ),
         ("endpoint.ipc.command_hold_max_ms", ipc.command_hold_max_ms),
         (
             "endpoint.ipc.child_queue_max",
@@ -106,6 +113,11 @@ pub(crate) fn validate_ipc(ipc: &EndpointIpcLimits) -> Result<(), LimitsError> {
         ensure_positive_u64(k, v)?;
     }
     ensure_le(
+        "endpoint.ipc.read_timeout_ms",
+        ipc.read_timeout_ms,
+        ipc.child_startup_timeout_ms,
+    )?;
+    ensure_le(
         "endpoint.ipc.bundle_resend_initial_backoff_ms",
         ipc.bundle_resend_initial_backoff_ms,
         ipc.bundle_resend_max_backoff_ms,
@@ -129,6 +141,7 @@ mod tests {
             max_frame_bytes: 1_048_576,
             connect_timeout_ms: 500,
             read_timeout_ms: 1_500,
+            child_startup_timeout_ms: 15_000,
             command_hold_max_ms: 1_000,
             child_queue_max: 64,
             child_required_queue_max: 64,
@@ -154,6 +167,10 @@ mod tests {
             },
             EndpointIpcLimits {
                 bundle_resend_max_attempts: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                child_startup_timeout_ms: 1_499,
                 ..good.clone()
             },
             EndpointIpcLimits {

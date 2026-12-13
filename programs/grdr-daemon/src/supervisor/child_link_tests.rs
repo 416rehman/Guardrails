@@ -2744,3 +2744,62 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn startup_handshake_budget_allows_slow_launch_before_restoring_frame_io() {
+    let loaded = LinkBudget::from_limits().expect("limits");
+    assert!(loaded.startup_handshake >= loaded.frame_io);
+
+    let frame_io = Duration::from_millis(60);
+    let startup_handshake = Duration::from_secs(2);
+    let (engine_r, daemon_w) = std::io::pipe().expect("pipe");
+    let (daemon_r, engine_w) = std::io::pipe().expect("pipe");
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(180));
+        let policy = ServerIdentityPolicy {
+            profile: Profile::Inherited,
+            allowed_client_uids: vec![],
+            allowed_windows_sids: vec![],
+            minimum_integrity_rid: 0,
+            reject_app_container: false,
+            require_start_time_before_connect: false,
+            require_open_as_self_pipe_check: false,
+            require_kernel_peer_token: false,
+        };
+        let max = embedded_max_frame_bytes().expect("limits");
+        let stream = pipe_stream(engine_r, engine_w, startup_handshake);
+        let Ok(pending) = accept(stream, &OsPeerClaims::Inherited, 0, &policy) else {
+            return;
+        };
+        let Ok((_chan, _)) = pending.first_frame(
+            ChildRole::Engine.service_kind(),
+            "",
+            1,
+            HandoverStage::Normal,
+            max,
+        ) else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(300));
+    });
+
+    let mut channel = open_child_channel(
+        ChildRole::Engine,
+        pipe_stream(daemon_r, daemon_w, startup_handshake),
+    )
+    .expect("startup handshake budget covers slow launch");
+    channel
+        .stream_mut()
+        .set_timeouts(frame_io, frame_io)
+        .expect("restore steady-state frame_io timeouts");
+    let started = Instant::now();
+    let err = channel
+        .recv_frame()
+        .expect_err("restored frame_io timeout must bound post-handshake reads");
+    assert!(matches!(
+        err,
+        grdr_wire::peer_auth::Refusal::ProtocolRejected(_)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    thread.join().expect("child thread");
+}

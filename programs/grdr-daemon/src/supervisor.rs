@@ -221,10 +221,17 @@ impl SupervisedChild {
         };
         let stream = ProtoIpcStream::with_timeouts(
             DuplexPipe::new(child_stdout, child_stdin),
-            budget.frame_io,
-            budget.frame_io,
+            budget.startup_handshake,
+            budget.startup_handshake,
         );
-        let channel = match open_child_channel(spec.role, stream) {
+        let channel = match open_child_channel(spec.role, stream).and_then(|mut ch| {
+            ch.stream_mut()
+                .set_timeouts(budget.frame_io, budget.frame_io)
+                .map_err(|err| {
+                    SupervisorError::ChildError(format!("{}: {err}", spec.role.name()))
+                })?;
+            Ok(ch)
+        }) {
             Ok(channel) => channel,
             Err(err) => {
                 let _ = child.kill();
