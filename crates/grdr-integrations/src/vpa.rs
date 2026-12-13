@@ -257,6 +257,7 @@ pub fn handle_anthropic_inference_hook(
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        ..Default::default()
     };
 
     let eval = evaluate_stateless_only(
@@ -325,6 +326,7 @@ pub fn handle_copilot_studio_webhook(
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        ..Default::default()
     };
 
     let eval = evaluate_stateless_only(

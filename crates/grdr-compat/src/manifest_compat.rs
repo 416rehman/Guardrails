@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SemVer;
 use super::codes::CompatError;
+use super::lifecycle::LifecycleContract;
 use super::support::SupportContract;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +67,7 @@ struct ContractVersion {
 
 pub fn evaluate_manifest_compat(
     support: &SupportContract,
+    lifecycle: &LifecycleContract,
     graph: &ManifestCompatGraph,
 ) -> Result<(), CompatError> {
     let matrix = &support.compatibility_matrix;
@@ -130,7 +132,7 @@ pub fn evaluate_manifest_compat(
         }
     }
 
-    validate_upgrade_stops_against_support(support, graph)?;
+    validate_upgrade_stops_against_lifecycle(support, lifecycle, graph)?;
 
     if graph.postgresql_major < support.platform.postgresql_major {
         return Err(CompatError::UnsupportedVersion(format!(
@@ -166,23 +168,37 @@ pub fn evaluate_manifest_compat(
     Ok(())
 }
 
-fn validate_upgrade_stops_against_support(
+fn validate_upgrade_stops_against_lifecycle(
     support: &SupportContract,
+    lifecycle: &LifecycleContract,
     graph: &ManifestCompatGraph,
 ) -> Result<(), CompatError> {
     let matrix = &support.compatibility_matrix;
-    let interval = support.release_policy.lts_interval_minors;
+    let interval = lifecycle.policy.lts_interval_minors;
     if interval == 0 {
         return Err(CompatError::InvalidSupportContract(
-            "release_policy.lts_interval_minors must be positive".into(),
+            "policy.lts_interval_minors must be positive".into(),
         ));
     }
-    if graph.min_upgrade_from.major != matrix.wire_major
-        || graph.min_upgrade_from < matrix.protocol_version
-    {
+    let valid_prerelease_0x = graph.min_upgrade_from.major == 0
+        && lifecycle.current.version.major == 0
+        && graph.min_upgrade_from >= lifecycle.current.version
+        && graph.min_upgrade_from.minor
+            <= lifecycle
+                .current
+                .version
+                .minor
+                .saturating_add(lifecycle.policy.max_upgrade_minor_hop)
+                .saturating_add(2);
+    let valid_wire_series = graph.min_upgrade_from.major == matrix.wire_major
+        && graph.min_upgrade_from >= matrix.protocol_version;
+    if !valid_wire_series && !valid_prerelease_0x {
         return Err(CompatError::UnsupportedVersion(format!(
-            "min_upgrade_from {} incompatible with protocol {} (wire_major {})",
-            graph.min_upgrade_from, matrix.protocol_version, matrix.wire_major
+            "min_upgrade_from {} incompatible with protocol {} (wire_major {}) and active line {}",
+            graph.min_upgrade_from,
+            matrix.protocol_version,
+            matrix.wire_major,
+            lifecycle.current.release_line
         )));
     }
     for pair in graph.required_stops.windows(2) {

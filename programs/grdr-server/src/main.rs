@@ -36,6 +36,8 @@ mod fleet_reply_tests;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
+#[cfg(test)]
+mod policy_audit_tests;
 mod pollers;
 mod principals;
 mod routes;

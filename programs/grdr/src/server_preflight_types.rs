@@ -144,6 +144,9 @@ pub struct PreflightOptions<'a> {
     pub disk_headroom_probe: DiskHeadroomProbe,
     pub object_store_data_probe: ObjectStoreDataProbe,
     pub restore_drill_marker: Option<&'a Path>,
+    pub from_version: Option<&'a str>,
+    pub target_version: Option<&'a str>,
+    pub upgrade_hops: &'a [String],
 }
 
 impl<'a> PreflightOptions<'a> {
@@ -168,6 +171,9 @@ impl<'a> PreflightOptions<'a> {
             disk_headroom_probe: DiskHeadroomProbe::Skip,
             object_store_data_probe: ObjectStoreDataProbe::Skip,
             restore_drill_marker: None,
+            from_version: None,
+            target_version: None,
+            upgrade_hops: &[],
         }
     }
 

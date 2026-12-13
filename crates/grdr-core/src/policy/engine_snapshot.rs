@@ -13,6 +13,10 @@ use jiff::Timestamp;
 
 use super::engine::{Engine, MAX_TRACKED_SESSIONS};
 use super::engine_bundle::verify_grant_signature_for_bundle;
+use super::engine_snapshot_ext::{
+    append_extended_session_bytes, append_written_files_bytes, validate_extended_session_entry,
+    validate_written_files_envelope,
+};
 use super::engine_types::{EngineOutput, EngineSnapshot, VerifiedBundle, push_len};
 use super::{PolicyError, ReceiptDigestInput, compute_receipt_digest};
 use crate::analyze::classify_target;
@@ -132,7 +136,9 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
         for lbl in &s.labels {
             push_len(&mut buf, lbl.as_str());
         }
+        append_extended_session_bytes(&mut buf, s);
     }
+    append_written_files_bytes(&mut buf, &snap.shared_written_files);
     buf.into_bytes()
 }
 
@@ -283,7 +289,9 @@ pub(crate) fn validate_snapshot_envelope(
                 detail: format!("duplicate session_id `{}` in snapshot", entry.session_id),
             });
         }
+        validate_extended_session_entry(entry)?;
     }
+    validate_written_files_envelope(&snapshot.shared_written_files)?;
     Ok(())
 }
 
@@ -385,61 +393,55 @@ impl Engine {
     pub(crate) fn record_session_outcome(
         &mut self,
         attempt: &ActionAttempt,
+        content_sha256: Option<&str>,
         verdict: Verdict,
         label_epoch: u64,
         now: Timestamp,
     ) {
         let analysis = classify_target(attempt.action_class, &attempt.target);
-        if !self.sessions.contains_key(&attempt.session_id)
-            && self.sessions.len() >= MAX_TRACKED_SESSIONS
-        {
-            let evict_id = self
-                .session_lru_seq
-                .iter()
-                .filter(|(sid, _)| !self.frozen_sessions.contains(*sid))
-                .min_by_key(|(_, seq)| **seq)
-                .map(|(sid, _)| sid.clone())
-                .or_else(|| {
-                    self.sessions
-                        .keys()
-                        .find(|sid| !self.frozen_sessions.contains(*sid))
-                        .cloned()
-                });
-            if let Some(oldest) = evict_id {
-                self.sessions.remove(&oldest);
-                self.session_lru_seq.remove(&oldest);
-                self.session_label_epochs.remove(&oldest);
-                self.session_last_taint_at.remove(&oldest);
-                self.approval_streaks.remove(&oldest);
-                self.grants.retain(|g| {
-                    !(g.session_id == oldest
-                        && matches!(g.scope, GrantScope::Once | GrantScope::Session))
-                });
-                let live_gids: BTreeSet<&str> =
-                    self.grants.iter().map(|g| g.grant_id.as_str()).collect();
-                self.grant_label_epochs
-                    .retain(|gid, _| live_gids.contains(gid.as_str()));
-            } else {
-                self.session_state_seq = self.session_state_seq.saturating_add(1);
-                return;
-            }
+        if !self.allocate_session_slot(&attempt.session_id, now) {
+            self.session_state_seq = self.session_state_seq.saturating_add(1);
+            return;
         }
-        self.lru_counter = self.lru_counter.saturating_add(1);
-        self.session_lru_seq
-            .insert(attempt.session_id.clone(), self.lru_counter);
-        let session_entry = self
-            .sessions
-            .entry(attempt.session_id.clone())
-            .or_insert_with(|| SessionRuleState::new(attempt.session_id.clone()));
-        let labels_before = session_entry.labels.clone();
-        session_entry.record_outcome(attempt, &analysis, verdict);
-        if session_entry.labels != labels_before {
+        let written_opt = {
+            let session_entry = self
+                .sessions
+                .entry(attempt.session_id.clone())
+                .or_insert_with(|| SessionRuleState::new(attempt.session_id.clone()));
+            let labels_before = session_entry.labels.clone();
+            let extra_before = session_entry.extra_labels.clone();
+            let taint_epoch_before = session_entry.taint.taint_epoch;
+            let breaker_before = session_entry.breaker_state;
+            let written_opt = session_entry.record_outcome_with_context(
+                attempt,
+                &analysis,
+                verdict,
+                Some(&self.shared_written_files),
+                content_sha256,
+                false,
+            );
+            let enforcing_changed = session_entry.labels != labels_before
+                || session_entry.extra_labels != extra_before
+                || session_entry.taint.taint_epoch != taint_epoch_before
+                || session_entry.breaker_state != breaker_before;
+            (enforcing_changed, written_opt)
+        };
+        let mut shared_changed = false;
+        if let Some((path, digest, props)) = written_opt.1 {
+            shared_changed = self
+                .shared_written_files
+                .record(&path, digest.as_deref(), &props);
+        }
+        if written_opt.0 {
             self.session_label_epochs
                 .insert(attempt.session_id.clone(), label_epoch.saturating_add(1));
             self.session_last_taint_at
                 .entry(attempt.session_id.clone())
                 .and_modify(|prev| *prev = (*prev).max(now))
                 .or_insert(now);
+            self.verdict_cache.clear();
+        } else if shared_changed {
+            self.verdict_cache.clear();
         }
         self.session_state_seq = self.session_state_seq.saturating_add(1);
     }

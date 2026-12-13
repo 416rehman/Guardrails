@@ -4,20 +4,11 @@
 //! TLS `ClientHello` SNI/ALPN/ECH peeking, data-driven (`P14`) enterprise SWG
 //! stand-down detection, and 7-criterion selective MITM routing policy.
 
-use std::collections::BTreeMap;
-use std::io::Read as _;
-use std::path::Path;
-
-use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_wire::peer_auth::Profile;
 use serde::{Deserialize, Serialize};
 
-use crate::ProxyError;
 pub use crate::tls_hello::peek_tls_client_hello;
-
-const EMBEDDED_SWG_MANIFEST_JSON: &str = include_str!("../manifests/swg_coexistence.json");
-const MAX_SWG_MANIFEST_BYTES: usize = 1_048_576;
-const REGION_PLACEHOLDER: &str = "{region}";
+pub use crate::tls_policy_manifest::{detect_enterprise_swg, load_swg_coexistence_manifest};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientHelloMetadata {
@@ -103,6 +94,9 @@ pub struct SwgCoexistenceManifest {
     /// Environment variables that point interception clients at the exported CA bundle.
     #[serde(default)]
     pub trust_bundle_env_vars: Vec<String>,
+    /// TCP ports where unencrypted non-TLS CONNECT tunnels may be permitted for non-LLM hosts.
+    #[serde(default = "default_non_tls_allowed_ports")]
+    pub non_tls_allowed_ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +192,10 @@ fn default_passthrough_ech() -> EchPolicy {
     EchPolicy::PassthroughOnEch
 }
 
+fn default_non_tls_allowed_ports() -> Vec<u16> {
+    vec![80]
+}
+
 impl CallerClass {
     #[must_use]
     pub const fn as_manifest_key(self) -> &'static str {
@@ -213,10 +211,7 @@ impl CallerClass {
 
 impl SwgCoexistenceManifest {
     pub fn from_json(raw: &str) -> Result<Self, String> {
-        let mut manifest: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-        manifest.intercept_eligible_hosts =
-            expand_region_templates(std::mem::take(&mut manifest.intercept_eligible_hosts))?;
-        Ok(manifest)
+        crate::tls_policy_manifest::parse_swg_manifest_json(raw)
     }
 
     #[must_use]
@@ -248,154 +243,22 @@ impl SwgCoexistenceManifest {
             Profile::User | Profile::Inherited => self.ech_policy.default,
         }
     }
-}
 
-fn expand_region_templates(
-    entries: Vec<InterceptEligibleHost>,
-) -> Result<Vec<InterceptEligibleHost>, String> {
-    let mut out = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let has_placeholder = entry.host_suffix.contains(REGION_PLACEHOLDER);
-        match (has_placeholder, entry.regions.is_empty()) {
-            (false, true) => out.push(entry),
-            (false, false) => {
-                return Err(format!(
-                    "intercept_eligible_hosts `{}` lists regions but has no {REGION_PLACEHOLDER}",
-                    entry.host_suffix
-                ));
-            }
-            (true, true) => {
-                return Err(format!(
-                    "intercept_eligible_hosts `{}` has {REGION_PLACEHOLDER} but no regions",
-                    entry.host_suffix
-                ));
-            }
-            (true, false) => {
-                for region in &entry.regions {
-                    let valid = !region.is_empty()
-                        && region
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-                    if !valid {
-                        return Err(format!(
-                            "invalid region `{region}` in intercept_eligible_hosts"
-                        ));
-                    }
-                    out.push(InterceptEligibleHost {
-                        host_suffix: entry.host_suffix.replace(REGION_PLACEHOLDER, region),
-                        regions: Vec::new(),
-                        provider_family: entry.provider_family.clone(),
-                        route_kind: entry.route_kind.clone(),
-                    });
-                }
-            }
+    #[must_use]
+    pub const fn effective_ech_policy(
+        &self,
+        profile: Profile,
+        caller_class: CallerClass,
+    ) -> EchPolicy {
+        if matches!(caller_class, CallerClass::ManagedAgent) {
+            return EchPolicy::RejectWhenMitmRequired;
         }
-    }
-    Ok(out)
-}
-
-pub fn load_swg_coexistence_manifest(
-    profile: Profile,
-) -> Result<SwgCoexistenceManifest, ProxyError> {
-    if let Ok(path) = std::env::var("GRDR_PROXY_SWG_MANIFEST") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            if profile == Profile::Protected {
-                return Err(ProxyError::Sr39Rejected(
-                    "Protected profile prohibits GRDR_PROXY_SWG_MANIFEST override".to_string(),
-                ));
-            }
-            let raw = read_bounded_regular_manifest(Path::new(trimmed))?;
-            return SwgCoexistenceManifest::from_json(&raw).map_err(|e| {
-                ProxyError::Sr39Rejected(format!("invalid external SWG manifest JSON: {e}"))
-            });
-        }
-    }
-    SwgCoexistenceManifest::from_json(EMBEDDED_SWG_MANIFEST_JSON).map_err(|e| {
-        ProxyError::Transport(format!("invalid embedded SWG coexistence manifest: {e}"))
-    })
-}
-
-fn read_bounded_regular_manifest(path: &Path) -> Result<String, ProxyError> {
-    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
-        ProxyError::Transport(format!("open SWG manifest `{}`: {e}", path.display()))
-    })?;
-    verify_open_file_trust(&file, false)
-        .map_err(|e| ProxyError::Transport(format!("untrusted SWG manifest file: {e}")))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| ProxyError::Transport(format!("stat SWG manifest: {e}")))?;
-    if !meta.is_file() {
-        return Err(ProxyError::Sr39Rejected(
-            "SWG manifest path must be a regular file".to_string(),
-        ));
-    }
-    if usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_SWG_MANIFEST_BYTES {
-        return Err(ProxyError::Sr39Rejected(
-            "SWG manifest exceeds 1 MiB limit".to_string(),
-        ));
-    }
-    let mut raw = Vec::new();
-    file.take(u64::try_from(MAX_SWG_MANIFEST_BYTES.saturating_add(1)).unwrap_or(u64::MAX))
-        .read_to_end(&mut raw)
-        .map_err(|e| ProxyError::Transport(format!("read SWG manifest: {e}")))?;
-    if raw.len() > MAX_SWG_MANIFEST_BYTES {
-        return Err(ProxyError::Sr39Rejected(
-            "SWG manifest exceeded 1 MiB bound while reading".to_string(),
-        ));
-    }
-    String::from_utf8(raw)
-        .map_err(|_| ProxyError::Sr39Rejected("SWG manifest must be valid UTF-8".to_string()))
-}
-
-#[must_use]
-pub fn detect_enterprise_swg(
-    env_map: &BTreeMap<String, String>,
-    observed_header_names: &[String],
-    proxy_cert_cn: Option<&str>,
-    manifest: &SwgCoexistenceManifest,
-) -> SwgDetectionResult {
-    let env_proxy_lower: Vec<String> = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
-        .iter()
-        .filter_map(|k| env_map.get(*k))
-        .map(|v| v.to_ascii_lowercase())
-        .collect();
-    let hdr_lower: Vec<String> = observed_header_names
-        .iter()
-        .map(|h| h.to_ascii_lowercase())
-        .collect();
-    let cert_cn_lower = proxy_cert_cn.unwrap_or("").to_ascii_lowercase();
-
-    for rule in &manifest.swg_products {
-        let env_hit = rule.env_proxy_indicators.iter().any(|ind| {
-            env_proxy_lower
-                .iter()
-                .any(|val| val.contains(&ind.to_ascii_lowercase()))
-        });
-        let hdr_hit = rule.header_hints.iter().any(|hint| {
-            hdr_lower
-                .iter()
-                .any(|h| h.starts_with(&hint.to_ascii_lowercase()))
-        });
-        let cert_hit = !cert_cn_lower.is_empty()
-            && rule
-                .cert_cn_indicators
-                .iter()
-                .any(|cn| cert_cn_lower.contains(&cn.to_ascii_lowercase()));
-
-        if env_hit || hdr_hit || cert_hit {
-            return SwgDetectionResult {
-                detected_product_id: Some(rule.id.clone()),
-                stand_down_required: rule.fail_open_standdown,
-                reason: format!("enterprise SWG `{}` detected; standing down MITM", rule.id),
-            };
-        }
+        self.ech_policy_for_profile(profile)
     }
 
-    SwgDetectionResult {
-        detected_product_id: None,
-        stand_down_required: false,
-        reason: "no conflicting enterprise SWG detected".to_string(),
+    #[must_use]
+    pub fn allows_non_tls_port(&self, port: u16) -> bool {
+        self.non_tls_allowed_ports.contains(&port)
     }
 }
 
@@ -443,14 +306,6 @@ pub fn evaluate_selective_mitm_policy(
         };
     };
 
-    if input.session_container == SessionContainer::Absent {
-        return MitmRoutingDecision::Passthrough(MitmBypassReason::NoSessionContainer);
-    }
-
-    if input.pinning_health == PinningHealth::FailureRecorded {
-        return MitmRoutingDecision::Passthrough(MitmBypassReason::PinningFailureRecorded);
-    }
-
     if input.swg.stand_down_required && input.swg_override == SwgOverrideMode::RespectStandDown {
         return MitmRoutingDecision::Passthrough(MitmBypassReason::EnterpriseSwgStandDown);
     }
@@ -464,10 +319,6 @@ pub fn evaluate_selective_mitm_policy(
         return MitmRoutingDecision::Passthrough(MitmBypassReason::ExcludedCallerClass);
     }
 
-    if input.local_ca_trust == LocalCaTrust::Untrusted {
-        return MitmRoutingDecision::Passthrough(MitmBypassReason::LocalCaUntrusted);
-    }
-
     if is_bypass_pinned {
         return MitmRoutingDecision::Passthrough(MitmBypassReason::BypassPinnedHost);
     }
@@ -477,7 +328,12 @@ pub fn evaluate_selective_mitm_policy(
     };
 
     if hello.has_ech {
-        return match input.ech_policy {
+        let effective_ech = if input.caller_class == CallerClass::ManagedAgent {
+            EchPolicy::RejectWhenMitmRequired
+        } else {
+            input.ech_policy
+        };
+        return match effective_ech {
             EchPolicy::RejectWhenMitmRequired => MitmRoutingDecision::Deny(
                 MitmDenyReason::EchBlocked,
                 "net.ech: ECH extension present on MITM-required route".into(),
@@ -486,6 +342,18 @@ pub fn evaluate_selective_mitm_policy(
                 MitmRoutingDecision::Passthrough(MitmBypassReason::EchPassthrough)
             }
         };
+    }
+
+    if input.session_container == SessionContainer::Absent {
+        return MitmRoutingDecision::Passthrough(MitmBypassReason::NoSessionContainer);
+    }
+
+    if input.pinning_health == PinningHealth::FailureRecorded {
+        return MitmRoutingDecision::Passthrough(MitmBypassReason::PinningFailureRecorded);
+    }
+
+    if input.local_ca_trust == LocalCaTrust::Untrusted {
+        return MitmRoutingDecision::Passthrough(MitmBypassReason::LocalCaUntrusted);
     }
 
     MitmRoutingDecision::InterceptTls {
@@ -510,6 +378,8 @@ pub(crate) fn host_matches_rule(host: &str, rule: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -682,5 +552,67 @@ mod tests {
             .map(|h| h.host_suffix.as_str())
             .collect();
         assert_eq!(hosts, ["svc.a-1.example.com", "svc.b-2.example.com"]);
+    }
+
+    #[test]
+    fn non_tls_ports_allowlist_and_managed_agent_ech_policy() {
+        let manifest = load_swg_coexistence_manifest(Profile::User).unwrap();
+        assert!(manifest.allows_non_tls_port(80));
+        assert!(!manifest.allows_non_tls_port(443));
+        assert!(!manifest.allows_non_tls_port(8080));
+        assert!(!manifest.allows_non_tls_port(9000));
+
+        assert_eq!(
+            manifest.effective_ech_policy(Profile::User, CallerClass::ManagedAgent),
+            EchPolicy::RejectWhenMitmRequired
+        );
+        assert_eq!(
+            manifest.effective_ech_policy(Profile::User, CallerClass::BrowserManaged),
+            EchPolicy::PassthroughOnEch
+        );
+
+        let swg = detect_enterprise_swg(&BTreeMap::new(), &[], None, &manifest);
+        for (container, trust, pinning, ech_policy) in [
+            (
+                SessionContainer::Present,
+                LocalCaTrust::Trusted,
+                PinningHealth::Healthy,
+                EchPolicy::PassthroughOnEch,
+            ),
+            (
+                SessionContainer::Absent,
+                LocalCaTrust::Untrusted,
+                PinningHealth::FailureRecorded,
+                EchPolicy::PassthroughOnEch,
+            ),
+        ] {
+            let decision = evaluate_selective_mitm_policy(
+                &SelectiveMitmInput {
+                    connect_host: "api.anthropic.com".into(),
+                    caller_class: CallerClass::ManagedAgent,
+                    local_ca_trust: trust,
+                    pinning_health: pinning,
+                    ech_policy,
+                    swg_override: SwgOverrideMode::RespectStandDown,
+                    session_container: container,
+                    swg: swg.clone(),
+                    client_hello: Some(ClientHelloMetadata {
+                        record_version: (3, 1),
+                        hello_version: (3, 3),
+                        sni_host: Some("api.anthropic.com".into()),
+                        alpn_protocols: vec!["h2".into()],
+                        has_ech: true,
+                    }),
+                },
+                &manifest,
+            );
+            assert!(
+                matches!(
+                    decision,
+                    MitmRoutingDecision::Deny(MitmDenyReason::EchBlocked, _)
+                ),
+                "ManagedAgent ECH on intercept-eligible host must fail closed: {decision:?}"
+            );
+        }
     }
 }

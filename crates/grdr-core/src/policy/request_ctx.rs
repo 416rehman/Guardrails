@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use cedar_policy::{Context, RestrictedExpression};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, CommandParseStatus, ControlPoint, IdentityMode,
-    SessionLabel,
 };
 
 use super::PolicyError;
@@ -16,7 +15,9 @@ use super::request::{
     ActorKind, AssuranceHints, ContextField, CredUseMode, RequestBuildOptions, SessionFreezeState,
 };
 use super::signals::CedarSignals;
+use crate::analyze::classify_target;
 use crate::session::SessionRuleState;
+use crate::session::file_labels::is_enforcing_label;
 
 pub(crate) fn effective_actor_kind(opts: &RequestBuildOptions) -> ActorKind {
     if opts.attribution_grade < opts.min_attribution_grade {
@@ -72,7 +73,9 @@ pub(crate) fn populate_uncertainty(
             absent.insert(ContextField::CloudMeta);
         }
     }
-    if attempt.action_class == ActionClass::LlmRequest && !opts.verification.llm_tenant_verified {
+    if attempt.action_class == ActionClass::LlmRequest
+        && !opts.effective_llm_tenant_verified(attempt)
+    {
         absent.insert(ContextField::LlmTenant);
     }
     if matches!(
@@ -116,22 +119,32 @@ pub(crate) fn build_context(
         );
     let (mut session_labels, state_epoch) = match (agent_context, session_state) {
         (true, Some(state)) => {
-            let mut labels: BTreeSet<String> = state
-                .labels
-                .iter()
-                .map(|l| l.as_str().to_string())
-                .filter(|s| !s.starts_with("advisory.") && !s.starts_with("model."))
-                .collect();
-            if state.labels.contains(&SessionLabel::CredentialAccessed) {
-                labels.insert("sensitive".into());
-                labels.insert("secret-read".into());
-            }
-            if state.labels.contains(&SessionLabel::UntrustedWebFetched) {
-                labels.insert("untrusted".into());
+            let analysis = classify_target(attempt.action_class, &attempt.target);
+            let mut labels = state.enforcing_cedar_labels_for_attempt(
+                attempt,
+                &analysis,
+                None,
+                opts.content_sha256.as_deref(),
+            );
+            for raw in &opts.extra_session_labels {
+                let trimmed = raw.trim();
+                if is_enforcing_label(trimmed) {
+                    labels.insert(trimmed.to_owned());
+                }
             }
             (labels, state.event_seq)
         }
         (false, Some(state)) => (BTreeSet::new(), state.event_seq),
+        (_, None) if agent_context => {
+            let mut labels = BTreeSet::new();
+            for raw in &opts.extra_session_labels {
+                let trimmed = raw.trim();
+                if is_enforcing_label(trimmed) {
+                    labels.insert(trimmed.to_owned());
+                }
+            }
+            (labels, 0)
+        }
         (_, None) => (BTreeSet::new(), 0),
     };
     if opts.session_freeze == SessionFreezeState::Frozen && agent_context {
@@ -224,7 +237,7 @@ pub(crate) fn build_context(
                     ("tenant_classes", set_expr(&signals.cloud_tenant_classes)),
                     (
                         "verified",
-                        RestrictedExpression::new_bool(opts.verification.cloud_verified),
+                        RestrictedExpression::new_bool(opts.effective_cloud_verified(attempt)),
                     ),
                 ])?,
             ));
@@ -236,7 +249,7 @@ pub(crate) fn build_context(
                     ("classes", set_expr(&signals.llm_tenant_classes)),
                     (
                         "verified",
-                        RestrictedExpression::new_bool(opts.verification.llm_tenant_verified),
+                        RestrictedExpression::new_bool(opts.effective_llm_tenant_verified(attempt)),
                     ),
                 ])?,
             ));
