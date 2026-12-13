@@ -456,7 +456,7 @@ pub(crate) async fn authorize_and_vet<C: ProxyDecisionClient + 'static>(
         provenance: ProvenanceSource::Mediated,
         ..Default::default()
     };
-    let receipt = state.decision_client.decide(&attempt).await?;
+    let receipt = state.decide_action(&attempt).await?;
     if receipt.verdict != Verdict::Allow {
         return Err(ProxyError::PolicyDenied(receipt.reason));
     }
