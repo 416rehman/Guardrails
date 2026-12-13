@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use jiff::civil::Date;
 
 use grdr_keys::{
-    KekVersionRecord, KeyMode, KeyRing, LocalRootKeys, LocalRootSource, OrgKeyState,
-    data_key_purpose,
+    KekVersionRecord, KeyMode, KeyRing, LocalRootKeys, LocalRootSource, OnlineKeySet, OrgKeyState,
+    PROBE_ORGANISATION, data_key_purpose,
 };
-use grdr_ports::{KeyFailure, OrgId, SingleCtx};
+use grdr_ports::{
+    CODE_TENANT_INVALID_ID, Clock, KeyFailure, KeyPort, OrgId, RootBinding, SingleCtx,
+};
 use grdr_schema::limits::{RetryPolicy, ServerKeysLimits, load_embedded_limits};
 
 use support::{DOWN, REVOKED, Stalled, Switchable, TestClock, UP, temp_dir};
@@ -573,4 +575,60 @@ fn a_refresh_that_finishes_after_an_eviction_does_not_bring_the_key_back() {
         before + 1,
         "the evicted key was not cached again"
     );
+}
+
+#[test]
+fn deployment_and_probe_bindings_cannot_be_named_as_orgs_or_substituted() {
+    for reserved in [
+        "grdr:probe",
+        "grdr:deployment:dep-1",
+        "grdr:deployment:org-a",
+    ] {
+        assert_eq!(
+            OrgId::new(reserved).unwrap_err().code,
+            CODE_TENANT_INVALID_ID,
+            "{reserved}"
+        );
+    }
+
+    let f = fixture();
+    let c = ctx("org-a");
+    let rec = f
+        .ring
+        .create_kek_version(&c, 1, KeyMode::OperatorKms)
+        .unwrap();
+    let roles = ["targets", "snapshot", "timestamp", "fleet"];
+    let set =
+        OnlineKeySet::place(f.root.as_ref(), "org-a", &roles, f.clock.now_timestamp()).unwrap();
+    let probe = f
+        .root
+        .root_wrap(
+            &RootBinding {
+                organisation: PROBE_ORGANISATION,
+                kek_version: 1,
+            },
+            &[9u8; 32],
+        )
+        .unwrap();
+
+    for swapped_wrap in [set.kek.clone(), probe.clone()] {
+        let mut forged = rec.clone();
+        forged.wrapped = swapped_wrap;
+        assert_eq!(
+            restarted(&f).load_kek(&c, &forged).unwrap_err().failure,
+            KeyFailure::Integrity
+        );
+    }
+
+    for foreign_wrap in [rec.wrapped, probe] {
+        let mut forged_set = set.clone();
+        forged_set.kek = foreign_wrap;
+        assert_eq!(
+            forged_set
+                .open(f.root.as_ref(), &roles)
+                .unwrap_err()
+                .failure,
+            KeyFailure::Integrity
+        );
+    }
 }
