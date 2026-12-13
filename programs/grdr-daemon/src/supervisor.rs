@@ -225,8 +225,8 @@ impl SupervisedChild {
         };
         let stream = ProtoIpcStream::with_timeouts(
             DuplexPipe::new(child_stdout, child_stdin),
-            budget.hang_after,
-            budget.frame_io,
+            budget.startup_handshake,
+            budget.startup_handshake,
         );
         let mut channel = match open_child_channel(spec.role, stream) {
             Ok(channel) => channel,
