@@ -50,6 +50,20 @@ offline_ingest_cadence_s = 30
 offline_ingest_records_per_lock = 256
 # Records one pass seals; a larger backlog continues on the next pass.
 offline_ingest_records_per_pass = 4096
+# Maximum Protected dropbox buckets claimed per background ingest pass across all owners.
+offline_ingest_max_buckets_per_pass = 64
+# Maximum Protected dropbox buckets probed per verified owner in one pass.
+offline_ingest_max_buckets_per_owner = 4
+# Maximum dropbox directory entries scanned in one pass before stopping directory iteration.
+offline_ingest_max_scan_entries = 1024
+# Time budget in milliseconds for one background offline spool ingest sweep.
+offline_ingest_pass_budget_ms = 2000
+# Number of random suffix allocation attempts before giving up on fallback bucket creation.
+offline_fallback_alloc_rounds = 8
+# Maximum byte length read from the private Protected fallback bucket pointer file.
+offline_bucket_pointer_max_bytes = 256
+# Maximum write attempts (initial try plus retries) when a Protected bucket vanishes mid-write.
+offline_write_max_attempts = 2
 
 [endpoint.ipc]
 max_frame_bytes = 1048576

@@ -38,7 +38,6 @@ const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
-const MAX_HOOK_SPOOL_BATCHES_PER_TICK: usize = 32;
 
 #[derive(Debug, Serialize)]
 struct FlushRecordWire {
@@ -54,18 +53,22 @@ struct FlushSpoolWire<'a> {
     resolved_ips: Vec<String>,
 }
 
-struct BackgroundSlot {
+struct BackgroundSlot<T = ()> {
     name: &'static str,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<std::thread::JoinHandle<T>>,
 }
 
-impl BackgroundSlot {
+impl<T: Send + 'static> BackgroundSlot<T> {
     const fn empty(name: &'static str) -> Self {
         Self { name, handle: None }
     }
 
-    fn spawn_if_idle(&mut self, task: impl FnOnce() + Send + 'static) {
-        if self.handle.as_ref().is_some_and(|h| !h.is_finished()) {
+    fn is_running(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    fn spawn_if_idle(&mut self, task: impl FnOnce() -> T + Send + 'static) {
+        if self.is_running() {
             return;
         }
         self.finish();
@@ -80,11 +83,14 @@ impl BackgroundSlot {
         }
     }
 
-    fn finish(&mut self) {
-        if let Some(handle) = self.handle.take()
-            && handle.join().is_err()
-        {
-            tracing::warn!(worker = self.name, "scheduler worker ended abnormally");
+    fn finish(&mut self) -> Option<T> {
+        let handle = self.handle.take()?;
+        match handle.join() {
+            Ok(val) => Some(val),
+            Err(_) => {
+                tracing::warn!(worker = self.name, "scheduler worker ended abnormally");
+                None
+            }
         }
     }
 }
@@ -95,12 +101,13 @@ pub(crate) struct SchedulerCadence {
     next_flush_tick: u64,
     next_updater_tick: u64,
     next_hook_spool_tick: u64,
+    hook_spool_cursor: hook_spool_ingest::DropboxScanCursor,
     pub(crate) handover_requested: bool,
     handover_flag: Arc<AtomicBool>,
     discovery_worker: BackgroundSlot,
     checkin_worker: BackgroundSlot,
     flush_worker: BackgroundSlot,
-    hook_spool_worker: BackgroundSlot,
+    hook_spool_worker: BackgroundSlot<hook_spool_ingest::DropboxScanCursor>,
     updater_worker: BackgroundSlot,
 }
 
@@ -121,6 +128,7 @@ impl SchedulerCadence {
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
             next_hook_spool_tick: 1,
+            hook_spool_cursor: hook_spool_ingest::DropboxScanCursor::default(),
             handover_requested: false,
             handover_flag: Arc::new(AtomicBool::new(false)),
             discovery_worker: BackgroundSlot::empty("agent-discovery"),
@@ -159,10 +167,14 @@ impl SchedulerCadence {
         }
         if seq >= self.next_hook_spool_tick {
             self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
-            let state = state.clone();
-            let dir = state_dir.to_path_buf();
-            self.hook_spool_worker
-                .spawn_if_idle(move || run_hook_spool_ingest(&state, &dir));
+            if !self.hook_spool_worker.is_running() {
+                self.finish_hook_spool_ingest();
+                let state = state.clone();
+                let dir = state_dir.to_path_buf();
+                let cursor = std::mem::take(&mut self.hook_spool_cursor);
+                self.hook_spool_worker
+                    .spawn_if_idle(move || run_hook_spool_ingest(&state, &dir, cursor));
+            }
         }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
@@ -182,11 +194,17 @@ impl SchedulerCadence {
         }
     }
 
+    pub(crate) fn finish_hook_spool_ingest(&mut self) {
+        if let Some(cursor) = self.hook_spool_worker.finish() {
+            self.hook_spool_cursor = cursor;
+        }
+    }
+
     pub(crate) fn finish(&mut self) {
         self.discovery_worker.finish();
         self.checkin_worker.finish();
         self.flush_worker.finish();
-        self.hook_spool_worker.finish();
+        self.finish_hook_spool_ingest();
         self.updater_worker.finish();
     }
 }
@@ -199,29 +217,28 @@ fn hook_spool_ingest_cadence_secs() -> u64 {
 
 /// Seals pending offline hook spool batches on the first tick after start and then on a cadence; a
 /// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
-fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
-    for _ in 0..MAX_HOOK_SPOOL_BATCHES_PER_TICK {
-        match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
-            Ok(report) if report.is_quiet() => break,
-            Ok(report) => {
-                tracing::info!(
-                    sealed = report.sealed,
-                    remaining = report.remaining,
-                    malformed = report.malformed,
-                    dropped_by_shim = report.dropped_by_shim,
-                    rejected = report.rejected.map(|r| r.as_str()),
-                    "offline hook spool sealed into the audit spool"
-                );
-                if report.remaining > 0 {
-                    break;
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "offline hook spool ingest deferred");
-                break;
-            }
+fn run_hook_spool_ingest(
+    state: &DaemonState,
+    state_dir: &std::path::Path,
+    mut cursor: hook_spool_ingest::DropboxScanCursor,
+) -> hook_spool_ingest::DropboxScanCursor {
+    match hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor) {
+        Ok(report) if report.is_quiet() => {}
+        Ok(report) => {
+            tracing::info!(
+                sealed = report.sealed,
+                remaining = report.remaining,
+                malformed = report.malformed,
+                dropped_by_shim = report.dropped_by_shim,
+                rejected = report.rejected.map(|r| r.as_str()),
+                "offline hook spool sealed into the audit spool"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "offline hook spool ingest deferred");
         }
     }
+    cursor
 }
 
 /// Refreshes the uplink transport key outside the slot lock and returns the link to send on.
