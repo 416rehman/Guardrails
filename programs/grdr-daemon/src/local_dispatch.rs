@@ -1723,8 +1723,8 @@ mod tests {
             &caller,
         );
         assert!(!local_eval.ok);
-        assert_eq!(local_eval.error_code, "GRDR-DAEM-0021");
-        assert!(local_eval.message.contains("GRDR-DAEM-0021"));
+        assert_eq!(local_eval.error_code, "GRDR-DAEM-0022");
+        assert!(local_eval.message.contains("GRDR-DAEM-0022"));
 
         *state
             .supervised_proxy
@@ -1826,7 +1826,7 @@ mod tests {
         };
         assert_eq!(mismatch_verdict.verdict, WireVerdict::Block as i32);
         assert_eq!(mismatch_verdict.rule_id, "DAEMON-FAIL-CLOSED");
-        assert!(mismatch_verdict.reason.contains("GRDR-DAEM-0021"));
+        assert!(mismatch_verdict.reason.contains("GRDR-DAEM-0022"));
 
         let (proxy_chan, proxy_out) =
             make_chan(4242, EndpointServiceKind::Decide, Some(777), "ok-proxy");
@@ -1855,7 +1855,7 @@ mod tests {
             panic!("expected DecideVerdict");
         };
         assert_ne!(proxy_verdict.rule_id, "DAEMON-FAIL-CLOSED");
-        assert!(!proxy_verdict.reason.contains("GRDR-DAEM-0021"));
+        assert!(!proxy_verdict.reason.contains("GRDR-DAEM-0022"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

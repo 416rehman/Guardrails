@@ -414,7 +414,7 @@ fn validate_control_point_for_origin(
     if control_point == WireControlPoint::Proxy as i32 && origin != DecisionOrigin::SupervisedProxy
     {
         return Err(
-            "GRDR-DAEM-0021: proxy decisions require the daemon-supervised proxy peer".into(),
+            "GRDR-DAEM-0022: proxy decisions require the daemon-supervised proxy peer".into(),
         );
     }
     if origin == DecisionOrigin::SupervisedProxy
@@ -424,7 +424,7 @@ fn validate_control_point_for_origin(
         )
     {
         return Err(
-            "GRDR-DAEM-0021: supervised proxy peer may only request proxy, gateway, or broker control points"
+            "GRDR-DAEM-0022: supervised proxy peer may only request proxy, gateway, or broker control points"
                 .into(),
         );
     }
@@ -1055,7 +1055,7 @@ mod tests {
             .decide_request(&proxy_req, Some(&caller))
             .expect_err("interactive caller must not submit WireControlPoint::Proxy");
         assert!(
-            interactive_err.contains("GRDR-DAEM-0021"),
+            interactive_err.contains("GRDR-DAEM-0022"),
             "{interactive_err}"
         );
 
@@ -1063,7 +1063,7 @@ mod tests {
             .decide_sensor_request(&proxy_req)
             .expect_err("built-in sensor must not submit WireControlPoint::Proxy");
         assert!(
-            builtin_sensor_err.contains("GRDR-DAEM-0021"),
+            builtin_sensor_err.contains("GRDR-DAEM-0022"),
             "{builtin_sensor_err}"
         );
 
@@ -1071,7 +1071,7 @@ mod tests {
             .decide_request_with_origin(&proxy_req, Some(&caller), DecisionOrigin::ExternalSensor)
             .expect_err("external sensor must not submit WireControlPoint::Proxy");
         assert!(
-            ext_sensor_err.contains("GRDR-DAEM-0021"),
+            ext_sensor_err.contains("GRDR-DAEM-0022"),
             "{ext_sensor_err}"
         );
 
@@ -1087,7 +1087,7 @@ mod tests {
             )
             .expect_err("supervised proxy must not submit WireControlPoint::Hook");
         assert!(
-            proxy_hook_err.contains("GRDR-DAEM-0021"),
+            proxy_hook_err.contains("GRDR-DAEM-0022"),
             "{proxy_hook_err}"
         );
 
