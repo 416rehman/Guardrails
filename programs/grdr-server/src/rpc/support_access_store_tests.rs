@@ -23,7 +23,7 @@ use super::support_access_tests::{
     planes, planes_on, read_audit, read_overview, request,
 };
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
-use crate::store::kv::{DurableKv, Expect};
+use crate::store::kv::{DurableKv, Expect, KvError};
 use crate::store::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord,
 };
@@ -194,7 +194,13 @@ async fn support_rows_stay_out_of_the_organisation_rows_on_a_relational_store() 
     assert_eq!(rows(operator, OPERATOR_AUDIT), 1);
     let tenant = &planes.state.kv;
     for namespace in OPERATOR_NAMESPACES {
-        assert_eq!(rows(tenant, namespace), 0, "{namespace} in the tenant rows");
+        assert!(
+            matches!(
+                tenant.list::<Value>(namespace, ""),
+                Err(KvError::Storage(ref err)) if err.code == grdr_model::error::CODE_POLICY_DENIED
+            ),
+            "{namespace} must be refused through the tenant KV handle"
+        );
     }
     let storage = planes.state.storage.as_deref().unwrap();
     for namespace in OPERATOR_NAMESPACES {
