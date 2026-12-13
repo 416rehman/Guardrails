@@ -12,38 +12,39 @@ use std::time::{Duration, Instant};
 
 use grdr_model::{ActionAttempt, CodedError};
 use grdr_ports::SensorPort;
-use grdr_sensor_linux::SensorError;
 use grdr_sensor_linux::catalogue::HarnessCatalogue;
-use grdr_sensor_linux::cgroup_lookup::cgroup_id_of_container;
-use grdr_sensor_linux::cri::CriLimits;
-use grdr_sensor_linux::cri_client::CriClient;
 use grdr_sensor_linux::ebpf_decoder::LinuxEventSource;
-use grdr_sensor_linux::kernel_abi::{NetScopePolicyValue, RING_CHANNEL_COUNT};
+use grdr_sensor_linux::kernel_abi::RING_CHANNEL_COUNT;
 use grdr_sensor_linux::kernel_maps::{KernelRings, PolicyMaps};
 use grdr_sensor_linux::kernel_object::{KernelObject, KernelObjectConfig};
 use grdr_sensor_linux::kernel_trust::ObjectTrust;
 use grdr_sensor_linux::{LinuxProcSensor, LinuxSensor};
 
 use crate::config::{
-    FindingsSink, LinuxKernelConfig, LinuxNodeConfig, SensorHostConfig, SensorHostLimits,
-    SensorMode, select_kernel_object_key,
+    DEFAULT_CGROUP_ROOT, FindingsSink, LinuxKernelConfig, LinuxNodeConfig, LinuxPodConfig,
+    SensorHostConfig, SensorHostLimits, SensorMode, select_kernel_object_key,
 };
 use crate::coverage::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::linux_fronts::{FrontThread, configure_fronts, observe_front_reports};
+use crate::linux_pods::{NodePods, PodNode};
 use crate::linux_sync::{
     bpf_lsm_active, check_ring_drop_delta, kernel_coverage, protected_tgid,
-    reconcile_session_cgroups, sync_watched_agent_stores, unexpected_skipped_programs,
+    sync_watched_agent_stores, unexpected_skipped_programs,
 };
 
 const EBPF_SOURCE: &str = "linux-ebpf";
 const RING_DROPS_SOURCE: &str = "linux-ebpf-rings";
 const PROCFS_SOURCE: &str = "linux-procfs";
 const SELF_PROTECTION_SOURCE: &str = "linux-self-protection";
-const CRI_SOURCE: &str = "linux-cri";
 
 pub(crate) enum LinuxOsSensor {
-    Proc(LinuxProcSensor),
+    Proc(Box<ProcNode>),
     Kernel(Box<KernelNode>),
+}
+
+pub(crate) struct ProcNode {
+    sensor: LinuxProcSensor,
+    pods: NodePods,
 }
 
 enum KernelStart {
@@ -72,16 +73,10 @@ pub(crate) struct LinuxSensorSetup {
 pub(crate) struct KernelNode {
     sensor: LinuxSensor<KernelRings>,
     maps: Arc<Mutex<PolicyMaps>>,
-    cri: Option<CriClient>,
-    cri_every: Duration,
-    next_cri: Instant,
-    cri_fault: Option<SensorReason>,
+    pods: NodePods,
     store_sync_every: Duration,
     next_store_sync: Instant,
     watched_store_inodes: BTreeSet<(u64, u64)>,
-    marked_cgroups: BTreeSet<u64>,
-    cgroup_root: PathBuf,
-    cgroup_scan_max: usize,
     drain_max: usize,
     last_ring_drops: [u64; RING_CHANNEL_COUNT],
     ring_drop_fault: Option<SensorReason>,
@@ -96,22 +91,16 @@ impl LinuxOsSensor {
         sink: &mut dyn FindingsSink,
     ) -> Result<Vec<ActionAttempt>, CodedError> {
         match self {
-            Self::Proc(sensor) => sensor.poll_events(max_events),
+            Self::Proc(node) => node.poll_events(max_events),
             Self::Kernel(node) => node.poll_with_sink(max_events, sink),
         }
     }
 
     pub(crate) fn runtime_reports(&self) -> Vec<SensorReport> {
         match self {
-            Self::Proc(_) => Vec::new(),
+            Self::Proc(node) => node.pods.runtime_reports(),
             Self::Kernel(node) => {
-                let mut reports = Vec::new();
-                if let Some(fault) = &node.cri_fault {
-                    reports.push(SensorReport::new(
-                        CRI_SOURCE,
-                        SensorCoverage::Reduced(fault.clone()),
-                    ));
-                }
+                let mut reports = node.pods.runtime_reports();
                 if let Some(fault) = &node.ring_drop_fault {
                     reports.push(SensorReport::new(
                         RING_DROPS_SOURCE,
@@ -121,6 +110,16 @@ impl LinuxOsSensor {
                 reports
             }
         }
+    }
+}
+
+impl ProcNode {
+    fn poll_events(&mut self, max_events: usize) -> Result<Vec<ActionAttempt>, CodedError> {
+        self.pods.refresh(None);
+        let mut attempts = self.sensor.poll_events(max_events)?;
+        let room = max_events.saturating_sub(attempts.len());
+        attempts.extend(self.pods.drain(room));
+        Ok(attempts)
     }
 }
 
@@ -195,25 +194,10 @@ impl KernelNode {
         let node = Self {
             sensor,
             maps,
-            cri: node_cfg.cri_socket.clone().map(|path| {
-                CriClient::new(
-                    path,
-                    node_cfg.cluster.clone(),
-                    CriLimits {
-                        max_field_bytes: limits.cri_field_max_bytes,
-                        max_annotations: limits.cri_annotations_max,
-                    },
-                )
-            }),
-            cri_every: limits.cri_poll_interval,
-            next_cri: Instant::now(),
-            cri_fault: None,
+            pods: NodePods::default(),
             store_sync_every: limits.store_sync_interval,
             next_store_sync,
             watched_store_inodes,
-            marked_cgroups: BTreeSet::new(),
-            cgroup_root: node_cfg.cgroup_root.clone(),
-            cgroup_scan_max: limits.cgroup_scan_entries_max,
             drain_max: limits.ring_drain_frames_max,
             last_ring_drops,
             ring_drop_fault: None,
@@ -231,11 +215,15 @@ impl KernelNode {
         if max_events == 0 {
             return Ok(Vec::new());
         }
-        self.mark_agent_workloads();
+        self.pods.refresh(Some(&self.maps));
         self.refresh_watched_stores();
         let polled = poll_ring_sensor(&mut self.sensor, self.drain_max, max_events, sink);
         self.sample_ring_drops();
-        polled
+        let mut attempts = polled?;
+        self.pods.attach(&mut attempts);
+        let room = self.drain_max.saturating_sub(attempts.len());
+        attempts.extend(self.pods.drain(room));
+        Ok(attempts)
     }
 
     fn refresh_watched_stores(&mut self) {
@@ -262,55 +250,6 @@ impl KernelNode {
             }
         }
     }
-
-    fn mark_agent_workloads(&mut self) {
-        let Some(client) = &self.cri else { return };
-        if Instant::now() < self.next_cri {
-            return;
-        }
-        self.next_cri = Instant::now()
-            .checked_add(self.cri_every)
-            .unwrap_or_else(Instant::now);
-        let listed = client.list_containers_sync();
-        self.cri_fault = cri_fault(&listed);
-        let identities = match listed {
-            Ok(identities) => identities,
-            Err(err) => {
-                tracing::warn!(error = %err, "CRI listing failed");
-                return;
-            }
-        };
-        let mut live_cgroups = BTreeSet::new();
-        for identity in identities
-            .iter()
-            .filter(|identity| !identity.agent_session_id.is_empty())
-        {
-            if let Ok(Some(cgroup_id)) = cgroup_id_of_container(
-                &self.cgroup_root,
-                &identity.container_id,
-                self.cgroup_scan_max,
-            ) {
-                live_cgroups.insert(cgroup_id);
-            }
-        }
-        let Ok(mut maps) = self.maps.lock() else {
-            return;
-        };
-        let marker = NetScopePolicyValue {
-            verdict_flags: 0,
-            audit_only: 1,
-            _pad: [0; 2],
-            reserved: 0,
-            expires_ns: 0,
-        };
-        self.cri_fault = reconcile_session_cgroups(
-            &mut self.marked_cgroups,
-            &live_cgroups,
-            &mut *maps,
-            PolicyMaps::unmark_session_cgroup,
-            |maps, cgroup_id| maps.mark_session_cgroup(cgroup_id, marker),
-        );
-    }
 }
 
 pub(crate) fn linux_setup(config: &SensorHostConfig) -> LinuxSensorSetup {
@@ -318,12 +257,35 @@ pub(crate) fn linux_setup(config: &SensorHostConfig) -> LinuxSensorSetup {
         .limits
         .clone()
         .map_or_else(SensorHostLimits::from_embedded, Ok);
-    match start_kernel(config, resolved_limits.as_ref()) {
-        KernelStart::Running { node, reports } => LinuxSensorSetup {
-            sensor: Some(LinuxOsSensor::Kernel(node)),
-            reports,
-            polled_source: EBPF_SOURCE,
+    let kernel_start = start_kernel(config, resolved_limits.as_ref());
+    let effective_pods = effective_pod_config(config);
+    let cgroup_root = match &config.linux.kernel {
+        LinuxKernelConfig::Configured(node) => node.cgroup_root.clone(),
+        _ => PathBuf::from(DEFAULT_CGROUP_ROOT),
+    };
+    let (pods, pod_reports) = NodePods::start(
+        &effective_pods,
+        &PodNode {
+            device_id: &config.device_id,
+            device_name: &config.device_name,
         },
+        resolved_limits.as_ref(),
+        &config.linux.proc_root,
+        cgroup_root,
+    );
+    match kernel_start {
+        KernelStart::Running {
+            mut node,
+            mut reports,
+        } => {
+            node.pods = pods;
+            reports.extend(pod_reports);
+            LinuxSensorSetup {
+                sensor: Some(LinuxOsSensor::Kernel(node)),
+                reports,
+                polled_source: EBPF_SOURCE,
+            }
+        }
         start => {
             let ebpf = match start {
                 KernelStart::Failed(detail) => SensorCoverage::Unavailable(
@@ -333,11 +295,12 @@ pub(crate) fn linux_setup(config: &SensorHostConfig) -> LinuxSensorSetup {
                     SensorReasonCode::RingBufferNotAttached,
                 )),
             };
-            let (sensor, procfs) = procfs_sensor(config, resolved_limits);
+            let (sensor, procfs) = procfs_sensor(config, resolved_limits, pods);
             let mut reports = vec![
                 SensorReport::new(EBPF_SOURCE, ebpf),
                 SensorReport::new(PROCFS_SOURCE, procfs),
             ];
+            reports.extend(pod_reports);
             if matches!(config.mode, SensorMode::Observe)
                 && let LinuxKernelConfig::Configured(node) = &config.linux.kernel
             {
@@ -355,21 +318,36 @@ pub(crate) fn linux_setup(config: &SensorHostConfig) -> LinuxSensorSetup {
     }
 }
 
+fn effective_pod_config(config: &SensorHostConfig) -> LinuxPodConfig {
+    let mut pods = config.linux.pods.clone();
+    if let LinuxKernelConfig::Configured(node) = &config.linux.kernel {
+        if pods.cri_socket.is_none() {
+            pods.cri_socket = node.cri_socket.clone();
+        }
+        if pods.cluster.is_empty() && !node.cluster.is_empty() {
+            pods.cluster = node.cluster.clone();
+        }
+    }
+    pods
+}
+
 fn procfs_sensor(
     config: &SensorHostConfig,
     limits: Result<SensorHostLimits, String>,
+    pods: NodePods,
 ) -> (Option<LinuxOsSensor>, SensorCoverage) {
     match limits {
         Ok(limits) => (
-            Some(LinuxOsSensor::Proc(
-                LinuxProcSensor::new(
+            Some(LinuxOsSensor::Proc(Box::new(ProcNode {
+                sensor: LinuxProcSensor::new(
                     config.linux.proc_root.clone(),
                     &config.device_id,
                     &config.device_name,
                     limits.catalogue_file_max_bytes,
                 )
                 .with_catalogue(config.linux.catalogue.clone()),
-            )),
+                pods,
+            }))),
             SensorCoverage::Reduced(SensorReason::new(SensorReasonCode::ProcfsPollOnly)),
         ),
         Err(detail) => (
@@ -420,13 +398,6 @@ fn start_kernel(
         },
         Err(detail) => KernelStart::Failed(detail),
     }
-}
-
-fn cri_fault<T>(listed: &Result<T, SensorError>) -> Option<SensorReason> {
-    listed
-        .as_ref()
-        .err()
-        .map(|err| SensorReason::with_detail(SensorReasonCode::CriListingFailed, &err.to_string()))
 }
 
 fn take_maps_and_rings(
@@ -481,6 +452,7 @@ mod tests {
     use std::sync::Mutex;
 
     use grdr_model::Finding;
+    use grdr_sensor_linux::SensorError;
     use grdr_sensor_linux::catalogue::{HarnessMatchKind, HarnessMatchRule};
     use grdr_sensor_linux::ebpf_wire::{
         RING_EVENT_HEADER_LEN, RING_EVENT_MAGIC, RING_EVENT_VERSION,
@@ -573,20 +545,19 @@ mod tests {
     }
 
     #[test]
-    fn a_cri_listing_that_fails_is_a_coverage_gap_until_one_succeeds() {
-        assert_eq!(cri_fault(&Ok::<(), SensorError>(())), None);
-        let refused = Err::<(), _>(SensorError::CriNormalize {
-            detail: "CRI runtime `x` is not one this sensor knows".to_string(),
-        });
-        let fault = cri_fault(&refused).expect("a refused runtime is a gap");
-        assert_eq!(fault.code, SensorReasonCode::CriListingFailed);
-        assert!(fault.detail.contains("not one this sensor knows"));
+    fn effective_pod_config_inherits_cri_socket_and_cluster_from_kernel_node() {
+        let mut node = LinuxNodeConfig::new("/tmp/obj", "/tmp/seq", Vec::new());
+        node.cri_socket = Some(PathBuf::from("/run/containerd/containerd.sock"));
+        node.cluster = "prod-eu".into();
+        let mut config = SensorHostConfig::observe("dev-1", "node-1");
+        config.linux.kernel = LinuxKernelConfig::Configured(Box::new(node));
 
-        let report = SensorReport::new(CRI_SOURCE, SensorCoverage::Reduced(fault));
+        let pods = effective_pod_config(&config);
         assert_eq!(
-            crate::coverage::degraded_reason(std::slice::from_ref(&report)).as_deref(),
-            Some("sensor-reduced:linux-cri:cri_listing_failed")
+            pods.cri_socket,
+            Some(PathBuf::from("/run/containerd/containerd.sock"))
         );
+        assert_eq!(pods.cluster, "prod-eu");
     }
 
     #[test]
