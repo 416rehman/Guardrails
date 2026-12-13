@@ -24,9 +24,8 @@ use crate::mitm_delivery::{DeadlineStart, DeliveryWatch, charged_body};
 use crate::mitm_http::is_this_session_cut;
 use crate::mitm_http::{MitmBoxBody, mitm_denial_response};
 use crate::mitm_stream_out::{StreamCharge, StreamOut};
-use crate::response_scan::{
-    ResponseMarkdownTracker, find_sse_event_boundary, inspect_aws_eventstream_buffer,
-};
+use crate::response_eventstream::inspect_aws_eventstream_buffer;
+use crate::response_scan::{ResponseMarkdownTracker, find_sse_event_boundary};
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::streaming::{DEFAULT_SSE_KEEPALIVE_INTERVAL, MAX_SSE_FRAME_BUFFER_BYTES};
 use crate::streaming_policy::{
@@ -193,7 +192,7 @@ pub(crate) async fn pump_response_frames<C: ProxyDecisionClient + 'static>(
                         let ping = Bytes::from_static(b": keepalive\n\n");
                         sent = sent.saturating_add(ping.len());
                         if sent > MAX_UPSTREAM_RESPONSE_BYTES {
-                            if out.send(Err(ProxyError::Sr39Rejected("stream keepalive exceeded max bytes".into()))).await.is_err() {
+                            if out.send(Err(ProxyError::UpstreamPayloadRejected("stream keepalive exceeded max bytes".into()))).await.is_err() {
                                 tracing::debug!("downstream closed on keepalive limit");
                             }
                             break;
@@ -251,7 +250,7 @@ pub(crate) async fn pump_response_frames<C: ProxyDecisionClient + 'static>(
             sent = sent.saturating_add(chunk.len());
             if sent > MAX_UPSTREAM_RESPONSE_BYTES {
                 if out
-                    .send(Err(ProxyError::Sr39Rejected(
+                    .send(Err(ProxyError::UpstreamPayloadRejected(
                         "MITM response stream exceeded byte limit".into(),
                     )))
                     .await
@@ -304,18 +303,16 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
             if !raw_event_buf.is_empty() {
                 let deltas = inspector
                     .push_sse_chunk(raw_event_buf)
-                    .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
+                    .map_err(|e| ProxyError::UpstreamPayloadRejected(e.to_string()))?;
                 enforce_sse_deltas_with_tracker(state, session_id, route_id, &deltas, markdown)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
+                    .await?;
             }
             if let Some(delta) = inspector
                 .finish_sse()
-                .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?
+                .map_err(|e| ProxyError::UpstreamPayloadRejected(e.to_string()))?
             {
                 enforce_sse_deltas_with_tracker(state, session_id, route_id, &[delta], markdown)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
+                    .await?;
             }
             if raw_event_buf.is_empty() {
                 Ok(None)
@@ -323,11 +320,9 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
                 Ok(Some(Bytes::from(std::mem::take(raw_event_buf))))
             }
         }
-        MitmStreamFlavor::AwsEventStream { buf, .. } if !buf.is_empty() => {
-            Err(ProxyError::Sr39Rejected(
-                "GRDR-PROXY-0006: truncated AWS EventStream frame at EOF".into(),
-            ))
-        }
+        MitmStreamFlavor::AwsEventStream { buf, .. } if !buf.is_empty() => Err(
+            ProxyError::UpstreamPayloadRejected("truncated AWS EventStream frame at EOF".into()),
+        ),
         MitmStreamFlavor::SniffPlain { ws_buf } => {
             if ws_buf.is_empty() {
                 Ok(None)
@@ -339,15 +334,16 @@ async fn finish_mitm_eof<C: ProxyDecisionClient + 'static>(
             if body_buf.is_empty() {
                 Ok(None)
             } else {
+                let body_bytes = Bytes::from(std::mem::take(body_buf));
                 enforce_uncompressed_unary_json(
                     state,
                     session_id,
                     route_id,
                     MAX_UPSTREAM_RESPONSE_BYTES,
-                    body_buf,
+                    &body_bytes,
                 )
                 .await?;
-                Ok(Some(Bytes::from(std::mem::take(body_buf))))
+                Ok(Some(body_bytes))
             }
         }
         _ => Ok(None),
@@ -390,10 +386,10 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
             let next_len = raw_event_buf
                 .len()
                 .checked_add(chunk.len())
-                .ok_or_else(|| ProxyError::Sr39Rejected("SSE buffer overflow".into()))?;
+                .ok_or_else(|| ProxyError::UpstreamPayloadRejected("SSE buffer overflow".into()))?;
             if next_len > MAX_SSE_FRAME_BUFFER_BYTES {
-                return Err(ProxyError::Sr39Rejected(
-                    "GRDR-PROXY-0006: MITM SSE frame exceeded 2 MiB buffer bound".into(),
+                return Err(ProxyError::UpstreamPayloadRejected(
+                    "MITM SSE frame exceeded 2 MiB buffer bound".into(),
                 ));
             }
             charge.extend(raw_event_buf, chunk, MAX_SSE_FRAME_BUFFER_BYTES)?;
@@ -408,15 +404,14 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
                 } else {
                     inspector.push_sse_chunk(&event_bytes)
                 }
-                .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
+                .map_err(|e| ProxyError::UpstreamPayloadRejected(e.to_string()))?;
                 if inspector.has_unflushed_state() {
-                    return Err(ProxyError::Sr39Rejected(
-                        "GRDR-PROXY-0006: MITM SSE inspector retained unflushed state".into(),
+                    return Err(ProxyError::UpstreamPayloadRejected(
+                        "MITM SSE inspector retained unflushed state".into(),
                     ));
                 }
                 enforce_sse_deltas_with_tracker(state, session_id, route_id, &deltas, markdown)
-                    .await
-                    .map_err(|e| ProxyError::PolicyDenied(e.to_string()))?;
+                    .await?;
                 ready.push(Frame::data(Bytes::from(event_bytes)));
             }
             Ok(ready)
@@ -427,7 +422,9 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
                 .checked_add(chunk.len())
                 .is_none_or(|n| n > MAX_AWS_BUFFER_BYTES)
             {
-                return Err(ProxyError::Sr39Rejected("EventStream overflow".into()));
+                return Err(ProxyError::UpstreamPayloadRejected(
+                    "EventStream overflow".into(),
+                ));
             }
             charge.extend(buf, chunk, MAX_AWS_BUFFER_BYTES)?;
             let Some(validated_bytes) = inspect_aws_eventstream_buffer(
