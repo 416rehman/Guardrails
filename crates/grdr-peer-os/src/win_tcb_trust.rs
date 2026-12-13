@@ -24,7 +24,7 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-const VOLUME_NAME_NT: u32 = 0x2;
+pub(crate) const VOLUME_NAME_NT: u32 = 0x2;
 /// System32 reached through the global `\SystemRoot` link, so a drive letter the caller's own
 /// session has remapped cannot send a read somewhere else.
 const GLOBAL_SYSTEM_ROOT: &str = r"\\?\GLOBALROOT\SystemRoot";

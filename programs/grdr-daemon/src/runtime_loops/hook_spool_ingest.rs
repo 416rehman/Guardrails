@@ -151,7 +151,7 @@ pub(crate) fn ingest_hook_offline_sweep_with_budget_and_cursor(
         if remaining_records == 0 || started.elapsed() >= time_budget {
             break;
         }
-        match claim::claim_from_candidate(candidate, state_dir) {
+        match claim::claim_from_candidate(candidate, state_dir, protected) {
             Ok(false) => continue,
             Ok(true) => {}
             Err(err) => {

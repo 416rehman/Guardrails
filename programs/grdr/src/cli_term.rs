@@ -112,8 +112,7 @@ fn trusted_protected_dir_exists(path: &Path) -> bool {
 pub fn resolve_sibling_binary(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("failed locating current grdr executable: {e}"))?;
-    let parent = exe
-        .parent()
+    let parent = crate::version_install::canonical_exe_bin_dir(&exe)
         .ok_or_else(|| "missing executable parent directory".to_owned())?;
     let file_name = if cfg!(windows) {
         format!("{name}.exe")

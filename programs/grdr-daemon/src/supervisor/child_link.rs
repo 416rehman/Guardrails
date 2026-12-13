@@ -50,6 +50,8 @@ enum Delivery {
 pub(crate) struct LinkBudget {
     /// The deadline for one frame write or one reply read on the pipe.
     pub(crate) frame_io: Duration,
+    /// The deadline for the initial peer handshake after spawning a child process.
+    pub(crate) startup_handshake: Duration,
     /// How long a sheddable request may wait in the queue before it is refused unsent.
     pub(crate) queue_wait: Duration,
     /// How long one request may stay in flight before the child counts as unresponsive.
@@ -131,6 +133,7 @@ impl LinkBudget {
         let frame_io = Duration::from_millis(limits.read_timeout_ms);
         Ok(Self {
             frame_io,
+            startup_handshake: Duration::from_millis(limits.child_startup_timeout_ms),
             queue_wait: frame_io,
             hang_after: frame_io.saturating_mul(limits.child_hang_factor),
             pending_max: limits.child_queue_max,

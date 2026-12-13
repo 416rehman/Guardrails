@@ -7,34 +7,37 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(not(unix))]
+use grdr_wire::hook_spool::HOOK_OFFLINE_SPOOL_LOCK_FILE;
+#[cfg(unix)]
 use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
     lock_spool_within,
 };
 
 use crate::PeerError;
-#[cfg(any(windows, test))]
-use crate::fs_open::OpenNofollowAccess;
-#[cfg(any(not(unix), test))]
-use crate::fs_open::open_nofollow_file;
-#[cfg(not(unix))]
-use crate::fs_open::sync_parent_dir;
-use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink, open_nofollow_dir};
+#[cfg(unix)]
+use crate::fs_open::open_nofollow_dir;
 #[cfg(windows)]
-use crate::hook_spool_claim_win::{
-    unlink_windows_lock_file_posix, windows_lock_file_id_and_pending,
-};
+use crate::fs_open::{OpenNofollowAccess, open_nofollow_file};
+use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink};
+#[cfg(windows)]
+use crate::hook_spool_claim_win::{claim_spool_pinned, windows_lock_file_id_and_pending};
 
 /// Claims `hook-offline-spool.jsonl` (and optional `hook-offline-drops.count`) from `source_dir`
 /// into `state_dir` under the spool lock without following symlinks or reparse points.
 /// On Unix, file operations are pinned to open `O_NOFOLLOW` directory file descriptors via
-/// `openat`, `fstatat`, and `renameat`.
+/// `openat`, `fstatat`, and `renameat`. On Windows, source and destination directories are
+/// pinned without `FILE_SHARE_DELETE`, candidate files are opened exclusively with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` and verified before copying into daemon-owned `.ingest` files
+/// (Protected mode) or relocating via `FileRenameInfo` (User mode).
 pub fn claim_spool_dir_entries(
     source_dir: &Path,
     state_dir: &Path,
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    protected: bool,
 ) -> Result<bool, PeerError> {
     claim_spool_dir_entries_for_bucket(
         source_dir,
@@ -42,6 +45,7 @@ pub fn claim_spool_dir_entries(
         lock_wait,
         pending_spool_name,
         pending_drops_name,
+        protected,
         false,
     )
 }
@@ -54,6 +58,7 @@ pub fn claim_spool_dir_entries_for_bucket(
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    protected: bool,
     remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
     check_no_ancestor_symlinks(source_dir)?;
@@ -75,17 +80,15 @@ pub fn claim_spool_dir_entries_for_bucket(
             )));
         }
     }
-    match claim_spool_pinned(
+    claim_spool_pinned(
         source_dir,
         state_dir,
         lock_wait,
         pending_spool_name,
         pending_drops_name,
+        protected,
         remove_empty_after_claim,
-    ) {
-        Err(PeerError::PathNotFound(_)) => Ok(false),
-        other => other,
-    }
+    )
 }
 
 /// Verifies under the caller's held lock that `lock` is still linked at `lock_path` (not
@@ -128,7 +131,12 @@ pub fn verify_open_lock_file_linked(lock: &File, lock_path: &Path) -> Result<boo
         let path_file = match open_nofollow_file(lock_path, OpenNofollowAccess::ReadOnly, 0o600) {
             Ok(f) => f,
             Err(PeerError::PathNotFound(_)) => return Ok(false),
-            Err(err) => return Err(err),
+            Err(err) => {
+                if windows_lock_file_id_and_pending(lock, lock_path)?.is_none() {
+                    return Ok(false);
+                }
+                return Err(err);
+            }
         };
         let Some(path_id) = windows_lock_file_id_and_pending(&path_file, lock_path)? else {
             return Ok(false);
@@ -142,7 +150,8 @@ pub fn verify_open_lock_file_linked(lock: &File, lock_path: &Path) -> Result<boo
     }
 }
 
-fn bucket_has_only_lock_or_empty(dir: &Path) -> bool {
+#[cfg(any(unix, windows))]
+pub(crate) fn bucket_has_only_lock_or_empty(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
@@ -193,11 +202,18 @@ fn claim_spool_pinned(
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    protected: bool,
     remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
+    use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
+    let _ = protected;
 
-    let src_dir = open_nofollow_dir(source_dir)?;
+    let src_dir = match open_nofollow_dir(source_dir) {
+        Ok(dir) => dir,
+        Err(PeerError::PathNotFound(_)) => return Ok(false),
+        Err(err) => return Err(err),
+    };
     let dst_dir = open_nofollow_dir(state_dir)?;
     let (src_fd, dst_fd) = (src_dir.as_raw_fd(), dst_dir.as_raw_fd());
 
@@ -207,7 +223,15 @@ fn claim_spool_pinned(
     let p_spool_c = c_entry_name(pending_spool_name)?;
     let p_drops_c = c_entry_name(pending_drops_name)?;
 
-    let can_reap = remove_empty_after_claim && source_dir != state_dir;
+    let src_meta = src_dir
+        .metadata()
+        .map_err(|e| PeerError::PathUnsafe(format!("stat spool source failed: {e}")))?;
+    let dst_meta = dst_dir
+        .metadata()
+        .map_err(|e| PeerError::PathUnsafe(format!("stat spool destination failed: {e}")))?;
+    let same_dir = source_dir == state_dir
+        || (src_meta.dev() == dst_meta.dev() && src_meta.ino() == dst_meta.ino());
+    let can_reap = remove_empty_after_claim && !same_dir;
     let mut st: libc::stat = {
         // SAFETY: `libc::stat` is plain C POD data safe to zero-initialize before `fstatat`.
         unsafe { std::mem::zeroed() }
@@ -302,7 +326,7 @@ fn claim_spool_pinned(
             )));
         }
     }
-    if source_dir != state_dir {
+    if !same_dir {
         src_dir.sync_all().map_err(|e| {
             PeerError::PathUnsafe(format!("fsync dir {} failed: {e}", source_dir.display()))
         })?;
@@ -316,101 +340,29 @@ fn claim_spool_pinned(
     Ok(true)
 }
 
-#[cfg(not(unix))]
-fn reap_empty_non_unix_bucket(lock_path: &Path, lock: File, src_handle: File, source_dir: &Path) {
-    #[cfg(windows)]
-    unlink_windows_lock_file_posix(lock_path, &lock);
-    #[cfg(not(windows))]
-    let _ = fs::remove_file(lock_path);
-    drop(lock);
-    drop(src_handle);
-    let _ = fs::remove_dir(source_dir);
-}
-
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn claim_spool_pinned(
-    source_dir: &Path,
-    state_dir: &Path,
-    lock_wait: Duration,
-    pending_spool_name: &str,
-    pending_drops_name: &str,
-    remove_empty_after_claim: bool,
+    _source_dir: &Path,
+    _state_dir: &Path,
+    _lock_wait: Duration,
+    _pending_spool_name: &str,
+    _pending_drops_name: &str,
+    _protected: bool,
+    _remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
-    let src_handle = open_nofollow_dir(source_dir)?;
-    let spool = source_dir.join(HOOK_OFFLINE_SPOOL_FILE);
-    let lock_path = source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
-    let can_reap = remove_empty_after_claim && source_dir != state_dir;
-    match fs::symlink_metadata(&spool) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if !can_reap || !bucket_has_only_lock_or_empty(source_dir) {
-                return Ok(false);
-            }
-        }
-        Err(err) => {
-            return Err(PeerError::PathUnsafe(format!(
-                "stat offline hook spool: {err}"
-            )));
-        }
-    }
-    let lock = open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)?;
-    if !lock_spool_within(&lock, lock_wait)
-        .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
-    {
-        return Ok(false);
-    }
-    check_no_ancestor_symlinks(source_dir)?;
-    let post_meta = src_handle
-        .metadata()
-        .map_err(|e| PeerError::PathUnsafe(format!("stat spool source failed: {e}")))?;
-    if is_reparse_or_symlink(&post_meta) || !post_meta.is_dir() {
-        return Err(PeerError::PathUnsafe(
-            "spool source became a symlink or reparse point".to_string(),
-        ));
-    }
-    match fs::symlink_metadata(&spool) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if can_reap && bucket_has_only_lock_or_empty(source_dir) {
-                reap_empty_non_unix_bucket(&lock_path, lock, src_handle, source_dir);
-            }
-            return Ok(false);
-        }
-        Err(err) => {
-            return Err(PeerError::PathUnsafe(format!(
-                "re-stat offline hook spool: {err}"
-            )));
-        }
-    }
-    let pending_drops = state_dir.join(pending_drops_name);
-    if let Err(err) = fs::remove_file(&pending_drops)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(PeerError::PathUnsafe(format!(
-            "clear stale pending drop count: {err}"
-        )));
-    }
-    let pending_spool = state_dir.join(pending_spool_name);
-    fs::rename(&spool, &pending_spool)
-        .map_err(|e| PeerError::PathUnsafe(format!("claim offline hook spool: {e}")))?;
-    let drops = source_dir.join(HOOK_OFFLINE_DROPS_FILE);
-    if fs::symlink_metadata(&drops).is_ok() {
-        fs::rename(&drops, &pending_drops)
-            .map_err(|e| PeerError::PathUnsafe(format!("claim offline hook drop count: {e}")))?;
-    }
-    if source_dir != state_dir {
-        sync_parent_dir(source_dir)?;
-    }
-    sync_parent_dir(state_dir)?;
-    if can_reap && bucket_has_only_lock_or_empty(source_dir) {
-        reap_empty_non_unix_bucket(&lock_path, lock, src_handle, source_dir);
-    }
-    Ok(true)
+    Err(PeerError::Unverifiable(
+        "pinned spool claim unsupported on this platform".to_string(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
+    use crate::fs_open::{OpenNofollowAccess, open_nofollow_file};
+    #[cfg(windows)]
+    use crate::hook_spool_claim_win::unlink_windows_lock_file_posix;
+    use grdr_wire::hook_spool::lock_spool_within;
 
     fn scratch_dir(label: &str) -> std::path::PathBuf {
         let base = std::env::temp_dir();
@@ -453,6 +405,7 @@ mod tests {
                 Duration::ZERO,
                 "pending.jsonl",
                 "pending.count",
+                false,
                 true,
             )
             .unwrap()
@@ -466,6 +419,7 @@ mod tests {
                 Duration::ZERO,
                 "pending.jsonl",
                 "pending.count",
+                false,
                 true,
             )
             .unwrap()
@@ -479,6 +433,7 @@ mod tests {
                 Duration::ZERO,
                 "pending.jsonl",
                 "pending.count",
+                false,
                 true,
             )
             .unwrap()
