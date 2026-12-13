@@ -18,6 +18,8 @@
 !docs/ops/bounds.toml
 !lifecycle.toml
 !deploy/release/dist.toml
+!deploy/release/sigstore/trusted_root.json
+!deploy/release/tuf/1.root.json
 !deploy/docker/server.toml
 !deploy/packaging/uninstall.toml
 !deploy/packaging/windows/grdr-services.json

@@ -47,6 +47,7 @@ fn activation_err(msg: impl Into<String>) -> EnrolCliError {
     EnrolCliError::ProtectActivationFailed(msg.into())
 }
 
+#[cfg(windows)]
 fn strip_windows_verbatim_prefix(path: &Path) -> String {
     let raw = path.display().to_string();
     if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
@@ -230,7 +231,6 @@ fn run_os_package_installer(
     _path: &Path,
     _platform: HostPackagePlatform,
 ) -> Result<(), EnrolCliError> {
-    let _ = strip_windows_verbatim_prefix;
     Err(activation_err(
         "system package installation is unsupported on this operating system",
     ))
