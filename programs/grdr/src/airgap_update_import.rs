@@ -15,7 +15,7 @@ use jiff::Timestamp;
 
 use crate::airgap::airgap_cli_args::print_json_pretty;
 use crate::airgap::airgap_import::{
-    ImportOptions, ServerAirgapImportArgs, handle_server_airgap_import,
+    CommonImportOptions, ImportOptions, ServerAirgapImportArgs, handle_server_airgap_import,
 };
 use crate::airgap::airgap_mirror::{MirrorSyncArgs, parse_json_signed, run_mirror_sync};
 use crate::airgap::airgap_state::resolve_expected_root_fingerprint;
@@ -30,7 +30,7 @@ pub struct UpdateImportArgs {
     /// A bundle (`.tar` or `.parts.json`), a mirror export archive, or a directory holding either.
     pub source: PathBuf,
     #[command(flatten)]
-    pub options: ImportOptions,
+    pub options: CommonImportOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +100,7 @@ fn run_update_import(args: UpdateImportArgs) -> Result<ExitCode, AirgapCliError>
     match classify_source(&args.source)? {
         ImportSource::Bundle(bundle) => Ok(handle_server_airgap_import(ServerAirgapImportArgs {
             bundle,
-            options: args.options,
+            options: ImportOptions::from_common(args.options),
         })),
         ImportSource::Mirror(from) => {
             let options = args.options;

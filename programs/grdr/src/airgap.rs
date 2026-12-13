@@ -44,6 +44,15 @@ pub mod airgap_state;
 pub mod airgap_update_import;
 #[path = "airgap_verify_flow.rs"]
 pub mod airgap_verify_flow;
+#[path = "server_keys.rs"]
+pub mod server_keys;
+#[path = "server_keys_cli.rs"]
+pub mod server_keys_cli;
+#[path = "server_keys_store.rs"]
+pub mod server_keys_store;
+#[cfg(test)]
+#[path = "server_keys_tests.rs"]
+mod server_keys_tests;
 #[path = "verify_artefact.rs"]
 pub mod verify_artefact;
 #[path = "verify_artefact_refusal.rs"]
@@ -120,7 +129,17 @@ pub enum AirgapCliError {
     },
     #[error("{0}")]
     Update(#[from] UpdateError),
+    #[error("{0} {next}", next = .0.error.next_step)]
+    Keys(#[from] grdr_ports::KeyError),
+    /// Refusals about the online deployment keys ([`CODE_ONLINE_KEYS`]).
+    #[error("GRDR-AIRGAP-0017: {0}")]
+    OnlineKeys(String),
+    #[error("{0} {next}", next = .0.next_step)]
+    Coded(#[from] grdr_model::CodedError),
 }
+
+/// Refusals about the online deployment keys and where the server keeps them.
+pub const CODE_ONLINE_KEYS: &str = "GRDR-AIRGAP-0017";
 
 pub fn handle_airgap_command(cmd: AirgapCommand) -> ExitCode {
     exit_code_of(run_airgap(cmd))

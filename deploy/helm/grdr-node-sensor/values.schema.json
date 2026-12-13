@@ -89,7 +89,11 @@
         "allowPtrace",
         "allowSysAdminFallback",
         "pinBpfMaps",
+        "hostNetwork",
+        "stateHostPath",
+        "clusterUid",
         "kernelObject",
+        "seccheck",
         "clusterName",
         "mountKernelFs",
         "priorityClassName",
@@ -110,6 +114,34 @@
         "allowPtrace": { "type": "boolean" },
         "allowSysAdminFallback": { "type": "boolean" },
         "pinBpfMaps": { "type": "boolean" },
+        "hostNetwork": { "type": "boolean" },
+        "stateHostPath": {
+          "type": "string",
+          "pattern": "^(?:|/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+)$",
+          "not": { "pattern": "(?:^|/)\\.\\.?(?:/|$)" }
+        },
+        "clusterUid": { "type": "string", "pattern": "^[A-Za-z0-9-]*$" },
+        "seccheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "hostDir", "peerExecutables", "runtimeHandlers"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "hostDir": {
+              "type": "string",
+              "pattern": "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$",
+              "not": { "pattern": "(?:^|/)\\.\\.?(?:/|$)" }
+            },
+            "peerExecutables": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
+            },
+            "runtimeHandlers": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
+            }
+          }
+        },
         "kernelObject": {
           "type": "object",
           "additionalProperties": false,

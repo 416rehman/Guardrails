@@ -474,6 +474,82 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
 }
 
+/// Online deployment keys placed on an embedded server move with it and still open, bound
+/// to the same deployment, from the cluster's state directory.
+#[test]
+fn placed_online_keys_open_after_migrating_to_ha() {
+    use crate::airgap::server_keys::{KeysBackendArgs, ServerProfileArg};
+
+    let fx = Fixture::new("online-keys");
+    let embedded = KeysBackendArgs {
+        data_dir: Some(fx.src.clone()),
+        ..KeysBackendArgs::default()
+    };
+    let placed = embedded
+        .open()
+        .unwrap()
+        .place("dep-ceremony", None)
+        .unwrap();
+    assert_eq!(placed.deployment_id, "dep-0001");
+    embedded.open().unwrap().rotate_root().unwrap();
+
+    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    assert!(!fx.state().join("deployment-keys.lock").exists());
+    assert!(!fx.state().join("root.key.lock").exists());
+    let cluster = KeysBackendArgs {
+        profile: ServerProfileArg::Ha,
+        object_store_dir: Some(fx.bucket.clone()),
+        ..KeysBackendArgs::default()
+    };
+    assert_eq!(cluster.identity_dir().unwrap(), fx.state());
+    let (deployment_id, fleet) = cluster.open_for_signing().unwrap().fleet_signer().unwrap();
+    assert_eq!(deployment_id, "dep-0001");
+    let placed_fleet = placed
+        .keys
+        .iter()
+        .find(|k| k.role == grdr_update::TufRole::Fleet)
+        .unwrap();
+    assert_eq!(fleet.key_id(), placed_fleet.key_id);
+    let rotated = cluster
+        .open_for_rotate(false)
+        .unwrap()
+        .rotate_root()
+        .unwrap();
+    assert_eq!(rotated.root_version, Some(3));
+    assert!(rotated.deployment_keys_rewrapped);
+    assert!(fx.state().join("deployment-keys.lock").is_file());
+    assert!(fx.state().join("root.key.lock").is_file());
+}
+
+#[test]
+fn oversized_key_files_are_refused_during_migration() {
+    use grdr_crypto::{KeyFileScope, write_private_key_bytes};
+
+    let fx = Fixture::new("oversized-keys");
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let too_big_set = vec![
+        b'x';
+        usize::try_from(limits.max_deployment_key_set_bytes)
+            .unwrap()
+            .saturating_add(1)
+    ];
+    write_private_key_bytes(
+        &fx.src.join("deployment-keys.json"),
+        &too_big_set,
+        KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
+    assert!(
+        err.message.contains("exceeds max size") || err.message.contains("deployment-keys.json"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn a_migrated_cluster_writes_past_every_fence_the_embedded_install_issued() {
     let fx = Fixture::new("fences");

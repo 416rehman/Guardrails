@@ -542,7 +542,9 @@ fn settings_name_the_key_and_refuse_aliases_partial_names_and_plain_http_before_
             endpoint: Some(plain.clone()),
         },
     ] {
-        let err = open_key_port(&cfg, &dir, &limits()).err().unwrap();
+        let err = open_key_port(&cfg, &dir.join("root.key"), &limits())
+            .err()
+            .unwrap();
         assert_eq!(err.failure, KeyFailure::Invalid, "{cfg:?}");
     }
 }
@@ -561,7 +563,7 @@ fn aws_kms_account_passes_port_kit() {
             key_arn,
             endpoint: None,
         },
-        &temp_dir(),
+        &temp_dir().join("root.key"),
         &limits(),
     )
     .unwrap();
@@ -582,7 +584,7 @@ fn gcp_kms_account_passes_port_kit() {
             key_name,
             endpoint: None,
         },
-        &temp_dir(),
+        &temp_dir().join("root.key"),
         &limits(),
     )
     .unwrap();
