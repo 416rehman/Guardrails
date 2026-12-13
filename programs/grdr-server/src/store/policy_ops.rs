@@ -46,6 +46,15 @@ impl<'a> PolicyWriter<'a> {
             source: PolicyAuditSource::Api,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_org(tenant_id: &'a str, principal: &'a str) -> Self {
+        Self {
+            tenant_id,
+            principal,
+            source: PolicyAuditSource::Api,
+        }
+    }
 }
 
 impl AppState {

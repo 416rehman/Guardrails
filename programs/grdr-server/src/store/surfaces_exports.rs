@@ -24,7 +24,7 @@ use self::outbox::dispatch::OutboxDispatchPayload;
 use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
 
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
-use super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::surfaces_holds::push_compliance_audit;
 use super::surfaces_respond_hunts::record_belongs_to_org;
 use super::surfaces_types::DisclosureRecord;
@@ -245,7 +245,7 @@ impl AppState {
 
         let (items, mut guard) = {
             let mut g = self.inner.write().await;
-            ensure_compliance_seeded(&mut g, now);
+            ensure_compliance_seeded_for(&mut g, &auth.tenant_id, now);
             let scoped = tenant_evidence(&g, &SingleCtx::new(org_id), local);
             let evaluated = evaluate_live_evidence_with_lake(
                 &scoped,
@@ -323,7 +323,7 @@ impl AppState {
         let short_dig: String = digest.chars().take(12).collect();
         let actor_label = auth.principal_id.clone();
 
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.disclosures.insert(
                 0,
                 DisclosureRecord {
@@ -401,7 +401,7 @@ impl AppState {
             None => Ok(None),
         };
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let evidence = tenant_evidence(&guard, &ctx, local);
         let evaluated = evaluate_live_evidence_with_lake(
             &evidence,

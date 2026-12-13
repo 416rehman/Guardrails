@@ -49,18 +49,7 @@ impl AppState {
         };
         let packs_by_org_json = packs_by_org
             .map(|by_org| {
-                let signed_by_org: BTreeMap<&str, Vec<&PolicyPack>> = by_org
-                    .iter()
-                    .map(|(org, org_packs)| {
-                        (
-                            org.as_str(),
-                            org_packs
-                                .iter()
-                                .filter(|pack| pack.signature.is_some())
-                                .collect(),
-                        )
-                    })
-                    .collect();
+                let signed_by_org = super::persistence::signed_packs_by_org(by_org);
                 encode_policy_kv(
                     &signed_by_org,
                     "The server could not serialize per-organisation policy packs.",
@@ -159,6 +148,12 @@ impl AppState {
             let packs = data.org_packs_mut(&org_id);
             let slot_ref = packs.get_mut(slot).ok_or_else(pack_revision_error)?;
             *slot_ref = pack;
+            let unsigned_essentials = grdr_core::policy::essentials_pack();
+            for existing in packs.iter_mut() {
+                if existing.signature.is_none() && *existing == unsigned_essentials {
+                    sign_policy_pack(&self.signing_key, existing)?;
+                }
+            }
         }
         if let Some(deleted_id) = deleted_rule_id {
             data.prune_rule_hits_for(&org_id, &deleted_id);

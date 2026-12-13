@@ -14,9 +14,9 @@ use super::AppState;
 use super::policy_ops::PolicyWriter;
 
 impl AppState {
-    pub async fn list_browser_policies(&self) -> Vec<BrowserAppPolicy> {
+    pub async fn list_browser_policies(&self, org_id: &str) -> Vec<BrowserAppPolicy> {
         let guard = self.inner.read().await;
-        guard.browser_policies.clone()
+        guard.browser_policies_for(org_id).to_vec()
     }
 
     pub(crate) async fn update_browser_policy(
@@ -28,7 +28,7 @@ impl AppState {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let idx = guard
-            .browser_policies
+            .browser_policies_for(writer.tenant_id)
             .iter()
             .position(|p| p.id == id)
             .ok_or_else(|| {
@@ -40,7 +40,8 @@ impl AppState {
             })?;
 
         let updated = {
-            let policy = guard.browser_policies.get_mut(idx).ok_or_else(|| {
+            let policies = guard.org_browser_policies_mut(writer.tenant_id);
+            let policy = policies.get_mut(idx).ok_or_else(|| {
                 CodedError::new(CODE_BROWSER_NOT_FOUND, "Missing policy", "Retry")
             })?;
             if let Some(mode) = input.mode {
@@ -80,11 +81,12 @@ impl AppState {
 
     pub async fn evaluate_browser(
         &self,
+        org_id: &str,
         req: BrowserEvaluateRequest,
     ) -> Result<BrowserEvaluateResponse, CodedError> {
         let mut guard = self.inner.write().await;
         let idx = guard
-            .browser_policies
+            .browser_policies_for(org_id)
             .iter()
             .position(|p| p.id == req.app_id)
             .ok_or_else(|| {
@@ -96,7 +98,8 @@ impl AppState {
             })?;
 
         let response = {
-            let policy = guard.browser_policies.get_mut(idx).ok_or_else(|| {
+            let policies = guard.org_browser_policies_mut(org_id);
+            let policy = policies.get_mut(idx).ok_or_else(|| {
                 CodedError::new(CODE_BROWSER_NOT_FOUND, "Missing policy", "Retry")
             })?;
             let res = evaluate_browser_action(policy, &req);

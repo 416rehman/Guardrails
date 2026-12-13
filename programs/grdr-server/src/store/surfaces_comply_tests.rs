@@ -25,7 +25,7 @@ use grdr_proto::api::surfaces::{
 
 use super::super::AppState;
 use super::super::StorageBackend;
-use super::super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::super::surfaces_types::{ReidLifecycle, ReidentificationRecord};
 use super::super::users::DirectoryUserRecord;
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
@@ -242,7 +242,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
 
     {
         let mut g = state.inner.write().await;
-        ensure_compliance_seeded(&mut g, now);
+        ensure_compliance_seeded_for(&mut g, "org-default", now);
         g.user_directory.push(DirectoryUserRecord {
             id: "usr-eva".into(),
             display_name: "Eva".into(),
@@ -394,7 +394,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
                 },
             })
             .unwrap();
-        if let Some(ref mut comp) = g.surfaces.compliance {
+        if let Some(comp) = g.compliance_mut("org-default") {
             comp.legal_holds.push(hold.clone());
             comp.reid_requests.push(ReidentificationRecord {
                 request_id: "reid-iso-other".into(),
@@ -451,9 +451,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
     // Releasing the legal hold via release_legal_hold triggers atomic post-hold DSAR cascade.
     let hid = {
         let g = state.inner.read().await;
-        g.surfaces
-            .compliance
-            .as_ref()
+        g.compliance_for("org-default")
             .unwrap()
             .legal_holds
             .first()
@@ -495,7 +493,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
         g.findings.first().unwrap().title,
         "[erased under GDPR Art. 17]"
     );
-    let comp = g.surfaces.compliance.as_ref().unwrap();
+    let comp = g.compliance_for("org-default").unwrap();
     assert_eq!(
         comp.subject_requests.first().unwrap().subject_ref,
         "[erased]"
@@ -555,7 +553,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
     );
     {
         let mut g = state.inner.write().await;
-        let comp = g.surfaces.compliance.as_mut().unwrap();
+        let comp = g.compliance_mut("org-default").unwrap();
         for idx in 0..5 {
             comp.co_approver_group
                 .push(format!("reviewer-{idx}@acme.example"));
@@ -608,7 +606,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .unwrap();
     {
         let mut g = state.inner.write().await;
-        let comp = g.surfaces.compliance.as_mut().unwrap();
+        let comp = g.compliance_mut("org-default").unwrap();
         assert_eq!(comp.capture_level, "metadata-only");
         let pending = comp.pending_capture_change.as_mut().unwrap();
         pending.effective_at =
@@ -619,7 +617,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
     let _ = state.get_compliance_workspace("org-default").await;
     {
         let g = state.inner.read().await;
-        let comp = g.surfaces.compliance.as_ref().unwrap();
+        let comp = g.compliance_for("org-default").unwrap();
         assert_eq!(comp.capture_level, "metadata-and-signals");
         assert!(comp.pending_capture_change.is_none());
     }
@@ -670,9 +668,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .unwrap();
     {
         let mut g = state.inner.write().await;
-        g.surfaces
-            .compliance
-            .as_mut()
+        g.compliance_mut("org-default")
             .unwrap()
             .co_approver_group
             .push("council-rep@acme.example".into());
@@ -782,7 +778,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
             IdentityMode::Pseudonymous
         );
         assert_eq!(
-            g.surfaces.compliance.as_ref().unwrap().privacy_profile,
+            g.compliance_for("org-default").unwrap().privacy_profile,
             PrivacyCeilingProfile::WorksCouncil
         );
     }
@@ -860,7 +856,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     // 1. Server legal hold targeting a session ID populates scope.session_ids and blocks DSAR erasure + lake DEKs.
     {
         let mut g = state.inner.write().await;
-        ensure_compliance_seeded(&mut g, now);
+        ensure_compliance_seeded_for(&mut g, "org-default", now);
         g.user_directory.push(DirectoryUserRecord {
             id: "usr-bob".into(),
             display_name: "Bob".into(),
@@ -981,9 +977,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .unwrap();
     let before_ext = {
         let g = state.inner.read().await;
-        g.surfaces
-            .compliance
-            .as_ref()
+        g.compliance_for("org-default")
             .unwrap()
             .pending_capture_change
             .as_ref()
@@ -1007,9 +1001,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     {
         let g = state.inner.read().await;
         let pending = g
-            .surfaces
-            .compliance
-            .as_ref()
+            .compliance_for("org-default")
             .unwrap()
             .pending_capture_change
             .as_ref()
@@ -1024,7 +1016,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     {
         let mut g = state.inner.write().await;
         g.org_privacy_mut("org-default").identity_mode = IdentityMode::Named;
-        let comp = g.surfaces.compliance.as_mut().unwrap();
+        let comp = g.compliance_mut("org-default").unwrap();
         comp.privacy_profile = PrivacyCeilingProfile::Standard;
         comp.pending_capture_change = None;
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
@@ -1074,7 +1066,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             IdentityMode::Named
         );
         assert_eq!(
-            g.surfaces.compliance.as_ref().unwrap().privacy_profile,
+            g.compliance_for("org-default").unwrap().privacy_profile,
             PrivacyCeilingProfile::Standard
         );
     }
@@ -1111,7 +1103,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             IdentityMode::Pseudonymous
         );
         assert_eq!(
-            g.surfaces.compliance.as_ref().unwrap().privacy_profile,
+            g.compliance_for("org-default").unwrap().privacy_profile,
             PrivacyCeilingProfile::WorksCouncil
         );
     }
@@ -1134,7 +1126,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             IdentityMode::Named
         );
         assert_eq!(
-            g.surfaces.compliance.as_ref().unwrap().privacy_profile,
+            g.compliance_for("org-default").unwrap().privacy_profile,
             PrivacyCeilingProfile::Standard
         );
     }
@@ -1160,7 +1152,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     use grdr_model::{Mode, UpdatePrivacyConfigInput};
     use grdr_proto::api::surfaces::DecideReviewClusterRequest;
 
-    use super::super::surfaces_comply_seed::ensure_compliance_seeded;
+    use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
 
     let other_org = "org_other";
     let dir = test_scratch_dir("grdr-multi-org-audit");
@@ -1171,7 +1163,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         g.respond
             .register_tenant_binding(other_org, Some("sess-rev-other"), Some("dev-other"))
             .unwrap();
-        ensure_compliance_seeded(&mut g, now);
+        ensure_compliance_seeded_for(&mut g, other_org, now);
         g.user_directory.push(DirectoryUserRecord {
             id: "usr-other-target".into(),
             display_name: "Other Target".into(),
@@ -1470,7 +1462,8 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     );
     {
         let mut g = state.inner.write().await;
-        let comp = g.surfaces.compliance.as_mut().unwrap();
+        ensure_compliance_seeded_for(&mut g, crate::auth::DEFAULT_TENANT, now);
+        let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
         for idx in 0..5 {
             comp.co_approver_group
                 .push(format!("default-reviewer-{idx}@acme.example"));
@@ -1573,4 +1566,380 @@ async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
         .await
         .expect("export oscal-component for non-default org");
     assert!(!exported.payload.is_empty());
+}
+
+#[tokio::test]
+async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let now = Timestamp::now();
+    let alpha_org = crate::auth::DEFAULT_TENANT;
+    let beta_org = "org-beta";
+    let alpha_auth = test_auth(alpha_org, "dpo@alpha.example");
+    let beta_auth = test_auth(beta_org, "dpo@beta.example");
+
+    {
+        let mut g = state.inner.write().await;
+        ensure_compliance_seeded_for(&mut g, alpha_org, now);
+        ensure_compliance_seeded_for(&mut g, beta_org, now);
+        g.respond
+            .register_tenant_binding(alpha_org, Some("sess-alpha-01"), Some("dev-alpha"))
+            .unwrap();
+        g.respond
+            .register_tenant_binding(beta_org, Some("sess-beta-01"), Some("dev-beta"))
+            .unwrap();
+
+        for (uid, name, pseudonym, dev_id, host, sess_id, att_id, rcp_id, apr_id, gr_id, fnd_id) in [
+            (
+                "usr-alpha",
+                "Alpha Shared",
+                "prn_alpha_01",
+                "dev-alpha",
+                "alpha-mbp",
+                "sess-alpha-01",
+                "att-alpha-1",
+                "rcp-alpha-1",
+                "apr-alpha-1",
+                "gr-alpha-1",
+                "fnd-alpha-1",
+            ),
+            (
+                "usr-beta",
+                "Beta Shared",
+                "prn_beta_01",
+                "dev-beta",
+                "beta-mbp",
+                "sess-beta-01",
+                "att-beta-1",
+                "rcp-beta-1",
+                "apr-beta-1",
+                "gr-beta-1",
+                "fnd-beta-1",
+            ),
+        ] {
+            g.user_directory.push(DirectoryUserRecord {
+                id: uid.into(),
+                display_name: name.into(),
+                email: "shared@acme.example".into(),
+                department: "Security".into(),
+                idp_source: "scim".into(),
+                pseudonym_id: pseudonym.into(),
+            });
+            g.devices.push(Device {
+                id: dev_id.into(),
+                hostname: host.into(),
+                os: "macOS".into(),
+                arch: "arm64".into(),
+                install_profile: InstallProfile::Protected,
+                daemon_version: "0.1.0".into(),
+                online: true,
+                hook_effective: true,
+                agents: vec![],
+                mcp_servers: vec![],
+                artifacts: vec![],
+                user_id: Some(uid.into()),
+                user_display: Some(name.into()),
+                last_seen: now,
+                public_key: None,
+                last_refusal: None,
+            });
+            g.attempts.push(ActionAttempt {
+                id: att_id.into(),
+                session_id: sess_id.into(),
+                device_id: dev_id.into(),
+                device_name: host.into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                control_point: ControlPoint::Hook,
+                target: "secret.txt".into(),
+                summary: "Read secret file".into(),
+                timestamp: now,
+                user_id: Some(uid.into()),
+                user_display: Some(name.into()),
+                turn_index: 1,
+                span_id: None,
+                parent_span_id: None,
+                span_kind: SpanKind::ExecuteTool,
+                duration_ms: 10,
+                provenance: ProvenanceSource::Mediated,
+                secondary_actions: vec![],
+                skill_used: None,
+                compaction: false,
+                ..Default::default()
+            });
+            g.receipts.push(DecisionReceipt {
+                receipt_id: rcp_id.into(),
+                attempt_id: att_id.into(),
+                session_id: sess_id.into(),
+                device_id: dev_id.into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                control_point: ControlPoint::Hook,
+                target: "secret.txt".into(),
+                verdict: Verdict::Allow,
+                would_be: None,
+                rule_id: None,
+                pack_id: None,
+                mode_applied: None,
+                grant_id: None,
+                reason: "Allowed read".into(),
+                next_step: "Proceed".into(),
+                receipt_digest: format!("dig-{rcp_id}"),
+                decided_at: now,
+                key_id: None,
+                signature: None,
+                signature_verified: None,
+            });
+            g.approvals.push(ApprovalRequest {
+                id: apr_id.into(),
+                receipt_id: rcp_id.into(),
+                session_id: sess_id.into(),
+                device_id: dev_id.into(),
+                device_name: host.into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                target: "secret.txt".into(),
+                rule_id: "r1".into(),
+                rule_title: "Read secret".into(),
+                required_grade: ApprovalGrade::G1,
+                reason: "Needs access".into(),
+                requested_at: now,
+                state: ApprovalState::Approved {
+                    grant_id: gr_id.into(),
+                    scope: GrantScope::Once,
+                    decided_at: now,
+                    note: "Approved".into(),
+                },
+            });
+            g.grants.push(Grant {
+                grant_id: gr_id.into(),
+                rule_id: "r1".into(),
+                session_id: sess_id.into(),
+                device_id: dev_id.into(),
+                action_class: ActionClass::FileRead,
+                target_pattern: "secret.txt".into(),
+                scope: GrantScope::Once,
+                grade: ApprovalGrade::G1,
+                granted_at: now,
+                expires_at: None,
+                remaining_uses: Some(1),
+                note: "Secret grant".into(),
+                key_id: None,
+                signature: None,
+            });
+            g.findings.push(Finding {
+                id: fnd_id.into(),
+                session_id: sess_id.into(),
+                device_id: dev_id.into(),
+                device_name: host.into(),
+                agent_name: "claude-code".into(),
+                class: FindingClass::Threat,
+                finding_class_other: None,
+                severity: FindingSeverity::Medium,
+                lifecycle: FindingLifecycle::Open,
+                rule_id: None,
+                title: "Sensitive read".into(),
+                summary: "Summary".into(),
+                target: "secret.txt".into(),
+                detected_at: now,
+            });
+        }
+
+        let mut ledger = HoldsLedger::default();
+        let hold = ledger
+            .place_hold(PlaceHoldInput {
+                organisation: alpha_org.into(),
+                scope: HoldScope {
+                    pseudonyms: vec!["prn_alpha_01".into()],
+                    session_ids: vec![],
+                    incident_id: None,
+                    classes: vec!["decision".into(), "audit".into()],
+                    from: None,
+                    to: None,
+                },
+                matter_ref: "MATTER-ALPHA-HOLD".into(),
+                reason: "Active preservation hold".into(),
+                created_by: "dpo@alpha.example".into(),
+                approvers: vec!["dpo@alpha.example".into(), "owner@alpha.example".into()],
+                created_at: now,
+                review_by: Timestamp::from_second(now.as_second() + 30 * 86_400).unwrap(),
+                notice: HoldNotice::Immediate,
+            })
+            .unwrap();
+        let alpha_comp = g.compliance_mut(alpha_org).unwrap();
+        alpha_comp.legal_holds.push(hold);
+        alpha_comp.reid_requests.push(ReidentificationRecord {
+            request_id: "reid-alpha".into(),
+            organisation: alpha_org.into(),
+            pseudonym_id: "prn_alpha_01".into(),
+            requester: "dpo@alpha.example".into(),
+            reason: "Alpha case".into(),
+            legal_basis: "Art. 6(1)(f)".into(),
+            status: ReidLifecycle::Approved,
+            approvers: vec!["a@alpha.example".into(), "b@alpha.example".into()],
+            resolved_identity: Some("Alpha Shared".into()),
+            created_at: now.to_string(),
+            resolved_at: Some(now.to_string()),
+        });
+        let beta_comp = g.compliance_mut(beta_org).unwrap();
+        beta_comp.reid_requests.push(ReidentificationRecord {
+            request_id: "reid-beta".into(),
+            organisation: beta_org.into(),
+            pseudonym_id: "prn_beta_01".into(),
+            requester: "dpo@beta.example".into(),
+            reason: "Beta case".into(),
+            legal_basis: "Art. 6(1)(f)".into(),
+            status: ReidLifecycle::Approved,
+            approvers: vec!["a@beta.example".into(), "b@beta.example".into()],
+            resolved_identity: Some("Beta Shared".into()),
+            created_at: now.to_string(),
+            resolved_at: Some(now.to_string()),
+        });
+    }
+
+    // Held erasure in alpha stays PendingHeld without blocking or leaking to beta.
+    let alpha_held = state
+        .execute_server_subject_request(
+            SubjectRequestKind::Erasure,
+            "shared@acme.example",
+            &alpha_auth,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        alpha_held.record.lifecycle,
+        ComplySubjectLifecycle::PendingHeld { .. }
+    ));
+
+    // Beta executes erasure by the shared email AND explicitly probes alpha's pseudonym.
+    let beta_exec = state
+        .execute_server_subject_request(
+            SubjectRequestKind::Erasure,
+            "shared@acme.example",
+            &beta_auth,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        beta_exec.record.lifecycle,
+        ComplySubjectLifecycle::Fulfilled { .. }
+    ));
+    let _ = state
+        .execute_server_subject_request(SubjectRequestKind::Erasure, "prn_alpha_01", &beta_auth)
+        .await
+        .unwrap();
+    assert_eq!(state.reprocess_held_erasures(&beta_auth).await.unwrap(), 0);
+
+    let g = state.inner.read().await;
+    // Beta's own user and tenant-bound records were erased.
+    assert!(!g.user_directory.iter().any(|u| u.id == "usr-beta"));
+    assert_eq!(
+        g.devices
+            .iter()
+            .find(|d| d.id == "dev-beta")
+            .unwrap()
+            .user_id,
+        None
+    );
+    assert_eq!(
+        g.attempts
+            .iter()
+            .find(|a| a.id == "att-beta-1")
+            .unwrap()
+            .target,
+        "[erased under GDPR Art. 17]"
+    );
+    assert_eq!(
+        g.receipts
+            .iter()
+            .find(|r| r.receipt_id == "rcp-beta-1")
+            .unwrap()
+            .target,
+        "[erased under GDPR Art. 17]"
+    );
+    assert_eq!(
+        g.findings
+            .iter()
+            .find(|f| f.id == "fnd-beta-1")
+            .unwrap()
+            .title,
+        "[erased under GDPR Art. 17]"
+    );
+    assert_eq!(
+        g.compliance_for(beta_org)
+            .unwrap()
+            .reid_requests
+            .iter()
+            .find(|r| r.request_id == "reid-beta")
+            .unwrap()
+            .pseudonym_id,
+        "[unlinked]"
+    );
+
+    // Alpha's user, device, telemetry, compliance re-id, and held DSAR request remain untouched.
+    assert!(g.user_directory.iter().any(|u| u.id == "usr-alpha"));
+    assert_eq!(
+        g.devices
+            .iter()
+            .find(|d| d.id == "dev-alpha")
+            .unwrap()
+            .user_id
+            .as_deref(),
+        Some("usr-alpha")
+    );
+    assert_eq!(
+        g.attempts
+            .iter()
+            .find(|a| a.id == "att-alpha-1")
+            .unwrap()
+            .target,
+        "secret.txt"
+    );
+    assert_eq!(
+        g.receipts
+            .iter()
+            .find(|r| r.receipt_id == "rcp-alpha-1")
+            .unwrap()
+            .target,
+        "secret.txt"
+    );
+    assert_eq!(
+        g.approvals
+            .iter()
+            .find(|a| a.id == "apr-alpha-1")
+            .unwrap()
+            .target,
+        "secret.txt"
+    );
+    assert_eq!(
+        g.grants
+            .iter()
+            .find(|gr| gr.grant_id == "gr-alpha-1")
+            .unwrap()
+            .target_pattern,
+        "secret.txt"
+    );
+    assert_eq!(
+        g.findings
+            .iter()
+            .find(|f| f.id == "fnd-alpha-1")
+            .unwrap()
+            .title,
+        "Sensitive read"
+    );
+    let alpha_comp = g.compliance_for(alpha_org).unwrap();
+    let alpha_reid = alpha_comp
+        .reid_requests
+        .iter()
+        .find(|r| r.request_id == "reid-alpha")
+        .unwrap();
+    assert_eq!(alpha_reid.pseudonym_id, "prn_alpha_01");
+    assert_eq!(
+        alpha_reid.resolved_identity.as_deref(),
+        Some("Alpha Shared")
+    );
+    assert_eq!(alpha_comp.subject_requests.len(), 1);
+    assert_eq!(
+        alpha_comp.subject_requests[0].subject_ref,
+        "shared@acme.example"
+    );
 }

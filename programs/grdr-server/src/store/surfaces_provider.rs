@@ -27,19 +27,20 @@ impl AppState {
     pub async fn get_provider_workspace(
         &self,
         org_set_filter: Option<&str>,
-        principal_id: &str,
+        auth: &AuthContext,
     ) -> GetProviderWorkspaceResponse {
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         {
             let mut guard = self.inner.write().await;
-            ensure_provider_seeded(&mut guard);
+            ensure_provider_seeded_for(&mut guard, &auth.tenant_id, local);
         }
         let guard = self.inner.read().await;
-        let state = guard.surfaces.provider.as_ref();
+        let state = guard.provider_for(&auth.tenant_id);
         let set_filter = org_set_filter
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
 
-        let session = state.and_then(|p| p.acting_sessions.get(principal_id));
+        let session = state.and_then(|p| p.acting_sessions.get(&auth.principal_id));
         let acting_id = session.map(|s| s.org_id.clone());
         let acting_name = acting_id.as_deref().and_then(|id| {
             state
@@ -111,10 +112,11 @@ impl AppState {
         let actor_label = auth.principal_id.clone();
         let requested_id = org_id.map(str::trim).filter(|s| !s.is_empty());
 
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_provider_seeded(&mut guard);
+        ensure_provider_seeded_for(&mut guard, &auth.tenant_id, local);
 
-        let prov = guard.surfaces.provider.as_mut().ok_or_else(|| {
+        let prov = guard.provider_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
                 "Provider workspace not initialized.",
@@ -209,11 +211,12 @@ impl AppState {
             )
         })?;
 
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_provider_seeded(&mut guard);
+        ensure_provider_seeded_for(&mut guard, &auth.tenant_id, local);
 
         let locked_floor_intact = guard
-            .packs
+            .packs_for(&auth.tenant_id)
             .iter()
             .flat_map(|p| p.rules.iter())
             .filter(|r| r.locked)
@@ -226,7 +229,7 @@ impl AppState {
             ));
         }
 
-        let prov = guard.surfaces.provider.as_mut().ok_or_else(|| {
+        let prov = guard.provider_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
                 "Provider workspace unavailable.",
@@ -320,75 +323,79 @@ impl AppState {
     }
 }
 
-fn ensure_provider_seeded(data: &mut StoreData) {
-    if data.surfaces.provider.is_some() {
+fn ensure_provider_seeded_for(data: &mut StoreData, org_id: &str, local: bool) {
+    if data.surfaces.provider_by_org.contains_key(org_id) {
         return;
     }
-    data.surfaces.provider = Some(ProviderGovernanceState {
-        acting_sessions: BTreeMap::new(),
-        orgs: vec![
-            ProviderOrgRecord {
-                org_id: "org-acme-core".to_owned(),
-                name: "Acme Engineering".to_owned(),
-                org_set: "global-enterprise".to_owned(),
-                ring: "canary".to_owned(),
-                devices_count: u32::try_from(data.devices.len().max(2)).unwrap_or(2),
-                open_findings: u32::try_from(data.findings.len()).unwrap_or(0),
-                pending_approvals: u32::try_from(data.approvals.len()).unwrap_or(0),
-                coverage_pct: 78,
-                floor_version: "1.2.0".to_owned(),
-                delegated_overrides: 2,
-                status: ProviderOrgHealthState::Attention,
-            },
-            ProviderOrgRecord {
-                org_id: "org-eu-bauhaus".to_owned(),
-                name: "Bauhaus Robotics GmbH".to_owned(),
-                org_set: "eu-works-council".to_owned(),
-                ring: "wave-1".to_owned(),
-                devices_count: 14,
-                open_findings: 0,
-                pending_approvals: 0,
-                coverage_pct: 94,
-                floor_version: "1.2.0".to_owned(),
-                delegated_overrides: 0,
-                status: ProviderOrgHealthState::Healthy,
-            },
-            ProviderOrgRecord {
-                org_id: "org-apac-fintech".to_owned(),
-                name: "Kuroshio FinTech".to_owned(),
-                org_set: "apac-partners".to_owned(),
-                ring: "broad".to_owned(),
-                devices_count: 9,
-                open_findings: 1,
-                pending_approvals: 1,
-                coverage_pct: 89,
-                floor_version: "1.1.4".to_owned(),
-                delegated_overrides: 1,
-                status: ProviderOrgHealthState::Healthy,
-            },
-        ],
-        rings: vec![
-            ProviderRingRecord {
-                ring: "canary".to_owned(),
-                org_count: 1,
-                target_version: "1.2.0".to_owned(),
-                health_state: "soaking".to_owned(),
-                soak_hours: 18,
-            },
-            ProviderRingRecord {
-                ring: "wave-1".to_owned(),
-                org_count: 1,
-                target_version: "1.2.0".to_owned(),
-                health_state: "healthy".to_owned(),
-                soak_hours: 72,
-            },
-            ProviderRingRecord {
-                ring: "broad".to_owned(),
-                org_count: 1,
-                target_version: "1.1.4".to_owned(),
-                health_state: "healthy".to_owned(),
-                soak_hours: 168,
-            },
-        ],
-    });
+    let evidence = super::surfaces_exports::tenant_evidence_for_org(data, org_id, local);
+    data.surfaces.provider_by_org.insert(
+        org_id.to_owned(),
+        ProviderGovernanceState {
+            acting_sessions: BTreeMap::new(),
+            orgs: vec![
+                ProviderOrgRecord {
+                    org_id: "org-acme-core".to_owned(),
+                    name: "Acme Engineering".to_owned(),
+                    org_set: "global-enterprise".to_owned(),
+                    ring: "canary".to_owned(),
+                    devices_count: u32::try_from(evidence.devices.len().max(2)).unwrap_or(2),
+                    open_findings: u32::try_from(evidence.findings.len()).unwrap_or(0),
+                    pending_approvals: u32::try_from(evidence.approvals.len()).unwrap_or(0),
+                    coverage_pct: 78,
+                    floor_version: "1.2.0".to_owned(),
+                    delegated_overrides: 2,
+                    status: ProviderOrgHealthState::Attention,
+                },
+                ProviderOrgRecord {
+                    org_id: "org-eu-bauhaus".to_owned(),
+                    name: "Bauhaus Robotics GmbH".to_owned(),
+                    org_set: "eu-works-council".to_owned(),
+                    ring: "wave-1".to_owned(),
+                    devices_count: 14,
+                    open_findings: 0,
+                    pending_approvals: 0,
+                    coverage_pct: 94,
+                    floor_version: "1.2.0".to_owned(),
+                    delegated_overrides: 0,
+                    status: ProviderOrgHealthState::Healthy,
+                },
+                ProviderOrgRecord {
+                    org_id: "org-apac-fintech".to_owned(),
+                    name: "Kuroshio FinTech".to_owned(),
+                    org_set: "apac-partners".to_owned(),
+                    ring: "broad".to_owned(),
+                    devices_count: 9,
+                    open_findings: 1,
+                    pending_approvals: 1,
+                    coverage_pct: 89,
+                    floor_version: "1.1.4".to_owned(),
+                    delegated_overrides: 1,
+                    status: ProviderOrgHealthState::Healthy,
+                },
+            ],
+            rings: vec![
+                ProviderRingRecord {
+                    ring: "canary".to_owned(),
+                    org_count: 1,
+                    target_version: "1.2.0".to_owned(),
+                    health_state: "soaking".to_owned(),
+                    soak_hours: 18,
+                },
+                ProviderRingRecord {
+                    ring: "wave-1".to_owned(),
+                    org_count: 1,
+                    target_version: "1.2.0".to_owned(),
+                    health_state: "healthy".to_owned(),
+                    soak_hours: 72,
+                },
+                ProviderRingRecord {
+                    ring: "broad".to_owned(),
+                    org_count: 1,
+                    target_version: "1.1.4".to_owned(),
+                    health_state: "healthy".to_owned(),
+                    soak_hours: 168,
+                },
+            ],
+        },
+    );
 }

@@ -203,12 +203,10 @@ impl EmbeddedStorage {
                     now,
                 )?;
             }
-            if !org_packs.is_empty() {
-                if ensure_essentials_baseline(&mut org_packs, &baseline) {
-                    needs_persist = true;
-                }
-                verified.insert(org_id, org_packs);
+            if ensure_essentials_baseline(&mut org_packs, &baseline) {
+                needs_persist = true;
             }
+            verified.insert(org_id, org_packs);
         }
         data.packs_by_org = verified;
         if needs_persist
@@ -378,6 +376,7 @@ pub(super) fn normalize_restored_packs(
     ensure_essentials_baseline(&mut data.packs, &essentials);
     let keys = server_keys(signing_key);
     let org_baseline = verified_essentials_baseline(&data.packs, &keys, &signed_essentials);
+    data.signed_baseline = Some(org_baseline.clone());
     for org_packs in data
         .packs_by_org
         .values_mut()

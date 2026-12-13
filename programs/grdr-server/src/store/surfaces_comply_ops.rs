@@ -305,7 +305,7 @@ pub(crate) fn build_server_oversight_doc(
 
 fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry], tenant_id: &str) -> usize {
     let mut reviewers = BTreeSet::new();
-    if let Some(ref comp) = data.surfaces.compliance {
+    if let Some(comp) = data.compliance_for(tenant_id) {
         for member in &comp.co_approver_group {
             let norm = member.trim().to_ascii_lowercase();
             if !norm.is_empty() {
@@ -380,9 +380,7 @@ pub(crate) fn activate_due_capture_and_audit(
     now: Timestamp,
 ) -> bool {
     let activated = guard
-        .surfaces
-        .compliance
-        .as_mut()
+        .compliance_mut(tenant_id)
         .and_then(|c| activate_due_capture_change(c, now));
     let Some(pending) = activated else {
         return false;

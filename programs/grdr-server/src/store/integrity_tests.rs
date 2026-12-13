@@ -411,11 +411,18 @@ async fn startup_quarantines_unverified_packs_by_org_once() {
             SignatureStatus::Verified
         );
         assert_eq!(alpha[1], valid_custom);
-        assert!(
-            !data.packs_by_org.contains_key("org-beta"),
-            "org with only invalid packs must fall back to verified baseline"
+        let beta = data
+            .packs_by_org
+            .get("org-beta")
+            .expect("org-beta seeded with verified baseline after quarantine");
+        assert_eq!(beta.len(), 1);
+        assert_eq!(beta[0].id, essentials_pack().id);
+        assert_eq!(beta[0].rules, essentials_pack().rules);
+        assert_eq!(
+            verify_pack(&beta[0], &reopened.trusted_keys()),
+            SignatureStatus::Verified
         );
-        assert_eq!(data.packs_for("org-beta"), data.packs.as_slice());
+        assert_eq!(data.packs_for("org-beta"), beta.as_slice());
         assert_eq!(
             data.findings
                 .iter()
@@ -576,4 +583,189 @@ async fn packs_by_org_restore_prefers_verified_global_essentials_when_present() 
     assert_eq!(org_packs.len(), 2);
     assert_eq!(org_packs[0], global_essentials);
     assert_eq!(org_packs[1], valid_custom);
+}
+
+#[tokio::test]
+async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_verified_packs() {
+    let dir = StateDir::new();
+    let state = dir.open();
+
+    let mut custom_pack = essentials_pack();
+    custom_pack.id = "pack-org-alpha-custom".into();
+    custom_pack.name = "Org Alpha Custom".into();
+    custom_pack.rules.retain(|rule| !rule.locked);
+    {
+        let mut guard = state.inner.write().await;
+        guard.org_packs_mut("org-alpha").push(custom_pack.clone());
+    }
+
+    let created = state
+        .create_rule(
+            super::policy_ops::PolicyWriter::for_test_org("org-alpha", "alice"),
+            CreateRuleInput {
+                pack_id: Some("pack-org-alpha-custom".into()),
+                title: "Custom Rule On Secondary Pack".into(),
+                description: "Verify baseline stays verified across persist_store".into(),
+                mode: Mode::Watch,
+                min_grade: None,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::NetRequest],
+                    target_prefixes: vec!["https://alpha-custom.example/".into()],
+                    target_contains: Vec::new(),
+                    agents: Vec::new(),
+                },
+                reason_template: "Observed".into(),
+                cedar: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    {
+        let guard = state.inner.read().await;
+        state.persist_store(&guard).unwrap();
+    }
+    drop(state);
+
+    let reopened = dir.open();
+    let data = reopened.inner.read().await;
+    assert!(
+        data.findings
+            .iter()
+            .all(|f| f.class != FindingClass::Tamper),
+        "reopening after org_packs_mut -> custom rule write -> persist_store must not emit Tamper findings"
+    );
+    let storage = reopened.storage.as_ref().unwrap();
+    assert!(
+        storage.kv_list("store_quarantine").unwrap().is_empty(),
+        "no baseline or custom packs should be quarantined"
+    );
+    let org_packs = data
+        .packs_by_org
+        .get("org-alpha")
+        .expect("org-alpha packs restored");
+    assert_eq!(org_packs.len(), 2);
+    assert_eq!(org_packs[0].id, essentials_pack().id);
+    assert_eq!(
+        verify_pack(&org_packs[0], &reopened.trusted_keys()),
+        SignatureStatus::Verified
+    );
+    assert_eq!(org_packs[1].id, "pack-org-alpha-custom");
+    assert!(org_packs[1].rules.iter().any(|r| r.id == created.id));
+    assert_eq!(
+        verify_pack(&org_packs[1], &reopened.trusted_keys()),
+        SignatureStatus::Verified
+    );
+}
+
+#[tokio::test]
+async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsigned_packs() {
+    let dir = StateDir::new();
+    let state = dir.open();
+
+    let mut signed_custom = essentials_pack();
+    signed_custom.id = "pack-org-alpha-signed".into();
+    signed_custom.rules.retain(|rule| !rule.locked);
+    state.signing_key.sign_pack(&mut signed_custom).unwrap();
+
+    let mut unsigned_extra = essentials_pack();
+    unsigned_extra.id = "pack-org-alpha-unsigned-extra".into();
+    unsigned_extra.rules.retain(|rule| !rule.locked);
+
+    {
+        let mut guard = state.inner.write().await;
+        let org_packs = guard.org_packs_mut("org-alpha");
+        org_packs.push(signed_custom.clone());
+        org_packs.push(unsigned_extra);
+        state.persist_store(&guard).unwrap();
+    }
+    drop(state);
+
+    let reopened = dir.open();
+    let data = reopened.inner.read().await;
+    assert!(
+        data.findings
+            .iter()
+            .all(|f| f.class != FindingClass::Tamper),
+        "persist_store must filter out unsigned packs before writing packs_by_org"
+    );
+    assert!(
+        reopened
+            .storage
+            .as_ref()
+            .unwrap()
+            .kv_list("store_quarantine")
+            .unwrap()
+            .is_empty()
+    );
+    let org_packs = data
+        .packs_by_org
+        .get("org-alpha")
+        .expect("org-alpha packs restored");
+    assert_eq!(org_packs.len(), 2);
+    assert_eq!(org_packs[0].id, essentials_pack().id);
+    assert_eq!(
+        verify_pack(&org_packs[0], &reopened.trusted_keys()),
+        SignatureStatus::Verified
+    );
+    assert_eq!(org_packs[1], signed_custom);
+}
+
+#[tokio::test]
+async fn all_tampered_org_packs_restore_verified_baseline_and_persist_cleanly() {
+    let dir = StateDir::new();
+    let state = dir.open();
+
+    let mut tampered = essentials_pack();
+    state.signing_key.sign_pack(&mut tampered).unwrap();
+    tampered.rules[0].enabled = false;
+
+    let storage = state.storage.as_ref().unwrap();
+    let poisoned =
+        serde_json::to_string(&BTreeMap::from([("org-only-tampered", vec![tampered])])).unwrap();
+    storage
+        .relational
+        .put_kv(
+            &storage.org_ctx,
+            KV_NAMESPACE_STATE,
+            super::persistence::KV_KEY_PACKS_BY_ORG,
+            &poisoned,
+        )
+        .unwrap();
+    drop(state);
+
+    for _ in 0..2 {
+        let reopened = dir.open();
+        let data = reopened.inner.read().await;
+        let restored = data
+            .packs_by_org
+            .get("org-only-tampered")
+            .expect("all-tampered org must seed verified baseline in packs_by_org");
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, essentials_pack().id);
+        assert_eq!(restored[0].rules, essentials_pack().rules);
+        assert_eq!(
+            verify_pack(&restored[0], &reopened.trusted_keys()),
+            SignatureStatus::Verified
+        );
+        assert_eq!(
+            data.findings
+                .iter()
+                .filter(
+                    |f| f.class == FindingClass::Tamper && f.summary.contains(CODE_STORE_CORRUPT)
+                )
+                .count(),
+            1
+        );
+        assert_eq!(
+            reopened
+                .storage
+                .as_ref()
+                .unwrap()
+                .kv_list("store_quarantine")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 }

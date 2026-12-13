@@ -106,9 +106,7 @@ impl AppState {
         }
         let mut guard = self.inner.write().await;
         let Some(conn) = guard
-            .surfaces
-            .compliance
-            .as_mut()
+            .compliance_mut(organisation_id)
             .and_then(|comp| comp.connectors.iter_mut().find(|c| c.id == source_id))
         else {
             return;

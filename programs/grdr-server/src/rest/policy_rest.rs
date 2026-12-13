@@ -63,7 +63,7 @@ pub async fn list_browser_policies(
         return api_error_json_response(&err);
     }
     let policies: Vec<_> = state
-        .list_browser_policies()
+        .list_browser_policies(&auth.tenant_id)
         .await
         .iter()
         .map(browser_policy_to_proto)

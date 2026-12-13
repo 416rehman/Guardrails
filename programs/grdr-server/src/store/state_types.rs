@@ -76,6 +76,8 @@ pub struct StoreData {
     pub otlp_config: OtlpFanoutConfig,
     #[serde(default)]
     pub browser_policies: Vec<BrowserAppPolicy>,
+    #[serde(default)]
+    pub browser_policies_by_org: BTreeMap<String, Vec<BrowserAppPolicy>>,
     pub devices: Vec<Device>,
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
@@ -103,6 +105,9 @@ pub struct StoreData {
     /// Effective layered starting defaults (`contracts/defaults.toml`), never serialized with rows.
     #[serde(skip, default = "super::defaults_source::default_store_defaults")]
     pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
+    /// Verified essentials baseline for seeding per-org pack forks without leaking unsigned packs.
+    #[serde(skip)]
+    pub(crate) signed_baseline: Option<PolicyPack>,
 }
 
 #[derive(Debug, Clone)]
@@ -195,9 +200,31 @@ impl StoreData {
         packs
     }
 
+    /// Effective browser AI policies for `org_id`.
+    pub fn browser_policies_for(&self, org_id: &str) -> &[BrowserAppPolicy] {
+        self.browser_policies_by_org
+            .get(org_id)
+            .map_or(self.browser_policies.as_slice(), Vec::as_slice)
+    }
+
+    /// Ensures an isolated per-organisation copy of browser AI policies before mutating.
+    pub fn org_browser_policies_mut(&mut self, org_id: &str) -> &mut Vec<BrowserAppPolicy> {
+        let base = self.browser_policies.clone();
+        self.browser_policies_by_org
+            .entry(org_id.to_owned())
+            .or_insert(base)
+    }
+
     /// Ensures an isolated per-organisation copy of policy packs before mutating.
     pub fn org_packs_mut(&mut self, org_id: &str) -> &mut Vec<PolicyPack> {
-        let base = self.packs.clone();
+        let mut base = self.packs.clone();
+        if let Some(baseline) = &self.signed_baseline {
+            for pack in &mut base {
+                if pack.signature.is_none() && pack.id == baseline.id {
+                    *pack = baseline.clone();
+                }
+            }
+        }
         self.packs_by_org.entry(org_id.to_owned()).or_insert(base)
     }
 
@@ -233,12 +260,59 @@ impl StoreData {
         }
     }
 
-    /// The tenant's compliance settings narrowed by the operator ceiling.
-    pub(crate) fn effective_compliance(&self) -> Option<surfaces_types::ComplianceGovernanceState> {
-        self.surfaces
-            .compliance
-            .as_ref()
+    pub(crate) fn compliance_for(
+        &self,
+        org_id: &str,
+    ) -> Option<&surfaces_types::ComplianceGovernanceState> {
+        self.surfaces.compliance_by_org.get(org_id)
+    }
+
+    pub(crate) fn compliance_mut(
+        &mut self,
+        org_id: &str,
+    ) -> Option<&mut surfaces_types::ComplianceGovernanceState> {
+        self.surfaces.compliance_by_org.get_mut(org_id)
+    }
+
+    /// The organisation's compliance settings narrowed by the operator ceiling.
+    pub(crate) fn effective_compliance_for(
+        &self,
+        org_id: &str,
+    ) -> Option<surfaces_types::ComplianceGovernanceState> {
+        self.compliance_for(org_id)
             .map(|c| self.operator_ceiling.compliance(c))
+    }
+
+    pub(crate) fn first_run_for(&self, org_id: &str) -> &surfaces_types::FirstRunPersistedState {
+        self.surfaces
+            .first_run_by_org
+            .get(org_id)
+            .unwrap_or(&self.surfaces.first_run)
+    }
+
+    pub(crate) fn org_first_run_mut(
+        &mut self,
+        org_id: &str,
+    ) -> &mut surfaces_types::FirstRunPersistedState {
+        let base = self.surfaces.first_run.clone();
+        self.surfaces
+            .first_run_by_org
+            .entry(org_id.to_owned())
+            .or_insert(base)
+    }
+
+    pub(crate) fn provider_for(
+        &self,
+        org_id: &str,
+    ) -> Option<&surfaces_types::ProviderGovernanceState> {
+        self.surfaces.provider_by_org.get(org_id)
+    }
+
+    pub(crate) fn provider_mut(
+        &mut self,
+        org_id: &str,
+    ) -> Option<&mut surfaces_types::ProviderGovernanceState> {
+        self.surfaces.provider_by_org.get_mut(org_id)
     }
 
     /// Binds a device to the person it was admitted for. Only an admission does this; a check-in
@@ -270,6 +344,7 @@ impl Default for StoreData {
             rule_hits_by_org: BTreeMap::new(),
             otlp_config: OtlpFanoutConfig::default(),
             browser_policies: Vec::new(),
+            browser_policies_by_org: BTreeMap::new(),
             devices: Vec::new(),
             attempts: Vec::new(),
             receipts: Vec::new(),
@@ -286,6 +361,7 @@ impl Default for StoreData {
             detections: super::detection_packs::DetectionPacksState::default(),
             operator_ceiling: OperatorCeiling::default(),
             defaults: super::defaults_source::default_store_defaults(),
+            signed_baseline: None,
         }
     }
 }

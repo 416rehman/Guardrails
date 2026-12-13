@@ -251,7 +251,7 @@ pub async fn list_browser_policies(
                 "browser_policies",
             );
             let policies = state
-                .list_browser_policies()
+                .list_browser_policies(&auth.tenant_id)
                 .await
                 .iter()
                 .map(browser_policy_to_proto)

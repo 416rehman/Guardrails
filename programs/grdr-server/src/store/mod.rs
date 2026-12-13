@@ -53,7 +53,7 @@ pub(crate) mod support_access_store;
 pub(crate) mod support_policy;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
-mod surfaces_comply_seed;
+pub(crate) mod surfaces_comply_seed;
 mod surfaces_exports;
 mod surfaces_holds;
 mod surfaces_operator;
@@ -355,8 +355,10 @@ impl AppState {
             Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
-        let is_fresh_store =
-            storage.is_none() || (data.surfaces.compliance.is_none() && data.devices.is_empty());
+        let is_fresh_store = storage.is_none()
+            || (data.surfaces.compliance_by_org.is_empty()
+                && data.surfaces.first_run_by_org.is_empty()
+                && data.devices.is_empty());
         data.defaults = Arc::clone(&defaults);
         if is_fresh_store {
             data.privacy.identity_mode = defaults_source::identity_mode_from_defaults(&defaults);

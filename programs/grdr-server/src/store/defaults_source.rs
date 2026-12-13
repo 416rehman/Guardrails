@@ -359,7 +359,7 @@ pub(crate) fn collect_recorded_bases_and_resolve(
 impl super::AppState {
     pub async fn compliance_setting_sources(&self, tenant_id: &str) -> Vec<SettingValueSource> {
         let guard = self.inner.read().await;
-        match guard.effective_compliance() {
+        match guard.effective_compliance_for(tenant_id) {
             Some(comp) => {
                 let summary = super::surfaces_comply_helpers::build_retention_summary(
                     &comp,

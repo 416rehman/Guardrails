@@ -263,7 +263,7 @@ pub async fn get_provider_workspace(
             let rev =
                 revision_for_ctx(&state, &auth, CollectionKind::ProviderWorkspace, "provider");
             let mut out = state
-                .get_provider_workspace(req.org_set.as_deref(), &auth.principal_id)
+                .get_provider_workspace(req.org_set.as_deref(), &auth)
                 .await;
             out.revision = Some(rev.clone());
             Ok((out, Some(rev)))
