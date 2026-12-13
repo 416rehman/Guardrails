@@ -226,6 +226,16 @@ def _run_brew_step(
     return proc
 
 
+def _brew_install_cmd(formula_ref: str, brew_prefix: pathlib.Path) -> list[str]:
+    # Homebrew dropped Intel macOS bottles; when zstd is already present in
+    # the brew prefix, skip dependency resolution so brew install does not
+    # rebuild cmake and zstd from source while UnpackStrategy::Zstd still
+    # extracts the .tar.zst archive using opt/zstd/bin/unzstd.
+    if (brew_prefix / "opt" / "zstd" / "bin" / "unzstd").is_file():
+        return ["brew", "install", "--ignore-dependencies", formula_ref]
+    return ["brew", "install", formula_ref]
+
+
 def trust_ephemeral_formula(
     formula_ref: str,
     *,
@@ -387,7 +397,7 @@ def run_homebrew_cell(target_triple: str, cargo_profile: str = "debug") -> int:
             shutil.copy2(arc_path, cache_target)
             cached_download = cache_target
 
-            _run_brew_step("brew install", ["brew", "install", formula_ref], env=brew_env)
+            _run_brew_step("brew install", _brew_install_cmd(formula_ref, brew_prefix), env=brew_env)
 
             for bin_name in bin_names:
                 resolved = shutil.which(bin_name, path=str(brew_prefix / "bin"))

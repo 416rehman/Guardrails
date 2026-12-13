@@ -1463,6 +1463,19 @@ class DeployManifestTests(unittest.TestCase):
             self.assertEqual(captured_levels, [1])
             self.assertEqual(arc_sha, ct.sha256_file(arc_path))
 
+            brew_prefix = tmp_path / "homebrew"
+            self.assertEqual(
+                hc._brew_install_cmd("416rehman/guardrails/grdr", brew_prefix),
+                ["brew", "install", "416rehman/guardrails/grdr"],
+            )
+            unzstd_bin = brew_prefix / "opt" / "zstd" / "bin" / "unzstd"
+            unzstd_bin.parent.mkdir(parents=True)
+            unzstd_bin.write_bytes(b"stub-unzstd")
+            self.assertEqual(
+                hc._brew_install_cmd("416rehman/guardrails/grdr", brew_prefix),
+                ["brew", "install", "--ignore-dependencies", "416rehman/guardrails/grdr"],
+            )
+
     def test_user_install_templates_and_systemd_containers(self) -> None:
         install_tpl = (ROOT / "deploy/packaging/user-install/install.sh.in").read_text("utf-8")
         self.assertTrue(install_tpl.startswith("#!/bin/sh\n"))
