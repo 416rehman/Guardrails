@@ -374,7 +374,7 @@ fn crc32_ieee(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn gzip_stored(payload: &[u8]) -> Vec<u8> {
+pub(crate) fn gzip_stored(payload: &[u8]) -> Vec<u8> {
     let mut out = vec![0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x03];
     let len = u16::try_from(payload.len()).expect("test gzip payload fits u16");
     let nlen = !len;
@@ -454,4 +454,59 @@ fn encoded_secrets_across_base64_hex_percent_and_gzip_return_unlocated_and_redac
 
     let safe_pct = "https://example.com/search?q=hello%20world";
     assert_eq!(pack.find_secret_spans(safe_pct), SecretSpans::None);
+}
+
+#[test]
+fn payloads_exceeding_max_decode_layers_fail_closed_to_unlocated() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let pack = pack_from(MARKERS_YAML).expect("pack");
+    let secret = format!("sk-proj-{}", "A1b2C3d4".repeat(4));
+
+    let b64_4 = (0..4).fold(secret.clone(), |acc, _| STANDARD.encode(acc.as_bytes()));
+    assert!(
+        crate::decode_layers::decode_payload_layers_checked(b64_4.as_bytes())
+            .2
+            .is_none()
+    );
+    assert_eq!(pack.find_secret_spans(&b64_4), SecretSpans::Unlocated);
+    assert_eq!(pack.scrub(&b64_4), pack.replacement);
+    assert_eq!(
+        redact_untrusted_text(&b64_4, RedactionPolicy::StrictP8),
+        pack.replacement
+    );
+
+    let gz = gzip_stored(secret.as_bytes());
+    let hex_gz: String = gz.iter().map(|b| format!("{b:02x}")).collect();
+    let b64_hex_gz = STANDARD.encode(hex_gz.as_bytes());
+    let pct_b64_hex_gz: String = b64_hex_gz.bytes().map(|b| format!("%{b:02x}")).collect();
+    assert_eq!(
+        pack.find_secret_spans(&pct_b64_hex_gz),
+        SecretSpans::Unlocated
+    );
+    assert_eq!(pack.scrub(&pct_b64_hex_gz), pack.replacement);
+    assert_eq!(
+        redact_untrusted_text(&pct_b64_hex_gz, RedactionPolicy::StrictP8),
+        pack.replacement
+    );
+
+    let mut gz_bomb = vec![0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0xFF];
+    for _ in 0..300 {
+        gz_bomb.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+    }
+    gz_bomb.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
+    gz_bomb.extend_from_slice(&crc32_ieee(b"").to_le_bytes());
+    gz_bomb.extend_from_slice(&0_u32.to_le_bytes());
+    let b64_3_gz_bomb = (0..3).fold(gz_bomb, |acc, _| STANDARD.encode(&acc).into_bytes());
+    let b64_3_gz_bomb = String::from_utf8(b64_3_gz_bomb).expect("base64 ascii");
+    assert_eq!(
+        pack.find_secret_spans(&b64_3_gz_bomb),
+        SecretSpans::Unlocated
+    );
+
+    let benign_3 = (0..3).fold("hello ordinary workspace text".to_owned(), |acc, _| {
+        STANDARD.encode(acc.as_bytes())
+    });
+    assert_eq!(pack.find_secret_spans(&benign_3), SecretSpans::None);
 }

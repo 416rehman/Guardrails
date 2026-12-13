@@ -69,6 +69,18 @@ paths = [
   '''^crates/grdr-model/src/secret_markers_tests\.rs$''',
 ]
 
+# Synthetic event id and MCP token test fixtures in capture_filter_tests.rs branch history.
+[[allowlists]]
+description = "synthetic event id and MCP token test fixtures in capture_filter_tests.rs"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = [
+  '''^evt_0123456789abcdef$''',
+  '''^mcp-secret-value-123$''',
+]
+paths = ['''^crates/grdr-model/src/capture_filter_tests\.rs$''']
+
 # A fixed UUID Idempotency-Key in the API contract tests' history: a random value, not a credential.
 [[allowlists]]
 description = "fixed UUID idempotency key in the API contract tests' history"

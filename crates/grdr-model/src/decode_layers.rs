@@ -18,6 +18,20 @@ pub fn decode_payload_layers(raw: &[u8]) -> (u8, Vec<Vec<u8>>) {
 
 #[must_use]
 pub fn decode_payload_layers_checked(raw: &[u8]) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
+    decode_payload_layers_bounded(raw, false)
+}
+
+#[must_use]
+pub(crate) fn decode_payload_layers_fail_closed(
+    raw: &[u8],
+) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
+    decode_payload_layers_bounded(raw, true)
+}
+
+fn decode_payload_layers_bounded(
+    raw: &[u8],
+    probe_past_max_layers: bool,
+) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
     let mut budget = DecodeBudget::from_schema();
     if raw.len() > budget.remaining_bytes {
         return (0, Vec::new(), Some(DecodeStatus::LimitExceeded));
@@ -33,7 +47,19 @@ pub fn decode_payload_layers_checked(raw: &[u8]) -> (u8, Vec<Vec<u8>>, Option<De
                 variants.push(decoded.clone());
                 current = decoded;
             }
-            Ok(_) => break,
+            Ok(_) => return (layers, variants, None),
+            Err(status) => return (layers, variants, Some(status)),
+        }
+    }
+    if probe_past_max_layers {
+        match peel_one_layer(&current, &mut budget) {
+            Ok(Some(decoded)) if decoded != current => {
+                return (layers, variants, Some(DecodeStatus::LimitExceeded));
+            }
+            Ok(_) => {}
+            Err(DecodeStatus::LimitExceeded | DecodeStatus::Malformed) => {
+                return (layers, variants, Some(DecodeStatus::LimitExceeded));
+            }
             Err(status) => return (layers, variants, Some(status)),
         }
     }

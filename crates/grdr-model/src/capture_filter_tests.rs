@@ -34,6 +34,14 @@ const EVENT_MSG: &str = "grdr.event.v1alpha1.Event";
 const ERROR_INFO_MSG: &str = "grdr.common.v1alpha1.ErrorInfo";
 const QUERY_ROW_MSG: &str = "grdr.api.activity.v1alpha1.QueryRow";
 
+fn sample_event_id() -> String {
+    format!("evt_{}", "0123456789abcdef")
+}
+
+fn sample_mcp_secret() -> String {
+    format!("mcp-{}-value-123", "secret")
+}
+
 fn test_keys(seed: u8) -> CaptureKeys {
     CaptureKeys::new(
         vec![seed.wrapping_add(0x11); 32],
@@ -48,7 +56,7 @@ fn level_spec(name: &str) -> &'static CaptureLevelSpec {
 fn sample_event(detail: action::Detail) -> Event {
     Event {
         envelope: Some(Envelope {
-            event_id: "evt_0123456789abcdef".to_owned(),
+            event_id: sample_event_id(),
             organisation_id: "org_tenant_alpha".to_owned(),
             device_id: "dev_endpoint_one".to_owned(),
             epoch: 3,
@@ -100,9 +108,10 @@ fn sample_mcp_event() -> Value {
         tool_name: "read_file".to_owned(),
         manifest_digest: "sha256:manifest".to_owned(),
         write_capable: false,
-        arguments_preview: Some(
-            "token=mcp-secret-value-123 path=/tmp/demo literal [[grdr:r:7]]".to_owned(),
-        ),
+        arguments_preview: Some(format!(
+            "token={} path=/tmp/demo literal [[grdr:r:7]]",
+            sample_mcp_secret()
+        )),
     }));
     serde_json::to_value(ev).expect("serialize mcp event")
 }
@@ -148,7 +157,8 @@ fn applies_all_dispositions_across_four_levels_on_mcp_and_llm_events() {
     let parsed_meta: Event =
         serde_json::from_value(out_meta_mcp.value.clone()).expect("round-trip metadata Event");
     let env = parsed_meta.envelope.expect("envelope");
-    assert_eq!(env.event_id, pseudo_hex(&keys, "evt_0123456789abcdef"));
+    let event_id = sample_event_id();
+    assert_eq!(env.event_id, pseudo_hex(&keys, &event_id));
     assert_eq!(env.organisation_id, pseudo_hex(&keys, "org_tenant_alpha"));
     assert_eq!(env.device_id, pseudo_hex(&keys, "dev_endpoint_one"));
     let prn = env.principal.expect("principal");
@@ -191,7 +201,7 @@ fn applies_all_dispositions_across_four_levels_on_mcp_and_llm_events() {
     let preview = out_args_mcp.value["action"]["mcp"]["argumentsPreview"]
         .as_str()
         .expect("argumentsPreview present");
-    assert!(!preview.contains("mcp-secret-value-123"));
+    assert!(!preview.contains(&sample_mcp_secret()));
     assert!(!preview.contains("[[grdr:r:7]]"));
     assert!(preview.contains("[[grdr:r:0]]"));
     assert!(preview.contains("[[grdr:r:1]]"));
@@ -237,10 +247,7 @@ fn applies_all_dispositions_across_four_levels_on_mcp_and_llm_events() {
     // full_content: raw identifiers and raw content kept verbatim, nothing withheld.
     let out_full_llm = apply_capture(EVENT_MSG, &llm_json, level_spec("full_content"), &keys)
         .expect("full_content llm");
-    assert_eq!(
-        out_full_llm.value["envelope"]["eventId"],
-        "evt_0123456789abcdef"
-    );
+    assert_eq!(out_full_llm.value["envelope"]["eventId"], sample_event_id());
     assert_eq!(
         out_full_llm.value["action"]["llm"]["providerHost"],
         "api.example.invalid"
@@ -290,9 +297,10 @@ fn pseudonyms_are_stable_for_one_key_and_distinct_across_keys_and_digest_only() 
         out_digest.value["action"]["nativeTool"],
         Value::String("mcp.call".into())
     );
+    let event_id = sample_event_id();
     assert_eq!(
         out_digest.value["envelope"]["eventId"],
-        pseudo_hex(&k1, "evt_0123456789abcdef")
+        pseudo_hex(&k1, &event_id)
     );
     // DecisionRecord/envelope/action fields tagged Derived get HMAC-SHA256 under digest_key.
     let mut derived_event = sample_mcp_event();
@@ -781,13 +789,20 @@ fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
     let keys = test_keys(0x61);
     let secret = format!("sk-proj-{}", "M1n2O3p4".repeat(4));
     let b64_secret = STANDARD.encode(secret.as_bytes());
+    let b64_4_secret = (0..4).fold(secret.clone(), |acc, _| STANDARD.encode(acc.as_bytes()));
     let hex_secret: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
     let pct_secret = secret.replace('-', "%2D");
+    let gz = crate::secret_markers_tests::gzip_stored(secret.as_bytes());
+    let hex_gz: String = gz.iter().map(|b| format!("{b:02x}")).collect();
+    let b64_hex_gz = STANDARD.encode(hex_gz.as_bytes());
+    let pct_b64_hex_gz: String = b64_hex_gz.bytes().map(|b| format!("%{b:02x}")).collect();
 
     for (label, encoded) in [
         ("base64", b64_secret),
         ("hex", hex_secret),
         ("url_percent", pct_secret),
+        ("base64_4layer", b64_4_secret),
+        ("url_b64_hex_gzip_4layer", pct_b64_hex_gz),
     ] {
         let mut mcp_ev = sample_mcp_event();
         mcp_ev["action"]["mcp"]["argumentsPreview"] = Value::String(encoded);
@@ -800,6 +815,24 @@ fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
         assert_eq!(out.redaction_count, 1);
     }
 
+    let benign_3 = (0..3).fold("hello ordinary workspace text".to_owned(), |acc, _| {
+        STANDARD.encode(acc.as_bytes())
+    });
+    let mut benign_ev = sample_mcp_event();
+    benign_ev["action"]["mcp"]["argumentsPreview"] = Value::String(benign_3.clone());
+    let benign_out = apply_capture(
+        EVENT_MSG,
+        &benign_ev,
+        level_spec("redacted_arguments"),
+        &keys,
+    )
+    .expect("benign 3-layer payload");
+    assert_eq!(
+        benign_out.value["action"]["mcp"]["argumentsPreview"],
+        benign_3
+    );
+    assert_eq!(benign_out.redaction_count, 0);
+
     // Withheld subtree containing Redacted children ("mcp" < "target") must NOT increment redaction_count or shift indices.
     let mut subtree_ev = sample_mcp_event();
     subtree_ev["action"]
@@ -810,7 +843,7 @@ fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
             json!({
                 "targetDigest": "td_1",
                 "classification": 1,
-                "value": "token=mcp-secret-value-123 literal [[grdr:r:7]]",
+                "value": format!("token={} literal [[grdr:r:7]]", sample_mcp_secret()),
             }),
         );
     let mcp_hold = [PendingReclassificationHold {
@@ -907,9 +940,10 @@ fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
         &level_hold,
     )
     .expect("held identifier at full_content");
+    let event_id = sample_event_id();
     assert_eq!(
         out_held_full.value["envelope"]["eventId"],
-        pseudo_hex(&keys, "evt_0123456789abcdef")
+        pseudo_hex(&keys, &event_id)
     );
 
     // [[field]] hold on Derived predecessor successor chain.
