@@ -27,7 +27,10 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::dialect::escape_json;
 pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms};
-use crate::offline_spool_bucket::{prepare_or_fallback_spool_dir, user_pointer_state_dir};
+use crate::offline_spool_bucket::{
+    PreparedSpoolDir, prepare_or_fallback_spool_dir, user_pointer_state_dir,
+    write_cached_bucket_name,
+};
 
 const MAX_OFFLINE_REASON_LEN: usize = 96;
 const OFFLINE_LOCK_TIMEOUT: Duration = Duration::from_millis(50);
@@ -156,7 +159,7 @@ where
     let mut avoid_dir: Option<PathBuf> = None;
     for attempt in 0..total_attempts {
         let can_retry = protected && attempt.saturating_add(1) < total_attempts;
-        let (effective_dir, dir_handle) = match prepare_or_fallback_spool_dir(
+        let prepared: PreparedSpoolDir = match prepare_or_fallback_spool_dir(
             protected,
             spool_dir,
             pointer_dir,
@@ -169,17 +172,25 @@ where
             }
             Err(err) => return Err(err),
         };
-        drop(dir_handle);
-        let dropbox_dir = protected_dropbox_dir_for(protected, &effective_dir);
-        match writer(&effective_dir, dropbox_dir) {
-            Ok(outcome) => return Ok(outcome),
+        drop(prepared.handle);
+        let dropbox_dir = protected_dropbox_dir_for(protected, &prepared.dir);
+        match writer(&prepared.dir, dropbox_dir) {
+            Ok(outcome) => {
+                if let (Some(p_dir), Some(bucket_name)) = (
+                    pointer_dir,
+                    prepared.newly_allocated_fallback_name.as_deref(),
+                ) {
+                    let _ = write_cached_bucket_name(p_dir, bucket_name);
+                }
+                return Ok(outcome);
+            }
             Err(err) if can_retry && err.kind() == std::io::ErrorKind::NotFound => {
                 avoid_dir = None;
                 std::thread::yield_now();
                 continue;
             }
             Err(err) if can_retry && err.kind() == std::io::ErrorKind::PermissionDenied => {
-                avoid_dir = Some(effective_dir);
+                avoid_dir = Some(prepared.dir);
                 std::thread::yield_now();
                 continue;
             }
@@ -707,6 +718,74 @@ mod tests {
         .expect("retry write succeeds");
         assert_eq!(calls, 2);
         assert!(outcome.path.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failed_write_does_not_cache_dead_fallback_pointer() {
+        let base =
+            private_test_base().join(format!(".grdr-hook-dead-ptr-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let state_dir = base.join("prot-state");
+        let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+        let pointer_dir = base.join("user-pointer");
+        create_private_dir_all(&state_dir).expect("create state_dir");
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+
+        let principal = current_spool_principal_key().expect("principal");
+        let canonical = dropbox.join(&principal);
+        fs::write(&canonical, b"squatted").expect("squat canonical");
+
+        let entry = OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-dead-ptr",
+            target: "echo dead-ptr",
+            verdict: "allow",
+            reason: "reap-race",
+            ts_unix_ms: 350,
+        };
+        let cap_bytes = hook_offline_spool_cap_bytes().expect("cap");
+        let pointer_path = pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE);
+        let mut seen_dirs = Vec::new();
+        let mut calls = 0usize;
+        let outcome = enqueue_with_writer(true, &canonical, Some(&pointer_dir), 2, |dir, db| {
+            calls = calls.saturating_add(1);
+            seen_dirs.push(dir.to_path_buf());
+            assert!(
+                !pointer_path.exists(),
+                "fallback pointer must not be cached before write succeeds (attempt {calls})"
+            );
+            if calls == 1 {
+                let _ = fs::remove_dir_all(dir);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "simulated daemon reap before lock",
+                ));
+            }
+            write_to_prepared_dir(true, dir, db, cap_bytes, entry)
+        })
+        .expect("retry on second fallback bucket succeeds");
+
+        assert_eq!(calls, 2);
+        assert_eq!(seen_dirs.len(), 2);
+        let failed_bucket = &seen_dirs[0];
+        let surviving_bucket = outcome.path.parent().expect("surviving bucket parent");
+        assert_ne!(failed_bucket.as_path(), canonical.as_path());
+        assert_ne!(surviving_bucket, canonical.as_path());
+        assert_ne!(surviving_bucket, failed_bucket.as_path());
+
+        let failed_name = failed_bucket
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("failed bucket name");
+        let surviving_name = surviving_bucket
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("surviving bucket name");
+        let cached = fs::read_to_string(&pointer_path).expect("read cached pointer");
+        assert_eq!(cached.trim(), surviving_name);
+        assert_ne!(cached.trim(), failed_name);
+
         let _ = fs::remove_dir_all(&base);
     }
 

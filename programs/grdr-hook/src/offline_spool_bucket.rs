@@ -31,6 +31,12 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::offline_spool::{is_safe_non_temp_candidate, peer_to_io, unique_tmp_path};
 
+pub(crate) struct PreparedSpoolDir {
+    pub dir: PathBuf,
+    pub handle: File,
+    pub newly_allocated_fallback_name: Option<String>,
+}
+
 pub(crate) fn user_pointer_state_dir() -> Option<PathBuf> {
     resolve_user_pointer_state_dir(current_platform(), &DirEnv::from_process())
 }
@@ -67,7 +73,7 @@ pub(crate) fn prepare_or_fallback_spool_dir(
     spool_dir: &Path,
     pointer_dir: Option<&Path>,
     avoid_dir: Option<&Path>,
-) -> std::io::Result<(PathBuf, File)> {
+) -> std::io::Result<PreparedSpoolDir> {
     let dropbox_dir = protected_dropbox_dir_for(protected, spool_dir);
     let primary_result = if protected && avoid_dir == Some(spool_dir) {
         Err(PeerError::PathForeign)
@@ -75,7 +81,11 @@ pub(crate) fn prepare_or_fallback_spool_dir(
         prepare_hook_offline_spool_dir(protected, dropbox_dir, spool_dir)
     };
     match primary_result {
-        Ok(dir) => Ok((spool_dir.to_path_buf(), dir)),
+        Ok(handle) => Ok(PreparedSpoolDir {
+            dir: spool_dir.to_path_buf(),
+            handle,
+            newly_allocated_fallback_name: None,
+        }),
         Err(err @ (PeerError::PathForeign | PeerError::PathUnsafe(_))) if protected => {
             let Some(dropbox) = dropbox_dir.filter(|dir| *dir != spool_dir) else {
                 return Err(peer_to_io(err));
@@ -89,20 +99,25 @@ pub(crate) fn prepare_or_fallback_spool_dir(
                 let cached_dir = dropbox.join(&cached_name);
                 if cached_dir != spool_dir
                     && avoid_dir != Some(cached_dir.as_path())
-                    && let Ok(dir) =
+                    && let Ok(handle) =
                         prepare_hook_offline_spool_dir(true, Some(dropbox), &cached_dir)
                     && cached_bucket_entries_usable(&cached_dir, dropbox)
                 {
-                    return Ok((cached_dir, dir));
+                    return Ok(PreparedSpoolDir {
+                        dir: cached_dir,
+                        handle,
+                        newly_allocated_fallback_name: None,
+                    });
                 }
             }
 
-            let (bucket_name, bucket_dir, dir) =
+            let (bucket_name, bucket_dir, handle) =
                 allocate_protected_fallback_bucket_dir(dropbox, &principal).map_err(peer_to_io)?;
-            if let Some(p_dir) = pointer_dir {
-                let _ = write_cached_bucket_name(p_dir, &bucket_name);
-            }
-            Ok((bucket_dir, dir))
+            Ok(PreparedSpoolDir {
+                dir: bucket_dir,
+                handle,
+                newly_allocated_fallback_name: Some(bucket_name),
+            })
         }
         Err(err) => Err(peer_to_io(err)),
     }
@@ -171,7 +186,10 @@ fn read_cached_bucket_name(pointer_dir: &Path, expected_principal: &str) -> Opti
     Some(candidate.to_owned())
 }
 
-fn write_cached_bucket_name(pointer_dir: &Path, bucket_name: &str) -> std::io::Result<()> {
+pub(crate) fn write_cached_bucket_name(
+    pointer_dir: &Path,
+    bucket_name: &str,
+) -> std::io::Result<()> {
     if !is_safe_non_temp_candidate(pointer_dir) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
