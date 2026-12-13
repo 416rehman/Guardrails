@@ -17,6 +17,7 @@ const DATA_DIR_ENV: &str = "GRDR_DATA_DIR";
 const STATE_DIR_ENV: &str = "GRDR_STATE_DIR";
 const LINUX_PROTECTED_ROOT: &str = "/var/lib";
 const MACOS_PROTECTED_ROOT: &str = "/Library/Application Support";
+const MACOS_USER_REL: [&str; 2] = ["Library", "Application Support"];
 const WINDOWS_PROTECTED_ROOT: &str = r"C:\ProgramData";
 const WINDOWS_USER_LEAF: &str = "data";
 const UNIX_USER_ROOT: [&str; 2] = [".local", "state"];
@@ -144,7 +145,7 @@ fn user_data_dir(platform: PlatformKind, env: &DirEnv, names: &BrandDataDirs) ->
                 .or_else(|| env.program_data.clone())?;
             Some(root.join(&names.windows_data_dir).join(WINDOWS_USER_LEAF))
         }
-        PlatformKind::Linux | PlatformKind::MacOs => {
+        PlatformKind::Linux => {
             let [state_root, state_leaf] = UNIX_USER_ROOT;
             Some(
                 env.home
@@ -153,6 +154,16 @@ fn user_data_dir(platform: PlatformKind, env: &DirEnv, names: &BrandDataDirs) ->
                     .join(state_leaf)
                     .join(&names.namespace)
                     .join(UNIX_USER_LEAF),
+            )
+        }
+        PlatformKind::MacOs => {
+            let [lib_dir, support_dir] = MACOS_USER_REL;
+            Some(
+                env.home
+                    .as_ref()?
+                    .join(lib_dir)
+                    .join(support_dir)
+                    .join(&names.namespace),
             )
         }
     }
@@ -213,6 +224,12 @@ mod tests {
         let unix = resolve(Profile::User, PlatformKind::Linux, &env());
         assert_eq!(unix.data_dir, Path::new("/home/ada/.local/state/grdr/data"));
         assert_eq!(unix.state_dir, unix.data_dir.join("state"));
+        let mac = resolve(Profile::User, PlatformKind::MacOs, &env());
+        assert_eq!(
+            mac.data_dir,
+            Path::new("/home/ada/Library/Application Support/grdr")
+        );
+        assert_eq!(mac.state_dir, mac.data_dir.join("state"));
         let win = resolve(Profile::User, PlatformKind::Windows, &env());
         assert_eq!(
             win.data_dir,
