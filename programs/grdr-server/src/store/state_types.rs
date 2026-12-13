@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -11,9 +11,25 @@ use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, Device, Finding,
     Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
 };
+use grdr_ports::{ErasureReceipt, LakeManifest};
+#[cfg(test)]
+use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 
+use super::defaults_source::coded_store_io;
 use super::operator_ceiling::OperatorCeiling;
-use super::{surfaces_respond, surfaces_types, users};
+use super::persistence::EmbeddedStorage;
+use super::{AppState, surfaces_respond, surfaces_types, users};
+
+static BASELINE_RULE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let mut ids: BTreeSet<String> = grdr_model::eval::essentials_rules()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    if let Ok(pack) = grdr_core::policy::canonical_essentials_pack() {
+        ids.extend(pack.rules.into_iter().map(|r| r.id));
+    }
+    ids
+});
 
 /// Who created or last updated a policy rule, for Review Queue promotion separation (D-55).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +82,9 @@ pub struct StoreData {
     /// with tenant state.
     #[serde(skip)]
     pub operator_ceiling: OperatorCeiling,
+    /// Effective layered starting defaults (`contracts/defaults.toml`), never serialized with rows.
+    #[serde(skip, default = "super::defaults_source::default_store_defaults")]
+    pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,20 +146,54 @@ impl Default for StoreData {
             respond: surfaces_respond::RespondOperationsState::default(),
             detections: super::detection_packs::DetectionPacksState::default(),
             operator_ceiling: OperatorCeiling::default(),
+            defaults: super::defaults_source::default_store_defaults(),
         }
     }
 }
 
-static BASELINE_RULE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    let mut ids: BTreeSet<String> = grdr_model::eval::essentials_rules()
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    if let Ok(pack) = grdr_core::policy::canonical_essentials_pack() {
-        ids.extend(pack.rules.into_iter().map(|r| r.id));
+impl AppState {
+    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, grdr_model::CodedError> {
+        self.storage.as_deref().ok_or_else(|| coded_store_io(op))
     }
-    ids
-});
+
+    #[cfg(test)]
+    pub(crate) fn flush_lake(
+        &self,
+        now_ms: i64,
+    ) -> Result<LakeFlushResult, grdr_model::CodedError> {
+        self.disk_storage("Lake flush")?.flush_lake(now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compact_lake(
+        &self,
+        now_ms: i64,
+    ) -> Result<LakeCompactionResult, grdr_model::CodedError> {
+        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_lake(
+        &self,
+        query: &LakeQueryIr,
+    ) -> Result<LakeQueryResult, grdr_model::CodedError> {
+        self.disk_storage("Lake query")?.query_lake(query)
+    }
+
+    pub(crate) fn erase_lake_session(
+        &self,
+        root_session_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<ErasureReceipt, grdr_model::CodedError> {
+        self.disk_storage("Lake session erasure")?
+            .erase_lake_session(root_session_id, reason, now_ms)
+    }
+
+    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, grdr_model::CodedError> {
+        self.disk_storage("Lake manifest")?.lake_manifest()
+    }
+}
 
 pub(crate) fn resolve_rule_author(data: &StoreData, rule_id: &str) -> (String, Option<String>) {
     if let Some(entry) = data.rule_authors.get(rule_id) {

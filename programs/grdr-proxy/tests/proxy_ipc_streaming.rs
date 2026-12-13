@@ -368,8 +368,11 @@ async fn ipc_client_rejects_protected_overrides_and_evaluates_signed_floor() {
         dir.join("decide.sock").to_string_lossy().into_owned()
     };
     let srv_ep = live_ep.clone();
-    let srv_thread = std::thread::spawn(move || serve_one_decide_ipc(&srv_ep));
-    std::thread::sleep(Duration::from_millis(60));
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let srv_thread = std::thread::spawn(move || serve_one_decide_ipc(&srv_ep, ready_tx));
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("decide IPC test server failed before binding");
     let live_client =
         IpcProxyDecisionClient::new(Profile::User, Some(live_ep), None, Some(dir.clone()), 1_500)
             .unwrap();
@@ -382,7 +385,10 @@ async fn ipc_client_rejects_protected_overrides_and_evaluates_signed_floor() {
 }
 
 #[cfg(windows)]
-fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
+fn serve_one_decide_ipc(
+    pipe_name: &str,
+    ready_tx: std::sync::mpsc::SyncSender<()>,
+) -> Result<(), String> {
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
     use grdr_wire::messages::{DecideVerdictFrame, HandoverStage, WireVerdict};
@@ -394,6 +400,7 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
     // Pin pipe owner to current user SID so elevated admin tokens satisfy owner parity.
     let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
+    let _ = ready_tx.send(());
     let stream = acc
         .accept(Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
@@ -471,7 +478,10 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
+fn serve_one_decide_ipc(
+    sock_path: &str,
+    ready_tx: std::sync::mpsc::SyncSender<()>,
+) -> Result<(), String> {
     use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
@@ -487,6 +497,7 @@ fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
         0o600,
     )
     .map_err(|e| e.to_string())?;
+    let _ = ready_tx.send(());
     let clock = SystemClock::new();
     let link = acc
         .accept(

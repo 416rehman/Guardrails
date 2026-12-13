@@ -236,6 +236,8 @@ message RetentionStateSummary {
   repeated string legal_basis = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Field conflict_note.
   string conflict_note = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective organisation capture level ceiling.
+  string capture_level = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -416,6 +418,10 @@ message GetComplianceWorkspaceResponse {
   FirstRunState first_run = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Field revision.
   grdr.common.v1alpha1.RevisionMeta revision = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Allowed configuration option catalogues served from defaults.toml.
+  grdr.common.v1alpha1.ConfigSchemaOptions config_options = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective setting values annotated with their configuration source layer.
+  repeated grdr.common.v1alpha1.SettingValueSource setting_sources = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -436,6 +442,8 @@ message UpdateCompliancePolicyRequest {
 message UpdateCompliancePolicyResponse {
   // Field retention.
   RetentionStateSummary retention = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Updated setting values annotated with their configuration source layer.
+  repeated grdr.common.v1alpha1.SettingValueSource setting_sources = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

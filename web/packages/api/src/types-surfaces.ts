@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import type { Mode, SetupStep, Verdict } from "./types";
 
 export interface WhyExplanation {
@@ -81,6 +84,30 @@ export interface ComplianceEvidenceEntry {
   signature_status: string;
 }
 
+export type DefaultsLayerSource = "shipped" | "distribution" | "organisation" | "install";
+
+export interface ConfigOption {
+  value: string;
+  label: string;
+}
+
+export interface SettingValueSource {
+  key: string;
+  value: string;
+  source: DefaultsLayerSource | string;
+}
+
+export interface ConfigSchemaOptions {
+  install_profiles: ConfigOption[];
+  capture_levels: ConfigOption[];
+  operator_capture_levels: ConfigOption[];
+  privacy_profiles: ConfigOption[];
+  retention_presets: ConfigOption[];
+  release_channels: ConfigOption[];
+  residency_zones: ConfigOption[];
+  deployment_key_profiles: ConfigOption[];
+}
+
 export interface RetentionStateSummary {
   organisation: string;
   privacy_profile: "standard" | "works-council";
@@ -93,6 +120,7 @@ export interface RetentionStateSummary {
   backup_days_max: number;
   legal_basis: string[];
   conflict_note: string;
+  capture_level?: string;
 }
 
 export interface LegalHoldEntry {
@@ -183,6 +211,8 @@ export interface ComplianceWorkspaceResponse {
   disclosures: DisclosureLedgerEntry[];
   disclosure_metrics: DisclosureMetrics;
   first_run: FirstRunState;
+  config_options?: ConfigSchemaOptions;
+  setting_sources?: SettingValueSource[];
 }
 
 export interface ComplianceExportArtifact {
@@ -320,4 +350,7 @@ export interface OperatorStateResponse {
   overall_compatible: boolean;
   targets: TargetHealthEntry[];
   drills: BackupDrillRecord[];
+  config_options?: ConfigSchemaOptions;
+  default_residency_zone?: string;
+  setting_sources?: SettingValueSource[];
 }

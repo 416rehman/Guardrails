@@ -10,6 +10,7 @@ mod reduce;
 mod route_id;
 mod screen_route;
 pub mod sync;
+mod sync_defaults;
 mod sync_project;
 mod types;
 
@@ -28,8 +29,9 @@ pub use reduce::{WATCH_ONLY_PRESET_ID, reduce, rollback_failed_effect};
 pub use route_id::{Renderer as RouteRenderer, RouteId};
 pub use sync::{
     LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveSyncInput, build_offline_vm,
-    hydrate_from_live, resolve_agent_icon_key,
+    hydrate_from_live,
 };
+pub use sync_defaults::resolve_agent_icon_key;
 pub use sync_project::{
     LiveReceiptInput, NotificationCandidate, coalesce_notifications, local_day, pack_display_name,
 };
