@@ -327,7 +327,7 @@ impl AppState {
     }
 
     #[cfg(any(test, feature = "demo-seed"))]
-    pub(super) fn seed_demo_credentials(&self, devices: &[Device]) -> Result<(), CodedError> {
+    pub(crate) fn seed_demo_credentials(&self, devices: &[Device]) -> Result<(), CodedError> {
         use grdr_crypto::SigningKeypair;
         use grdr_model::{TrustedKeyInfo, error::CODE_STORE_IO};
 
