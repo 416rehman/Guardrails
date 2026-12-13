@@ -20,6 +20,7 @@ pub(crate) const MODEL_KEYS: &[&str] = &[
     "artifact_risk_flags",
     "key_purposes",
     "server_tls_pins",
+    "attempt_workload_field_bytes",
 ];
 
 /// Bounds enforced by `grdr-model` when converting API and proto messages.
@@ -40,6 +41,8 @@ pub struct ModelRepeatedItemLimits {
     pub artifact_risk_flags: u64,
     pub key_purposes: u64,
     pub server_tls_pins: u64,
+    /// Bytes of each field of an attempt's Kubernetes workload identity.
+    pub attempt_workload_field_bytes: u64,
 }
 
 pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, LimitsError> {
@@ -55,6 +58,7 @@ pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, Limi
             artifact_risk_flags: req_u64(sections, s, "artifact_risk_flags")?,
             key_purposes: req_u64(sections, s, "key_purposes")?,
             server_tls_pins: req_u64(sections, s, "server_tls_pins")?,
+            attempt_workload_field_bytes: req_u64(sections, s, "attempt_workload_field_bytes")?,
         },
     })
 }
@@ -89,6 +93,10 @@ pub(crate) fn validate_model(model: &ModelLimits) -> Result<(), LimitsError> {
             "model.max_repeated_items.server_tls_pins",
             m.server_tls_pins,
         ),
+        (
+            "model.max_repeated_items.attempt_workload_field_bytes",
+            m.attempt_workload_field_bytes,
+        ),
     ] {
         ensure_positive_u64(key, value)?;
     }
@@ -118,6 +126,7 @@ mod tests {
             |l: &mut LimitsConfig| l.model.max_repeated_items.artifact_risk_flags = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.key_purposes = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.server_tls_pins = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.attempt_workload_field_bytes = 0,
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);

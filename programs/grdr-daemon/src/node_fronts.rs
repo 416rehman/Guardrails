@@ -22,7 +22,7 @@ impl DaemonOpenDecider {
 impl OpenDecider for DaemonOpenDecider {
     fn decide_open(&self, request: OpenDecisionRequest<'_>) -> Result<bool, String> {
         let frame = decide_open_frame(request);
-        let verdict = self.state.decide_sensor_request(&frame)?;
+        let verdict = self.state.decide_sensor_request(&frame, None)?;
         Ok(verdict.verdict == WireVerdict::Allow as i32)
     }
 }
