@@ -30,6 +30,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
     crate::limits_model::validate_model(&cfg.model)?;
+    crate::limits_docs::validate_docs(&cfg.docs)?;
     Ok(())
 }
 
@@ -122,10 +123,6 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         (
             "server.relational.set_transaction_life_ms",
             s.relational.set_transaction_life_ms,
-        ),
-        (
-            "server.tenancy.structural_default_retention_days",
-            u64::from(s.tenancy.structural_default_retention_days),
         ),
         (
             "server.lake.row_group_max_rows",

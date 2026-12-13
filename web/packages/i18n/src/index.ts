@@ -2,8 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import {
+  BRAND_DOCS_HOST,
+  BRAND_DOCS_URL,
   BRAND_NAME,
   BRAND_SHORT_NAME,
+  BRAND_SOURCE_URL,
   HARNESS_CATALOG_ICONS,
   ICON_REGISTRY,
   INTERFACE_LIMITS,
@@ -31,8 +34,11 @@ import {
 import { capitalizeLabel, resolveOsCatalogEntry } from "./present";
 
 export {
+  BRAND_DOCS_HOST,
+  BRAND_DOCS_URL,
   BRAND_NAME,
   BRAND_SHORT_NAME,
+  BRAND_SOURCE_URL,
   HARNESS_CATALOG_ICONS,
   ICON_REGISTRY,
   INTERFACE_LIMITS,

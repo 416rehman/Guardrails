@@ -4,9 +4,10 @@
 
 use core::str;
 
+use crate::agent_names::agent_matches;
 use crate::{
-    FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict, contains_norm_icase,
-    eq_ascii_icase, starts_with_norm_icase,
+    FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict, starts_with_norm_icase,
+    target_matches_contain_needle,
 };
 
 pub const BINARY_HEADER_LEN: usize = 32;
@@ -216,18 +217,18 @@ impl<'a> BinaryFloorTable<'a> {
             {
                 continue;
             }
+            let (Ok(rule_id), Ok(reason)) = (
+                self.read_str(rule.rule_id_off, rule.rule_id_len),
+                self.read_str(rule.reason_off, rule.reason_len),
+            ) else {
+                return Some(corrupt_fail_closed_hit());
+            };
             let total_matchers =
                 usize::from(rule.prefix_count).saturating_add(usize::from(rule.contain_count));
             let matched = total_matchers == 0
                 || self.matches_prefixes(&rule, target)
-                || self.matches_contains(&rule, target);
+                || self.matches_contains(&rule, rule_id, target);
             if matched {
-                let (Ok(rule_id), Ok(reason)) = (
-                    self.read_str(rule.rule_id_off, rule.rule_id_len),
-                    self.read_str(rule.reason_off, rule.reason_len),
-                ) else {
-                    return Some(corrupt_fail_closed_hit());
-                };
                 let candidate = BinaryFloorHit {
                     rule_id,
                     reason,
@@ -349,7 +350,7 @@ impl<'a> BinaryFloorTable<'a> {
         let end = start.saturating_add(usize::from(rule.agent_count));
         (start..end).any(|idx| {
             self.read_slice_str(idx)
-                .is_ok_and(|a| eq_ascii_icase(a, agent))
+                .is_ok_and(|a| agent_matches(a, agent))
         })
     }
 
@@ -362,14 +363,14 @@ impl<'a> BinaryFloorTable<'a> {
         })
     }
 
-    fn matches_contains(&self, rule: &DecodedRule, target: &str) -> bool {
+    fn matches_contains(&self, rule: &DecodedRule, rule_id: &str, target: &str) -> bool {
         let start = usize::from(rule.slice_start)
             .saturating_add(usize::from(rule.agent_count))
             .saturating_add(usize::from(rule.prefix_count));
         let end = start.saturating_add(usize::from(rule.contain_count));
         (start..end).any(|idx| {
             self.read_slice_str(idx)
-                .is_ok_and(|n| !n.is_empty() && contains_norm_icase(target, n))
+                .is_ok_and(|n| !n.is_empty() && target_matches_contain_needle(rule_id, target, n))
         })
     }
 }

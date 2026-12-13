@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentManifest, AgentRoutes, HookSpec, validate_slug_id,
+    AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
+    HookSpec, MacosSandbox, validate_slug_id,
 };
 
 const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -345,6 +346,9 @@ fn manifest_from_imported(
         vendor: vendor.into(),
         kind: "coding-agent".into(),
         catalogue_tier: "B".into(),
+        support_tier: AgentSupportTier::Tier2,
+        icon: AgentIcon::default(),
+        macos_sandbox: MacosSandbox::default(),
         surfaces: vec!["cli".into()],
         declared_action_classes: vec!["exec".into(), "file.read".into()],
         containment_default: "watch".into(),
