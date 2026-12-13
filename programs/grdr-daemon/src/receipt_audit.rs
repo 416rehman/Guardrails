@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
+    ActionClass, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
     sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};

@@ -291,7 +291,7 @@ pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
     parse_mediated_proxy_attempt(req).is_some()
 }
 
-pub(crate) fn proxy_payload_is_claimed(req: &DecideRequestFrame) -> bool {
+fn proxy_payload_is_claimed(req: &DecideRequestFrame) -> bool {
     parse_proxy_attempt_with_provenance(req, ProvenanceSource::Claimed).is_some()
 }
 

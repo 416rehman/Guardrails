@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, InstallProfile,
-    KeyPurpose, KillScope, KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
+    ActionAttempt, ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KeyPurpose,
+    KillScope, KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
 use jiff::Timestamp;
@@ -523,7 +523,7 @@ mod tests {
         Mode, PolicyPack, PolicyRule, ProvenanceSource, RuleMatch, SigningKeypairExt as _,
     };
     use grdr_wire::approval::{ApprovalStatement, StepUpNote};
-    use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
+    use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
     use jiff::{SignedDuration, Timestamp};
 
     use super::*;

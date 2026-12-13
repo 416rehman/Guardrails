@@ -12,8 +12,7 @@ use grdr_wire::messages::{
 use crate::decision_outcome::{EngineMiss, resolve_outcome};
 pub(crate) use crate::decision_outcome::{
     effective_control_point, extract_trusted_proxy_attributes, origin_may_spend_grants,
-    proxy_payload_is_claimed, proxy_payload_is_mediated, validate_control_point_for_origin,
-    verified_provenance_for_request,
+    proxy_payload_is_mediated, validate_control_point_for_origin, verified_provenance_for_request,
 };
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
