@@ -20,7 +20,7 @@ const LOCK_FILE: &str = "daemon.lock";
 /// Held until dropped.
 #[derive(Debug)]
 pub(crate) struct DataDirLock {
-    _file: File,
+    file: File,
 }
 
 #[derive(Debug)]
@@ -35,6 +35,16 @@ impl std::fmt::Display for DataDirLockError {
         match self {
             Self::Held => f.write_str("another grdr-daemon process is using this data directory"),
             Self::Io(detail) => f.write_str(detail),
+        }
+    }
+}
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        // Explicit unlock releases the open-file-description lock immediately even if a sibling
+        // thread is between fork or posix_spawn and CLOEXEC close in a child process.
+        if let Err(err) = self.file.unlock() {
+            tracing::warn!(error = %err, "release daemon data directory lock");
         }
     }
 }
@@ -54,7 +64,7 @@ pub(crate) fn lock_data_dir(
         DataDirLockError::Io(format!("trust check {}: {err}", redact_path_label(&path)))
     })?;
     match file.try_lock() {
-        Ok(()) => Ok(DataDirLock { _file: file }),
+        Ok(()) => Ok(DataDirLock { file }),
         Err(TryLockError::WouldBlock) => Err(DataDirLockError::Held),
         Err(TryLockError::Error(err)) => Err(DataDirLockError::Io(format!(
             "lock {}: {err}",
@@ -80,6 +90,28 @@ mod tests {
             Err(DataDirLockError::Held)
         ));
         drop(first);
+        assert!(lock_data_dir(&dir, DirTrust::UserOwned).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_unlocks_even_when_a_cloned_fd_remains_open() {
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-data-dir-lock-dup-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = lock_data_dir(&dir, DirTrust::UserOwned).unwrap();
+        let dup = first.file.try_clone().unwrap();
+        drop(first);
+
+        let second = lock_data_dir(&dir, DirTrust::UserOwned).unwrap();
+        drop(dup);
+        assert!(matches!(
+            lock_data_dir(&dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Held)
+        ));
+        drop(second);
         assert!(lock_data_dir(&dir, DirTrust::UserOwned).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }

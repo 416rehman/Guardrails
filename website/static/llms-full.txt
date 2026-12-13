@@ -1220,7 +1220,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict` and run `grdr doctor`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:5eee079f172523ddaf8e6381d41ac2f2ffd676d14ccbe13717e4c595e44c05a6 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:19f7d77ee2d7a8fcb855289b20601fc8132f8fd5cde32f1311cf90b8a8a87799 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1242,7 +1242,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (679 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (680 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1826,6 +1826,7 @@ Generated automatically from `contracts/codes/registry.toml` (679 registered cod
 | `GRDR-TOKEN-0001` | `grdr-ports` | `crates/grdr-ports/src/token_use.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-TRAY-0003` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
 | `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
 | `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |
