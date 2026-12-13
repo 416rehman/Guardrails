@@ -70,6 +70,7 @@ fn reg_session(token: String, session_id: &str) -> SessionRegistration {
         lifecycle: AgentLifecycle::Active,
         expected_phantom_tokens: BTreeMap::new(),
         routes: BTreeMap::new(),
+        session_owner: None,
     }
 }
 

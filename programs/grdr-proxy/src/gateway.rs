@@ -29,7 +29,7 @@ use crate::gateway_manifest::{
 use crate::router::ProxyGatewayState;
 use crate::router_http::denial_403;
 use crate::sr39::validate_sr39_headers;
-use crate::{ProxyDecisionClient, ProxyError};
+use crate::{ProxyDecisionClient, ProxyError, SessionPrincipal};
 
 pub fn build_gateway_router<C: ProxyDecisionClient + 'static>(
     state: Arc<ProxyGatewayState<C>>,
@@ -204,13 +204,15 @@ async fn evaluate_gateway_endpoint<C: ProxyDecisionClient + 'static>(
         }
     };
 
-    evaluate_normalized_gateway_request(state, &headers, &mut req).await
+    evaluate_normalized_gateway_request(state, &headers, &mut req, caller.session_owner.as_ref())
+        .await
 }
 
 async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
     state: Arc<ProxyGatewayState<C>>,
     headers: &HeaderMap,
     req: &mut NormalizedGatewayRequest,
+    session_owner: Option<&SessionPrincipal>,
 ) -> Response {
     let adapter_id = req.adapter_id.clone();
     let on_failure = req.on_failure;
@@ -311,7 +313,11 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
             provenance: ProvenanceSource::Mediated,
             ..Default::default()
         };
-        match state.decision_client.decide(&ui_attempt).await {
+        match state
+            .decision_client
+            .decide_with_owner(&ui_attempt, session_owner)
+            .await
+        {
             Ok(ui_rcpt) if ui_rcpt.verdict == Verdict::Allow => {}
             Ok(ui_rcpt) => {
                 record_assurance(&state, &adapter_id, on_failure, true, false).await;
@@ -358,7 +364,11 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
         ..Default::default()
     };
 
-    match state.decision_client.decide(&attempt).await {
+    match state
+        .decision_client
+        .decide_with_owner(&attempt, session_owner)
+        .await
+    {
         Ok(receipt) => {
             let (mut final_verdict, sig_override) =
                 resolve_sigv4_verdict(sigv4.as_ref(), receipt.verdict);
