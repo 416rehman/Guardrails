@@ -70,7 +70,7 @@ impl HookDialect {
 
     #[must_use]
     pub fn as_agent_str(self) -> &'static str {
-        self.0.agent_id
+        self.0.id
     }
 
     #[must_use]

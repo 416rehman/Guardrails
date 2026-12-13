@@ -212,6 +212,21 @@ pub(crate) fn yaml_req_u32(val: &YamlValue, key: &str, ctx: &str) -> Result<u32,
     })
 }
 
+pub(crate) fn yaml_opt_u32(
+    val: &YamlValue,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<u32>, ComplyError> {
+    let Some(raw) = val.get(key).and_then(YamlValue::as_i64) else {
+        return Ok(None);
+    };
+    u32::try_from(raw)
+        .map(Some)
+        .map_err(|_| ComplyError::Serialization {
+            detail: format!("integer `{key}` out of u32 range in {ctx}"),
+        })
+}
+
 pub(crate) fn yaml_req_bool(val: &YamlValue, key: &str, ctx: &str) -> Result<bool, ComplyError> {
     val.get(key)
         .and_then(YamlValue::as_bool)

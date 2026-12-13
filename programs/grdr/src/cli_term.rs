@@ -30,6 +30,19 @@ pub enum CallerOrigin {
     AgentLineage,
 }
 
+#[derive(Clone, Debug)]
+pub struct TermKit {
+    pub color: bool,
+}
+
+/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
+/// did not apply the mode asked for.
+#[derive(Debug)]
+pub enum ModeApplyError {
+    Unreachable(String),
+    Refused(String),
+}
+
 impl CallerOrigin {
     /// Who is calling, by the one shared agent-lineage rule.
     #[must_use]
@@ -40,11 +53,6 @@ impl CallerOrigin {
             Self::HumanTerminal
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct TermKit {
-    pub color: bool,
 }
 
 impl ExitStatusCode {
@@ -112,8 +120,7 @@ fn trusted_protected_dir_exists(path: &Path) -> bool {
 pub fn resolve_sibling_binary(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("failed locating current grdr executable: {e}"))?;
-    let parent = exe
-        .parent()
+    let parent = crate::version_install::canonical_exe_bin_dir(&exe)
         .ok_or_else(|| "missing executable parent directory".to_owned())?;
     let file_name = if cfg!(windows) {
         format!("{name}.exe")
@@ -181,14 +188,6 @@ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
         InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
         InstallProfile::User => grdr_wire::peer_auth::Profile::User,
     }
-}
-
-/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
-/// did not apply the mode asked for.
-#[derive(Debug)]
-pub enum ModeApplyError {
-    Unreachable(String),
-    Refused(String),
 }
 
 /// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The
@@ -259,11 +258,7 @@ pub fn send_daemon_ipc(
 
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()
@@ -333,11 +328,11 @@ pub fn send_daemon_ipc(
     };
 
     #[cfg(windows)]
-    let service_names = grdr_schema::brand::windows_service_names().map_err(|e| e.to_string())?;
+    let scm_names = crate::brand::brand_paths()?.scm_service_names;
     #[cfg(windows)]
-    let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&service_refs);
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| format!("daemon offline: {e}"))?;
@@ -358,7 +353,7 @@ pub fn send_daemon_ipc(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &service_refs,
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| format!("read Windows peer claims: {e}"))?;
@@ -443,14 +438,18 @@ pub fn send_daemon_ipc(
 pub fn detect_install_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        let Ok(service_names) = grdr_schema::brand::windows_service_names() else {
+        let Ok(paths) = crate::brand::brand_paths() else {
             return InstallProfile::Protected;
         };
-        let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
-        if grdr_peer_os::win_peer::probe_scm_services(&service_refs)
+        let Some(dirs) = grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
+        else {
+            return InstallProfile::Protected;
+        };
+        let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
             .into_iter()
             .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
+            || trusted_protected_dir_exists(&dirs.data_dir)
         {
             return InstallProfile::Protected;
         }

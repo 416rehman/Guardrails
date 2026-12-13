@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod catalogue_icons;
 pub mod emit_brand;
+pub mod emit_catalogue;
+mod emit_catalogue_rust;
 pub mod emit_contracts;
 pub mod emit_i18n;
 pub mod emit_routes_rust;
@@ -28,6 +31,7 @@ use crate::emit_brand::{
     BRAND_ASSETS_JSON_PATH, BRAND_LITERALS_JSON_PATH, WEB_BRAND_ASSETS_PATH,
     render_brand_assets_json, render_brand_literals_json, render_web_brand_assets_ts,
 };
+use crate::emit_catalogue::{CATALOGUE_GENERATED_PATHS, render_catalogue_artifacts};
 use crate::emit_contracts::{
     render_ansi_palette_json, render_cli_json, render_email_tokens_css, render_notifications_json,
     render_routes_json, render_rune_theme_json, render_shortcuts_json,
@@ -122,6 +126,7 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
         },
     ];
     let mut generated: Vec<&str> = artifacts.iter().map(|a| a.relative_path).collect();
+    generated.extend_from_slice(CATALOGUE_GENERATED_PATHS);
     generated.push(BRAND_LITERALS_JSON_PATH);
     let literals = render_brand_literals_json(bundle, &generated)?;
     artifacts.push(GeneratedArtifact {
@@ -134,7 +139,8 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
 /// Runs generation (`RunMode::Write`) or drift verification (`RunMode::Check`) at `repo_root`.
 pub fn run(repo_root: &Path, mode: RunMode) -> Result<Vec<PathBuf>, GenError> {
     let bundle = load_interface_bundle(repo_root)?;
-    let artifacts = render_artifacts(&bundle)?;
+    let mut artifacts = render_artifacts(&bundle)?;
+    artifacts.extend(render_catalogue_artifacts(repo_root, &bundle)?);
     let paths = write_or_check(repo_root, mode, artifacts)?;
     let literals = scan_repo(repo_root, &bundle.routes)?;
     if literals.is_empty() {

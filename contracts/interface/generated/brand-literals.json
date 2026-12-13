@@ -167,6 +167,20 @@
     "contracts/interface/generated/ansi-palette.json",
     "contracts/interface/generated/email-tokens.css",
     "contracts/interface/generated/brand-assets.json",
+    "packs/agents/lists/agent-control-files.yaml",
+    "packs/lists/l0-agent-images.yaml",
+    "crates/grdr-model/src/catalogue_generated.rs",
+    "crates/grdr-fastpath/src/catalogue_generated.rs",
+    "crates/grdr-sandbox-engine/src/catalogue_env_markers.rs",
+    "crates/grdr-sensor-macos/src/catalogue_generated.rs",
+    "crates/grdr-wasm/manifests/essentials-pack.json",
+    "contracts/interface/generated/agent-support.json",
+    "packs/l0/compiled-kql.kql",
+    "packs/l0/compiled-logscale.logscale",
+    "packs/l0/compiled-eql.eql",
+    "packs/l0/compiled-xql.xql",
+    "packs/l0/compiled-spl.spl",
+    "packs/l0/portable-rules.yaml",
     "contracts/interface/generated/brand-literals.json"
   ]
 }

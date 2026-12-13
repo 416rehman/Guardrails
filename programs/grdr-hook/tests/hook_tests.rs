@@ -743,8 +743,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
             use grdr_ipc_os::windows_pipe_server::{
                 WindowsNamedPipeAcceptor, WindowsServerPipeStream,
             };
-            let sid = grdr_peer_os::win_peer::current_process_sid()?;
-            let sddl = format!("O:{sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
+            let owner_sid = grdr_peer_os::win_peer::current_process_sid()?;
+            let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
             let pipe_name = format!(r"\\.\pipe\grdr-user-hkipc-{}-{idx}", std::process::id());
             let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl)?;
             let handle = std::thread::spawn(move || -> Result<(), String> {
@@ -1289,15 +1289,44 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
     );
 
     let reg = DialectRegistry::embedded();
-    let gemini = reg.resolve("antigravity").expect("alias resolves");
-    assert_eq!(gemini.id, "gemini");
+    let gemini = reg.resolve("gemini").expect("alias resolves");
+    assert_eq!(gemini.id, "gemini-cli");
     assert_eq!(gemini.response_format, ResponseEnvelope::DecisionReason);
+    let agy = reg.resolve("agy").expect("alias resolves");
+    assert_eq!(agy.id, "antigravity");
+    let copilot = reg
+        .resolve("copilot-cli")
+        .expect("catalogue alias resolves");
+    assert_eq!(copilot.id, "github-copilot");
     assert!(reg.resolve("roo-code").is_none(), "no format declared");
     assert!(reg.resolve("auto").is_none());
     assert!(reg.infer("NoSuchEvent", "no_such_tool", "").is_none());
     assert_eq!(
         reg.infer("BeforeTool", "", "").map(|d| d.id),
-        Some("gemini")
+        Some("gemini-cli")
+    );
+    assert_eq!(
+        reg.infer("TaskStart", "", "").map(|d| d.id),
+        Some("cline"),
+        "unique all_events fallback should attribute TaskStart without session key"
+    );
+    assert_eq!(
+        reg.infer("afterShellExecution", "", "").map(|d| d.id),
+        Some("cursor"),
+        "unique all_events fallback should attribute afterShellExecution without session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "").is_none(),
+        "shared PreToolUse must stay unattributed without dialect session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "sessionId").is_none(),
+        "generic sessionId must not break tie on shared PreToolUse"
+    );
+    assert!(
+        reg.unformatted_supported_events.contains(&"PreToolUse")
+            && reg.unformatted_supported_events.contains(&"PostToolUse"),
+        "unformatted hook-supported agents should contribute supported events"
     );
 
     let dialect_retry_token = format!("rty_{:032x}", 5u128);
@@ -1665,6 +1694,69 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
     );
     assert!(err.is_err());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn oversized_bash_command_is_blocked_whole_without_floor_fallback() {
+    let res = run_oversized_request_check();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_oversized_request_check() -> Result<(), Box<dyn Error>> {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let state_dir = temp_state_dir("oversized")?;
+    // A floor that would allow the command, so an answer from it would show as Allow.
+    write_test_floor(
+        &state_dir,
+        vec![FloorRuleRecord {
+            action_class: FastActionClass::Exec,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "FLOOR-RM-RF".into(),
+            pattern: "rm -rf /".into(),
+            agents: Vec::new(),
+        }],
+        None,
+    )?;
+    let missing_sock_buf;
+    let missing_sock: &str = if cfg!(windows) {
+        r"\.\pipe\grdr-nonexistent-oversized-pipe-9999"
+    } else {
+        missing_sock_buf = state_dir.join("no.sock").to_string_lossy().into_owned();
+        &missing_sock_buf
+    };
+    let field_max = grdr_wire::limits::embedded_limits()?.decide_field_max_bytes;
+    let command = format!("echo {}", "a".repeat(field_max));
+    let stdin = format!(
+        r#"{{"session_id":"s-oversized","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#
+    );
+    let out = run_hook_with_stdin(
+        exe,
+        &["--agent", "claude", "--socket", missing_sock, "--state-dir"],
+        &state_dir,
+        stdin.as_bytes(),
+    )?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if out.status.code() != Some(2) || !stdout.contains("\"permissionDecision\":\"deny\"") {
+        return Err(format!(
+            "expected a deny with exit 2, got {:?}: {stdout}",
+            out.status.code()
+        )
+        .into());
+    }
+    if !stdout.contains("GRDR-HOOK-0008") || stdout.contains("aaaaaaaa") {
+        return Err(format!("expected a coded reason without the command: {stdout}").into());
+    }
+    let spool = fs::read_to_string(state_dir.join("hook-offline-spool.jsonl"))?;
+    if !spool.contains("\"verdict\":\"block\"")
+        || !spool.contains("GRDR-HOOK-0008")
+        || spool.contains("floor")
+        || spool.contains("aaaa")
+    {
+        return Err(format!("expected a fail-closed record, not a floor answer: {spool}").into());
+    }
+    let _ = fs::remove_dir_all(&state_dir);
+    Ok(())
 }
 
 #[test]

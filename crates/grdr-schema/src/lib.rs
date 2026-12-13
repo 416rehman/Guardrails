@@ -7,11 +7,15 @@ pub mod capture;
 #[cfg(feature = "cedar")]
 pub mod cedar;
 pub mod codes;
+pub mod defaults;
+mod defaults_parse;
+pub mod defaults_types;
 pub mod json_scan;
 pub mod limits;
 mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;
+mod limits_docs;
 mod limits_egress;
 mod limits_federation;
 mod limits_hook;
@@ -38,6 +42,7 @@ mod limits_validate_windows;
 pub mod privacy;
 pub mod registry;
 pub mod special_actions;
+pub mod windows_services;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -50,6 +55,10 @@ pub use brand::{
     is_valid_brand_domain, is_valid_brand_namespace, schema_base_uri,
 };
 pub use privacy::{AuditLane, CommitmentClass, ContentKind, DataClass, FiveWayCommitments};
+pub use windows_services::{
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
+    WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
+};
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 

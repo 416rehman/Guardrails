@@ -61,7 +61,7 @@ pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     };
     #[cfg(windows)]
     {
-        let Ok(names) = grdr_schema::brand::windows_service_names() else {
+        let Ok(names) = grdr_wire::windows_identity::declared_scm_probe_names() else {
             return Profile::Protected;
         };
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -165,8 +165,8 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let scm_names = grdr_schema::brand::windows_service_names()
-        .map_err(|e| TrayError::DaemonIpc(e.to_string()))?;
+    let scm_names =
+        grdr_wire::windows_identity::declared_scm_probe_names().map_err(TrayError::DaemonIpc)?;
     #[cfg(windows)]
     let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
     #[cfg(windows)]
@@ -349,11 +349,8 @@ fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, TrayError>
 fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, TrayError> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()
+            .map_err(TrayError::DaemonIpc)?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()

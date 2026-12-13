@@ -346,3 +346,27 @@ fn the_status_line_names_the_state_once() {
     let status = &menu.first().expect("status").label;
     assert_eq!(status.matches(&state).count(), 1);
 }
+
+#[test]
+fn macos_autostart_spec_uses_brand_agent_label() {
+    let brand = grdr_schema::brand::embedded().expect("embedded brand");
+    let agent_label = &brand.os_identity.macos_agent_label;
+    let spec = grdr_tray::shell::autostart_spec_for_platform("/usr/local/bin/grdr-tray", "macos")
+        .expect("macos autostart spec");
+    assert_eq!(
+        spec.path_hint,
+        format!("~/Library/LaunchAgents/{agent_label}.plist")
+    );
+    assert!(
+        spec.payload
+            .contains(&format!("<key>Label</key><string>{agent_label}</string>")),
+        "expected brand label `{agent_label}` in plist payload: {}",
+        spec.payload
+    );
+    let legacy_agent_prefix = ["io", "guardrails"].join(".");
+    assert!(
+        !spec.path_hint.contains(&legacy_agent_prefix)
+            && !spec.payload.contains(&legacy_agent_prefix),
+        "unexpected non-brand legacy agent prefix `{legacy_agent_prefix}` in macOS autostart spec"
+    );
+}

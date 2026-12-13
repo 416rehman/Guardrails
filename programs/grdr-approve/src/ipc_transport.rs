@@ -45,14 +45,17 @@ pub fn detect_active_profile(explicit: Option<Profile>) -> Profile {
     }
     #[cfg(windows)]
     {
-        let Ok(service_names) = grdr_schema::brand::windows_service_names() else {
+        let Ok(scm_names) = grdr_wire::windows_identity::declared_scm_probe_names() else {
             return Profile::Protected;
         };
-        let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
-        if grdr_peer_os::win_peer::probe_scm_services(&service_refs)
+        let Some(dirs) = grdr_wire::data_dirs::data_dirs(Profile::Protected) else {
+            return Profile::Protected;
+        };
+        let refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
             .into_iter()
             .any(|probe| probe.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
+            || trusted_protected_dir_exists(&dirs.data_dir)
         {
             return Profile::Protected;
         }
@@ -110,26 +113,9 @@ pub fn default_data_dir(profile: Profile, override_dir: Option<&Path>) -> PathBu
     {
         return PathBuf::from(env_dir);
     }
-    #[cfg(windows)]
-    {
-        if profile != Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join("Guardrails").join("data");
-        }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
-    }
-    #[cfg(not(windows))]
-    {
-        if profile != Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home).join(".local/state/guardrails/data");
-        }
-        PathBuf::from("/var/lib/guardrails")
-    }
+    grdr_wire::data_dirs::data_dirs(profile)
+        .map(|dirs| dirs.data_dir)
+        .unwrap_or_default()
 }
 
 pub fn resolve_local_endpoint(
@@ -218,12 +204,12 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let service_names = grdr_schema::brand::windows_service_names()
-        .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+    let scm_names =
+        grdr_wire::windows_identity::declared_scm_probe_names().map_err(ApproveError::DaemonIpc)?;
     #[cfg(windows)]
-    let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&service_refs);
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| ApproveError::DaemonIpc(format!("local daemon unreachable: {e}")))?;
@@ -246,7 +232,7 @@ pub fn send_local_command(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &service_refs,
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| ApproveError::DaemonIpc(format!("read Windows peer claims: {e}")))?;
@@ -360,11 +346,8 @@ fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, ApproveErr
 fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, ApproveError> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()
+            .map_err(ApproveError::DaemonIpc)?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()
@@ -397,4 +380,21 @@ fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, Appr
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_default_data_dir_uses_wire_brand_path() {
+        let expected = grdr_wire::data_dirs::data_dirs(Profile::Protected)
+            .expect("data_dirs")
+            .data_dir;
+        assert_eq!(default_data_dir(Profile::Protected, None), expected);
+        assert_eq!(
+            default_data_dir(Profile::Protected, Some(Path::new("/tmp/ignored"))),
+            expected
+        );
+    }
 }

@@ -10,6 +10,8 @@ pub mod checkin_reply;
 pub mod codes;
 mod credit_flow;
 pub mod data_dirs;
+mod decision_target;
+pub mod defaults;
 #[cfg(feature = "json-envelope")]
 pub mod device_request;
 pub mod dialer;
@@ -48,6 +50,7 @@ pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
+pub mod windows_identity;
 pub mod tls_fips {
     pub use grdr_crypto::{
         FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,

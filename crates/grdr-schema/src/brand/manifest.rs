@@ -95,6 +95,7 @@ pub struct BrandOsIdentity {
     pub linux_systemd_unit_prefix: String,
     pub linux_service_user: String,
     pub linux_engine_user: String,
+    pub linux_uplink_user: String,
     pub unix_uid: u32,
     pub unix_gid: u32,
 }
@@ -194,6 +195,7 @@ impl BrandManifest {
         vec![
             os.windows_daemon_service.clone(),
             os.windows_engine_service.clone(),
+            os.windows_uplink_service.clone(),
             os.windows_proxy_service.clone(),
         ]
     }

@@ -293,11 +293,14 @@ pub fn autostart_spec_for_platform(
     let brand = crate::brand::tray_brand()?;
     match os_target {
         "macos" => {
+            let label = escape_plist_xml(&brand.os_identity.macos_agent_label);
             let escaped = escape_plist_xml(binary_path);
-            let label = format!("{}.tray", brand.os_identity.macos_bundle_id);
             Ok(AutostartSpec {
                 os_target: "macos-launch-agent".to_owned(),
-                path_hint: format!("~/Library/LaunchAgents/{label}.plist"),
+                path_hint: format!(
+                    "~/Library/LaunchAgents/{}.plist",
+                    brand.os_identity.macos_agent_label
+                ),
                 payload: format!(
                     "<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--run-mode</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>"
                 ),

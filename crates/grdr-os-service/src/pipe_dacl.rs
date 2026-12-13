@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use grdr_wire::windows_identity::{DeclaredWindowsIdentities, SID_LOCAL_SYSTEM};
+
 use crate::ServiceError;
 
 pub const PIPE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
@@ -191,21 +193,26 @@ pub fn validate_windows_sid(raw_sid: &str) -> Result<&str, ServiceError> {
     Ok(sid)
 }
 
-pub fn build_named_pipe_dacl(
-    pipe_name: &str,
-    profile: &PipeSecurityProfile,
+fn protected_client_aces(access_mask: u32, app_container_clients: AppContainerClients) -> String {
+    let mut aces = format!("(A;;0x{access_mask:08x};;;AU)");
+    if app_container_clients == AppContainerClients::AllPackages {
+        aces.push_str(&format!(
+            "(A;;0x{access_mask:08x};;;{ALL_APP_PACKAGES_SDDL})"
+        ));
+    }
+    aces
+}
+
+fn resolve_client_rights(
     requested_client_rights: &[NamedPipeAccessRight],
-) -> Result<NamedPipeDaclSpec, ServiceError> {
-    validate_pipe_name(pipe_name)?;
+) -> Result<(Vec<NamedPipeAccessRight>, u32), ServiceError> {
     for right in requested_client_rights {
         if right.is_forbidden_for_clients() {
             return Err(ServiceError::DaclViolation(format!(
-                "client right {:?} is forbidden on endpoint pipes (RFC 0003)",
-                right
+                "client right {right:?} is forbidden on endpoint pipes (RFC 0003)"
             )));
         }
     }
-
     let rights = if requested_client_rights.is_empty() {
         vec![
             NamedPipeAccessRight::FileReadData,
@@ -217,8 +224,17 @@ pub fn build_named_pipe_dacl(
     } else {
         requested_client_rights.to_vec()
     };
-
     let access_mask: u32 = rights.iter().fold(0u32, |acc, r| acc | r.access_mask_bit());
+    Ok((rights, access_mask))
+}
+
+pub fn build_named_pipe_dacl(
+    pipe_name: &str,
+    profile: &PipeSecurityProfile,
+    requested_client_rights: &[NamedPipeAccessRight],
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    validate_pipe_name(pipe_name)?;
+    let (rights, access_mask) = resolve_client_rights(requested_client_rights)?;
 
     let raw_owner_sid = match profile {
         PipeSecurityProfile::ProtectedService { service_sid, .. } => service_sid,
@@ -232,32 +248,26 @@ pub fn build_named_pipe_dacl(
     // The DACL cannot separate them: a same-user squatter is stopped by
     // PIPE_FLAG_FIRST_PIPE_INSTANCE on the first instance and by the client's check of the server
     // process (owner SID and pid) before it sends anything.
-    let (owner_ace, client_ace, label_code) = match profile {
+    let (system_ace, owner_ace, client_ace, label_code) = match profile {
         PipeSecurityProfile::ProtectedService {
             mandatory_label,
             app_container_clients,
             ..
-        } => {
-            let mut client_ace = format!("(A;;0x{access_mask:08x};;;AU)");
-            if *app_container_clients == AppContainerClients::AllPackages {
-                client_ace.push_str(&format!(
-                    "(A;;0x{access_mask:08x};;;{ALL_APP_PACKAGES_SDDL})"
-                ));
-            }
-            (
-                format!("(A;;GA;;;{owner_sid})"),
-                client_ace,
-                mandatory_label.sddl_code(),
-            )
-        }
+        } => (
+            "",
+            format!("(A;;GA;;;{owner_sid})"),
+            protected_client_aces(access_mask, *app_container_clients),
+            mandatory_label.sddl_code(),
+        ),
         PipeSecurityProfile::UserSession { .. } => (
+            "(A;;GA;;;SY)",
             format!("(A;;0x{PIPE_SERVER_INSTANCE_MASK:08x};;;OW)"),
             format!("(A;;0x{access_mask:08x};;;{owner_sid})"),
             PipeMandatoryLabel::Medium.sddl_code(),
         ),
     };
     let sddl =
-        format!("O:{owner_sid}D:P(A;;GA;;;SY){owner_ace}{client_ace}S:(ML;;NW;;;{label_code})");
+        format!("O:{owner_sid}D:P{system_ace}{owner_ace}{client_ace}S:(ML;;NW;;;{label_code})");
 
     Ok(NamedPipeDaclSpec {
         pipe_name: pipe_name.to_string(),
@@ -267,6 +277,68 @@ pub fn build_named_pipe_dacl(
         client_rights: rights,
         sddl,
     })
+}
+
+/// Builds a Protected pipe DACL strictly restricted to `identities`.
+///
+/// Refuses any owner `service_sid` not declared in `identities`, and grants `SY`
+/// (`LocalSystem`) only when `identities` declares `LocalSystem`.
+pub fn build_declared_protected_pipe_dacl(
+    pipe_name: &str,
+    service_sid: &str,
+    mandatory_label: PipeMandatoryLabel,
+    app_container_clients: AppContainerClients,
+    requested_client_rights: &[NamedPipeAccessRight],
+    identities: &DeclaredWindowsIdentities,
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    validate_pipe_name(pipe_name)?;
+    let (rights, access_mask) = resolve_client_rights(requested_client_rights)?;
+    let owner_sid = validate_windows_sid(service_sid)?;
+    if !identities.is_trusted_service_sid(owner_sid) {
+        return Err(ServiceError::DaclViolation(format!(
+            "undeclared Protected pipe service SID `{owner_sid}`"
+        )));
+    }
+    let sy_ace =
+        if identities.is_trusted_service_sid(SID_LOCAL_SYSTEM) && owner_sid != SID_LOCAL_SYSTEM {
+            "(A;;GA;;;SY)"
+        } else {
+            ""
+        };
+    let client_ace = protected_client_aces(access_mask, app_container_clients);
+    let sddl = format!(
+        "O:{owner_sid}D:P{sy_ace}(A;;GA;;;{owner_sid}){client_ace}S:(ML;;NW;;;{})",
+        mandatory_label.sddl_code()
+    );
+    Ok(NamedPipeDaclSpec {
+        pipe_name: pipe_name.to_string(),
+        owner_sid: owner_sid.to_string(),
+        open_mode_flags: PIPE_ACCESS_DUPLEX | PIPE_FLAG_FIRST_PIPE_INSTANCE,
+        pipe_mode_flags: PIPE_REJECT_REMOTE_CLIENTS,
+        client_rights: rights,
+        sddl,
+    })
+}
+
+/// Convenience wrapper for `build_declared_protected_pipe_dacl` using embedded manifests.
+pub fn build_embedded_protected_pipe_dacl(
+    pipe_name: &str,
+    service_sid: &str,
+    mandatory_label: PipeMandatoryLabel,
+    app_container_clients: AppContainerClients,
+    requested_client_rights: &[NamedPipeAccessRight],
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(|err| {
+        ServiceError::DaclViolation(format!("declared Windows identity error: {err}"))
+    })?;
+    build_declared_protected_pipe_dacl(
+        pipe_name,
+        service_sid,
+        mandatory_label,
+        app_container_clients,
+        requested_client_rights,
+        identities,
+    )
 }
 
 fn validate_pipe_name(pipe_name: &str) -> Result<(), ServiceError> {
@@ -414,5 +486,120 @@ mod tests {
             PipeMandatoryLabel::for_minimum_integrity(0x2fff),
             PipeMandatoryLabel::Medium
         );
+    }
+
+    #[test]
+    fn declared_protected_pipe_dacl_grants_only_declared_sids_and_refuses_foreign_services() {
+        let identities = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+        let daemon_owner = identities
+            .daemon_pipe_owner_sids()
+            .into_iter()
+            .next()
+            .expect("daemon owner");
+        let rights = [
+            NamedPipeAccessRight::FileReadData,
+            NamedPipeAccessRight::FileWriteData,
+            NamedPipeAccessRight::FileReadAttributes,
+            NamedPipeAccessRight::ReadControl,
+            NamedPipeAccessRight::Synchronize,
+        ];
+
+        let spec = build_embedded_protected_pipe_dacl(
+            r"\\.\pipe\grdr-protected-local",
+            &daemon_owner,
+            PipeMandatoryLabel::Medium,
+            AppContainerClients::Refused,
+            &rights,
+        )
+        .expect("declared daemon DACL");
+        assert_eq!(spec.owner_sid, daemon_owner);
+        assert!(spec.sddl.contains(&format!("(A;;GA;;;{daemon_owner})")));
+        assert!(spec.sddl.contains(";;;AU)"));
+        assert!(!spec.sddl.contains(";;;SY)"));
+        assert!(!spec.sddl.contains(";;;AC)"));
+        assert!(!spec.sddl.contains(";;;LS)"));
+        assert!(!spec.sddl.contains(";;;NS)"));
+        assert!(!spec.sddl.contains(";;;WD)"));
+
+        let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler").unwrap();
+        for rejected in [spooler.as_str(), "S-1-5-19", "S-1-5-20", "S-1-5-80-12345"] {
+            assert!(
+                matches!(
+                    build_embedded_protected_pipe_dacl(
+                        r"\\.\pipe\grdr-protected-local",
+                        rejected,
+                        PipeMandatoryLabel::Medium,
+                        AppContainerClients::Refused,
+                        &rights,
+                    ),
+                    Err(ServiceError::DaclViolation(_))
+                ),
+                "expected undeclared SID `{rejected}` to be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn unvalidated_protected_service_and_non_system_declarations_do_not_grant_local_system() {
+        let profile = PipeSecurityProfile::ProtectedService {
+            service_sid: "S-1-5-80-12345".into(),
+            mandatory_label: PipeMandatoryLabel::High,
+            app_container_clients: AppContainerClients::Refused,
+        };
+        let unvalidated = build_named_pipe_dacl(r"\\.\pipe\grdr-test", &profile, &[]).unwrap();
+        assert!(!unvalidated.sddl.contains(";;;SY)"));
+        assert!(!unvalidated.sddl.contains("S-1-5-18"));
+
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let custom = r#"{
+          "schema": "grdr.windows.services.v1alpha1",
+          "services": [
+            {
+              "role": "daemon",
+              "brand_key": "windows_daemon_service",
+              "account_kind": "local_service",
+              "start_type": "auto",
+              "sid_type": "unrestricted",
+              "network": "none",
+              "outbound_network": false
+            },
+            {
+              "role": "proxy",
+              "brand_key": "windows_proxy_service",
+              "account_kind": "virtual_service",
+              "start_type": "demand",
+              "sid_type": "restricted",
+              "network": "loopback_and_policy_upstreams",
+              "outbound_network": true
+            }
+          ]
+        }"#;
+        let ids = DeclaredWindowsIdentities::from_manifests(brand, custom).expect("custom");
+        assert!(matches!(
+            build_declared_protected_pipe_dacl(
+                r"\\.\pipe\grdr-proxy-control",
+                grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+                PipeMandatoryLabel::High,
+                AppContainerClients::Refused,
+                &[],
+                &ids,
+            ),
+            Err(ServiceError::DaclViolation(_))
+        ));
+        let proxy_sid = &ids
+            .service(grdr_wire::windows_identity::WindowsServiceRole::Proxy)
+            .expect("proxy")
+            .account_sid;
+        let proxy_spec = build_declared_protected_pipe_dacl(
+            r"\\.\pipe\grdr-proxy-control",
+            proxy_sid,
+            PipeMandatoryLabel::High,
+            AppContainerClients::Refused,
+            &[],
+            &ids,
+        )
+        .expect("proxy dacl");
+        assert!(!proxy_spec.sddl.contains(";;;SY)"));
+        assert!(!proxy_spec.sddl.contains("S-1-5-18"));
     }
 }

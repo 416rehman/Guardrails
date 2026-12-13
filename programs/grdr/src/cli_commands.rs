@@ -180,7 +180,9 @@ fn compile_essentials_bundle() -> Result<CompiledPolicyBundle, String> {
 }
 
 pub fn handle_init(args: InitArgs) -> ExitCode {
-    let report = discover_local_agents(InstallProfile::User, "grdr-hook", &grdr_peer_os::OsLocalFs);
+    let install_profile =
+        crate::check::wire_to_install_profile(crate::check::active_default_profile());
+    let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
     if args.output.json {
         return emit_json_success("init.scan", report, None, ExitStatusCode::Success);
     }

@@ -114,7 +114,8 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     #[cfg(any(target_os = "linux", test))]
     let short_lower = short_name.to_ascii_lowercase();
     #[cfg(windows)]
-    let scm_service_names = brand.windows_scm_services();
+    let scm_service_names = grdr_wire::windows_identity::declared_scm_probe_names()
+        .map_err(|err| format!("GRDR-CLI-0001: {err}"))?;
     #[cfg(any(target_os = "linux", test))]
     let linux_protected_dirs = [
         PathBuf::from(format!("/run/{short_lower}")),
@@ -317,11 +318,7 @@ pub(crate) fn resolve_service_address(
 pub(crate) fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, String> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?]
     };

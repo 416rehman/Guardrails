@@ -3,6 +3,7 @@
 """Manifest, packaging, container, Helm, Terraform, and QA security tests for W5-2."""
 
 import fnmatch
+import inspect
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 
@@ -245,16 +247,27 @@ class DeployManifestTests(unittest.TestCase):
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
-        service_name = brand["os_identity"]["windows_daemon_service"]
+        os_id = brand["os_identity"]
         self.assertEqual(win_svc["pipes"]["decide"], r"\\.\pipe\grdr-protected-decide")
         self.assertEqual(win_svc["pipes"]["local"], r"\\.\pipe\grdr-protected-local")
-        daemon_entry = next(s for s in win_svc["services"] if s["name"] == service_name)
-        self.assertEqual(daemon_entry["args"], ["--service", "--profile", "protected"])
-        self.assertEqual(daemon_entry["account"], rf"NT SERVICE\{service_name}")
-        self.assertEqual(daemon_entry["sid_type"], "restricted")
-        for worker in win_svc["child_workers"]:
-            self.assertNotIn("--sandboxed", worker["args"])
-            self.assertEqual(worker["sid_type"], "restricted")
+        self.assertNotIn("child_workers", win_svc)
+        by_role = {s["role"]: s for s in win_svc["services"]}
+        self.assertEqual(set(by_role), {"daemon", "engine", "uplink", "proxy"})
+        self.assertEqual(by_role["daemon"]["brand_key"], "windows_daemon_service")
+        self.assertEqual(by_role["daemon"]["args"], ["--service", "--profile", "protected"])
+        self.assertEqual(by_role["daemon"]["account_kind"], "local_system")
+        self.assertEqual(by_role["daemon"]["start_type"], "auto")
+        self.assertEqual(by_role["daemon"]["sid_type"], "unrestricted")
+        self.assertFalse(by_role["daemon"]["outbound_network"])
+        for role, expected_outbound in (("engine", False), ("uplink", True), ("proxy", True)):
+            entry = by_role[role]
+            self.assertEqual(entry["brand_key"], f"windows_{role}_service")
+            self.assertIn(entry["brand_key"], os_id)
+            self.assertNotIn("--sandboxed", entry["args"])
+            self.assertEqual(entry["account_kind"], "virtual_service")
+            self.assertEqual(entry["start_type"], "demand")
+            self.assertEqual(entry["sid_type"], "restricted")
+            self.assertEqual(entry["outbound_network"], expected_outbound)
 
     def test_every_daemon_launch_definition_leaves_enrolment_to_the_record(self) -> None:
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
@@ -281,15 +294,22 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
-        self.assertEqual([s["name"] for s in win_svc["services"]], ["grdr-daemon"])
+        os_id = brand["os_identity"]
+        expected_roles = ["daemon", "engine", "uplink", "proxy"]
+        self.assertEqual([s["role"] for s in win_svc["services"]], expected_roles)
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
-        self.assertNotIn(
-            "grdr-uplink",
-            [el.attrib["Name"] for el in wxs_tree.findall(".//w:ServiceInstall", ns)],
-        )
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
-        self.assertNotIn(r"NT SERVICE\grdr-uplink", wxs_text)
+        for svc_key in ("windows_daemon_service", "windows_engine_service", "windows_uplink_service", "windows_proxy_service"):
+            svc_literal = os_id[svc_key]
+            self.assertIsNone(
+                re.search(rf'(?:Name|Account|User|ServiceSid)\s*=\s*"[^"]*{re.escape(svc_literal)}', wxs_text),
+                f"Package.wxs must not hardcode {svc_literal}",
+            )
+        for literal in ("LocalSystem", "NT SERVICE\\", '"unrestricted"', '"restricted"'):
+            self.assertNotIn(literal, wxs_text, f"Package.wxs must not hardcode {literal}")
+
+        self.assertIn("grdr-services.wxi", wxs_text)
         self.assertIn("grdr-uplink.exe", wxs_text)
 
         data_dir = wxs_tree.find(".//w:Directory[@Id='DataDir']", ns)
@@ -340,44 +360,147 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("_grdr-server", macos_post)
 
     def test_wix_and_nfpm_harden_binaries_acls_and_scripts(self) -> None:
+        import subprocess
+        import tempfile
+
+        brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
+        os_id = brand["os_identity"]
+        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
-        self.assertNotIn("LocalSystem", wxs_text)
         self.assertIn("ServerRdsh", wxs_text)
         self.assertIn('Id="StateDir"', wxs_text)
+        for inc in (
+            "grdr-services.wxi",
+            "core-datadir-aces.wxi",
+            "core-statedir-aces.wxi",
+            "proxy-datadir-aces.wxi",
+            "daemon-service-aces.wxi",
+            "engine-service-aces.wxi",
+            "uplink-service-aces.wxi",
+            "proxy-service-aces.wxi",
+        ):
+            self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
+        self.assertNotIn("worker-service-aces.wxi", wxs_text)
 
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
-        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        ns = {
+            "w": "http://wixtoolset.org/schemas/v4/wxs",
+            "util": "http://wixtoolset.org/schemas/v4/wxs/util",
+        }
+        pkg_el = wxs_tree.find("w:Package", ns)
+        self.assertEqual(pkg_el.attrib["Name"], "$(var.ProductName)")
+        self.assertEqual(pkg_el.attrib["Manufacturer"], "$(var.Manufacturer)")
+        self.assertEqual(pkg_el.attrib["UpgradeCode"], "$(var.WindowsMsiUpgradeCode)")
+        install_dir = wxs_tree.find(".//w:Directory[@Id='INSTALLDIR']", ns)
+        self.assertEqual(install_dir.attrib["Name"], "$(var.WindowsProgramDir)")
         svc_installs = wxs_tree.findall(".//w:ServiceInstall", ns)
         self.assertEqual(
             [el.attrib["Name"] for el in svc_installs],
-            ["$(var.DaemonServiceName)", "grdr-engine", "grdr-proxy"],
+            [f"$(var.{s['var_prefix']}ServiceName)" for s in win_svc["services"]],
         )
-        daemon = svc_installs[0]
-        self.assertEqual(daemon.attrib["Arguments"], '--service --profile protected --data-dir "[DataDir]."')
-        self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
+        for svc, install in zip(win_svc["services"], svc_installs):
+            prefix = svc["var_prefix"]
+            self.assertEqual(install.attrib["Start"], f"$(var.{prefix}StartType)")
+            self.assertEqual(install.attrib["Account"], f"$(var.{prefix}Account)")
+            self.assertEqual(install.attrib["Arguments"], f"$(var.{prefix}MsiArgs)")
+            sid_cfg = install.find("w:ServiceConfig", ns)
+            self.assertIsNotNone(sid_cfg, f"{install.attrib['Id']} missing ServiceConfig ServiceSid")
+            self.assertEqual(sid_cfg.attrib["ServiceSid"], f"$(var.{prefix}SidType)")
+            self.assertEqual(sid_cfg.attrib["OnInstall"], "yes")
+            self.assertEqual(sid_cfg.attrib["OnReinstall"], "yes")
+
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
-        self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])
+        self.assertEqual(control.attrib["Name"], "$(var.DaemonServiceName)")
         uninstall_seq = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrUninstall']", ns)
         self.assertIsNotNone(uninstall_seq)
         self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
         self.assertNotIn("Before", uninstall_seq.attrib)
         uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
         win_cfg = uninstall_manifest["windows"]
-        self.assertEqual(win_cfg["services"], ["grdr-daemon", "grdr-proxy"])
+        self.assertEqual(
+            win_cfg["services"],
+            [os_id[s["brand_key"]] for s in win_svc["services"]],
+        )
         self.assertGreater(win_cfg["service_stop_timeout_ms"], 0)
         self.assertGreater(win_cfg["service_stop_poll_ms"], 0)
         self.assertLessEqual(win_cfg["service_stop_poll_ms"], win_cfg["service_stop_timeout_ms"])
-        ns["util"] = "http://wixtoolset.org/schemas/v4/wxs/util"
-        recovery = daemon.find("util:ServiceConfig", ns)
+        recovery = svc_installs[0].find("util:ServiceConfig", ns)
         self.assertEqual(
             [recovery.attrib[f"{attempt}FailureActionType"] for attempt in ("First", "Second", "Third")],
             ["restart", "restart", "none"],
         )
+
+        path_env = wxs_tree.find(".//w:Environment[@Id='GrdrMachinePath']", ns)
+        self.assertIsNotNone(path_env)
+        self.assertEqual(path_env.attrib["Name"], "PATH")
+        self.assertEqual(path_env.attrib["Value"], "[BinDir]")
+        self.assertEqual(path_env.attrib["System"], "yes")
+        self.assertEqual(path_env.attrib["Part"], "last")
+        self.assertEqual(path_env.attrib["Permanent"], "no")
+        self.assertEqual(path_env.attrib["Action"], "set")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            subprocess.run(
+                [
+                    "node",
+                    str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--out-dir",
+                    tmpdir,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            wxi_text = (pathlib.Path(tmpdir) / "grdr-services.wxi").read_text("utf-8")
+            flat_defines = {
+                k: (v1 or v2)
+                for k, v1, v2 in re.findall(
+                    r'<\?define\s+(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')\s*\?>', wxi_text
+                )
+            }
+            self.assertEqual(flat_defines["ProductName"], brand["identity"]["product_name"])
+            self.assertEqual(flat_defines["ProductShortName"], brand["identity"]["short_name"])
+            self.assertEqual(flat_defines["Manufacturer"], brand["identity"]["publisher"])
+            self.assertEqual(flat_defines["WindowsMsiUpgradeCode"], os_id["windows_msi_upgrade_code"])
+            self.assertEqual(flat_defines["WindowsProgramDir"], os_id["windows_program_dir"])
+            self.assertEqual(flat_defines["WindowsDataDir"], os_id["windows_data_dir"])
+            self.assertEqual(flat_defines["WindowsProductRegistryKey"], r"SOFTWARE\GuardrailsADR")
+            self.assertEqual(
+                flat_defines["WindowsWslPluginRegistryKey"],
+                win_svc["wsl_plugin"]["registry_key"].removeprefix("HKLM\\"),
+            )
+            self.assertEqual(flat_defines["WindowsWslPluginDll"], win_svc["wsl_plugin"]["dll_name"])
+            self.assertEqual(flat_defines["WindowsTrayRunName"], "GuardrailsADRTray")
+            for svc in win_svc["services"]:
+                p = svc["var_prefix"]
+                svc_name = os_id[svc["brand_key"]]
+                self.assertEqual(flat_defines[f"{p}ServiceName"], svc_name)
+                expected_account = "LocalSystem" if svc["account_kind"] == "local_system" else rf"NT SERVICE\{svc_name}"
+                self.assertEqual(flat_defines[f"{p}Account"], expected_account)
+                self.assertEqual(flat_defines[f"{p}StartType"], svc["start_type"])
+                self.assertEqual(flat_defines[f"{p}SidType"], svc["sid_type"])
+
+            data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                {el.attrib["User"] for el in data_aces},
+                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
+            )
+            state_aces = ET.parse(pathlib.Path(tmpdir) / "core-statedir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                {el.attrib["User"] for el in state_aces},
+                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
+            )
+            proxy_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
+            for svc in win_svc["services"]:
+                svc_aces = ET.parse(pathlib.Path(tmpdir) / f"{svc['role']}-service-aces.wxi").findall("util:PermissionEx", ns)
+                self.assertGreaterEqual(len(svc_aces), 2, f"{svc['role']}-service-aces.wxi must have ACEs")
+
         folder_permissions = wxs_tree.findall(".//w:CreateFolder/w:Permission", ns)
         for permission in folder_permissions:
             self.assertNotEqual(permission.get("Domain"), "NT SERVICE")
             self.assertFalse(permission.attrib["User"].startswith("NT SERVICE\\"))
-        self.assertTrue(wxs_tree.findall(".//w:CreateFolder/util:PermissionEx[@Domain='NT SERVICE']", ns))
 
         wxs_sources = {el.attrib["Source"] for el in wxs_tree.findall(".//w:File", ns)}
         for exe in (
@@ -415,6 +538,7 @@ class DeployManifestTests(unittest.TestCase):
         sys_grdr = (ROOT / "deploy/packaging/systemd/sysusers.d/grdr.conf").read_text("utf-8")
         self.assertIn("u grdr 65532", sys_grdr)
         self.assertIn("u grdr-engine", sys_grdr)
+        self.assertIn("u grdr-uplink", sys_grdr)
         self.assertNotIn("grdr-server", sys_grdr)
 
         sys_srv = (ROOT / "deploy/packaging/systemd/sysusers.d/grdr-server.conf").read_text("utf-8")
@@ -450,6 +574,199 @@ class DeployManifestTests(unittest.TestCase):
             for script in ("preremove.sh", "preremove-server.sh"):
                 pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertIn("|| true", pre_txt)
+
+    def test_wix_generator_handles_dollar_sid_types_order_and_service_dacls(self) -> None:
+        import subprocess
+        import tempfile
+
+        gen_src = (ROOT / "deploy/packaging/wix/generate-services-wxi.mjs").read_text("utf-8")
+        for match in re.finditer(r"`([^`\\]|\\.)*`", gen_src):
+            self.assertNotIn("<", match.group(0), "avoid XML tags inside JS template literals (Semgrep)")
+
+        ns = {"util": "http://wixtoolset.org/schemas/v4/wxs/util"}
+        custom_brand = """
+schema = "grdr.brand.v1alpha1"
+[__proto__]
+polluted = "nope"
+[identity]
+__proto__ = "polluted"
+constructor = "polluted"
+prototype = "polluted"
+product_name = "Acme$Guard"
+short_name = "Acme"
+publisher = "Acme$(Corp)"
+[os_identity]
+__proto__ = "polluted"
+windows_daemon_service = "acme-daemon"
+windows_engine_service = "acme-engine"
+windows_uplink_service = "acme-uplink"
+windows_proxy_service = "acme-proxy"
+windows_program_dir = "Acme$Dir"
+windows_data_dir = "acme"
+windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+"""
+        custom_services = {
+            "schema": "grdr.windows.services.v1alpha1",
+            "wsl_plugin": {
+                "name": "acme-wsl",
+                "dll_name": "acme-wsl.dll",
+                "registry_key": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins\AcmeGuard",
+            },
+            "services": [
+                {
+                    "role": "proxy",
+                    "var_prefix": "Proxy",
+                    "brand_key": "windows_proxy_service",
+                    "feature": "Proxy",
+                    "display_name": "Proxy",
+                    "description": "Proxy $(Bin)",
+                    "account_kind": "network_service",
+                    "start_type": "demand",
+                    "sid_type": "none",
+                    "dir_acls": {"DataDir": "read"},
+                    "service_dacl": {
+                        "allow_system": False,
+                        "allow_administrators": True,
+                        "allow_service_sid_query": True,
+                        "allow_daemon_service_sid": False,
+                    },
+                },
+                {
+                    "role": "uplink",
+                    "var_prefix": "Uplink",
+                    "brand_key": "windows_uplink_service",
+                    "feature": "Core",
+                    "display_name": "Uplink",
+                    "description": "Uplink",
+                    "account_kind": "local_service",
+                    "start_type": "demand",
+                    "sid_type": "restricted",
+                    "dir_acls": {"DataDir": "read"},
+                    "service_dacl": {
+                        "allow_system": False,
+                        "allow_administrators": False,
+                        "allow_service_sid_query": True,
+                        "allow_daemon_service_sid": True,
+                    },
+                },
+                {
+                    "role": "engine",
+                    "var_prefix": "Engine",
+                    "brand_key": "windows_engine_service",
+                    "feature": "Core",
+                    "display_name": "Engine",
+                    "description": "Engine",
+                    "account_kind": "local_service",
+                    "start_type": "demand",
+                    "sid_type": "none",
+                    "dir_acls": {"StateDir": "read"},
+                    "service_dacl": {
+                        "allow_system": True,
+                        "allow_administrators": True,
+                        "allow_service_sid_query": False,
+                        "allow_daemon_service_sid": True,
+                    },
+                },
+                {
+                    "role": "daemon",
+                    "var_prefix": "Daemon",
+                    "brand_key": "windows_daemon_service",
+                    "feature": "Core",
+                    "display_name": "Daemon",
+                    "description": "Daemon",
+                    "account_kind": "local_system",
+                    "start_type": "auto",
+                    "sid_type": "none",
+                    "dir_acls": {"DataDir": "generic_all"},
+                    "service_dacl": {
+                        "allow_system": True,
+                        "allow_administrators": True,
+                        "allow_service_sid_query": False,
+                        "allow_daemon_service_sid": True,
+                    },
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            brand_path = tmp / "brand.toml"
+            services_path = tmp / "services.json"
+            out_dir = tmp / "out"
+            brand_path.write_text(custom_brand, encoding="utf-8")
+            services_path.write_text(json.dumps(custom_services), encoding="utf-8")
+            subprocess.run(
+                [
+                    "node",
+                    str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--brand",
+                    str(brand_path),
+                    "--services",
+                    str(services_path),
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            wxi_text = (out_dir / "grdr-services.wxi").read_text("utf-8")
+            self.assertIn('<?define ProductName = "Acme$$Guard" ?>', wxi_text)
+            self.assertIn('<?define Manufacturer = "Acme$$(Corp)" ?>', wxi_text)
+            self.assertIn('<?define WindowsProgramDir = "Acme$$Dir" ?>', wxi_text)
+            self.assertIn('<?define ProxyDescription = "Proxy $$(Bin)" ?>', wxi_text)
+
+            core_data = ET.parse(out_dir / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in core_data],
+                [("NT SERVICE", "acme-uplink"), (None, "SYSTEM")],
+            )
+            core_state = ET.parse(out_dir / "core-statedir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in core_state],
+                [(None, r"NT AUTHORITY\LocalService")],
+            )
+            proxy_data = ET.parse(out_dir / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in proxy_data],
+                [(None, r"NT AUTHORITY\NetworkService")],
+            )
+
+            uplink_aces = ET.parse(out_dir / "uplink-service-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User"), el.get("ServiceQueryConfig"), el.get("GenericAll")) for el in uplink_aces],
+                [
+                    ("NT SERVICE", "acme-uplink", "yes", None),
+                    ("NT SERVICE", "acme-daemon", None, "yes"),
+                ],
+            )
+            proxy_svc_aces = ET.parse(out_dir / "proxy-service-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in proxy_svc_aces],
+                [(None, "Administrators"), ("NT SERVICE", "acme-proxy")],
+            )
+            daemon_aces = ET.parse(out_dir / "daemon-service-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                [(el.get("Domain"), el.get("User")) for el in daemon_aces],
+                [(None, "SYSTEM"), (None, "Administrators"), ("NT SERVICE", "acme-daemon")],
+            )
+
+            gen_uri = (ROOT / "deploy/packaging/wix/generate-services-wxi.mjs").as_uri()
+            probe = subprocess.run(
+                [
+                    "node",
+                    "--input-type=module",
+                    "-e",
+                    (
+                        f"import {{ generateIncludes }} from {json.dumps(gen_uri)};\n"
+                        f"generateIncludes({json.dumps(str(brand_path))}, {json.dumps(str(services_path))}, {json.dumps(str(out_dir / 'inproc'))});\n"
+                        "if (Object.prototype.polluted !== undefined) throw new Error('prototype polluted');\n"
+                    ),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(probe.returncode, 0)
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (
@@ -992,10 +1309,17 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("$1$1", win_ps1)
 
     def test_embedded_rust_inputs_are_in_docker_build_context(self) -> None:
-        rules = parse_dockerignore_rules((ROOT / ".dockerignore").read_text("utf-8"))
+        dockerignore_files = (
+            ".dockerignore",
+            ".clusterfuzzlite/Dockerfile.dockerignore",
+        )
+        parsed_rules = {
+            rel: parse_dockerignore_rules((ROOT / rel).read_text("utf-8"))
+            for rel in dockerignore_files
+        }
         include_re = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*,?\s*\)')
         missing_files: list[str] = []
-        excluded_files: list[str] = []
+        excluded_files: dict[str, list[str]] = {rel: [] for rel in dockerignore_files}
         checked = 0
 
         for top in ("crates", "programs"):
@@ -1020,12 +1344,33 @@ class DeployManifestTests(unittest.TestCase):
                     if not target.is_file():
                         missing_files.append(f"{rel_src} -> {rel_target}")
                         continue
-                    if not dockerignore_includes(rules, rel_target):
-                        excluded_files.append(f"{rel_src} -> {rel_target}")
+                    for rel_ignore, rules in parsed_rules.items():
+                        if not dockerignore_includes(rules, rel_target):
+                            excluded_files[rel_ignore].append(f"{rel_src} -> {rel_target}")
 
         self.assertGreater(checked, 0)
         self.assertEqual(missing_files, [], f"missing embedded targets: {missing_files}")
-        self.assertEqual(excluded_files, [], f"embedded targets excluded by .dockerignore: {excluded_files}")
+        for rel_ignore, entries in excluded_files.items():
+            self.assertEqual(entries, [], f"embedded targets excluded by {rel_ignore}: {entries}")
+
+        cfl_rules = parsed_rules[".clusterfuzzlite/Dockerfile.dockerignore"]
+        for idx, (negated, pat) in enumerate(cfl_rules):
+            if not negated:
+                continue
+            parts = pat.split("/")
+            for depth in range(1, len(parts)):
+                ancestor = "/".join(parts[:depth])
+                for prev_neg, prev_pat in cfl_rules[:idx]:
+                    if not prev_neg and prev_pat == ancestor:
+                        self.fail(
+                            f".clusterfuzzlite/Dockerfile.dockerignore prunes parent {ancestor!r} before !{pat}"
+                        )
+        for excluded in (
+            "deploy/packaging/windows/guardrails.admx",
+            "deploy/packaging/wix/Package.wxs",
+            "docs/ops/hosted-gate.md",
+        ):
+            self.assertFalse(dockerignore_includes(cfl_rules, excluded), f"unexpectedly included: {excluded}")
 
     def test_nfpm_workers_match_daemon_install_layout(self) -> None:
         workers = (
@@ -1235,6 +1580,370 @@ class DeployManifestTests(unittest.TestCase):
                     expected_ne,
                     f"{ent_path} must declare -systemextension NetworkExtension capabilities",
                 )
+
+    def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import homebrew_cell as hc  # noqa: PLC0415
+
+        manifest = hc.build_test_manifest(
+            "0.4.2",
+            "aarch64-apple-darwin",
+            "aarch64",
+            ROOT / "grdr-0.4.2-aarch64-apple-darwin-user.tar.zst",
+            "a" * 64,
+        )
+        self.assertEqual(manifest["bundle_version"], "0.4.2")
+        arches = {item["arch"]: item for item in manifest["artefacts"]}
+        self.assertEqual(set(arches), {"aarch64", "x86_64"})
+        self.assertEqual(arches["aarch64"]["sha256"], "a" * 64)
+
+        sample_doctor = {
+            "data": {
+                "install_profile": "user",
+                "verdict": "ready",
+                "sections": [
+                    {
+                        "id": "service",
+                        "state": "pass",
+                        "details": {"service_name": "homebrew.mxcl.grdr"},
+                    },
+                    {
+                        "id": "daemon",
+                        "state": "pass",
+                        "summary": "Daemon (pid 42) is reachable over peer-verified User decide and local IPC.",
+                        "details": {"engine": "running", "updater": "running"},
+                    },
+                    {
+                        "id": "updates",
+                        "state": "pass",
+                        "details": {"update_authority": "managed"},
+                    },
+                ],
+            }
+        }
+        hc.validate_doctor_report_for_brew(sample_doctor, "grdr", "homebrew.mxcl.grdr")
+        bad_doctor = json.loads(json.dumps(sample_doctor))
+        bad_doctor["data"]["sections"][2]["details"]["update_authority"] = "self"
+        with self.assertRaises(AssertionError):
+            hc.validate_doctor_report_for_brew(bad_doctor, "grdr", "homebrew.mxcl.grdr")
+
+        seen_cmds: list[tuple[list[str], bool]] = []
+
+        def fake_run_supported(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+            seen_cmds.append((cmd, check))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        self.assertTrue(
+            hc.trust_ephemeral_formula(
+                "416rehman/guardrails/grdr",
+                env={"HOMEBREW_NO_AUTO_UPDATE": "1"},
+                run_fn=fake_run_supported,
+            )
+        )
+        hc.untrust_ephemeral_formula(
+            "416rehman/guardrails/grdr",
+            env={"HOMEBREW_NO_AUTO_UPDATE": "1"},
+            run_fn=fake_run_supported,
+        )
+        self.assertEqual(
+            seen_cmds,
+            [
+                (["brew", "command", "trust"], False),
+                (["brew", "trust", "--formula", "416rehman/guardrails/grdr"], True),
+                (["brew", "untrust", "--formula", "416rehman/guardrails/grdr"], False),
+            ],
+        )
+
+        unsupported_cmds: list[list[str]] = []
+
+        def fake_run_unsupported(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+            unsupported_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "Error: Unknown command: brew trust")
+
+        self.assertFalse(
+            hc.trust_ephemeral_formula("416rehman/guardrails/grdr", run_fn=fake_run_unsupported)
+        )
+        self.assertEqual(unsupported_cmds, [["brew", "command", "trust"]])
+
+        self.assertEqual(
+            hc.launchd_user_targets(501, "homebrew.mxcl.grdr"),
+            ("gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"),
+        )
+
+        probed_targets: list[str] = []
+
+        def fake_launchd_user_fallback(cmd: list[str], *, check: bool = True):
+            del check
+            probed_targets.append(cmd[-1])
+            if cmd[-1].startswith("gui/"):
+                return subprocess.CompletedProcess(cmd, 113, "", "Could not find service")
+            return subprocess.CompletedProcess(cmd, 0, "state = running\n\tpid = 8812\n", "")
+
+        self.assertEqual(
+            hc._wait_launchd_running(
+                "homebrew.mxcl.grdr",
+                timeout_s=1.0,
+                uid=501,
+                run_fn=fake_launchd_user_fallback,
+            ),
+            "8812",
+        )
+        self.assertEqual(
+            probed_targets,
+            ["gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"],
+        )
+
+        doctor_cwds: list[object] = []
+        expected_cwd = ROOT / "deploy" / "qa"
+
+        def fake_doctor_ok(cmd: list[str], *, cwd: object = None, check: bool = True):
+            del check
+            doctor_cwds.append(cwd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sample_doctor), "")
+
+        hc._wait_doctor_ready(
+            expected_cwd / "grdr",
+            "grdr",
+            "homebrew.mxcl.grdr",
+            timeout_s=1.0,
+            cwd=expected_cwd,
+            run_fn=fake_doctor_ok,
+        )
+        self.assertEqual(doctor_cwds, [expected_cwd])
+
+        release_yml = (ROOT / ".github/workflows/release.yml").read_text("utf-8")
+        self.assertIn("publish-homebrew-tap:", release_yml)
+        self.assertIn("brew style", release_yml)
+        self.assertIn("brew trust --formula", release_yml)
+        self.assertIn("brew audit --strict --formula", release_yml)
+        self.assertIn("HOMEBREW_TAP_TOKEN", release_yml)
+
+        smoke_yml = (ROOT / ".github/workflows/install-smoke.yml").read_text("utf-8")
+        self.assertIn("homebrew-smoke:", smoke_yml)
+        self.assertIn("aarch64-apple-darwin", smoke_yml)
+        self.assertIn("x86_64-apple-darwin", smoke_yml)
+        self.assertIn("macos-26", smoke_yml)
+        self.assertIn("macos-15-intel", smoke_yml)
+        self.assertIn("python3 -u -I -B deploy/qa/homebrew_cell.py", smoke_yml)
+
+    def test_homebrew_cell_timeout_noninteractive_env_and_fast_archive(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        release_dir = str(ROOT / "deploy" / "release")
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import archive_tools as at  # noqa: PLC0415
+        import component_tools as ct  # noqa: PLC0415
+        import homebrew_cell as hc  # noqa: PLC0415
+
+        self.assertEqual(
+            inspect.signature(hc.pack_local_user_archive).parameters["zstd_level"].default,
+            1,
+        )
+        self.assertEqual(
+            inspect.signature(at.write_reproducible_archive).parameters["zstd_level"].default,
+            19,
+        )
+        for key in (
+            "HOMEBREW_NO_AUTO_UPDATE",
+            "HOMEBREW_NO_INSTALL_CLEANUP",
+            "HOMEBREW_NO_ENV_HINTS",
+            "HOMEBREW_NO_ANALYTICS",
+            "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK",
+            "HOMEBREW_NO_INSTALL_UPGRADE",
+            "CI",
+        ):
+            self.assertEqual(hc.BREW_ENV.get(key), "1")
+
+        seen_run_kwargs: list[dict[str, object]] = []
+
+        def fake_subproc_ok(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_run_kwargs.append(dict(kwargs))
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        with unittest.mock.patch.object(hc.subprocess, "run", side_effect=fake_subproc_ok):
+            proc = hc._run(["brew", "--prefix"], timeout_s=42.0)
+        self.assertEqual(proc.stdout, "ok")
+        self.assertEqual(seen_run_kwargs[0]["stdin"], subprocess.DEVNULL)
+        self.assertEqual(seen_run_kwargs[0]["timeout"], 42.0)
+
+        def fake_subproc_timeout_bytes(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            del kwargs
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=12.5,
+                output=b"partial stdout",
+                stderr=b"partial stderr",
+            )
+
+        with unittest.mock.patch.object(hc.subprocess, "run", side_effect=fake_subproc_timeout_bytes):
+            with self.assertRaises(RuntimeError) as ctx:
+                hc._run(["brew", "install", "416rehman/guardrails/grdr"], timeout_s=12.5)
+        msg = str(ctx.exception)
+        self.assertIn("brew install 416rehman/guardrails/grdr", msg)
+        self.assertIn("12.5", msg)
+        self.assertIn("partial stdout", msg)
+        self.assertIn("partial stderr", msg)
+
+        cfg = ct.load_components_config(ROOT)
+        expected_bins = [
+            ct.component_filename(comp, "macos", cfg)
+            for comp in ct.components_for_os(cfg, "macos", archive="user", scope="workspace")
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            bin_dir = tmp_path / "bin"
+            out_dir = tmp_path / "out"
+            bin_dir.mkdir()
+            out_dir.mkdir()
+            for fname in expected_bins:
+                (bin_dir / fname).write_bytes(b"stub-macho")
+
+            captured_levels: list[int] = []
+
+            def fake_write_archive(
+                archive_path: pathlib.Path,
+                fmt: str,
+                top_dir: str,
+                files: list[tuple[str, pathlib.Path, int]],
+                source_date_epoch: int,
+                *,
+                zstd_level: int = 19,
+            ) -> None:
+                del fmt, top_dir, files, source_date_epoch
+                captured_levels.append(zstd_level)
+                archive_path.write_bytes(f"zstd-{zstd_level}".encode("utf-8"))
+
+            with unittest.mock.patch.object(hc.at, "write_reproducible_archive", side_effect=fake_write_archive):
+                arc_path, arc_sha, bin_names = hc.pack_local_user_archive(
+                    "x86_64-apple-darwin",
+                    "0.4.2",
+                    bin_dir,
+                    out_dir,
+                )
+            self.assertEqual(bin_names, expected_bins)
+            self.assertEqual(captured_levels, [1])
+            self.assertEqual(arc_sha, ct.sha256_file(arc_path))
+
+            brew_prefix = tmp_path / "homebrew"
+            self.assertEqual(
+                hc._brew_install_cmd("416rehman/guardrails/grdr", brew_prefix),
+                ["brew", "install", "416rehman/guardrails/grdr"],
+            )
+            unzstd_bin = brew_prefix / "opt" / "zstd" / "bin" / "unzstd"
+            unzstd_bin.parent.mkdir(parents=True)
+            unzstd_bin.write_bytes(b"stub-unzstd")
+            self.assertEqual(
+                hc._brew_install_cmd("416rehman/guardrails/grdr", brew_prefix),
+                ["brew", "install", "--ignore-dependencies", "416rehman/guardrails/grdr"],
+            )
+
+            pass_calls: list[list[str]] = []
+
+            def fake_brew_test_pass(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+                del env, check
+                pass_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+            hc._run_brew_test_step(
+                "416rehman/guardrails/grdr",
+                brew_prefix,
+                "grdr",
+                "0.4.2",
+                tmp_path / "brew-test-pass",
+                env={"CI": "1"},
+                run_fn=fake_brew_test_pass,
+            )
+            self.assertEqual(pass_calls, [["brew", "test", "416rehman/guardrails/grdr"]])
+
+            fallback_calls: list[tuple[list[str], object]] = []
+
+            def fake_brew_test_outdated_deps(
+                cmd: list[str],
+                *,
+                env: dict[str, str] | None = None,
+                cwd: object = None,
+                check: bool = True,
+            ):
+                del env, check
+                fallback_calls.append((cmd, cwd))
+                if cmd[:2] == ["brew", "test"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "Error: grdr has outdated test dependencies: lz4 xz zstd")
+                if cmd[-1] == "--version":
+                    return subprocess.CompletedProcess(cmd, 0, "grdr 0.4.2\n", "")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    json.dumps({"data": {"schema_version": "grdr.doctor.v1", "install_profile": "user"}}),
+                    "",
+                )
+
+            test_dir = tmp_path / "brew-test-fallback"
+            hc._run_brew_test_step(
+                "416rehman/guardrails/grdr",
+                brew_prefix,
+                "grdr",
+                "0.4.2",
+                test_dir,
+                env={"CI": "1"},
+                run_fn=fake_brew_test_outdated_deps,
+            )
+            expected_cli = str(brew_prefix / "bin" / "grdr")
+            self.assertEqual(
+                fallback_calls,
+                [
+                    (["brew", "test", "416rehman/guardrails/grdr"], None),
+                    ([expected_cli, "--version"], test_dir),
+                    ([expected_cli, "doctor", "--json", "--profile", "user"], test_dir),
+                ],
+            )
+
+            def fake_brew_test_real_failure(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+                del env, check
+                return subprocess.CompletedProcess(cmd, 1, "", "Error: assertion failed in formula test")
+
+            with self.assertRaisesRegex(RuntimeError, "brew test 416rehman/guardrails/grdr"):
+                hc._run_brew_test_step(
+                    "416rehman/guardrails/grdr",
+                    brew_prefix,
+                    "grdr",
+                    "0.4.2",
+                    tmp_path / "brew-test-fail",
+                    env={"CI": "1"},
+                    run_fn=fake_brew_test_real_failure,
+                )
+
+            unzstd_bin.unlink()
+            with self.assertRaisesRegex(RuntimeError, "brew test 416rehman/guardrails/grdr"):
+                hc._run_brew_test_step(
+                    "416rehman/guardrails/grdr",
+                    brew_prefix,
+                    "grdr",
+                    "0.4.2",
+                    tmp_path / "brew-test-no-zstd",
+                    env={"CI": "1"},
+                    run_fn=fake_brew_test_outdated_deps,
+                )
+
+    def test_user_install_templates_and_systemd_containers(self) -> None:
+        install_tpl = (ROOT / "deploy/packaging/user-install/install.sh.in").read_text("utf-8")
+        self.assertTrue(install_tpl.startswith("#!/bin/sh\n"))
+        self.assertIn("verify-artefact", install_tpl)
+        self.assertIn("uninstall", install_tpl)
+
+        unit_tpl = (ROOT / "deploy/packaging/systemd/user/grdr-daemon.service.in").read_text("utf-8")
+        self.assertIn("@PRODUCT_NAME@", unit_tpl)
+        self.assertIn("@DAEMON_BIN@", unit_tpl)
+
+        for distro in ("ubuntu-26.04", "debian-13", "fedora"):
+            cfile = ROOT / f"deploy/qa/containers/systemd-{distro}.Containerfile"
+            txt = cfile.read_text("utf-8")
+            self.assertIn("@sha256:", txt, f"{cfile} must pin base image by digest")
+            self.assertIn("/var/lib/systemd/linger/testuser", txt)
+            self.assertIn("zstd", txt)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+mod catalogue_env_markers;
 pub mod env_policy;
 pub mod limits;
 pub mod linux;
