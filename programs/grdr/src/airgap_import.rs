@@ -16,7 +16,6 @@ use grdr_update::{
 };
 use jiff::Timestamp;
 
-use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
 use crate::airgap::airgap_cli_args::print_json_pretty;
 use crate::airgap::airgap_import_ops::{
     BlobStagingPlan, ServerImportAuditEntry, append_audit_entry, promote_staged_bundle_blobs,
@@ -29,6 +28,8 @@ use crate::airgap::airgap_state::{
 };
 use crate::airgap::airgap_update_import::refuse_halted_release;
 use crate::airgap::airgap_verify_flow::inspect_bundle_root;
+use crate::airgap::server_keys::KeysBackendArgs;
+use crate::airgap::server_keys_cli::FleetSource;
 use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_limits::resolve_vouch_hours;
@@ -56,9 +57,9 @@ pub struct ServerAirgapImportArgs {
     pub options: ImportOptions,
 }
 
-/// Everything an import needs besides the source, shared by `server airgap import` and `update import`.
+/// Options shared by `server airgap import` and `update import`.
 #[derive(Debug, Clone, Args)]
-pub struct ImportOptions {
+pub struct CommonImportOptions {
     #[arg(long)]
     pub root: Option<PathBuf>,
     #[arg(long)]
@@ -87,14 +88,6 @@ pub struct ImportOptions {
     #[arg(long)]
     pub deployment_root: Option<PathBuf>,
     #[arg(long)]
-    pub deployment_key_dir: Option<PathBuf>,
-    /// Separate per-custodian deployment key file(s) (required when deployment threshold >= 2).
-    #[arg(long = "deployment-key")]
-    pub deployment_keys: Vec<PathBuf>,
-    /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
-    #[arg(long)]
-    pub valid_hours: Option<i64>,
-    #[arg(long)]
     pub resume_session: Option<String>,
     /// Stage at most this many new blobs, then pause until a later `--resume-session` run.
     #[arg(long)]
@@ -103,9 +96,55 @@ pub struct ImportOptions {
     pub json: bool,
 }
 
+/// Everything `server airgap import` needs besides the bundle path, including server key-store
+/// flags for freshness vouching.
+#[derive(Debug, Clone, Args)]
+pub struct ImportOptions {
+    #[command(flatten)]
+    pub common: CommonImportOptions,
+    /// Vouch for freshness with the fleet key the server holds in its Keys back end.
+    #[command(flatten)]
+    pub keys: KeysBackendArgs,
+    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir", "keys_config"])]
+    pub deployment_key_dir: Option<PathBuf>,
+    /// Separate per-custodian deployment key file(s) (required when deployment threshold >= 2).
+    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir", "keys_config"])]
+    pub deployment_keys: Vec<PathBuf>,
+    /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
+    #[arg(long)]
+    pub valid_hours: Option<i64>,
+}
+
 struct PreparedDeploymentVouch {
     dep_root: RootMetadata,
+    deployment_id: String,
     fleet_keys: Vec<SigningKeypair>,
+}
+
+impl ImportOptions {
+    pub fn from_common(common: CommonImportOptions) -> Self {
+        Self {
+            common,
+            keys: KeysBackendArgs::default(),
+            deployment_key_dir: None,
+            deployment_keys: Vec::new(),
+            valid_hours: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ImportOptions {
+    type Target = CommonImportOptions;
+
+    fn deref(&self) -> &CommonImportOptions {
+        &self.common
+    }
+}
+
+impl std::ops::DerefMut for ImportOptions {
+    fn deref_mut(&mut self) -> &mut CommonImportOptions {
+        &mut self.common
+    }
 }
 
 impl std::ops::Deref for ServerAirgapImportArgs {
@@ -369,22 +408,30 @@ fn prepare_deployment_signer(
     args: &ServerAirgapImportArgs,
     now: Timestamp,
 ) -> Result<Option<PreparedDeploymentVouch>, AirgapCliError> {
-    let has_keys = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
-    let dep_root_path = match (&args.deployment_root, has_keys) {
+    let has_files = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
+    let has_keys = args.keys.is_set();
+    if has_keys && has_files {
+        return Err(crate::airgap::server_keys::refused(
+            "sign with the server's fleet key or with key files, not both".into(),
+        ));
+    }
+    let dep_root_path = match (&args.deployment_root, has_keys || has_files) {
         (None, false) => return Ok(None),
         (Some(path), true) => path,
         (Some(_), false) => {
             return Err(AirgapCliError::InvalidInput(
-                "--deployment-root requires --deployment-key or --deployment-key-dir for freshness vouching"
+                "--deployment-root requires server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config) or --deployment-key for freshness vouching"
                     .into(),
             ));
         }
         (None, true) => {
             return Err(AirgapCliError::InvalidInput(
-                "--deployment-key / --deployment-key-dir requires --deployment-root".into(),
+                "freshness vouching keys (--data-dir, --object-store-dir, --profile, --keys-config, or --deployment-key) require --deployment-root"
+                    .into(),
             ));
         }
     };
+    let _ = resolve_vouch_hours(args.valid_hours)?;
     let dep_root: SignedMetadata<RootMetadata> = read_root_metadata_file(dep_root_path)?;
     verify_root_self(&dep_root, now)?;
     let enrolled_pins = load_enrolment_root_pins(&args.state_dir)
@@ -398,13 +445,24 @@ fn prepare_deployment_signer(
             .into());
         }
     }
-    let fleet_keys = load_deployment_signers(
+    let store = if has_keys {
+        Some(args.keys.open_for_signing()?)
+    } else {
+        None
+    };
+    // Key files sign for the site's org id; the server's keys for the deployment they hold.
+    let key_file_deployment = store.is_none().then_some(args.org_id.as_str());
+    let source = FleetSource::select(
+        store.as_ref(),
         args.deployment_key_dir.as_deref(),
         &args.deployment_keys,
-        &dep_root.signed,
-    )?;
+        key_file_deployment,
+    )?
+    .ok_or_else(|| AirgapCliError::InvalidInput("missing deployment vouching source".into()))?;
+    let (deployment_id, fleet_keys) = source.signers(&dep_root.signed)?;
     Ok(Some(PreparedDeploymentVouch {
         dep_root: dep_root.signed,
+        deployment_id,
         fleet_keys,
     }))
 }
@@ -429,7 +487,7 @@ fn issue_prepared_freshness_vouch(
     let vouch = issue_freshness_vouch(&FreshnessVouchRequest {
         deployment_root: &prepared.dep_root,
         fleet_signers: &key_refs,
-        deployment_id: &args.org_id,
+        deployment_id: &prepared.deployment_id,
         project_root_version: root_version,
         project_snapshot: &snap.signed,
         imported_at: now,

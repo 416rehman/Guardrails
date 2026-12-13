@@ -38,6 +38,14 @@ pub enum SensorReasonCode {
     #[cfg(target_os = "linux")]
     SessionCgroupMarkFailed,
     #[cfg(target_os = "linux")]
+    SeccheckFrontFailed,
+    #[cfg(target_os = "linux")]
+    SeccheckDrops,
+    #[cfg(target_os = "linux")]
+    SeccheckUnattributed,
+    #[cfg(target_os = "linux")]
+    SeccheckUnconnected,
+    #[cfg(target_os = "linux")]
     NotStartedObserveMode,
     #[cfg(target_os = "macos")]
     EndpointSecurityNotAttached,
@@ -105,6 +113,14 @@ impl SensorReasonCode {
             Self::CriListingFailed => "cri_listing_failed",
             #[cfg(target_os = "linux")]
             Self::SessionCgroupMarkFailed => "session_cgroup_mark_failed",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckFrontFailed => "seccheck_front_failed",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckDrops => "seccheck_drops",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckUnattributed => "seccheck_unattributed",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckUnconnected => "seccheck_unconnected",
             #[cfg(target_os = "linux")]
             Self::NotStartedObserveMode => "not_started_observe_mode",
             #[cfg(target_os = "macos")]

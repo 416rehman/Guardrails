@@ -6,6 +6,7 @@
 mod airgap_bundle_verify;
 mod airgap_journal;
 pub mod ceremony;
+pub mod ceremony_online;
 pub mod ceremony_phases;
 mod ceremony_verify;
 pub mod dsse;
@@ -35,6 +36,7 @@ pub use ceremony::{
     MirrorExportKind, MirrorExportPlan, RootCeremonyBundle, evaluate_mirror_convergence,
     evaluate_mirror_convergence_scoped, issue_freshness_vouch, plan_mirror_export,
 };
+pub use ceremony_online::{DEPLOYMENT_ONLINE_ROLES, OnlineKeyContribution, tuf_role_name};
 pub use ceremony_phases::{
     CeremonyContribution, DraftSignature, RootDraft, SignDraftRequest, combine_draft, contribute,
     draft_deployment_root, draft_project_root, sign_draft,
