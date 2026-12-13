@@ -12,6 +12,7 @@ pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
 mod device_audit;
@@ -167,9 +168,7 @@ use uuid::Uuid;
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
-use grdr_ports::{ErasureReceipt, OrgId};
-#[cfg(test)]
-use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
+use grdr_ports::OrgId;
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
@@ -235,6 +234,7 @@ pub struct AppState {
     pub(crate) vpa: Arc<VpaHooks>,
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
+    pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
     pub kv: kv::DurableKv,
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
@@ -371,40 +371,5 @@ impl AppState {
                 timestamp: Timestamp::now(),
             },
         });
-    }
-
-    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, CodedError> {
-        self.storage.as_deref().ok_or_else(|| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("{op} requires disk-backed EmbeddedStorage."),
-                "Initialize server with StorageBackend::Disk.",
-            )
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        self.disk_storage("Lake flush")?.flush_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        self.disk_storage("Lake query")?.query_lake(query)
-    }
-
-    pub(crate) fn erase_lake_session(
-        &self,
-        root_session_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<ErasureReceipt, CodedError> {
-        self.disk_storage("Lake session erasure")?
-            .erase_lake_session(root_session_id, reason, now_ms)
     }
 }

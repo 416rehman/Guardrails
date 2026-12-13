@@ -167,8 +167,8 @@
     {
       "path": "docs/extending/adding-an-agent-manifest.md",
       "title": "Adding an Agent Harness Manifest",
-      "sha256": "0ab44b137a5fe7c2e1afb670d545a2a91a349b60d1745b3ff7e334d22f354ae2",
-      "bytes": 840
+      "sha256": "eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2",
+      "bytes": 1386
     },
     {
       "path": "docs/extending/adding-an-integration-destination.md",
@@ -203,20 +203,20 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "ae439faf90f784fb348b0cadc660cfb809fcfb00d946d5433fa6e5521caedc1d",
-      "bytes": 51092
+      "sha256": "5dd00f3414da794c3b2b1f148890db1ac52ae8a1173084699ee7c7cc7be568b7",
+      "bytes": 52032
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "f97834f5e09dbf7cf2b18ce98db2a37b1ba27bf9868eac50a025e939ab131b03",
-      "bytes": 2189
+      "sha256": "f35a22cf53d1a856d864a24e711c3001a288cd6d99fdeb97458561dd3eee28c2",
+      "bytes": 2217
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "1a603d13f09cb2f03a3722c8ee8f660c27268cfd2897aedefcf77d459a2ffbb7",
-      "bytes": 5263
+      "sha256": "66f55ef7f5a1ec1a957a6c830d21df81ecff94fefb1f14ddcd3e188c3d13ae46",
+      "bytes": 5460
     }
   ]
 }

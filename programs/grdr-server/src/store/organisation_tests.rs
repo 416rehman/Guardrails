@@ -903,6 +903,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
             secondary_actions: Vec::new(),
             skill_used: None,
             compaction: false,
+            workload: None,
             attributes: std::collections::BTreeMap::new(),
         };
         let receipt =

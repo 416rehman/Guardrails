@@ -75,6 +75,7 @@ pub struct OperatorPlaneState {
     pub(crate) revisions: Arc<RevisionTable>,
     pub(crate) cookie_key: AeadKey,
     pub(crate) limits: Arc<LimitsConfig>,
+    pub(crate) defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
     pub(crate) backend: StorageBackend,
     /// Names this process in deployment-wide claims, such as an organisation's shred.
     pub(crate) replica_id: String,
@@ -118,11 +119,25 @@ impl RpcState for OperatorPlaneState {
 }
 
 impl OperatorPlaneState {
+    #[cfg(test)]
     pub(crate) fn open(
         backend: &StorageBackend,
         organisation_directory: Arc<OrganisationDirectory>,
         limits: Arc<LimitsConfig>,
     ) -> Result<Self, CodedError> {
+        Self::open_with_defaults(backend, organisation_directory, limits, None)
+    }
+
+    pub(crate) fn open_with_defaults(
+        backend: &StorageBackend,
+        organisation_directory: Arc<OrganisationDirectory>,
+        limits: Arc<LimitsConfig>,
+        defaults_override: Option<Arc<grdr_wire::defaults::ResolvedDefaults>>,
+    ) -> Result<Self, CodedError> {
+        let defaults = match defaults_override {
+            Some(defaults) => defaults,
+            None => Arc::new(super::defaults_source::load_server_defaults()?),
+        };
         let state_dir = state_dir(backend);
         let operator_key = match &state_dir {
             Some(dir) => load_or_create_keypair(
@@ -143,6 +158,7 @@ impl OperatorPlaneState {
             &kv,
             &operator_key,
             limits.server.operator.max_audit_entries,
+            &defaults,
         )?);
         let (_, governance) = realm.snapshot_governance(&kv)?;
         Ok(Self {
@@ -153,6 +169,7 @@ impl OperatorPlaneState {
             revisions: Arc::new(RevisionTable::new()),
             cookie_key: operator_key.derive_aead_key(OPERATOR_COOKIE_REALM),
             limits,
+            defaults,
             backend: backend.clone(),
             replica_id: format!("grdr-server/{}", uuid::Uuid::new_v4()),
             tenant_port: Arc::new(Mutex::new(None)),

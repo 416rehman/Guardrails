@@ -352,7 +352,7 @@ mod tests {
 
         let copilot_str = scan_hook_json(
             br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":"{\"command\":\"Get-ChildItem\"}"}"#,
-            "auto",
+            "copilot",
         )
         .expect("copilot stringified toolArgs");
         assert_eq!(copilot_str.target, "Get-ChildItem");
@@ -408,14 +408,14 @@ mod tests {
 
     #[test]
     fn unknown_or_undecidable_agent_has_no_hook_format() {
-        let claude_shaped =
-            br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#;
+        let shared_pre_tool_use =
+            br#"{"session_id":"k-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#;
         assert_eq!(
-            scan_hook_json(claude_shaped, "foo"),
+            scan_hook_json(shared_pre_tool_use, "foo"),
             Err(HookCodecError::NoHookFormat)
         );
         assert_eq!(
-            scan_hook_json(claude_shaped, "roo-code"),
+            scan_hook_json(shared_pre_tool_use, "roo-code"),
             Err(HookCodecError::NoHookFormat)
         );
         let unhinted = br#"{"tool_name":"Bash","tool_input":{"command":"id"}}"#;
@@ -423,8 +423,57 @@ mod tests {
             scan_hook_json(unhinted, "auto"),
             Err(HookCodecError::NoHookFormat)
         );
-        let inferred = scan_hook_json(claude_shaped, "auto").expect("event hint decides");
+        assert_eq!(
+            scan_hook_json(shared_pre_tool_use, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "shared PreToolUse with shared session_id must fail closed"
+        );
+        let claude_unique =
+            br#"{"session_id":"cl-1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"id"}}"#;
+        let inferred = scan_hook_json(claude_unique, "auto").expect("claude event hint decides");
         assert_eq!(inferred.dialect.id(), "claude-code");
+        let codex_thread =
+            br#"{"thread_id":"th-9","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}"#;
+        let inferred = scan_hook_json(codex_thread, "auto").expect("thread_id decides codex");
+        assert_eq!(inferred.dialect.id(), "codex");
+        let auggie_prompt =
+            br#"{"session_id":"aug-1","hook_event_name":"PromptSubmit","prompt":"hello"}"#;
+        let inferred = scan_hook_json(auggie_prompt, "auto").expect("auggie PromptSubmit decides");
+        assert_eq!(inferred.dialect.id(), "auggie");
+        assert_eq!(inferred.action_class, FastActionClass::LlmRequest);
+        let antigravity = br#"{"hook_event_name":"PreToolUse","tool_name":"run_command","tool_input":{"command":"id"}}"#;
+        let inferred = scan_hook_json(antigravity, "auto").expect("tool hint decides");
+        assert_eq!(inferred.dialect.id(), "antigravity");
+        let shared_event =
+            br#"{"hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"id"}}"#;
+        assert_eq!(
+            scan_hook_json(shared_event, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "an event two agents send names neither"
+        );
+        let copilot_camel_auto = br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#;
+        assert_eq!(
+            scan_hook_json(copilot_camel_auto, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "generic sessionId must not attribute shared preToolUse under auto"
+        );
+        let shared_pre_camelcase =
+            br#"{"sessionId":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+        assert_eq!(
+            scan_hook_json(shared_pre_camelcase, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "generic sessionId must not attribute shared PreToolUse under auto"
+        );
+        let mismatched_thread = br#"{"thread_id":"th-9","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#;
+        assert_eq!(
+            scan_hook_json(mismatched_thread, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "session key must not bypass incompatible event under auto"
+        );
+        let eventless_codex = br#"{"thread_id":"th-9","command":"git status"}"#;
+        let inferred =
+            scan_hook_json(eventless_codex, "auto").expect("eventless thread_id decides");
+        assert_eq!(inferred.dialect.id(), "codex");
     }
 
     fn is_ambiguous(raw: &[u8]) -> bool {

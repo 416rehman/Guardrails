@@ -159,7 +159,10 @@ impl OperatorPlaneState {
                 .map_err(kv_error)?;
             return Ok(existing.value);
         }
-        let proposed = crate::fleet_reply::load_or_create_deployment_id(local_dir)?;
+        let proposed = crate::fleet_reply::load_or_create_deployment_id(
+            local_dir,
+            self.limits.server.keys.max_deployment_id_bytes,
+        )?;
         match self.kv.put(
             OPERATOR_ORG_DEPLOYMENTS,
             &org_key,

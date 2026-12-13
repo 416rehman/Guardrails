@@ -48,6 +48,7 @@ const REQUIRED_FILES = [
   "deploy/packaging/systemd/grdr-local.socket",
   "deploy/packaging/systemd/grdr-server.service",
   "deploy/packaging/systemd/user/grdr-daemon.service",
+  "deploy/packaging/homebrew/grdr.rb.in",
   "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
   "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist",
   "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist",
@@ -206,7 +207,7 @@ brand = tomls["contracts/interface/brand/brand.toml"]
 assert brand["schema"] == "grdr.brand.v1alpha1"
 assert brand["identity"]["namespace"] == "grdr"
 assert brand["legal"]["copyright_holder"] == "The Guardrails ADR Authors"
-assert brand["os_identity"]["windows_msi_upgrade_code"] in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
+assert "$(var.WindowsMsiUpgradeCode)" in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
 
 limits = tomls["contracts/limits.toml"]
 for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
@@ -312,6 +313,32 @@ function checkDanglingReferences(errors) {
   for (const file of readdirSync(dockerDir).filter((f) => f.startsWith("Containerfile."))) {
     for (const m of readRel(`deploy/docker/${file}`).matchAll(/^\s*ARG\s+\w*PACKAGE\w*=(\S+)/gm)) {
       if (!packages.has(m[1])) errors.push(`deploy/docker/${file}: build package "${m[1]}" is not in the workspace`);
+    }
+  }
+}
+
+/** The node-sensor image takes the signed kernel object the release `kernel-object` job writes:
+ * the same directory, file name, architectures and manifest suffixes on both sides. */
+function checkKernelObjectHandoff(errors) {
+  const release = readRel(".github/workflows/release.yml");
+  const containerfile = readRel("deploy/docker/Containerfile.node-sensor");
+  const trust = readRel("crates/grdr-sensor-linux/src/kernel_trust.rs");
+  const staged = release.match(/object="([\w-]+)\/grdr-kernel-object-\$\{BUNDLE_VER\}-\$\{ARCH\}\.o"/);
+  const dir = containerfile.match(/^ARG KERNEL_OBJECT_DIR=(\S+)$/m);
+  if (!staged || !dir || staged[1] !== dir[1]) {
+    errors.push("Containerfile.node-sensor KERNEL_OBJECT_DIR must default to the directory the release kernel-object job stages grdr-kernel-object-<version>-<arch>.o in");
+  }
+  if (!containerfile.includes('/kernel-object/grdr-kernel-object-*-"${KERNEL_ARCH}".o')) {
+    errors.push("Containerfile.node-sensor must pick grdr-kernel-object-<version>-<arch>.o, the release job's object name");
+  }
+  for (const arch of ["x86_64", "aarch64"]) {
+    if (!new RegExp(`- arch: ${arch}\\b`).test(release) || !containerfile.includes(`KERNEL_ARCH="${arch}"`)) {
+      errors.push(`kernel object architecture ${arch} must be built by the release job and taken by Containerfile.node-sensor`);
+    }
+  }
+  for (const suffix of ["manifest.json", "manifest.sig"]) {
+    if (!trust.includes(`"${suffix}"`) || !containerfile.includes(`"$1.${suffix}"`) || !containerfile.includes(`grdr-kernel-object.o.${suffix}`)) {
+      errors.push(`Containerfile.node-sensor must carry the object's .${suffix} the loader reads beside it`);
     }
   }
 }
@@ -685,7 +712,23 @@ function checkHelmCharts(errors) {
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={127.0.0.1/32}"], "sensor loopback egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={\"\"}"], "sensor empty egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.serverNamespace=", "--set", "networkPolicy.allowEgressCidrs={}"], "sensor empty networkPolicy targets", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.pinBpfMaps=false", "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.seccheck.enabled=true", "--set", "daemonset.mountCriSocket=false"], "sensor seccheck without the CRI socket", errors);
+  for (const [value, desc] of [
+    ["daemonset.stateHostPath=/var/lib/grdr", "sensor stateHostPath on the endpoint packages' directory"],
+    ["daemonset.stateHostPath=/var/lib/grdr/node", "sensor stateHostPath under the endpoint packages' directory"],
+    ["daemonset.stateHostPath=/etc", "sensor stateHostPath on a system directory"],
+    ["daemonset.stateHostPath=/etc/grdr", "sensor stateHostPath under /etc"],
+    ["daemonset.stateHostPath=/var/lib/./grdr-x", "sensor stateHostPath with a dot segment"],
+    ["daemonset.seccheck.hostDir=/var", "sensor seccheck.hostDir on a system directory"],
+    ["daemonset.seccheck.hostDir=/run/grdr/../etc", "sensor seccheck.hostDir traversal"],
+    ["daemonset.seccheck.hostDir=run/grdr", "sensor relative seccheck.hostDir"],
+  ]) {
+    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", value], desc, errors);
+  }
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.hostNetwork=true", "--set", "daemonset.dnsInterposer.listen=10.0.0.5:53", "--set", "daemonset.dnsInterposer.upstream=10.0.0.10:53", "--set", "daemonset.dnsInterposer.cgroup=/sys/fs/cgroup/x"], "sensor DNS interposer on a node address in the host network", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.stateHostPath=/var/lib/../etc"], "sensor stateHostPath traversal", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.stateHostPath=relative/state"], "sensor relative stateHostPath", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.mountCriSocket=true", "--set", "daemonset.criSocketPath=/run/../etc/passwd"], "sensor criSocketPath traversal", errors);
 
   const kernelSensorOut = mustCommand("helm", [
@@ -704,7 +747,7 @@ function checkHelmCharts(errors) {
   if (!kernelSensorOut.includes("mountPath: /sys/fs/cgroup") || !kernelSensorOut.includes("path: /sys/fs/cgroup")) {
     errors.push("grdr-node-sensor with mountKernelFs must mount host /sys/fs/cgroup");
   }
-  if (!kernelSensorOut.includes("mountPath: /sys/fs/bpf") || kernelSensorOut.includes("mountPath: /sys/fs/bpf/grdr") || kernelSensorOut.includes("DirectoryOrCreate")) {
+  if (!kernelSensorOut.includes("mountPath: /sys/fs/bpf") || kernelSensorOut.includes("mountPath: /sys/fs/bpf/grdr") || /path: \/sys\/fs\/bpf\s+type: DirectoryOrCreate/.test(kernelSensorOut)) {
     errors.push("grdr-node-sensor with pinBpfMaps=true must mount host /sys/fs/bpf directly without DirectoryOrCreate sub-mount");
   }
   if (!kernelSensorOut.includes('mountPath: "/run/crio/crio.sock"') || !kernelSensorOut.includes('path: "/run/crio/crio.sock"')) {
@@ -712,6 +755,40 @@ function checkHelmCharts(errors) {
   }
   if (!kernelSensorOut.includes("checkin-reply:fleet-key=") || !kernelSensorOut.includes("kernel-object:grdr-kernel-object-manifest=")) {
     errors.push("grdr-node-sensor must pass server.pinnedKeys alongside kernel-object pinned key");
+  }
+  if (!/- name: state\s+hostPath:\s+path: "\/var\/lib\/grdr-node-sensor\/kernel-sensor"\s+type: DirectoryOrCreate/.test(kernelSensorOut) || /- name: state\s+emptyDir/.test(kernelSensorOut)) {
+    errors.push("grdr-node-sensor must keep /var/lib/grdr on a node directory of its own release so identity, epoch and spool survive Pod restarts");
+  }
+  if (!/- name: cri-socket\s+hostPath:\s+path: "[^"]+"\s+type: ""/.test(kernelSensorOut)) {
+    errors.push("grdr-node-sensor must mount the CRI socket without a Socket type check, so a node of another runtime still starts");
+  }
+  if (!kernelSensorOut.includes("hostPID: true") || !kernelSensorOut.includes("hostNetwork: false") || !kernelSensorOut.includes("name: cri-socket")) {
+    errors.push("grdr-node-sensor defaults must run in node-sensor mode: hostPID, CRI socket, own network namespace");
+  }
+
+  const hostNetSensorOut = mustCommand("helm", [
+    "template", "seccheck-sensor", "deploy/helm/grdr-node-sensor",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "daemonset.hostNetwork=true",
+    "--set", "daemonset.kernelObject.path=/usr/lib/grdr/grdr-kernel-object.o",
+    "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "--set", "daemonset.seccheck.enabled=true",
+    "--set", "mode=hybrid", "--set", "sidecar.enabled=true",
+  ]);
+  if (!hostNetSensorOut.includes("hostNetwork: true") || !hostNetSensorOut.includes("dnsPolicy: ClusterFirstWithHostNet")) {
+    errors.push("grdr-node-sensor daemonset.hostNetwork must join the host network and keep cluster DNS");
+  }
+  if (!hostNetSensorOut.includes('value: "/run/grdr/seccheck/seccheck.sock"') || !/- name: seccheck\s+hostPath:\s+path: "\/run\/grdr"/.test(hostNetSensorOut)) {
+    errors.push("grdr-node-sensor seccheck must name its socket under the node directory it mounts");
+  }
+  if (!/GRDR_SECCHECK_PEER_EXES\s+value: "runsc"/.test(hostNetSensorOut) || !/GRDR_SECCHECK_RUNTIME_HANDLERS\s+value: "runsc"/.test(hostNetSensorOut) || !hostNetSensorOut.includes("- SYS_PTRACE")) {
+    errors.push("grdr-node-sensor seccheck must name the sandbox executables and runtime handlers it binds peers to, with CAP_SYS_PTRACE to read a peer's executable");
+  }
+  if (!/GRDR_HOST_NETWORK\s+value: "true"/.test(hostNetSensorOut)) {
+    errors.push("grdr-node-sensor hostNetwork must tell the daemon, so its DNS front listens on loopback only");
+  }
+  if (!/initContainers:\s+- name: grdr-node-sensor[\s\S]*?restartPolicy: Always/.test(hostNetSensorOut)) {
+    errors.push("grdr-node-sensor sandbox template must declare the sensor as a native sidecar initContainer");
   }
 }
 
@@ -770,8 +847,8 @@ function checkPackagingUnits(errors) {
     errors.push("deploy/packaging/systemd/grdr-local.socket: must enforce SocketMode=0660 and SocketGroup=grdr");
   }
   const sysusers = readRel("deploy/packaging/systemd/sysusers.d/grdr.conf");
-  if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || sysusers.includes("grdr-server")) {
-    errors.push("deploy/packaging/systemd/sysusers.d/grdr.conf: must define grdr and grdr-engine only");
+  if (!sysusers.includes("u grdr 65532") || !sysusers.includes("u grdr-engine") || !sysusers.includes("u grdr-uplink") || sysusers.includes("grdr-server")) {
+    errors.push("deploy/packaging/systemd/sysusers.d/grdr.conf: must define grdr, grdr-engine, and grdr-uplink only");
   }
   const sysusersServer = readRel("deploy/packaging/systemd/sysusers.d/grdr-server.conf");
   if (!sysusersServer.includes("u grdr-server") || sysusersServer.includes("grdr-engine")) {
@@ -799,6 +876,21 @@ function checkPackagingUnits(errors) {
   const wxs = readRel("deploy/packaging/wix/Package.wxs");
   if (!wxs.includes('Hidden="yes"') || wxs.includes("MsiHiddenProperties") || !wxs.includes("Administrators")) {
     errors.push("deploy/packaging/wix/Package.wxs: missing Hidden properties, no duplicate MsiHiddenProperties, or DataDir ACLs");
+  }
+  if (!/<Environment\b[^>]*Name="PATH"[^>]*Value="\[BinDir\]"[^>]*System="yes"/.test(wxs)) {
+    errors.push('deploy/packaging/wix/Package.wxs: missing machine PATH Environment element for [BinDir]');
+  }
+  const decl = JSON.parse(readRel("deploy/packaging/windows/grdr-services.json"));
+  const wxsServiceInstallCount = (wxs.match(/<ServiceInstall\b/g) || []).length;
+  const wxsServiceSidCount = (wxs.match(/<ServiceConfig\b[^>]*ServiceSid=/g) || []).length;
+  if (wxsServiceInstallCount !== decl.services.length || wxsServiceSidCount !== decl.services.length) {
+    errors.push("deploy/packaging/wix/Package.wxs: ServiceInstall and ServiceConfig ServiceSid count must match grdr-services.json");
+  }
+  if (/\b(?:Account|Name|User|ServiceSid)="(?:LocalSystem|NT SERVICE\\|grdr-daemon|grdr-engine|grdr-uplink|grdr-proxy|restricted|unrestricted)/.test(wxs)
+    || /worker-service-aces\.wxi/.test(wxs)
+    || wxs.includes('Name="Guardrails ADR"')
+    || wxs.includes('Manufacturer="Loonaro"')) {
+    errors.push("deploy/packaging/wix/Package.wxs: must derive service names, accounts, SID types, brand metadata, and per-service ACEs from generated .wxi");
   }
   if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
     errors.push('deploy/packaging/wix/Package.wxs: Feature Core must require Level="1" AllowAbsent="no"');
@@ -1018,6 +1110,7 @@ function main() {
   checkHygiene(errors, targetFiles);
   checkTomlAndSchemas(errors, findPython());
   checkContainersAndCompose(errors);
+  checkKernelObjectHandoff(errors);
   checkDanglingReferences(errors);
   checkImageBuildContext(errors);
   checkHelmCharts(errors);

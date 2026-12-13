@@ -76,7 +76,14 @@ impl AppState {
         } else {
             SeedMode::Empty
         };
-        Self::init_with_directory(backend, directory, seed, trust, organisation_name)
+        Self::init_with_directory_and_defaults(
+            backend,
+            directory,
+            seed,
+            trust,
+            organisation_name,
+            None,
+        )
     }
 
     #[cfg(test)]
@@ -89,6 +96,26 @@ impl AppState {
         Self::init_with_boot_trust_and_org(profile, backend, seed, trust, None, None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn init_with_boot_defaults(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+        defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
+    ) -> Result<Self, CodedError> {
+        validate_backend_endpoints(profile, &backend, trust)?;
+        let directory = open_directory(&backend, None, trust.ca_pem)?;
+        Self::init_with_directory_and_defaults(
+            backend,
+            directory,
+            seed,
+            trust,
+            None,
+            defaults_override,
+        )
+    }
+
     pub fn init_with_boot_trust_and_org(
         profile: ProfileKind,
         backend: StorageBackend,
@@ -99,15 +126,23 @@ impl AppState {
     ) -> Result<Self, CodedError> {
         validate_backend_endpoints(profile, &backend, trust)?;
         let directory = open_directory(&backend, operator_postgres_dsn, trust.ca_pem)?;
-        Self::init_with_directory(backend, directory, seed, trust, organisation_name)
+        Self::init_with_directory_and_defaults(
+            backend,
+            directory,
+            seed,
+            trust,
+            organisation_name,
+            None,
+        )
     }
 
-    fn init_with_directory(
+    fn init_with_directory_and_defaults(
         backend: StorageBackend,
         directory: OrganisationDirectory,
         seed: SeedMode,
         trust: BackendTrust<'_>,
         organisation_name: Option<String>,
+        defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
     ) -> Result<Self, CodedError> {
         let naming = match &backend {
             StorageBackend::Disk(_) | StorageBackend::Memory => {
@@ -119,6 +154,10 @@ impl AppState {
         };
         let organisation = directory.bootstrap(organisation_name, naming)?;
         let directory = Arc::new(directory);
+        let defaults = match defaults_override {
+            Some(d) => Arc::new(d),
+            None => Arc::new(super::defaults_source::load_server_defaults()?),
+        };
         let limits = Arc::new(grdr_schema::limits::load_embedded_limits().map_err(|e| {
             CodedError::new(
                 CODE_STORE_IO,
@@ -126,10 +165,11 @@ impl AppState {
                 "Restore contracts/limits.toml.",
             )
         })?);
-        let operator_plane = Arc::new(OperatorPlaneState::open(
+        let operator_plane = Arc::new(OperatorPlaneState::open_with_defaults(
             &backend,
             directory.clone(),
             limits,
+            Some(defaults),
         )?);
         let app = Self::open_organisation_with_operator(OpenOrganisationArgs {
             backend,
@@ -299,6 +339,17 @@ impl AppState {
             Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
+        let defaults = Arc::clone(&operator_plane.defaults);
+        let is_fresh_store =
+            storage.is_none() || (data.surfaces.compliance.is_none() && data.devices.is_empty());
+        data.defaults = Arc::clone(&defaults);
+        if is_fresh_store {
+            data.privacy.identity_mode =
+                super::defaults_source::identity_mode_from_defaults(&defaults);
+            data.otlp_config.enabled = defaults.config.privacy.otlp_enabled;
+            data.surfaces.first_run.selected_profile =
+                defaults.config.install.recommended_profile.clone();
+        }
         let essentials = policy::essentials_pack();
         let mut signed_essentials = essentials.clone();
         policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
@@ -335,7 +386,7 @@ impl AppState {
         let deployment_id = if organisation.has_tenant_data() {
             operator_plane.ensure_organisation_deployment_id(&organisation.id, identity_dir)?
         } else {
-            load_or_create_deployment_id(None)?
+            load_or_create_deployment_id(None, limits.server.keys.max_deployment_id_bytes)?
         };
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         if organisation.has_tenant_data() {
@@ -369,6 +420,7 @@ impl AppState {
             operator_realm: Arc::clone(&operator_plane.realm),
             operator_plane,
             limits,
+            defaults,
             kv,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),

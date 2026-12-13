@@ -22,8 +22,10 @@ import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-contex
 export const PRE_RELEASE_BETA = true;
 
 const PRODUCT_PAGE = /^docs\/product\/(?!reference\/_generated\/).+\.mdx?$/;
-const PUBLISHED = /^(site|docs\/product|docs\/runbooks|docs\/training)\/.+\.(mdx?|[cm]?[jt]sx?|json|ya?ml|css|html)$/;
-const PRODUCT_SOURCE_RE = /^(?:crates|programs|desktop|web\/(?:apps|packages))\/.+\.(?:rs|[cm]?[jt]sx?)$/;
+const PUBLISHED =
+  /^(?:(?:site|docs\/(?:product|runbooks|training))\/.+|resources\/docs\/(?!dist\/|\.source\/|\.tanstack\/|node_modules\/|tests?\/|test-results\/|playwright-report\/|blob-report\/).+)\.(mdx?|[cm]?[jt]sx?|json|ya?ml|css|html)$/;
+const PRODUCT_SOURCE_RE =
+  /^(?:crates|programs|desktop|web\/(?:apps|packages)|resources\/docs\/(?:src|scripts))\/.+\.(?:rs|[cm]?[jt]sx?)$/;
 const SOURCE_TEST_RE = /(?:^|\/)(?:tests?\/|.*(?:\.test\.|_test\.))[^/]+$/;
 const DEPRECATED_OR_COMPAT_RE =
   /#\[deprecated\b|@deprecated\b|\b(?:backwards?[_ -]?compat(?:ibility)?|compat[_ -]?shim|legacy[_ -]?fallback|migration[_ -]?shim|kept for compatibility|deprecated alias)\b/i;
@@ -38,6 +40,7 @@ const BRANCH_RULES_PATH = fileURLToPath(new URL("./branch-rules.json", import.me
 const DESIGN_REF_RE = /(?:\bD-\d+\b|\bP\d+\b|docs\/design\/)/;
 const GH_SKIP_VAL_FLAGS = new Set(["-B", "-F", "-H", "-R", "-T", "-a", "-b", "-l", "-m", "-p", "-r", "-t", "--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template", "--title"]);
 const WEB_PACKAGE_JSON_RE = /^web\/(?:.+\/)?package\.json$/;
+const RESOURCES_PACKAGE_JSON_RE = /^resources\/(?:.+\/)?package\.json$/;
 const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const BANNED_WEB_PACKAGES = new Set([
   "next",
@@ -273,15 +276,30 @@ export function isProductSourcePath(relPath) {
   return PRODUCT_SOURCE_RE.test(relPath) && !SOURCE_TEST_RE.test(relPath);
 }
 
+export function isPublishedDocPath(relPath) {
+  return PUBLISHED.test(relPath);
+}
+
 export function isWebPackageJsonPath(relPath) {
   return WEB_PACKAGE_JSON_RE.test(relPath) && !/(?:^|\/)node_modules\//.test(relPath);
 }
 
-function isBannedWebPackage(pkgName) {
-  return (
+export function isResourcesPackageJsonPath(relPath) {
+  return RESOURCES_PACKAGE_JSON_RE.test(relPath) && !/(?:^|\/)node_modules\//.test(relPath);
+}
+
+function isManagedJsPackageJsonPath(relPath) {
+  return isWebPackageJsonPath(relPath) || isResourcesPackageJsonPath(relPath);
+}
+
+function isBannedPackageForPath(pkgName, isResources) {
+  if (
     BANNED_WEB_PACKAGES.has(pkgName) ||
     BANNED_WEB_PACKAGE_PREFIXES.some((prefix) => pkgName.startsWith(prefix))
-  );
+  ) {
+    return true;
+  }
+  return isResources && (pkgName === "docusaurus" || pkgName.startsWith("@docusaurus/"));
 }
 
 function extractPackageNamesFromManifest(content) {
@@ -310,16 +328,21 @@ function extractPackageNamesFromManifest(content) {
 }
 
 export function checkWebStack(relPath, content) {
-  if (!isWebPackageJsonPath(relPath) || typeof content !== "string") {
+  const isWeb = isWebPackageJsonPath(relPath);
+  const isResources = isResourcesPackageJsonPath(relPath);
+  if ((!isWeb && !isResources) || typeof content !== "string") {
     return [];
   }
   const found = [];
   const seen = new Set();
+  const scopeNote = isResources
+    ? "resources/ uses static Vite + React 19 + TanStack Start + Fumadocs per design/34."
+    : "web/ is a static Vite + React 19 bundle on pnpm served by Rust programs/grdr-server.";
   for (const pkg of extractPackageNamesFromManifest(content)) {
-    if (seen.has(pkg) || !isBannedWebPackage(pkg)) continue;
+    if (seen.has(pkg) || !isBannedPackageForPath(pkg, isResources)) continue;
     seen.add(pkg);
     found.push(
-      `stack alignment (${relPath}, D-33/D-42): unapproved package "${pkg}" is forbidden; web/ is a static Vite + React 19 bundle on pnpm served by Rust programs/grdr-server.`,
+      `stack alignment (${relPath}, D-33/D-42): unapproved package "${pkg}" is forbidden; ${scopeNote}`,
     );
   }
   return found;
@@ -364,7 +387,7 @@ export function evaluateEngineeringScope(scope, options = {}) {
     return [`docs: cannot inspect files for git ${scope?.subcommand ?? "commit"} (${scope?.error ?? "unknown"}).`];
   }
   const targets = scope.files.filter(
-    (rel) => !scope.deleted?.has(rel) && (isProductSourcePath(rel) || isWebPackageJsonPath(rel)),
+    (rel) => !scope.deleted?.has(rel) && (isProductSourcePath(rel) || isManagedJsPackageJsonPath(rel)),
   );
   if (targets.length === 0) return [];
   const bytesByPath = readBatchBytesForSource(scope.rootDir, targets, {
@@ -429,7 +452,7 @@ export function findings({ files, ref, error }, cwd = process.cwd()) {
     if (!path) continue;
     if (PRODUCT_PAGE.test(path) || PUBLISHED.test(path)) docPaths.push(path);
     if (isProductSourcePath(path)) srcPaths.push(path);
-    if (isWebPackageJsonPath(path)) pkgPaths.push(path);
+    if (isManagedJsPackageJsonPath(path)) pkgPaths.push(path);
   }
   const candidates = [...new Set([...docPaths, ...srcPaths, ...pkgPaths])];
   if (candidates.length === 0) return [];

@@ -170,6 +170,8 @@ pub struct ComplianceGovernanceState {
     pub pending_capture_change: Option<PendingCaptureChange>,
     #[serde(default)]
     pub pending_profile_downgrade: Option<PendingProfileDowngrade>,
+    #[serde(default)]
+    pub field_sources: BTreeMap<String, grdr_schema::defaults_types::ValueSource>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,8 +285,11 @@ pub struct SurfacesGovernanceState {
 
 impl Default for FirstRunPersistedState {
     fn default() -> Self {
+        let selected_profile = grdr_schema::defaults::load_embedded_defaults()
+            .map(|d| d.config.install.recommended_profile)
+            .unwrap_or_else(|_| "protected".to_owned());
         Self {
-            selected_profile: "protected".into(),
+            selected_profile,
             confirmed: false,
             step_up_enabled: false,
         }

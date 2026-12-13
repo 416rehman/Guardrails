@@ -155,6 +155,7 @@ async fn seed_tenant_data(app: &AppState, org: &OrgId) {
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        workload: None,
         attributes: std::collections::BTreeMap::new(),
     };
     app.storage

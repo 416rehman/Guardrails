@@ -138,7 +138,7 @@ impl AppState {
                 id: format!("key-bootstrap-{}", Uuid::now_v7().simple()),
                 label: "Server enrollment".into(),
                 token_preview: String::new(),
-                install_profile: "standard".into(),
+                install_profile: self.defaults.config.deployment_key.default_profile.clone(),
                 wave: String::new(),
                 max_uses: 1,
                 used_count: 0,

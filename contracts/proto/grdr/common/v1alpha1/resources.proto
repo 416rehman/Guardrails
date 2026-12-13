@@ -218,6 +218,37 @@ message ActionAttempt {
   optional string skill_used = 20 [(data_class) = DATA_CLASS_STRUCTURAL];
   // True when attempt represents context compaction.
   bool compaction = 21 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Kubernetes identity of a container-origin attempt; the device stays the node.
+  Workload workload = 22 [(data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Kubernetes identity tuple of a container-origin attempt (design 04 section 2, design 10 section 10).
+message Workload {
+  // Cluster display name.
+  string cluster = 1 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Cluster uid: the uid of the kube-system namespace.
+  string cluster_uid = 2 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Kubernetes node name.
+  string node = 3 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Pod namespace.
+  string namespace = 4 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Pod name; repeats across restarts, so pod_uid identifies the pod.
+  string pod = 5 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Pod uid.
+  string pod_uid = 6 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Container name within the pod.
+  string container_name = 7 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Container runtime id.
+  string container_id = 8 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Image digest the container runs.
+  string image_digest = 9 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Runtime handler of the pod sandbox, such as runc or runsc.
+  string runtime_class = 10 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // SPIFFE id of the workload, when annotated.
+  optional string spiffe_id = 11 [(data_class) = DATA_CLASS_IDENTIFIER];
+  // Exec id of a kubectl exec session, when annotated.
+  optional string exec_id = 12 [(data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 

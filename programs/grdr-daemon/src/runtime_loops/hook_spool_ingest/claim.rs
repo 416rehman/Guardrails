@@ -10,7 +10,11 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, sync_parent_dir};
+#[cfg(windows)]
+use grdr_peer_os::fs_open::verify_open_file_trust;
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
+};
 use grdr_peer_os::hook_spool_fs::{claim_spool_dir_entries, verify_open_dropbox_claim_file_trust};
 use grdr_store_local::fs_hardening::is_symlink_or_reparse;
 use grdr_wire::hook_spool::{
@@ -148,13 +152,14 @@ fn claim_candidates(state_dir: &Path, protected: bool) -> Result<Vec<PathBuf>, S
     Ok(subdirs)
 }
 
-fn claim_from_dir(source_dir: &Path, state_dir: &Path) -> Result<bool, String> {
+fn claim_from_dir(source_dir: &Path, state_dir: &Path, protected: bool) -> Result<bool, String> {
     claim_spool_dir_entries(
         source_dir,
         state_dir,
         LOCK_WAIT,
         &format!("{HOOK_OFFLINE_SPOOL_FILE}.{PENDING_SUFFIX}"),
         &format!("{HOOK_OFFLINE_DROPS_FILE}.{PENDING_SUFFIX}"),
+        protected,
     )
     .map_err(|e| format!("GRDR-DAEM-0002: {e}"))
 }
@@ -163,7 +168,7 @@ fn claim_spool(state_dir: &Path, protected: bool) -> Result<bool, String> {
     let candidates = claim_candidates(state_dir, protected)?;
     let mut deferred_error: Option<String> = None;
     for source_dir in candidates {
-        match claim_from_dir(&source_dir, state_dir) {
+        match claim_from_dir(&source_dir, state_dir, protected) {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(err) => {
@@ -208,8 +213,11 @@ fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBa
 }
 
 fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool), ReadFailure> {
-    let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
-    if !regular(path) {
+    let regular = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
+    };
+    if check_no_ancestor_symlinks(path).is_err() || !regular(path) {
         return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
     }
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
@@ -231,12 +239,20 @@ fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool
 }
 
 fn check_open_file(file: &File, protected: bool) -> Result<(), ReadFailure> {
-    let is_file = file.metadata().is_ok_and(|m| m.is_file());
+    let is_file = file
+        .metadata()
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.is_file());
     if !is_file {
         return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
     }
     verify_open_dropbox_claim_file_trust(file, protected)
-        .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))
+        .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))?;
+    #[cfg(windows)]
+    if protected {
+        verify_open_file_trust(file, false)
+            .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))?;
+    }
+    Ok(())
 }
 
 /// Renames the pending batch to a unique quarantine name, never following a link.

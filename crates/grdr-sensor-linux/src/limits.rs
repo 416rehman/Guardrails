@@ -5,7 +5,8 @@
 
 use std::sync::OnceLock;
 
-use grdr_schema::limits::{EndpointLinuxSensorLimits, LimitsConfig, load_embedded_limits};
+pub use grdr_schema::limits::EndpointLinuxSensorLimits;
+use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
 
 use crate::SensorError;
 

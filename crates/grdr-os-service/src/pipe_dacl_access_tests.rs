@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use crate::pipe_dacl::{
     AppContainerClients, NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile,
-    build_named_pipe_dacl,
+    build_embedded_protected_pipe_dacl, build_named_pipe_dacl,
 };
 
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
@@ -269,4 +269,32 @@ fn a_same_user_process_keeps_pipe_instance_creation_but_not_the_dacl() {
         0,
         "without Owner Rights the owner may rewrite the DACL"
     );
+}
+
+#[test]
+fn embedded_protected_pipe_dacl_exposes_only_declared_service_and_authenticated_client_sids() {
+    let ids = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+        .expect("embedded identities");
+    let owner = ids
+        .daemon_pipe_owner_sids()
+        .into_iter()
+        .next()
+        .expect("daemon owner");
+    let spec = build_embedded_protected_pipe_dacl(
+        r"\\.\pipe\grdr-protected-decide",
+        &owner,
+        PipeMandatoryLabel::Low,
+        AppContainerClients::AllPackages,
+        &client_rights(),
+    )
+    .expect("protected decide DACL");
+    assert_eq!(spec.owner_sid, owner);
+    let plain = granted(&spec.sddl, &Caller::Token);
+    assert_eq!(plain & CLIENT_READ_WRITE, CLIENT_READ_WRITE);
+    assert_eq!(plain & WRITE_DAC_OR_OWNER, 0);
+    let app = granted(&spec.sddl, &Caller::AppContainer);
+    assert_eq!(app & CLIENT_READ_WRITE, CLIENT_READ_WRITE);
+    assert!(!spec.sddl.contains(";;;LS)"));
+    assert!(!spec.sddl.contains(";;;NS)"));
+    assert!(!spec.sddl.contains(";;;BA)"));
 }
