@@ -37,6 +37,8 @@ pub mod unix_parent_death;
 pub mod unix_path;
 pub mod unix_peer;
 mod unix_peer_hold;
+#[cfg(unix)]
+mod unix_peer_ids;
 #[cfg(windows)]
 pub mod win_account_domain;
 #[cfg(windows)]
