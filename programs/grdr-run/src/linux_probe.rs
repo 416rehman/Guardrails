@@ -7,6 +7,7 @@
 use std::sync::LazyLock;
 
 use crate::RunError;
+use grdr_agents::AgentCatalogue;
 use grdr_sandbox_engine::seccomp_catalogue::SeccompCatalogue;
 use serde::Serialize;
 
@@ -27,10 +28,12 @@ pub use crate::linux_runtime::{
 };
 use crate::planner::ContainmentStrategy;
 
-const EMBEDDED_CATALOGUE_YAML: &str = include_str!("../../../packs/catalogue/catalogue.yaml");
-
-static EMBEDDED_AGENT_CATALOGUE: LazyLock<AgentCataloguePolicy> =
-    LazyLock::new(|| AgentCataloguePolicy::from_yaml_str(EMBEDDED_CATALOGUE_YAML));
+static EMBEDDED_AGENT_CATALOGUE: LazyLock<Result<AgentCataloguePolicy, String>> =
+    LazyLock::new(|| {
+        AgentCatalogue::embedded()
+            .map(|catalogue| AgentCataloguePolicy::from_catalogue(&catalogue))
+            .map_err(|e| format!("{}: {}", e.code, e.message))
+    });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogueAgentEntry {
@@ -83,62 +86,27 @@ pub struct LinuxContainmentPlan {
 }
 
 impl AgentCataloguePolicy {
-    #[must_use]
-    pub fn embedded() -> &'static Self {
-        &EMBEDDED_AGENT_CATALOGUE
+    /// The policy of the catalogue built into this binary. A catalogue that fails to load is a
+    /// plan error naming its code, never an empty catalogue that silently delegates nothing.
+    pub fn embedded() -> Result<&'static Self, RunError> {
+        EMBEDDED_AGENT_CATALOGUE
+            .as_ref()
+            .map_err(|e| RunError::InvalidPlan(format!("agent catalogue unavailable: {e}")))
     }
 
     #[must_use]
-    pub fn from_yaml_str(raw: &str) -> Self {
-        let mut entries = Vec::new();
-        let mut current: Option<CatalogueAgentEntry> = None;
-        let mut in_hook = false;
-
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some(id_val) = trimmed.strip_prefix("- id:") {
-                if let Some(prev) = current.take() {
-                    entries.push(prev);
-                }
-                in_hook = false;
-                let id = unquote_yaml(id_val);
-                if !id.is_empty() {
-                    current = Some(CatalogueAgentEntry {
-                        id,
-                        aliases: Vec::new(),
-                        catalogue_tier: String::new(),
-                        containment_default: String::new(),
-                        hook_supported: false,
-                    });
-                }
-                continue;
-            }
-            let Some(entry) = current.as_mut() else {
-                continue;
-            };
-            if trimmed == "hook:" {
-                in_hook = true;
-                continue;
-            }
-            if line.starts_with("    ") && !line.starts_with("      ") {
-                in_hook = false;
-            }
-            if let Some(raw_aliases) = trimmed.strip_prefix("aliases:") {
-                entry.aliases = parse_inline_yaml_list(raw_aliases);
-            } else if let Some(raw_tier) = trimmed.strip_prefix("catalogue_tier:") {
-                entry.catalogue_tier = unquote_yaml(raw_tier);
-            } else if let Some(raw_default) = trimmed.strip_prefix("containment_default:") {
-                entry.containment_default = unquote_yaml(raw_default);
-            } else if in_hook && let Some(raw_sup) = trimmed.strip_prefix("supported:") {
-                entry.hook_supported = unquote_yaml(raw_sup).eq_ignore_ascii_case("true");
-            }
-        }
-        if let Some(last) = current {
-            entries.push(last);
-        }
+    pub fn from_catalogue(catalogue: &AgentCatalogue) -> Self {
+        let entries = catalogue
+            .agents()
+            .iter()
+            .map(|agent| CatalogueAgentEntry {
+                id: agent.id.clone(),
+                aliases: agent.aliases.clone(),
+                catalogue_tier: agent.catalogue_tier.clone(),
+                containment_default: agent.containment_default.clone(),
+                hook_supported: agent.hook.supported,
+            })
+            .collect();
         Self { entries }
     }
 
@@ -309,33 +277,6 @@ pub fn build_linux_plan_with_snapshot(
         allowed_proxy_port: (spec.proxy_port > 0).then_some(spec.proxy_port),
         bwrap_path,
     })
-}
-
-fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or("");
-    inner
-        .split(',')
-        .map(unquote_yaml)
-        .filter(|item| !item.is_empty())
-        .collect()
-}
-
-fn unquote_yaml(raw: &str) -> String {
-    let s = raw.trim();
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        return s
-            .get(1..s.len().saturating_sub(1))
-            .unwrap_or("")
-            .trim()
-            .to_string();
-    }
-    s.to_string()
 }
 
 #[cfg(test)]

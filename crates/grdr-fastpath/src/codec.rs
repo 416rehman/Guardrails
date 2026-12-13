@@ -8,7 +8,8 @@ use crate::binary::{
 };
 use crate::manifest::FastpathTablesManifest;
 use crate::{
-    FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict, contains_norm_icase,
+    FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict,
+    target_matches_contain_needle,
 };
 
 pub fn encoded_binary_floor_size(
@@ -176,7 +177,9 @@ pub fn evaluate_failsafe_with_manifest<'a>(
     let bit = action.bit();
     let mut best: Option<BinaryFloorHit<'a>> = None;
     manifest.visit_failsafe_rules(|entry| {
-        if (entry.action_mask & bit) != 0 && contains_norm_icase(target, entry.needle) {
+        if (entry.action_mask & bit) != 0
+            && target_matches_contain_needle(entry.rule_id, target, entry.needle)
+        {
             let hit = BinaryFloorHit {
                 rule_id: entry.rule_id,
                 reason: entry.reason,

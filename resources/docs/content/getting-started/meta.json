@@ -1,0 +1,5 @@
+{
+  "title": "Getting started",
+  "description": "Overview of enforcement modes, workspace checks, and CLI status commands.",
+  "pages": ["index", "verify-install"]
+}

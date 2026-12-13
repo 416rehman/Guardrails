@@ -50,20 +50,28 @@ fn main() -> ExitCode {
         eprintln!("grdr-engine: cannot set the process name: {err}");
     }
     let args = Args::parse();
-    let profile = match parse_install_profile(&args.profile) {
+    let defaults = match grdr_wire::defaults::load_effective_defaults() {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let profile = match parse_install_profile(args.profile.as_deref(), &defaults) {
         Ok(p) => p,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
-    let detect_mode = match resolve_default_detect_mode(profile, args.detect_mode.as_deref()) {
-        Ok(m) => m,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let detect_mode =
+        match resolve_default_detect_mode(profile, args.detect_mode.as_deref(), &defaults) {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        };
 
     if args.self_test {
         return match run_self_test(

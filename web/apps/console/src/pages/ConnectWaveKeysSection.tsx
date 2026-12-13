@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
-import type { DeploymentKey } from "@grdr/api";
+import type { ConfigOption, DeploymentKey } from "@grdr/api";
 import { presentDeploymentKeyStatus, presentInstallProfile } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
@@ -24,6 +24,7 @@ import {
 
 interface ConnectWaveKeysSectionProps {
   keys: DeploymentKey[];
+  profileOptions: readonly ConfigOption[];
   keyLabel: string;
   onChangeKeyLabel: (v: string) => void;
   keyWave: string;
@@ -41,6 +42,7 @@ interface ConnectWaveKeysSectionProps {
 
 export function ConnectWaveKeysSection({
   keys,
+  profileOptions,
   keyLabel,
   onChangeKeyLabel,
   keyWave,
@@ -77,11 +79,13 @@ export function ConnectWaveKeysSection({
             size="md"
             variant="input"
             value={keyProfile}
-            options={[
-              { value: "standard", label: "Standard" },
-              { value: "enforced", label: "Enforced boundary" },
-              { value: "watch", label: "Watch baseline" },
-            ]}
+            options={
+              profileOptions.length > 0
+                ? [...profileOptions]
+                : keyProfile
+                  ? [{ value: keyProfile, label: keyProfile }]
+                  : []
+            }
             onChange={onChangeKeyProfile}
           />
           <TextInput label="Max uses" value={keyMaxUses} onChange={onChangeKeyMaxUses} />
