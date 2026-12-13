@@ -48,12 +48,16 @@ impl AppState {
                     .remove(&attempt.session_id)
                     .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
                 let judged = {
-                    let data = &mut *guard;
+                    let org_id = guard
+                        .org_for_record(&attempt.session_id, &attempt.device_id)
+                        .to_owned();
+                    let packs = guard.packs_for(&org_id).to_vec();
+                    let kill_switch = guard.kill_switch_for(&org_id).clone();
                     policy::evaluate_with_session(
                         &attempt,
-                        &data.packs,
+                        &packs,
                         &mut [],
-                        &data.kill_switch,
+                        &kill_switch,
                         &mut state,
                         now,
                     )

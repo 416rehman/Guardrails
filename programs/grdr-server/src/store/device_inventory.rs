@@ -123,6 +123,7 @@ impl AppState {
             }
             return Err(err);
         }
+        let device_org = guard.org_for_device(&device_id).to_owned();
         let (packs, grants, kill_switch) = {
             let code_before = previous
                 .as_ref()
@@ -137,7 +138,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} refused a check-in reply ({code})", device.id),
                     target: device.id.clone(),
-                    org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+                    org_id: Some(device_org.clone()),
                     policy_change: None,
                 });
             }
@@ -160,7 +161,7 @@ impl AppState {
                             device.agents.len()
                         ),
                         target: device.id.clone(),
-                        org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+                        org_id: Some(device_org.clone()),
                         policy_change: None,
                     },
                 );
@@ -184,7 +185,7 @@ impl AppState {
             }
             (
                 guard
-                    .packs
+                    .packs_for(&device_org)
                     .iter()
                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
                     .cloned()
@@ -199,7 +200,7 @@ impl AppState {
                     })
                     .cloned()
                     .collect(),
-                guard.kill_switch.clone(),
+                guard.kill_switch_for(&device_org).clone(),
             )
         };
 
@@ -208,7 +209,7 @@ impl AppState {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &device_org,
             "inventory:read",
             "inventory.device",
             format!(

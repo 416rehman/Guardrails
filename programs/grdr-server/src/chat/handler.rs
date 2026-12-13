@@ -16,10 +16,9 @@ use grdr_model::{
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::auth::DEFAULT_TENANT;
-use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
+use crate::store::{AppState, OutboxMode, org_owns_record};
 
 const TIMESTAMP_HEADER: &str = "x-slack-request-timestamp";
 const SIGNATURE_HEADER: &str = "x-slack-signature";
@@ -114,7 +113,7 @@ pub(super) async fn callback(
     let Ok(worker) = OutboxWorker::for_app_state(&state) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok(org) = resolve_org_id(DEFAULT_TENANT) else {
+    let Ok(org) = resolve_org_id(&spec.organisation_id) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let secret = match worker
@@ -151,12 +150,23 @@ pub(super) async fn callback(
         tracing::warn!(instance = %instance_id, "chat callback from an unmapped user refused");
         return refused();
     };
+    let local = state.outbox_mode() != OutboxMode::Shared;
     let (approval, author, packs) = {
         let guard = state.inner.read().await;
         let Some(approval) = guard
             .approvals
             .iter()
-            .find(|a| a.id == alert_id && matches!(a.state, ApprovalState::Pending { .. }))
+            .find(|a| {
+                a.id == alert_id
+                    && matches!(a.state, ApprovalState::Pending { .. })
+                    && org_owns_record(
+                        &guard,
+                        &spec.organisation_id,
+                        &a.session_id,
+                        &a.device_id,
+                        local,
+                    )
+            })
             .cloned()
         else {
             return refused();
@@ -166,7 +176,11 @@ pub(super) async fn callback(
             .get(&approval.device_id)
             .filter(|owner| owner.bound_at <= approval.requested_at)
             .map(|owner| owner.user_id.clone());
-        (approval, author, guard.packs.clone())
+        (
+            approval,
+            author,
+            guard.packs_for(&spec.organisation_id).to_vec(),
+        )
     };
     let Some(author) = author else {
         tracing::warn!(approval = %approval.id, "chat approval refused: no owner was bound before the Ask");
@@ -195,7 +209,7 @@ pub(super) async fn callback(
         actor: Some(principal.clone()),
     };
     match state
-        .decide_approval(DEFAULT_TENANT, &approval.id, input)
+        .decide_approval(&spec.organisation_id, &approval.id, input)
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),

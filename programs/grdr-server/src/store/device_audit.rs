@@ -20,6 +20,7 @@ pub(crate) const AUDIT_ACCESS: &str = "audit.access";
 const MAX_ACCESS_ENTRIES: usize = MAX_RETAINED_EVENTS / 4;
 const MAX_AUTHENTICATED_DENIALS: usize = MAX_RETAINED_EVENTS / 4;
 const MAX_UNAUTHENTICATED_DENIALS: usize = MAX_RETAINED_EVENTS / 8;
+const UNAUTHENTICATED_BUCKET: &str = "__unauthenticated__";
 static AUDIT_RING_TOTAL_CAP: OnceLock<Result<usize, String>> = OnceLock::new();
 
 /// The share of the log an entry counts against.
@@ -73,10 +74,13 @@ fn audit_total_cap() -> usize {
 }
 
 fn org_bucket(entry: &AuditEntry) -> &str {
-    entry
-        .org_id
-        .as_deref()
-        .unwrap_or(crate::auth::DEFAULT_TENANT)
+    if let Some(org) = entry.org_id.as_deref() {
+        org
+    } else if Budget::of(entry) == Budget::UnauthenticatedDenial {
+        UNAUTHENTICATED_BUCKET
+    } else {
+        crate::auth::DEFAULT_TENANT
+    }
 }
 
 /// Keeps the first entries of each budget per organisation in `audit`, which is ordered newest
@@ -358,7 +362,10 @@ impl AppState {
         let mut entries = self.raw_audit_snapshot(data)?;
         entries.retain(|entry| match entry.org_id.as_deref() {
             Some(org) => org == tenant_id,
-            None => tenant_id == crate::auth::DEFAULT_TENANT,
+            None => {
+                tenant_id == crate::auth::DEFAULT_TENANT
+                    && Budget::of(entry) != Budget::UnauthenticatedDenial
+            }
         });
         Ok(entries)
     }

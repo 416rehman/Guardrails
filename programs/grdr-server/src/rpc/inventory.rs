@@ -265,7 +265,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&auth)?;
-            let artifacts = state.artifacts().await;
+            let artifacts = state.artifacts_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -310,7 +310,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
                 CollectionKind::ConnectConfig,
                 "connect_config",
             );
-            let cfg = state.connect_config().await?;
+            let cfg = state.connect_config(&auth.tenant_id).await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
     )
@@ -411,7 +411,7 @@ pub async fn list_integrations(State(state): State<AppState>, request: Request<B
         |state, auth, _req: ListIntegrationsRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Integrations, "integrations");
             let integrations = state
-                .list_integrations()
+                .list_integrations(&auth.tenant_id)
                 .await
                 .iter()
                 .map(integration_to_proto)

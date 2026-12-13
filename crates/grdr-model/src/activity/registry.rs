@@ -8,12 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use grdr_proto::api::activity::{ActivityField, FieldValueType, GetActivitySchemaResponse};
-use grdr_proto::common::{FacetVisibility, Grouping, RollupGrain, SchemaDataClass};
+use grdr_proto::common::{
+    FacetVisibility, Grouping, RollupGrain, SchemaDataClass, find_common_enum_table,
+};
 use grdr_proto::descriptor::{
     DescriptorSet, FieldDescriptor, FieldType, ResolvedOptionsExtension,
     load_embedded_descriptor_set, read_string_option, read_varint_option,
     resolve_options_extensions,
 };
+use grdr_proto::enum_table::EnumValueTable;
 
 use super::error::ActivityError;
 use crate::IdentityMode;
@@ -39,6 +42,7 @@ pub struct RegistryField {
     pub value_type: FieldValueType,
     /// Enum number to wire name, for enum fields.
     pub enum_values: BTreeMap<i32, String>,
+    pub enum_table: Option<&'static EnumValueTable>,
     pub data_class: SchemaDataClass,
     pub capabilities: BTreeSet<FieldCapability>,
     pub grouping: Grouping,
@@ -158,15 +162,24 @@ fn registry_field(
         _ => SchemaDataClass::Metadata,
     };
     let as_i32 = |v: u64| i32::try_from(v).unwrap_or_default();
-    let (value_type, enum_values) = match field.kind {
-        FieldType::Enum => (
-            FieldValueType::Enum,
-            enum_wire_names(set, &field.type_name, wire_tag)?,
-        ),
-        FieldType::Bool => (FieldValueType::Bool, BTreeMap::new()),
-        FieldType::Uint32 | FieldType::Uint64 => (FieldValueType::Number, BTreeMap::new()),
-        _ if field.name.ends_with(TIME_SUFFIX) => (FieldValueType::Time, BTreeMap::new()),
-        _ => (FieldValueType::Text, BTreeMap::new()),
+    let (value_type, enum_values, enum_table) = match field.kind {
+        FieldType::Enum => {
+            let enum_name = field
+                .type_name
+                .trim_start_matches('.')
+                .rsplit_once('.')
+                .map(|(_, name)| name)
+                .ok_or("enum type without package")?;
+            (
+                FieldValueType::Enum,
+                enum_wire_names(set, &field.type_name, wire_tag)?,
+                find_common_enum_table(enum_name),
+            )
+        }
+        FieldType::Bool => (FieldValueType::Bool, BTreeMap::new(), None),
+        FieldType::Uint32 | FieldType::Uint64 => (FieldValueType::Number, BTreeMap::new(), None),
+        _ if field.name.ends_with(TIME_SUFFIX) => (FieldValueType::Time, BTreeMap::new(), None),
+        _ => (FieldValueType::Text, BTreeMap::new(), None),
     };
     let mut capabilities = BTreeSet::new();
     for (cap, tag) in [
@@ -178,10 +191,20 @@ fn registry_field(
             capabilities.insert(cap);
         }
     }
+    if capabilities.contains(&FieldCapability::Filterable)
+        && value_type == FieldValueType::Enum
+        && enum_table.is_none()
+    {
+        return Err(format!(
+            "filterable enum field `{}` is missing a generated EnumValueTable for `{}`",
+            field.name, field.type_name
+        ));
+    }
     Ok(RegistryField {
         name: field.name.clone(),
         value_type,
         enum_values,
+        enum_table,
         data_class,
         capabilities,
         grouping: Grouping::try_from(as_i32(flag(field, ext.field_groupable_tag)?))
@@ -231,6 +254,9 @@ pub(super) fn filter_specs(reg: &'static Registry) -> Vec<FilterFieldSpec> {
                 FieldValueType::Bool => FilterFieldType::Bool,
                 FieldValueType::Number => FilterFieldType::U64,
                 FieldValueType::Time => FilterFieldType::Timestamp,
+                FieldValueType::Enum => f
+                    .enum_table
+                    .map_or(FilterFieldType::Text, FilterFieldType::Enum),
                 _ => FilterFieldType::Text,
             },
         })

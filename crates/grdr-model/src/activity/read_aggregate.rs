@@ -70,9 +70,21 @@ impl Acc {
 impl FilterRecord for KeysRecord<'_> {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
         let raw = self.0.get(field)?;
-        Some(match raw.as_str() {
-            "true" => FilterValue::Bool(true),
-            "false" => FilterValue::Bool(false),
+        let spec = super::registry().ok()?.field(field)?;
+        if let Some(table) = spec.enum_table {
+            return table
+                .resolve_filter_value(raw)
+                .map(|entry| FilterValue::Enum(entry.number));
+        }
+        Some(match spec.value_type {
+            grdr_proto::api::activity::FieldValueType::Bool => match raw.as_str() {
+                "true" => FilterValue::Bool(true),
+                "false" => FilterValue::Bool(false),
+                _ => return None,
+            },
+            grdr_proto::api::activity::FieldValueType::Number => {
+                FilterValue::U64(raw.parse().ok()?)
+            }
             _ => FilterValue::Text(raw.clone()),
         })
     }

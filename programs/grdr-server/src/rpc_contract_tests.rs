@@ -104,6 +104,42 @@ async fn call(app: &Router, token: &str, path: &str, body: Value, extra: &[(&str
     }
 }
 
+async fn call_rest(
+    app: &Router,
+    method: axum::http::Method,
+    token: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Reply {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let payload = match body {
+        Some(v) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app
+        .clone()
+        .oneshot(builder.body(payload).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
 fn reason(reply: &Reply) -> &str {
     reply.body["details"][0]["debug"]["reason"]
         .as_str()
@@ -599,11 +635,15 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         action_class_to_proto, finding_lifecycle_to_proto, grant_scope_to_proto, mode_to_proto,
     };
     use grdr_model::{
-        ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, Finding, FindingClass,
-        FindingLifecycle, FindingSeverity, GrantScope, Mode,
+        ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, ControlPoint,
+        DecisionReceipt, Finding, FindingClass, FindingLifecycle, FindingSeverity, GrantScope,
+        Mode, Verdict,
     };
     use grdr_proto::api::inventory::CheckIntegrationReadinessRequest;
-    use grdr_proto::api::policy::{CreateRuleRequest, UpdateRuleModeRequest, UpdateRuleRequest};
+    use grdr_proto::api::policy::{
+        CreateRuleRequest, DeleteRuleRequest, ReplayRuleRequest, UpdateRuleModeRequest,
+        UpdateRuleRequest,
+    };
     use grdr_proto::api::response::{
         DecideApprovalRequest, SetKillSwitchRequest, UpdateFindingRequest,
     };
@@ -615,13 +655,59 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
 
     let now = jiff::Timestamp::now();
     let future = jiff::Timestamp::from_second(now.as_second() + 3600).unwrap();
-    let integration_id = {
+    let (integration_id, private_integration_id, baseline_last_sync) = {
         let mut data = state.inner.write().await;
-        let integration_id = data
-            .integrations
-            .first()
-            .map(|i| i.id.clone())
-            .expect("demo integration");
+        let first_int = data.integrations.first().expect("demo integration").clone();
+        let integration_id = first_int.id.clone();
+        let baseline_last_sync = first_int.last_sync_at.clone();
+        let mut private_int = first_int;
+        private_int.id = "int-alpha-private".into();
+        private_int.name = "Alpha Private SIEM".into();
+        let private_id = private_int.id.clone();
+        data.org_integrations_mut(ALPHA_TENANT).push(private_int);
+        data.respond
+            .register_tenant_binding(
+                ALPHA_TENANT,
+                Some("sess-alpha-neg-1"),
+                Some("dev-alpha-neg-1"),
+            )
+            .expect("bind alpha resources");
+        data.attempts.push(ActionAttempt {
+            id: "att-alpha-neg-1".into(),
+            session_id: "sess-alpha-neg-1".into(),
+            device_id: "dev-alpha-neg-1".into(),
+            device_name: "alpha-mac".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/Users/alpha/.ssh/id_rsa".into(),
+            summary: "Read SSH key".into(),
+            timestamp: now,
+            ..Default::default()
+        });
+        data.receipts.push(DecisionReceipt {
+            receipt_id: "rcpt-alpha-neg-1".into(),
+            attempt_id: "att-alpha-neg-1".into(),
+            session_id: "sess-alpha-neg-1".into(),
+            device_id: "dev-alpha-neg-1".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/Users/alpha/.ssh/id_rsa".into(),
+            verdict: Verdict::StepUp,
+            would_be: None,
+            rule_id: Some("rule-alpha-neg".into()),
+            pack_id: None,
+            mode_applied: Some(Mode::Ask),
+            grant_id: None,
+            reason: "secret path read".into(),
+            next_step: "Approve or deny".into(),
+            receipt_digest: "dig-alpha-neg-1".into(),
+            decided_at: now,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        });
         data.approvals.push(ApprovalRequest {
             id: "apr-alpha-neg-1".into(),
             receipt_id: "rcpt-alpha-neg-1".into(),
@@ -654,7 +740,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             target: "/Users/alpha/.ssh/id_rsa".into(),
             detected_at: now,
         });
-        integration_id
+        (integration_id, private_id, baseline_last_sync)
     };
 
     let default_before_ids: BTreeSet<String> = {
@@ -726,7 +812,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         ALPHA_TOK,
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
         serde_json::to_value(UpdateRuleRequest {
-            id: rule_id,
+            id: rule_id.clone(),
             title: Some("Alpha Net Guard v2".into()),
             ..Default::default()
         })
@@ -735,6 +821,252 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     )
     .await;
     assert_eq!(rule_updated.status, StatusCode::OK, "{}", rule_updated.body);
+
+    // Cross-tenant (BETA_TOK) negative isolation checks before ALPHA_TOK decides/mutates Respond resources.
+    for (rpc, body) in [
+        (
+            "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+            serde_json::to_value(CheckIntegrationReadinessRequest {
+                id: private_integration_id.clone(),
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
+            serde_json::to_value(DecideApprovalRequest {
+                id: "apr-alpha-neg-1".into(),
+                approve: true,
+                scope: Some(grant_scope_to_proto(GrantScope::Once)),
+                note: Some("cross-tenant hijack".into()),
+                actor: None,
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
+            serde_json::to_value(UpdateFindingRequest {
+                id: "fnd-alpha-neg-1".into(),
+                lifecycle: finding_lifecycle_to_proto(FindingLifecycle::Resolved),
+                note: Some("cross-tenant close".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+            serde_json::to_value(SetKillSwitchRequest {
+                action: KillAction::Freeze as i32,
+                scope: KillScope::Device as i32,
+                target_id: "dev-alpha-neg-1".into(),
+                reason: "cross-tenant freeze".into(),
+                duration_minutes: Some(15),
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
+            serde_json::to_value(UpdateRuleModeRequest {
+                id: rule_id.clone(),
+                mode: mode_to_proto(Mode::Block),
+                replay_confirmed: Some(true),
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+            serde_json::to_value(UpdateRuleRequest {
+                id: rule_id.clone(),
+                title: Some("Hijacked Rule".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
+            serde_json::to_value(DeleteRuleRequest {
+                id: rule_id.clone(),
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
+            serde_json::to_value(ReplayRuleRequest {
+                id: rule_id.clone(),
+                candidate_mode: mode_to_proto(Mode::Block),
+            })
+            .unwrap(),
+        ),
+        (
+            "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
+            json!({ "reference": "rcpt-alpha-neg-1" }),
+        ),
+    ] {
+        let reply = call(&app, BETA_TOK, rpc, body, &[]).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "BETA_TOK `{rpc}` must return NOT_FOUND for ALPHA_TENANT resource: {}",
+            reply.body
+        );
+    }
+
+    // REST parity negative checks for BETA_TOK.
+    for (idx, (method, path, body)) in [
+        (
+            axum::http::Method::PATCH,
+            "/v1/findings/fnd-alpha-neg-1".to_owned(),
+            Some(json!({ "lifecycle": "resolved" })),
+        ),
+        (
+            axum::http::Method::POST,
+            "/v1/approvals/apr-alpha-neg-1:decide".to_owned(),
+            Some(json!({ "approve": true })),
+        ),
+        (
+            axum::http::Method::PUT,
+            "/v1/kill-switch".to_owned(),
+            Some(json!({
+                "action": "freeze",
+                "scope": "session",
+                "targetId": "sess-alpha-neg-1",
+                "reason": "cross-tenant session freeze"
+            })),
+        ),
+        (
+            axum::http::Method::PATCH,
+            format!("/v1/rules/{rule_id}"),
+            Some(json!({ "title": "Hijacked" })),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/v1/rules/{rule_id}:mode"),
+            Some(json!({ "mode": "block", "replayConfirmed": true })),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/v1/rules/{rule_id}:replay"),
+            Some(json!({ "candidateMode": "block" })),
+        ),
+        (
+            axum::http::Method::DELETE,
+            format!("/v1/rules/{rule_id}"),
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut builder = Request::builder()
+            .method(method.clone())
+            .uri(&path)
+            .header(header::AUTHORIZATION, format!("Bearer {BETA_TOK}"))
+            .header("idempotency-key", format!("neg-beta-{idx}"));
+        let payload = match body {
+            Some(v) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = app
+            .clone()
+            .oneshot(builder.body(payload).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let resp_body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "BETA_TOK REST `{method} {path}` must return NOT_FOUND: {resp_body}"
+        );
+    }
+
+    let beta_approvals = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_approvals.status, StatusCode::OK);
+    assert!(!beta_approvals.body.to_string().contains("apr-alpha-neg-1"));
+    let beta_findings = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/ListFindings",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_findings.status, StatusCode::OK);
+    assert!(!beta_findings.body.to_string().contains("fnd-alpha-neg-1"));
+    let beta_packs = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_packs.status, StatusCode::OK);
+    assert!(!beta_packs.body.to_string().contains(&rule_id));
+    let beta_ints = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_ints.status, StatusCode::OK);
+    assert!(!beta_ints.body.to_string().contains(&private_integration_id));
+    let beta_overview = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_overview.status, StatusCode::OK);
+    assert_eq!(beta_overview.body["openFindings"].as_u64(), Some(0));
+    assert_eq!(beta_overview.body["pendingApprovals"].as_u64(), Some(0));
+    assert_eq!(beta_overview.body["openIncidents"].as_u64(), Some(0));
+
+    let beta_rest_findings = call_rest(
+        &app,
+        axum::http::Method::GET,
+        BETA_TOK,
+        "/v1/findings",
+        None,
+    )
+    .await;
+    assert_eq!(beta_rest_findings.status, StatusCode::OK);
+    assert!(
+        !beta_rest_findings
+            .body
+            .to_string()
+            .contains("fnd-alpha-neg-1")
+    );
+    let beta_rest_approvals = call_rest(
+        &app,
+        axum::http::Method::GET,
+        BETA_TOK,
+        "/v1/approvals",
+        None,
+    )
+    .await;
+    assert_eq!(beta_rest_approvals.status, StatusCode::OK);
+    assert!(
+        !beta_rest_approvals
+            .body
+            .to_string()
+            .contains("apr-alpha-neg-1")
+    );
 
     let decided = call(
         &app,
@@ -790,18 +1122,133 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .await;
     assert_eq!(ks.status, StatusCode::OK, "{}", ks.body);
 
+    // BETA_TOK kill switch release/freeze is isolated per org and never alters ALPHA_TENANT or DEFAULT_TENANT.
+    let beta_ks = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        serde_json::to_value(SetKillSwitchRequest {
+            action: KillAction::Release as i32,
+            scope: KillScope::Organisation as i32,
+            target_id: "org-beta".into(),
+            reason: "release beta only".into(),
+            duration_minutes: None,
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_ks.status, StatusCode::OK, "{}", beta_ks.body);
+    let alpha_ks_get = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(alpha_ks_get.status, StatusCode::OK);
+    assert_eq!(
+        alpha_ks_get.body["killSwitch"]["targetId"].as_str(),
+        Some("sess-alpha-neg-1")
+    );
+    let beta_ks_rest = call_rest(
+        &app,
+        axum::http::Method::GET,
+        BETA_TOK,
+        "/v1/kill-switch",
+        None,
+    )
+    .await;
+    assert_eq!(beta_ks_rest.status, StatusCode::OK);
+    assert_eq!(
+        beta_ks_rest.body["killSwitch"]["state"].as_str(),
+        Some("KILL_STATE_INACTIVE")
+    );
+
+    // Verify per-org isolation across packs, integrations, grants, and kill switch in StoreData.
+    {
+        let data = state.inner.read().await;
+        assert_eq!(
+            data.integrations
+                .first()
+                .and_then(|i| i.last_sync_at.as_ref()),
+            baseline_last_sync.as_ref(),
+            "shared baseline integrations must stay unmodified"
+        );
+        assert!(
+            !data
+                .packs
+                .iter()
+                .flat_map(|p| &p.rules)
+                .any(|r| r.id == rule_id),
+            "ALPHA_TENANT custom rule must stay partitioned out of shared packs"
+        );
+        assert_eq!(
+            data.kill_switch,
+            grdr_model::KillSwitchState::Inactive,
+            "DEFAULT_TENANT kill_switch must remain Inactive"
+        );
+        assert_eq!(data.grants.len(), 1);
+    }
+
+    let deleted_alpha_rule = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
+        serde_json::to_value(DeleteRuleRequest {
+            id: rule_id.clone(),
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        deleted_alpha_rule.status,
+        StatusCode::PRECONDITION_FAILED,
+        "ALPHA_TOK direct delete should reach approval gate rather than NOT_FOUND: {}",
+        deleted_alpha_rule.body
+    );
+    let restored_alpha_rule = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+        serde_json::to_value(UpdateRuleRequest {
+            id: rule_id,
+            title: Some("Alpha Net Guard v3".into()),
+            ..Default::default()
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        restored_alpha_rule.status,
+        StatusCode::OK,
+        "{}",
+        restored_alpha_rule.body
+    );
+
     let mut live_events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         live_events.push(ev);
     }
     let bad_tenants: Vec<(&str, &str)> = live_events
         .iter()
-        .filter(|ev| ev.tenant != ALPHA_TENANT)
+        .filter(|ev| ev.tenant != ALPHA_TENANT && ev.tenant != "org-beta")
         .map(|ev| (ev.tenant.as_str(), ev.event.topic.as_str()))
         .collect();
     assert!(
         bad_tenants.is_empty(),
-        "unexpected non-alpha live events: {bad_tenants:?}"
+        "unexpected default-tenant live events: {bad_tenants:?}"
+    );
+    assert!(
+        !live_events
+            .iter()
+            .any(|ev| ev.event.topic == "kill_switch.updated"
+                && ev.event.summary.contains("release beta only")
+                && ev.tenant == ALPHA_TENANT),
+        "org-beta kill_switch live event leaked to org-alpha"
     );
     for topic in [
         "policy.changed",
@@ -849,6 +1296,309 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         assert!(
             alpha_audit.iter().any(|a| a.kind == kind),
             "expected `{kind}` in ALPHA_TENANT audit snapshot"
+        );
+    }
+}
+
+#[tokio::test]
+async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_owning_org() {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::{
+        ActionClass, BatchEventsInput, CheckinRefusal, ControlPoint, DecideInput, DecisionReceipt,
+        DeviceCheckinRequest, InstallProfile, KeyPurpose, Mode, SigningKeypairExt as _, Verdict,
+    };
+    use grdr_wire::device_request::{
+        CHECKIN_PATH, INGEST_PATH, NEXT_DEVICE_KEY_DOMAIN, ROTATE_DEVICE_KEY_PATH,
+        next_device_key_payload,
+    };
+
+    use crate::device_auth_tests::{TestEndpoint, post, test_key};
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = app_with(state.clone(), 1024 * 1024);
+
+    let ep = TestEndpoint::named(&state, "alpha-owned-device");
+    ep.enrol(&app, &state, "alpha-owned-host").await;
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .register_tenant_binding(ALPHA_TENANT, Some("sess-alpha-eval"), Some(&ep.id))
+            .expect("bind device and session to org-alpha");
+    }
+
+    let default_before_ids: std::collections::BTreeSet<String> = {
+        let guard = state.inner.read().await;
+        state
+            .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+            .expect("default audit before")
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    };
+
+    let mut rx = state.live_tx.subscribe();
+
+    // 1. Check-in with a refusal emits device.checkin_refused audit + live event under org-alpha,
+    // and receives org-alpha's kill switch rather than DEFAULT_TENANT's.
+    let ks_alpha = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        json!({
+            "action": "KILL_ACTION_FREEZE",
+            "scope": "KILL_SCOPE_ORGANISATION",
+            "targetId": ALPHA_TENANT,
+            "reason": "alpha containment",
+            "durationMinutes": 10
+        }),
+        &[],
+    )
+    .await;
+    assert_eq!(ks_alpha.status, StatusCode::OK, "{}", ks_alpha.body);
+
+    let req_checkin = ep.endpoint_request(&state, CHECKIN_PATH, b"{}");
+    let checkin_reply = state
+        .checkin_device(
+            &req_checkin,
+            DeviceCheckinRequest {
+                device_id: Some(ep.id.clone()),
+                hostname: "alpha-owned-host".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                install_profile: InstallProfile::Protected,
+                daemon_version: "0.1.0".into(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                device_public_key: Some(ep.key.public_info_for(&KeyPurpose::DEVICE_REPORTED)),
+                last_refusal: Some(CheckinRefusal {
+                    code: grdr_model::error::CODE_STORE_IO.into(),
+                    refused_at: jiff::Timestamp::now(),
+                }),
+                server_tls: None,
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .expect("checkin");
+    assert_ne!(
+        checkin_reply.kill_switch,
+        grdr_model::KillSwitchState::Inactive
+    );
+
+    // 2. Key rotation denial + success both stamp owning org-alpha rather than DEFAULT_TENANT.
+    let rogue_key = test_key("rogue-rotation-signer");
+    let next_ep = TestEndpoint::with_key(&state, test_key("alpha-next-key"), ep.id.clone());
+    let next_key_info = next_ep.key.public_info_for(&KeyPurpose::DEVICE_REPORTED);
+    let payload = next_device_key_payload(
+        state.fleet_replies.deployment_id(),
+        &ep.id,
+        ep.key.key_id(),
+        &next_key_info,
+    )
+    .expect("rotation payload");
+    let rot_req = |old: &SigningKeypair| {
+        json!({
+            "deviceId": ep.id,
+            "newKey": next_key_info,
+            "oldKeySignatureB64": old.sign_bytes(NEXT_DEVICE_KEY_DOMAIN, &payload),
+            "newKeySignatureB64": next_ep.key.sign_bytes(NEXT_DEVICE_KEY_DOMAIN, &payload),
+        })
+    };
+    let (denied_rot_status, _) = post(
+        &app,
+        ep.request(ROTATE_DEVICE_KEY_PATH, &rot_req(&rogue_key), None),
+    )
+    .await;
+    assert_eq!(denied_rot_status, StatusCode::UNAUTHORIZED);
+    let (ok_rot_status, ok_rot_body) = post(
+        &app,
+        ep.request(ROTATE_DEVICE_KEY_PATH, &rot_req(&ep.key), None),
+    )
+    .await;
+    assert_eq!(ok_rot_status, StatusCode::OK, "{ok_rot_body}");
+
+    // 3. audit_denial from an authenticated device proof attributes the denial to org-alpha.
+    let bad_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
+    let denied_ingest = crate::device_auth::audit_denial::<()>(
+        &state,
+        "device.ingest_denied",
+        &bad_req,
+        Err(crate::store::device_credentials::invalid_proof()),
+    )
+    .await;
+    assert!(denied_ingest.is_err());
+
+    // Unauthenticated denials (org_id: None) never surface in DEFAULT_TENANT's audit snapshot.
+    state
+        .audit_endpoint(
+            "device.enrol_denied",
+            "unauthenticated",
+            "",
+            grdr_wire::device_request::DEVICE_NOT_ENROLLED,
+        )
+        .await
+        .expect("unauth audit");
+
+    // 4. evaluate_and_record + ingest_batch route live events and rule hits strictly to org-alpha.
+    let eval_receipt = state
+        .evaluate_and_record(DecideInput {
+            session_id: Some("sess-alpha-eval".into()),
+            device_id: Some(ep.id.clone()),
+            device_name: Some("alpha-owned-host".into()),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: Some(ControlPoint::Hook),
+            target: "/Users/alpha/.env".into(),
+            summary: None,
+        })
+        .await
+        .expect("evaluate_and_record");
+    assert_eq!(eval_receipt.device_id, ep.id);
+
+    let mut batch_receipt = DecisionReceipt {
+        receipt_id: "rcpt-alpha-batch-1".into(),
+        attempt_id: "att-alpha-batch-1".into(),
+        session_id: "sess-alpha-eval".into(),
+        device_id: ep.id.clone(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::Exec,
+        control_point: ControlPoint::Hook,
+        target: "echo alpha".into(),
+        verdict: Verdict::Allow,
+        would_be: None,
+        rule_id: None,
+        pack_id: None,
+        mode_applied: Some(Mode::Watch),
+        grant_id: None,
+        reason: "Observed".into(),
+        next_step: "None".into(),
+        receipt_digest: "dig-alpha-batch-1".into(),
+        decided_at: jiff::Timestamp::now(),
+        key_id: None,
+        signature: None,
+        signature_verified: None,
+    };
+    next_ep.key.sign_receipt(&mut batch_receipt).expect("sign");
+    let ingest_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
+    let ingested = state
+        .ingest_batch(
+            &ingest_req,
+            BatchEventsInput {
+                device_id: ep.id.clone(),
+                attempts: Vec::new(),
+                receipts: vec![batch_receipt],
+            },
+        )
+        .await
+        .expect("ingest_batch");
+    assert_eq!(ingested.accepted, 1);
+
+    // 5. Device admin: neither DEFAULT_TENANT nor BETA_TOK may revoke or reset re-enrolment for
+    // org-alpha's bound device; org-alpha's own Console admin succeeds and stamps org-alpha.
+    let rep_ep = TestEndpoint::with_key(&state, test_key("alpha-replacement"), ep.id.clone());
+    let rep_proto_key = grdr_model::proto_conv::key_to_proto(
+        &rep_ep.key.public_info_for(&KeyPurpose::DEVICE_REPORTED),
+    );
+    for tok in [SECOND_ADMIN_TOK, BETA_TOK] {
+        let rev_denied = call(
+            &app,
+            tok,
+            "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+            json!({ "deviceId": ep.id }),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            rev_denied.status,
+            StatusCode::NOT_FOUND,
+            "{tok}: {}",
+            rev_denied.body
+        );
+        let reenrol_denied = call(
+            &app,
+            tok,
+            "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+            json!({ "deviceId": ep.id, "replacementKey": rep_proto_key }),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            reenrol_denied.status,
+            StatusCode::NOT_FOUND,
+            "{tok}: {}",
+            reenrol_denied.body
+        );
+    }
+
+    let rev_ok = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+        json!({ "deviceId": ep.id }),
+        &[],
+    )
+    .await;
+    assert_eq!(rev_ok.status, StatusCode::OK, "{}", rev_ok.body);
+    let reenrol_ok = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+        json!({ "deviceId": ep.id, "replacementKey": rep_proto_key }),
+        &[],
+    )
+    .await;
+    assert_eq!(reenrol_ok.status, StatusCode::OK, "{}", reenrol_ok.body);
+
+    let mut live = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        live.push(ev);
+    }
+    assert!(!live.is_empty());
+    assert!(
+        live.iter().all(|ev| ev.tenant == ALPHA_TENANT),
+        "all multi-org device/verdict/ingest live events must target {ALPHA_TENANT}: {:?}",
+        live.iter()
+            .map(|ev| (&ev.tenant, &ev.event.topic))
+            .collect::<Vec<_>>()
+    );
+    for topic in ["inventory.device", "session.verdict", "uplink.batch"] {
+        assert!(
+            live.iter().any(|ev| ev.event.topic == topic),
+            "expected live topic `{topic}` in {ALPHA_TENANT}"
+        );
+    }
+
+    let guard = state.inner.read().await;
+    let alpha_audit = state
+        .audit_snapshot_for(&guard, ALPHA_TENANT)
+        .expect("alpha audit");
+    let default_after = state
+        .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+        .expect("default audit");
+    let leaked: Vec<_> = default_after
+        .iter()
+        .filter(|e| !default_before_ids.contains(&e.id))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "no org-alpha device/rotation/denial or unauthenticated entry may enter DEFAULT_TENANT snapshot: {leaked:?}"
+    );
+    for kind in [
+        "device.checkin_refused",
+        "device.rotation_denied",
+        "device.key_rotated",
+        "device.ingest_denied",
+        "device.revoked",
+        "device.reenrolment_allowed",
+    ] {
+        assert!(
+            alpha_audit.iter().any(|e| e.kind == kind),
+            "expected `{kind}` in org-alpha audit"
         );
     }
 }

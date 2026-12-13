@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -45,6 +47,19 @@ impl AppState {
         Ok(())
     }
 
+    pub(crate) fn persist_org_policy_audit(
+        &self,
+        packs_by_org: &BTreeMap<String, Vec<PolicyPack>>,
+        audit: &[AuditEntry],
+        finding: Option<&Finding>,
+    ) -> Result<(), CodedError> {
+        self.persist_policy_audit(&[], &[], audit, finding)?;
+        if let Some(storage) = &self.storage {
+            storage.persist_packs_by_org(packs_by_org)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_rule_change(
         &self,
         data: &mut StoreData,
@@ -52,7 +67,11 @@ impl AppState {
         mut pack: PolicyPack,
         event: RuleChangeEvent<'_>,
     ) -> Result<(), CodedError> {
-        let current = data.packs.get(slot).ok_or_else(pack_revision_error)?;
+        let org_id = event.writer.tenant_id.to_owned();
+        let current = data
+            .packs_for(&org_id)
+            .get(slot)
+            .ok_or_else(pack_revision_error)?;
         authorize_pack_edit(current, &pack)?;
         if current != &pack {
             sign_policy_pack(&self.signing_key, &mut pack)?;
@@ -68,14 +87,13 @@ impl AppState {
             .id
             .clone();
         let id = format!("aud_{}", Uuid::now_v7().simple());
-        let org_id = event.writer.tenant_id.to_owned();
         let entry = AuditEntry {
             timestamp: Timestamp::now(),
             kind: event.kind.into(),
             actor: event.writer.principal.to_owned(),
             summary: event.summary,
             target,
-            org_id: Some(org_id),
+            org_id: Some(org_id.clone()),
             policy_change: Some(Box::new(PolicyAuditChange {
                 change_id: id.clone(),
                 source: event.writer.source,
@@ -89,16 +107,19 @@ impl AppState {
             id,
         };
         let prev_audit = data.audit.clone();
+        let prev_packs_by_org = data.packs_by_org.clone();
         data.audit.insert(0, entry);
         super::device_audit::keep_within_budgets(&mut data.audit);
-        if let Err(err) =
-            self.persist_policy_audit(std::slice::from_ref(&pack), &[], &data.audit, None)
         {
-            data.audit = prev_audit;
-            return Err(err);
-        }
-        if let Some(slot_ref) = data.packs.get_mut(slot) {
+            let packs = data.org_packs_mut(&org_id);
+            let slot_ref = packs.get_mut(slot).ok_or_else(pack_revision_error)?;
             *slot_ref = pack;
+        }
+        let persisted = self.persist_org_policy_audit(&data.packs_by_org, &data.audit, None);
+        if let Err(err) = persisted {
+            data.audit = prev_audit;
+            data.packs_by_org = prev_packs_by_org;
+            return Err(err);
         }
         self.observe_live_feed(data);
         self.bump_revision(CollectionKind::Packs);
@@ -154,8 +175,12 @@ fn authorize_pack_edit(before: &PolicyPack, after: &PolicyPack) -> Result<(), Co
     }
 }
 
-pub(super) fn rule_pack(data: &StoreData, id: &str) -> Result<(usize, PolicyPack), CodedError> {
-    data.packs
+pub(super) fn rule_pack(
+    data: &StoreData,
+    tenant_id: &str,
+    id: &str,
+) -> Result<(usize, PolicyPack), CodedError> {
+    data.packs_for(tenant_id)
         .iter()
         .enumerate()
         .find(|(_, pack)| pack.rules.iter().any(|rule| rule.id == id))

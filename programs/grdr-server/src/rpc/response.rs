@@ -37,7 +37,7 @@ pub async fn list_approvals(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListApprovalsRequest| async move {
-            let approvals = state.list_approvals().await;
+            let approvals = state.list_approvals_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -106,7 +106,7 @@ pub async fn list_findings(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: ListFindingsRequest| async move {
-            let findings = state.inner.read().await.findings.clone();
+            let findings = state.findings_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -182,7 +182,7 @@ pub async fn list_incidents(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListIncidentsRequest| async move {
-            let incidents = state.incidents().await;
+            let incidents = state.incidents_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -221,7 +221,12 @@ pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Bod
         request,
         |state, auth, _req: GetKillSwitchRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::KillSwitch, "kill_switch");
-            let ks = state.inner.read().await.kill_switch.clone();
+            let ks = state
+                .inner
+                .read()
+                .await
+                .kill_switch_for(&auth.tenant_id)
+                .clone();
             Ok((
                 GetKillSwitchResponse {
                     kill_switch: Some(kill_switch_to_proto(&ks)),

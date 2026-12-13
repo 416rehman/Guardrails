@@ -208,7 +208,15 @@ pub async fn apply_packs_to_store(
         _ => {}
     }
     let mut store = app_state.inner.write().await;
-    let before = compute_effective_hash(&store.packs)?;
+    let console_org = match &change {
+        PackChange::Console { org_id, .. } => Some((*org_id).to_owned()),
+        PackChange::Operator { .. } => None,
+    };
+    let before_packs = match console_org.as_deref() {
+        Some(org_id) => store.packs_for(org_id).to_vec(),
+        None => store.packs.clone(),
+    };
+    let before = compute_effective_hash(&before_packs)?;
     if let Some(expected) = expected_before
         && before != expected
     {
@@ -253,12 +261,11 @@ pub async fn apply_packs_to_store(
             summary: tenant_summary,
         },
     };
-    let mut entries = audit_spec.entries(&store.packs, &next_packs)?;
+    let mut entries = audit_spec.entries(&before_packs, &next_packs)?;
     if entries.is_empty() {
         entries.push(audit_spec.fallback_entry("policy"));
     }
-    let removed_pack_ids: Vec<String> = store
-        .packs
+    let removed_pack_ids: Vec<String> = before_packs
         .iter()
         .filter(|old| !next_packs.iter().any(|pack| pack.id == old.id))
         .map(|pack| pack.id.clone())
@@ -285,7 +292,6 @@ pub async fn apply_packs_to_store(
     };
     let drift = matches!(change, PackChange::Operator { bypass: true, .. });
     let maybe_finding = drift.then(|| drift_finding(&after));
-    let previous_packs = std::mem::replace(&mut store.packs, next_packs);
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
     store.audit.splice(..0, entries);
@@ -293,13 +299,32 @@ pub async fn apply_packs_to_store(
     if let Some(finding) = &maybe_finding {
         store.findings.insert(0, finding.clone());
     }
-    if let Err(err) = app_state.persist_policy_audit(
-        &store.packs,
-        &removed_pack_refs,
-        &store.audit,
-        maybe_finding.as_ref(),
-    ) {
-        store.packs = previous_packs;
+    let persisted = if let Some(org_id) = console_org.as_deref() {
+        let prev_by_org = store.packs_by_org.clone();
+        *store.org_packs_mut(org_id) = next_packs;
+        let res = app_state.persist_org_policy_audit(
+            &store.packs_by_org,
+            &store.audit,
+            maybe_finding.as_ref(),
+        );
+        if res.is_err() {
+            store.packs_by_org = prev_by_org;
+        }
+        res
+    } else {
+        let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+        let res = app_state.persist_policy_audit(
+            &store.packs,
+            &removed_pack_refs,
+            &store.audit,
+            maybe_finding.as_ref(),
+        );
+        if res.is_err() {
+            store.packs = previous_packs;
+        }
+        res
+    };
+    if let Err(err) = persisted {
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
             store.findings = findings;

@@ -305,7 +305,7 @@ pub async fn get_organisation_overview(
             };
             let rev =
                 crate::rpc::revision_for_ctx(&state, &scoped, CollectionKind::Overview, "overview");
-            let overview = state.overview().await;
+            let overview = state.overview(&org).await;
             let audit_state = state.clone();
             Ok(AuditedResponse {
                 response: overview_to_proto(&overview, Some(rev.clone())),

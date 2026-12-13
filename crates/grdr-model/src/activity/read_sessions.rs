@@ -150,7 +150,21 @@ pub fn get_session_summary(
     })
 }
 
+fn slice_window(bound: usize, size: usize, len: usize, backward: bool) -> (usize, usize) {
+    if backward {
+        (bound.saturating_sub(size), bound)
+    } else {
+        (bound, bound.saturating_add(size).min(len))
+    }
+}
+
 /// A page of a session's events from an anchor, in time order.
+///
+/// Applies `lens.filter` within the session; `lens.scope` and `lens.window` are ignored as
+/// documented on `ListSessionEventsRequest` because the session identifier fixes both bounds.
+/// Event-id anchors are strictly exclusive pagination cursors in both directions (matching
+/// `before` and `after`), whereas turn and timestamp anchors partition at `< target` when paging
+/// backward and `>= target` when paging forward.
 pub fn list_session_events(
     ctx: &ActivityContext<'_>,
     req: &ListSessionEventsRequest,
@@ -169,33 +183,45 @@ pub fn list_session_events(
         })
         .collect();
     let backward = req.direction == PageDirection::Backward as i32;
-    let anchor = match &req.anchor {
-        None if backward => rows.len(),
-        None => 0,
-        Some(SessionEventsAnchor::EventId(id)) => rows
-            .iter()
-            .position(|r| &r.event.event_id == id)
-            .ok_or_else(|| ActivityError::not_found("event in this session"))?,
-        Some(SessionEventsAnchor::TurnIndex(turn)) => rows
-            .iter()
-            .position(|r| r.event.turn_index >= *turn)
-            .unwrap_or(rows.len()),
-        Some(SessionEventsAnchor::Time(t)) => {
-            let ms = cursor_time(t)?;
-            rows.iter()
-                .position(|r| r.observed_ms >= ms)
-                .unwrap_or(rows.len())
-        }
-    };
     let size = bounded(
         req.page_size,
         ctx.limits.page_size_default,
         ctx.limits.page_size_max,
     );
-    let (start, end) = if backward {
-        (anchor.saturating_sub(size), anchor)
-    } else {
-        (anchor, anchor.saturating_add(size).min(rows.len()))
+    let (start, end) = match &req.anchor {
+        None => slice_window(
+            if backward { rows.len() } else { 0 },
+            size,
+            rows.len(),
+            backward,
+        ),
+        Some(SessionEventsAnchor::EventId(id)) => {
+            let pos = rows
+                .iter()
+                .position(|r| &r.event.event_id == id)
+                .ok_or_else(|| ActivityError::not_found("event in this session"))?;
+            let bound = if backward {
+                pos
+            } else {
+                pos.saturating_add(1).min(rows.len())
+            };
+            slice_window(bound, size, rows.len(), backward)
+        }
+        Some(SessionEventsAnchor::TurnIndex(turn)) => {
+            let bound = rows
+                .iter()
+                .position(|r| r.event.turn_index >= *turn)
+                .unwrap_or(rows.len());
+            slice_window(bound, size, rows.len(), backward)
+        }
+        Some(SessionEventsAnchor::Time(t)) => {
+            let ms = cursor_time(t)?;
+            let bound = rows
+                .iter()
+                .position(|r| r.observed_ms >= ms)
+                .unwrap_or(rows.len());
+            slice_window(bound, size, rows.len(), backward)
+        }
     };
     let page = rows.get(start..end).unwrap_or_default();
     Ok(ListSessionEventsResponse {

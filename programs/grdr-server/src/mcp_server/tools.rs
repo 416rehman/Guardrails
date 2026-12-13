@@ -15,8 +15,8 @@ use super::super::gitops::GitopsStore;
 use super::policy_parse::{ProposalBounds, parse_policy_change_request};
 use super::proposals::McpProposalStore;
 use super::read_dispatch::{
-    coverage_filtered, dispatch_get_session, dispatch_list_sessions, dispatch_sample_query,
-    execute_allowlisted_read_method, search_inventory_filtered,
+    audited_tool_read, coverage_filtered, dispatch_get_session, dispatch_list_sessions,
+    dispatch_sample_query, execute_allowlisted_read_method, search_inventory_filtered,
 };
 use super::secrecy::{
     ensure_mcp_caller_allowed, is_self_lineage, redact_policy_secrets, sanitize_finding_for_mcp,
@@ -221,26 +221,36 @@ pub async fn execute_tool(
     let mut out = match tool_name {
         "describe_schema" => {
             let _tenant = tenant_ctx(auth)?;
-            json!({ "entities": state.query_schema(false).await })
+            json!({ "entities": state.query_schema(&auth.tenant_id, false).await })
         }
         "describe_entities" => {
             let _tenant = tenant_ctx(auth)?;
-            json!({ "entities": state.query_entities(false).await })
+            json!({ "entities": state.query_entities(&auth.tenant_id, false).await })
         }
         "user_intent" => {
             let _tenant = tenant_ctx(auth)?;
-            json!({ "descriptor": state.query_user_intent(false).await })
+            json!({ "descriptor": state.query_user_intent(&auth.tenant_id, false).await })
         }
-        "sample" => dispatch_sample_query(state, auth, &args).await?,
+        "sample" => {
+            let value = dispatch_sample_query(state, auth, &args).await?;
+            audited_tool_read(
+                state,
+                auth,
+                "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+                &args,
+                value,
+            )
+            .await?
+        }
         "search_findings" => {
             let q = args
                 .get("query")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let guard = state.inner.read().await;
-            let items: Vec<Value> = guard
-                .findings
+            let items: Vec<Value> = state
+                .findings_for(&auth.tenant_id)
+                .await
                 .iter()
                 .filter(|f| !is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
                 .filter(|f| {
@@ -255,12 +265,11 @@ pub async fn execute_tool(
         }
         "get_finding" => {
             let id = str_arg(&args, "id")?;
-            let guard = state.inner.read().await;
-            let found = guard
-                .findings
-                .iter()
+            let found = state
+                .findings_for(&auth.tenant_id)
+                .await
+                .into_iter()
                 .find(|f| f.id == id)
-                .cloned()
                 .ok_or_else(|| {
                     ApiError::invalid_argument(
                         CODE_NOT_FOUND,
@@ -277,7 +286,7 @@ pub async fn execute_tool(
         "get_incident" => {
             let id = str_arg(&args, "id")?;
             let found = state
-                .incidents()
+                .incidents_for(&auth.tenant_id)
                 .await
                 .into_iter()
                 .find(|i| i.id == id)
@@ -295,12 +304,17 @@ pub async fn execute_tool(
             json!({ "incident": sanitize_incident_for_mcp(&found) })
         }
         "list_users" => {
-            let users: Vec<_> = state.users().await.iter().map(user_to_proto).collect();
+            let users: Vec<_> = state
+                .users_for(&auth.tenant_id)
+                .await
+                .iter()
+                .map(user_to_proto)
+                .collect();
             sanitize_json_tree_untrusted(json!({ "users": users }), "directory.user")
         }
         "get_user_activity" | "get_user_risk" => {
             let id = str_arg(&args, "id")?;
-            let detail = state.user_detail(&id).await?;
+            let detail = state.user_detail_for(&auth.tenant_id, &id).await?;
             let visible_sessions = detail
                 .sessions
                 .iter()
@@ -321,17 +335,35 @@ pub async fn execute_tool(
                 "directory.user",
             )
         }
-        "list_sessions" => dispatch_list_sessions(state, auth).await?,
+        "list_sessions" => {
+            let value = dispatch_list_sessions(state, auth).await?;
+            audited_tool_read(
+                state,
+                auth,
+                "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+                &args,
+                value,
+            )
+            .await?
+        }
         "get_session_timeline" | "get_session_trace" | "get_session_tree" => {
-            dispatch_get_session(state, auth, &args).await?
+            let value = dispatch_get_session(state, auth, &args).await?;
+            audited_tool_read(
+                state,
+                auth,
+                "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+                &args,
+                value,
+            )
+            .await?
         }
         "search_inventory" => search_inventory_filtered(state, auth).await,
         "get_coverage" => coverage_filtered(state, auth).await,
         "run_saved_hunt" => {
             let hunt = str_arg(&args, "hunt_id")?;
-            let guard = state.inner.read().await;
-            let findings: Vec<Value> = guard
-                .findings
+            let findings: Vec<Value> = state
+                .findings_for(&auth.tenant_id)
+                .await
                 .iter()
                 .filter(|f| !is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
                 .take(state.limits.server.rest.mcp_hunt_match_max)

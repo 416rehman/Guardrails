@@ -19,26 +19,44 @@ pub(crate) fn record_attempt_and_receipt(
     receipt: DecisionReceipt,
     now: Timestamp,
 ) {
-    bump_rule_counters(&mut guard.packs, &receipt);
+    let org_id = guard
+        .org_for_record(&attempt.session_id, &attempt.device_id)
+        .to_owned();
+    record_receipt_side_effects(guard, &org_id, &attempt.device_name, &receipt, now);
+
+    guard.attempts.push(attempt);
+    guard.receipts.push(receipt);
+    trim_retained(guard);
+}
+
+pub(crate) fn record_receipt_side_effects(
+    guard: &mut StoreData,
+    org_id: &str,
+    device_name: &str,
+    receipt: &DecisionReceipt,
+    now: Timestamp,
+) {
+    let packs = guard.org_packs_mut(org_id);
+    bump_rule_counters(packs, receipt);
 
     if receipt.verdict == Verdict::StepUp {
         let (rule_title, required_grade) =
-            find_rule_metadata(&guard.packs, receipt.rule_id.as_deref());
+            find_rule_metadata(guard.packs_for(org_id), receipt.rule_id.as_deref());
         guard.approvals.insert(
             0,
             ApprovalRequest {
                 id: format!("apr_{}", Uuid::now_v7().simple()),
                 receipt_id: receipt.receipt_id.clone(),
-                session_id: attempt.session_id.clone(),
-                device_id: attempt.device_id.clone(),
-                device_name: attempt.device_name.clone(),
-                agent_name: attempt.agent_name.clone(),
-                action_class: attempt.action_class,
-                target: attempt.target.clone(),
+                session_id: receipt.session_id.clone(),
+                device_id: receipt.device_id.clone(),
+                device_name: device_name.to_owned(),
+                agent_name: receipt.agent_name.clone(),
+                action_class: receipt.action_class,
+                target: receipt.target.clone(),
                 rule_id: receipt
                     .rule_id
                     .clone()
-                    .unwrap_or_else(|| "essentials.credential-stores".into()),
+                    .unwrap_or_else(|| "policy.step_up".into()),
                 rule_title,
                 required_grade,
                 reason: receipt.reason.clone(),
@@ -50,13 +68,9 @@ pub(crate) fn record_attempt_and_receipt(
         );
     }
 
-    if let Some(finding) = detect::finding_from_receipt(&receipt, &attempt.device_name) {
+    if let Some(finding) = detect::finding_from_receipt(receipt, device_name) {
         guard.findings.insert(0, finding);
     }
-
-    guard.attempts.push(attempt);
-    guard.receipts.push(receipt);
-    trim_retained(guard);
 }
 
 pub(crate) fn trim_retained(guard: &mut StoreData) {

@@ -213,6 +213,34 @@ fn drop_access_audit_failure_trigger(dir: &std::path::Path) {
         .expect("drop fail_audit_access trigger");
 }
 
+fn install_state_audit_failure_trigger(dir: &std::path::Path) {
+    let db_path = dir.join(grdr_server_config::state_layout::RELATIONAL_FILE);
+    let conn = Connection::open(db_path).expect("open relational sqlite");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_state_audit_insert BEFORE INSERT ON tenant_kv
+         WHEN NEW.namespace = 'state' AND NEW.key = 'audit'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected state audit insert failure');
+         END;
+         CREATE TRIGGER fail_state_audit_update BEFORE UPDATE ON tenant_kv
+         WHEN NEW.namespace = 'state' AND NEW.key = 'audit'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected state audit update failure');
+         END;",
+    )
+    .expect("create fail_state_audit triggers");
+}
+
+fn drop_state_audit_failure_trigger(dir: &std::path::Path) {
+    let db_path = dir.join(grdr_server_config::state_layout::RELATIONAL_FILE);
+    let conn = Connection::open(db_path).expect("open relational sqlite");
+    conn.execute_batch(
+        "DROP TRIGGER fail_state_audit_insert;
+         DROP TRIGGER fail_state_audit_update;",
+    )
+    .expect("drop fail_state_audit triggers");
+}
+
 #[tokio::test]
 async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
@@ -632,4 +660,109 @@ async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_par
     assert!(records[1].target.starts_with("sha256:"));
     assert!(records[0].target.starts_with("sha256:"));
     assert_ne!(records[0].target, records[1].target);
+}
+
+#[tokio::test]
+async fn connect_and_rest_activity_reads_keep_kv_and_audit_entries_atomic() {
+    let dir = scratch_dir("atomic-parity");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    seed_user_and_session(&state).await;
+    let app = console_app(state.clone());
+
+    let alpha_audit_access_count = || async {
+        let store = state.inner.read().await;
+        state
+            .audit_snapshot_for(&store, ALPHA_TENANT)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
+            .count()
+    };
+
+    install_access_audit_failure_trigger(&dir);
+    for uri in [
+        "/v1/sessions".to_owned(),
+        format!("/v1/sessions/{SESSION_ID}"),
+    ] {
+        let reply = rest_get(&app, Some(ALPHA_TOK), &uri, &[]).await;
+        assert!(!reply.status.is_success(), "{uri}: {}", reply.body);
+    }
+    let connect_fail = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        json!({}),
+    )
+    .await;
+    assert!(!connect_fail.status.is_success(), "{}", connect_fail.body);
+    assert!(access_records(&state, ALPHA_TENANT).is_empty());
+    assert_eq!(alpha_audit_access_count().await, 0);
+    drop_access_audit_failure_trigger(&dir);
+
+    install_state_audit_failure_trigger(&dir);
+    for uri in [
+        "/v1/sessions".to_owned(),
+        format!("/v1/sessions/{SESSION_ID}"),
+    ] {
+        let reply = rest_get(&app, Some(ALPHA_TOK), &uri, &[]).await;
+        assert!(!reply.status.is_success(), "{uri}: {}", reply.body);
+    }
+    for (method, body) in [
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+            json!({}),
+        ),
+        (
+            "/grdr.api.activity.v1alpha1.ActivityService/SearchEvents",
+            json!({}),
+        ),
+    ] {
+        let reply = connect_post(&app, ALPHA_TOK, method, body).await;
+        assert!(!reply.status.is_success(), "{method}: {}", reply.body);
+    }
+    assert!(
+        access_records(&state, ALPHA_TENANT).is_empty(),
+        "KV AccessRecord must roll back when audit_access fails"
+    );
+    assert_eq!(alpha_audit_access_count().await, 0);
+    drop_state_audit_failure_trigger(&dir);
+
+    let rest_list = rest_get(&app, Some(ALPHA_TOK), "/v1/sessions", &[]).await;
+    assert_eq!(rest_list.status, StatusCode::OK, "{}", rest_list.body);
+    let rest_get_one = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        &format!("/v1/sessions/{SESSION_ID}"),
+        &[],
+    )
+    .await;
+    assert_eq!(rest_get_one.status, StatusCode::OK, "{}", rest_get_one.body);
+    let connect_list = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        json!({}),
+    )
+    .await;
+    assert_eq!(connect_list.status, StatusCode::OK, "{}", connect_list.body);
+    let connect_search = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.ActivityService/SearchEvents",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        connect_search.status,
+        StatusCode::OK,
+        "{}",
+        connect_search.body
+    );
+
+    assert_eq!(access_records(&state, ALPHA_TENANT).len(), 4);
+    assert_eq!(alpha_audit_access_count().await, 4);
+
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
 }

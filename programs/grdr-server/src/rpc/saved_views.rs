@@ -197,7 +197,12 @@ pub async fn list_saved_views(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, req: ListSavedViewsRequest| async move {
             let _tenant = super::activity_reads::tenant_ctx(&auth)?;
-            let pseudonymous = state.inner.read().await.effective_privacy().identity_mode
+            let pseudonymous = state
+                .inner
+                .read()
+                .await
+                .effective_privacy_for(&auth.tenant_id)
+                .identity_mode
                 == IdentityMode::Pseudonymous;
             let views: Vec<SavedView> = tenant_views(&state, &auth.tenant_id)?
                 .into_iter()

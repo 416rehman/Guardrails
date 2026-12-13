@@ -54,45 +54,63 @@ impl OutboxMode {
 }
 
 /// Only the default organisation of a server with a local outbox owns unassigned records.
-pub(super) fn owns_unassigned(org: &str, local: bool) -> bool {
+pub(crate) fn owns_unassigned(org: &str, local: bool) -> bool {
     local && org == DEFAULT_TENANT
+}
+
+pub(crate) fn org_owns_device(data: &StoreData, org: &str, device_id: &str, local: bool) -> bool {
+    data.respond
+        .device_orgs
+        .get(device_id)
+        .map_or_else(|| owns_unassigned(org, local), |owner| owner == org)
+}
+
+pub(crate) fn org_owns_record(
+    data: &StoreData,
+    org: &str,
+    session_id: &str,
+    device_id: &str,
+    local: bool,
+) -> bool {
+    if data
+        .respond
+        .device_orgs
+        .get(device_id)
+        .is_some_and(|owner| owner != org)
+    {
+        return false;
+    }
+    record_belongs_to_org(
+        org,
+        session_id,
+        device_id,
+        &data.respond.session_orgs,
+        &data.respond.device_orgs,
+    ) || (owns_unassigned(org, local)
+        && !data.respond.session_orgs.contains_key(session_id)
+        && !data.respond.device_orgs.contains_key(device_id))
 }
 
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
     let owns_unassigned = owns_unassigned(org, local);
-    let owns = |session: &str, device: &str| {
-        if data
-            .respond
-            .device_orgs
-            .get(device)
-            .is_some_and(|owner| owner != org)
-        {
-            return false;
-        }
-        record_belongs_to_org(
-            org,
-            session,
-            device,
-            &data.respond.session_orgs,
-            &data.respond.device_orgs,
-        ) || (owns_unassigned
-            && !data.respond.session_orgs.contains_key(session)
-            && !data.respond.device_orgs.contains_key(device))
+    let owns = |session: &str, device: &str| org_owns_record(data, org, session, device, local);
+    let mut scoped = StoreData {
+        privacy: data.org_privacy(org).clone(),
+        kill_switch: data.kill_switch_for(org).clone(),
+        integrations: data.integrations_for(org).to_vec(),
+        operator_ceiling: data.operator_ceiling,
+        ..StoreData::default()
     };
-    let mut scoped = StoreData::default();
     if owns_unassigned {
-        scoped.packs.clone_from(&data.packs);
+        scoped.packs = data.packs_for(org).to_vec();
+    } else if let Some(org_packs) = data.packs_by_org.get(org) {
+        scoped.packs = org_packs.clone();
     }
     scoped.devices.extend(
         data.devices
             .iter()
-            .filter(|d| {
-                data.respond
-                    .device_orgs
-                    .get(&d.id)
-                    .map_or(owns_unassigned, |owner| owner == org)
-            })
+            .filter(|d| org_owns_device(data, org, &d.id, local))
             .cloned(),
     );
     scoped.attempts.extend(
@@ -134,13 +152,7 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     let foreign_users: std::collections::BTreeSet<&str> = data
         .devices
         .iter()
-        .filter(|d| {
-            !data
-                .respond
-                .device_orgs
-                .get(&d.id)
-                .map_or(owns_unassigned, |owner| owner == org)
-        })
+        .filter(|d| !org_owns_device(data, org, &d.id, local))
         .filter_map(|d| d.user_id.as_deref())
         .chain(
             data.attempts

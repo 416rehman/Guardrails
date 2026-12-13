@@ -10,7 +10,7 @@ use grdr_model::{
 };
 use grdr_ports::SingleCtx;
 
-use super::users::{build_user_profiles, mask_attempts, mask_sessions};
+use super::users::{build_user_profiles_for, mask_attempts, mask_sessions};
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
 
 const UNTRUSTED_DATA_WARNING: &str =
@@ -54,26 +54,34 @@ fn json_enum_label<T: serde::Serialize>(val: &T) -> String {
 }
 
 impl AppState {
-    pub async fn query_scope(&self, allow_content_grant: bool) -> QueryScope {
+    pub async fn query_scope(&self, org_id: &str, allow_content_grant: bool) -> QueryScope {
         let guard = self.inner.read().await;
         QueryScope {
             allow_content_grant,
-            identity_mode: guard.effective_privacy().identity_mode,
+            identity_mode: guard.effective_privacy_for(org_id).identity_mode,
         }
     }
 
-    pub async fn query_schema(&self, allow_content_grant: bool) -> Vec<EntitySchema> {
-        let scope = self.query_scope(allow_content_grant).await;
+    pub async fn query_schema(&self, org_id: &str, allow_content_grant: bool) -> Vec<EntitySchema> {
+        let scope = self.query_scope(org_id, allow_content_grant).await;
         describe_schema(&scope)
     }
 
-    pub async fn query_entities(&self, allow_content_grant: bool) -> Vec<EntitySummaryInfo> {
-        let scope = self.query_scope(allow_content_grant).await;
+    pub async fn query_entities(
+        &self,
+        org_id: &str,
+        allow_content_grant: bool,
+    ) -> Vec<EntitySummaryInfo> {
+        let scope = self.query_scope(org_id, allow_content_grant).await;
         describe_entities(&scope)
     }
 
-    pub async fn query_user_intent(&self, allow_content_grant: bool) -> UserIntentDescriptor {
-        let scope = self.query_scope(allow_content_grant).await;
+    pub async fn query_user_intent(
+        &self,
+        org_id: &str,
+        allow_content_grant: bool,
+    ) -> UserIntentDescriptor {
+        let scope = self.query_scope(org_id, allow_content_grant).await;
         user_intent(&scope)
     }
 
@@ -84,11 +92,10 @@ impl AppState {
         allow_content_grant: bool,
     ) -> Result<QuerySampleResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
+        let org_id = tenant.organisation_id().as_str();
         let guard = self.inner.read().await;
-        let mut owned = tenant_evidence(&guard, tenant, local);
-        owned.privacy = guard.privacy.clone();
-        owned.operator_ceiling = guard.operator_ceiling;
-        let identity_mode = owned.effective_privacy().identity_mode;
+        let owned = tenant_evidence(&guard, tenant, local);
+        let identity_mode = owned.effective_privacy_for(org_id).identity_mode;
         let is_pseudo = identity_mode == IdentityMode::Pseudonymous;
         let scope = QueryScope {
             allow_content_grant,
@@ -124,7 +131,7 @@ impl AppState {
                         (s.id.clone(), p)
                     })
                     .collect();
-                mask_sessions(&mut rows, &owned);
+                mask_sessions(&mut rows, &owned, org_id);
                 rows.into_iter()
                     .map(|s| {
                         let pseudo = pseudo_by_session
@@ -161,7 +168,7 @@ impl AppState {
             }
             "attempts" => {
                 let mut rows = owned.attempts.clone();
-                mask_attempts(&mut rows, &owned);
+                mask_attempts(&mut rows, &owned, org_id);
                 rows.into_iter()
                     .map(|a| {
                         let mut m = BTreeMap::new();
@@ -188,7 +195,7 @@ impl AppState {
                     })
                     .collect()
             }
-            "users" => build_user_profiles(&owned)
+            "users" => build_user_profiles_for(&owned, org_id)
                 .into_iter()
                 .map(|u| {
                     let mut m = BTreeMap::new();

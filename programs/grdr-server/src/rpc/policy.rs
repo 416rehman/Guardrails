@@ -23,7 +23,7 @@ use grdr_proto::api::policy::{
 use grdr_proto::common::CollectionKind;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::{AppState, policy_ops::PolicyWriter};
 
 pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -34,7 +34,11 @@ pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -
         |state, auth, _req: ListPacksRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "packs");
             let guard = state.inner.read().await;
-            let packs = guard.packs.iter().map(pack_to_proto).collect();
+            let packs = guard
+                .packs_for(&auth.tenant_id)
+                .iter()
+                .map(pack_to_proto)
+                .collect();
             Ok((
                 ListPacksResponse {
                     packs,
@@ -204,11 +208,11 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
 }
 
 pub async fn replay_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
         state,
         request,
-        |state, req: ReplayRuleRequest| async move {
+        |state, auth, req: ReplayRuleRequest| async move {
             let candidate_mode = proto_to_mode(req.candidate_mode).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -217,7 +221,9 @@ pub async fn replay_rule(State(state): State<AppState>, request: Request<Body>) 
                     "Supply Off, Watch, Ask, or Block.",
                 )
             })?;
-            let summary = state.replay_rule(&req.id, candidate_mode).await?;
+            let summary = state
+                .replay_rule(&auth.tenant_id, &req.id, candidate_mode)
+                .await?;
             Ok((
                 ReplayRuleResponse {
                     summary: Some(replay_to_proto(&summary)),

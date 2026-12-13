@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 
 use grdr_proto::api::activity::{
     AggregateBucketing, AggregateEventsRequest, CompareEventsRequest, EventCursor,
-    GetFacetCountsRequest, Lens, LensWindow, ListEventPatternsRequest, RelativeWindow,
-    SearchEventsRequest, SuggestValuesRequest, TimeRange,
+    GetFacetCountsRequest, Lens, LensWindow, ListEventPatternsRequest, ListSessionEventsRequest,
+    PageDirection, RelativeWindow, SearchEventsRequest, SessionEventsAnchor, SuggestValuesRequest,
+    TimeRange,
 };
 use grdr_proto::common::{CoverageGap, CoverageSource, CoverageState, RollupGrain, SessionSummary};
 use grdr_schema::limits::{ActivityLimits, FilterLimits, load_embedded_limits};
@@ -643,4 +644,231 @@ fn lens_rejects_ranges_beyond_retention_and_reports_old_data_as_could_not_look()
     };
     let cov = search_events(&ctx, &old).unwrap().coverage.unwrap();
     assert!(matches!(cov.state, Some(CoverageState::CouldNotLook(_))));
+}
+
+#[test]
+fn activity_enum_filters_use_enum_tables_and_reject_unknown_literals() {
+    let mut rows = seeded(1, 1, 1, 1);
+    for row in &mut rows {
+        if row.event.verdict == grdr_proto::common::Verdict::Allow as i32 && !row.event.watch_hit {
+            row.event.mode_applied = grdr_proto::common::Mode::Watch as i32;
+            row.event.action_class = grdr_proto::common::ActionClass::Exec as i32;
+            row.event.control_point = grdr_proto::common::ControlPoint::McpBroker as i32;
+        }
+    }
+    let src = MemSource::new(rows);
+    let lim = limits();
+    let ctx = org_ctx(&src, &lim);
+
+    let proto_deny = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(Lens {
+                filter: "verdict = VERDICT_DENY".into(),
+                ..hour_lens()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(proto_deny.events.len(), 1);
+
+    let wire_deny = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(Lens {
+                filter: "verdict = deny".into(),
+                ..hour_lens()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(wire_deny.events, proto_deny.events);
+
+    let matched = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(Lens {
+                filter: "action_class = ACTION_CLASS_EXEC AND control_point = CONTROL_POINT_MCP_BROKER AND mode_applied = MODE_WATCH".into(),
+                ..hour_lens()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(matched.events.len(), 1);
+
+    let invalid = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(Lens {
+                filter: "verdict = bogus".into(),
+                ..hour_lens()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(invalid.coded.code, CODE_ACTIVITY_INVALID_FILTER);
+}
+
+#[test]
+fn list_session_events_pages_symmetrically_forward_and_backward() {
+    let mut rows = seeded(5, 0, 0, 0);
+    for (idx, row) in rows.iter_mut().enumerate() {
+        row.event.session_id = "ses_page".into();
+        row.event.turn_index = idx as u32;
+    }
+    let expected_ids: Vec<String> = rows.iter().map(|r| r.event.event_id.clone()).collect();
+    let src = MemSource::new(rows);
+    let lim = limits();
+    let ctx = org_ctx(&src, &lim);
+
+    let mut forward_ids = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..10 {
+        let resp = list_session_events(
+            &ctx,
+            &ListSessionEventsRequest {
+                id: "ses_page".into(),
+                anchor: after.take().map(SessionEventsAnchor::EventId),
+                direction: PageDirection::Forward as i32,
+                page_size: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        forward_ids.extend(resp.events.into_iter().map(|e| e.event_id));
+        after = resp.after.map(|c| c.event_id);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(forward_ids, expected_ids);
+
+    // Step size 1 verifies the anchor itself is excluded in both Forward and Backward directions.
+    let single = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_page".into(),
+            anchor: Some(SessionEventsAnchor::EventId(expected_ids[2].clone())),
+            direction: PageDirection::Forward as i32,
+            page_size: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(single.events.len(), 1);
+    assert_eq!(single.events[0].event_id, expected_ids[3]);
+    assert_eq!(single.before.unwrap().event_id, expected_ids[3]);
+    assert_eq!(single.after.unwrap().event_id, expected_ids[3]);
+
+    let back_from_three = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_page".into(),
+            anchor: Some(SessionEventsAnchor::EventId(expected_ids[3].clone())),
+            direction: PageDirection::Backward as i32,
+            page_size: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(back_from_three.events.len(), 1);
+    assert_eq!(back_from_three.events[0].event_id, expected_ids[2]);
+
+    let mut reverse_pages = Vec::new();
+    let mut before: Option<String> = None;
+    for _ in 0..10 {
+        let resp = list_session_events(
+            &ctx,
+            &ListSessionEventsRequest {
+                id: "ses_page".into(),
+                anchor: before.take().map(SessionEventsAnchor::EventId),
+                direction: PageDirection::Backward as i32,
+                page_size: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let page_ids: Vec<String> = resp.events.into_iter().map(|e| e.event_id).collect();
+        reverse_pages.push(page_ids);
+        before = resp.before.map(|c| c.event_id);
+        if before.is_none() {
+            break;
+        }
+    }
+    reverse_pages.reverse();
+    let backward_ids: Vec<String> = reverse_pages.into_iter().flatten().collect();
+    assert_eq!(backward_ids, expected_ids);
+
+    // TurnIndex partitions cleanly at < turn (Backward) vs >= turn (Forward).
+    let back_turns = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_page".into(),
+            anchor: Some(SessionEventsAnchor::TurnIndex(3)),
+            direction: PageDirection::Backward as i32,
+            page_size: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        back_turns
+            .events
+            .into_iter()
+            .map(|e| e.event_id)
+            .collect::<Vec<_>>(),
+        expected_ids[..3]
+    );
+    let fwd_turns = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_page".into(),
+            anchor: Some(SessionEventsAnchor::TurnIndex(3)),
+            direction: PageDirection::Forward as i32,
+            page_size: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fwd_turns
+            .events
+            .into_iter()
+            .map(|e| e.event_id)
+            .collect::<Vec<_>>(),
+        expected_ids[3..]
+    );
+
+    let boundary_ts = Timestamp::from_millisecond(NOW_MS + 3_000)
+        .unwrap()
+        .to_string();
+    let back_time = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_page".into(),
+            anchor: Some(SessionEventsAnchor::Time(boundary_ts.clone())),
+            direction: PageDirection::Backward as i32,
+            page_size: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let fwd_time = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_page".into(),
+            anchor: Some(SessionEventsAnchor::Time(boundary_ts)),
+            direction: PageDirection::Forward as i32,
+            page_size: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut combined_time: Vec<String> = back_time.events.into_iter().map(|e| e.event_id).collect();
+    combined_time.extend(fwd_time.events.into_iter().map(|e| e.event_id));
+    assert_eq!(combined_time, expected_ids);
 }

@@ -93,7 +93,7 @@ pub async fn get_overview(
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
-    let ov = state.overview().await;
+    let ov = state.overview(&auth.tenant_id).await;
     let body = json!({
         "totalDevices": ov.total_devices,
         "onlineDevices": ov.online_devices,
@@ -280,7 +280,7 @@ pub async fn list_artifacts(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let rows = state.artifacts().await;
+    let rows = state.artifacts_for(&auth.tenant_id).await;
     match page_collection_ctx(
         &state,
         &auth,
@@ -321,7 +321,12 @@ pub async fn list_sessions(
         Err(err) => return api_error_json_response(&err),
     };
     let filter_text = q.filter.as_deref().unwrap_or("");
-    let identity_mode = state.inner.read().await.effective_privacy().identity_mode;
+    let identity_mode = state
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&auth.tenant_id)
+        .identity_mode;
     if let Err(err) = crate::rpc::activity::check_session_filter_privacy(
         identity_mode,
         filter_text,

@@ -334,7 +334,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     assert!(reopened.inner.read().await.receipts.contains(&receipt));
     assert_eq!(
         reopened
-            .explain_receipt(&receipt.receipt_id)
+            .explain_receipt(crate::auth::DEFAULT_TENANT, &receipt.receipt_id)
             .await
             .unwrap()
             .signature_status,
@@ -352,7 +352,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
         .push_str(" changed");
     assert_eq!(
         reopened
-            .explain_receipt(&receipt.receipt_id)
+            .explain_receipt(crate::auth::DEFAULT_TENANT, &receipt.receipt_id)
             .await
             .unwrap()
             .signature_status,

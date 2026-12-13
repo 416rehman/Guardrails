@@ -145,7 +145,7 @@ async fn latest_change(state: &AppState, rule_id: &str, actor: &str) -> AuditEnt
     let entry = data.audit.first().unwrap();
     let change = entry.policy_change.as_ref().unwrap();
     let pack = data
-        .packs
+        .packs_for(crate::auth::DEFAULT_TENANT)
         .iter()
         .find(|pack| pack.id == change.pack_id)
         .unwrap();

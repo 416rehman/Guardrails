@@ -26,13 +26,15 @@ use grdr_model::activity::{
     CODE_ACTIVITY_INVALID_LENS, CODE_ACTIVITY_SOURCE, ReadAudience, ReadPrivacy,
 };
 use grdr_ports::{OrgId, SingleCtx};
-use grdr_proto::common::{AuditClass, ErrorClass, find_method};
+use grdr_proto::common::{AuditClass, ErrorClass, MethodDescriptor, find_method};
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
-use crate::rpc::run_rpc_ctx;
+use crate::rpc::access::{SensitiveRead, record_sensitive_read_for, rollback_sensitive_read};
+use crate::rpc::{AuditedResponse, run_rpc_ctx, run_rpc_scoped};
+use crate::store::access_audit::AccessChannel;
 use crate::store::activity_reads::ActivityReadPermit;
-use crate::store::{AUDIT_ACCESS, AppState};
+use crate::store::{AUDIT_ACCESS, AppState, CODE_STORE_WRITER_STANDBY};
 
 const TAIL_METHOD: &str = "/grdr.api.activity.v1alpha1.ActivityService/TailEvents";
 
@@ -129,6 +131,13 @@ fn admit_tail(state: &AppState, auth: &AuthContext) -> Result<(), ApiError> {
     )))
 }
 
+pub(crate) fn is_activity_or_session_service(desc: &MethodDescriptor) -> bool {
+    matches!(
+        desc.service,
+        "grdr.api.activity.v1alpha1.ActivityService" | "grdr.api.activity.v1alpha1.SessionService"
+    )
+}
+
 /// Records who read events, sessions or people, for the methods the descriptor marks as
 /// sensitive reads, in the caller's organisation. The filter is not recorded: it may name a
 /// person.
@@ -143,7 +152,7 @@ pub(crate) async fn audit_access(
     if desc.audit != AuditClass::SensitiveRead {
         return Ok(());
     }
-    state
+    match state
         .audit_org_endpoint(
             &auth.tenant_id,
             AUDIT_ACCESS,
@@ -152,7 +161,45 @@ pub(crate) async fn audit_access(
             &format!("Read Activity with {}", desc.method),
         )
         .await
-        .map_err(ApiError::from_coded)
+    {
+        Ok(()) => Ok(()),
+        // Standby replicas serve SensitiveRead after committing the durable KV AccessRecord
+        // because only the writer lease mutates the CAS JSON audit array in state KV.
+        Err(err) if err.code == CODE_STORE_WRITER_STANDBY => Ok(()),
+        Err(err) => Err(ApiError::from_coded(err)),
+    }
+}
+
+/// Records the durable `AccessRecord` first and, for Activity/Session reads, appends `AUDIT_ACCESS`;
+/// rolls back the `AccessRecord` if appending `AUDIT_ACCESS` fails.
+pub(crate) async fn record_sensitive_read_with_access_audit(
+    state: &AppState,
+    desc: &MethodDescriptor,
+    auth: &AuthContext,
+    request_id: Option<&str>,
+    channel: AccessChannel,
+    request: &serde_json::Value,
+    response: &serde_json::Value,
+) -> Result<(), ApiError> {
+    let entry = record_sensitive_read_for(
+        state,
+        desc,
+        auth,
+        SensitiveRead {
+            organisation: &auth.tenant_id,
+            request_id,
+            channel,
+            request,
+            response,
+        },
+    )?;
+    if is_activity_or_session_service(desc)
+        && let Err(err) = audit_access(state, auth, desc.path).await
+    {
+        rollback_sensitive_read(state, entry);
+        return Err(err);
+    }
+    Ok(())
 }
 
 async fn serve<Req, Resp, F>(
@@ -168,7 +215,7 @@ where
     Resp: Send + 'static,
     F: Fn(&ActivityContext<'_>, &Req) -> Result<Resp, ActivityError> + Send + 'static,
 {
-    run_rpc_ctx(
+    run_rpc_scoped(
         method,
         state,
         request,
@@ -176,9 +223,16 @@ where
             if method == TAIL_METHOD {
                 admit_tail(&state, &auth)?;
             }
-            let resp = read_activity(&state, &auth, move |ctx| read(ctx, &req)).await?;
-            audit_access(&state, &auth, method).await?;
-            Ok((resp, None))
+            let response = read_activity(&state, &auth, move |ctx| read(ctx, &req)).await?;
+            let audit_state = state.clone();
+            Ok(AuditedResponse {
+                response,
+                revision: None,
+                accessed_organisation: None,
+                on_audited: Some(Box::pin(async move {
+                    audit_access(&audit_state, &auth, method).await
+                })),
+            })
         },
     )
     .await
@@ -276,7 +330,12 @@ pub async fn get_activity_schema(
         request,
         |state, auth, _req: grdr_proto::api::activity::GetActivitySchemaRequest| async move {
             let _tenant = tenant_ctx(&auth)?;
-            let identity_mode = state.inner.read().await.effective_privacy().identity_mode;
+            let identity_mode = state
+                .inner
+                .read()
+                .await
+                .effective_privacy_for(&auth.tenant_id)
+                .identity_mode;
             let resp =
                 activity::activity_schema(state.limits.activity.retention_secs, identity_mode)
                     .map_err(activity_error)?;

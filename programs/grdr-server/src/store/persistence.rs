@@ -321,14 +321,26 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "privacy")? {
             data.privacy = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "privacy_by_org")? {
+            data.privacy_by_org = v;
+        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "otlp_config")? {
             data.otlp_config = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch")? {
             data.kill_switch = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch_by_org")? {
+            data.kill_switch_by_org = v;
+        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations")? {
             data.integrations = v;
+        }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations_by_org")? {
+            data.integrations_by_org = v;
+        }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "packs_by_org")? {
+            data.packs_by_org = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "browser_policies")? {
             data.browser_policies = v;
@@ -393,6 +405,12 @@ impl EmbeddedStorage {
         put_kv_json(
             &self.relational,
             &self.org_ctx,
+            "privacy_by_org",
+            &data.privacy_by_org,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
             "otlp_config",
             &data.otlp_config,
         )?;
@@ -405,8 +423,26 @@ impl EmbeddedStorage {
         put_kv_json(
             &self.relational,
             &self.org_ctx,
+            "kill_switch_by_org",
+            &data.kill_switch_by_org,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
             "integrations",
             &data.integrations,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "integrations_by_org",
+            &data.integrations_by_org,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "packs_by_org",
+            &data.packs_by_org,
         )?;
         put_kv_json(
             &self.relational,
@@ -510,6 +546,19 @@ impl EmbeddedStorage {
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         self.lake.manifest(&read_ctx)
+    }
+
+    pub(crate) fn persist_packs_by_org(
+        &self,
+        packs_by_org: &std::collections::BTreeMap<String, Vec<PolicyPack>>,
+    ) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "packs_by_org",
+            packs_by_org,
+        )
     }
 
     pub(crate) fn persist_policy_audit(

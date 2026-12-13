@@ -7,15 +7,14 @@ use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, device_to_proto, integration_to_proto, mcp_to_proto,
     user_to_proto,
 };
-use grdr_proto::common::{AuditClass, ErrorClass, MethodDescriptor};
+use grdr_proto::common::{AuditClass, ErrorClass, MethodDescriptor, find_method};
 use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
-use crate::rpc::access::record_sensitive_read;
-use crate::rpc::activity_reads::{audit_access, tenant_ctx};
-use crate::store::AppState;
+use crate::rpc::activity_reads::{record_sensitive_read_with_access_audit, tenant_ctx};
 use crate::store::access_audit::AccessChannel;
+use crate::store::{AppState, OutboxMode, org_owns_device, org_owns_record};
 
 use super::secrecy::{
     filter_device_for_mcp, is_self_lineage, method_forbidden, sanitize_finding_for_mcp,
@@ -48,7 +47,40 @@ pub async fn execute_allowlisted_read_method(
 
     let value = read_method(state, auth, spec, args).await?;
     if spec.audit == AuditClass::SensitiveRead {
-        record_sensitive_read(state, spec, auth, None, AccessChannel::Mcp, args, &value)?;
+        record_sensitive_read_with_access_audit(
+            state,
+            spec,
+            auth,
+            None,
+            AccessChannel::Mcp,
+            args,
+            &value,
+        )
+        .await?;
+    }
+    Ok(value)
+}
+
+pub(super) async fn audited_tool_read(
+    state: &AppState,
+    auth: &AuthContext,
+    method: &str,
+    args: &Value,
+    value: Value,
+) -> Result<Value, ApiError> {
+    if let Some(desc) = find_method(method)
+        && desc.audit == AuditClass::SensitiveRead
+    {
+        record_sensitive_read_with_access_audit(
+            state,
+            desc,
+            auth,
+            None,
+            AccessChannel::Mcp,
+            args,
+            &value,
+        )
+        .await?;
     }
     Ok(value)
 }
@@ -64,12 +96,16 @@ async fn read_method(
             Ok(json!({ "status": "SERVER_HEALTH_HEALTHY" }))
         }
         "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" => {
-            let ov = state.overview().await;
+            let ov = state.overview(&auth.tenant_id).await;
+            let local = state.outbox_mode() != OutboxMode::Shared;
             let guard = state.inner.read().await;
             let hidden_findings = guard
                 .findings
                 .iter()
-                .filter(|f| is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
+                .filter(|f| {
+                    org_owns_record(&guard, &auth.tenant_id, &f.session_id, &f.device_id, local)
+                        && is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name))
+                })
                 .count();
             Ok(json!({
                 "totalDevices": ov.total_devices,
@@ -81,9 +117,14 @@ async fn read_method(
             Ok(filtered_devices_json(state, auth).await)
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents" => {
+            let local = state.outbox_mode() != OutboxMode::Shared;
             let guard = state.inner.read().await;
             let mut items = Vec::new();
-            for dev in &guard.devices {
+            for dev in guard
+                .devices
+                .iter()
+                .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
+            {
                 for agent in &dev.agents {
                     if is_self_lineage(auth, None, Some(&agent.id))
                         || is_self_lineage(auth, None, Some(&agent.name))
@@ -103,9 +144,14 @@ async fn read_method(
             ))
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers" => {
+            let local = state.outbox_mode() != OutboxMode::Shared;
             let guard = state.inner.read().await;
             let mut items = Vec::new();
-            for dev in &guard.devices {
+            for dev in guard
+                .devices
+                .iter()
+                .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
+            {
                 for server in &dev.mcp_servers {
                     if is_self_lineage(auth, None, Some(&server.source_agent)) {
                         continue;
@@ -124,7 +170,7 @@ async fn read_method(
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts" => {
             let artifacts: Vec<_> = state
-                .artifacts()
+                .artifacts_for(&auth.tenant_id)
                 .await
                 .iter()
                 .filter(|a| !is_self_lineage(auth, None, Some(&a.source_agent)))
@@ -137,7 +183,7 @@ async fn read_method(
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations" => {
             let integrations: Vec<_> = state
-                .list_integrations()
+                .list_integrations(&auth.tenant_id)
                 .await
                 .iter()
                 .map(integration_to_proto)
@@ -148,7 +194,12 @@ async fn read_method(
             ))
         }
         "/grdr.api.tenancy.v1alpha1.UserService/ListUsers" => {
-            let users: Vec<_> = state.users().await.iter().map(user_to_proto).collect();
+            let users: Vec<_> = state
+                .users_for(&auth.tenant_id)
+                .await
+                .iter()
+                .map(user_to_proto)
+                .collect();
             Ok(sanitize_json_tree_untrusted(
                 json!({ "users": users }),
                 "directory.user",
@@ -161,9 +212,9 @@ async fn read_method(
             dispatch_get_session(state, auth, args).await
         }
         "/grdr.api.response.v1alpha1.ResponseService/ListFindings" => {
-            let guard = state.inner.read().await;
-            let findings: Vec<_> = guard
-                .findings
+            let findings: Vec<_> = state
+                .findings_for(&auth.tenant_id)
+                .await
                 .iter()
                 .filter(|f| !is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
                 .map(sanitize_finding_for_mcp)
@@ -172,7 +223,7 @@ async fn read_method(
         }
         "/grdr.api.response.v1alpha1.ResponseService/ListIncidents" => {
             let incidents: Vec<_> = state
-                .incidents()
+                .incidents_for(&auth.tenant_id)
                 .await
                 .into_iter()
                 .filter(|i| !is_self_lineage(auth, Some(&i.session_id), Some(&i.agent_name)))
@@ -187,28 +238,30 @@ async fn read_method(
 }
 
 pub async fn filtered_devices_json(state: &AppState, auth: &AuthContext) -> Value {
-    let devices: Vec<_> = state
-        .inner
-        .read()
-        .await
+    let local = state.outbox_mode() != OutboxMode::Shared;
+    let guard = state.inner.read().await;
+    let devices: Vec<_> = guard
         .devices
         .iter()
+        .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
         .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
         .collect();
     sanitize_json_tree_untrusted(json!({ "devices": devices }), "inventory.devices")
 }
 
 pub async fn search_inventory_filtered(state: &AppState, auth: &AuthContext) -> Value {
-    let devices: Vec<_> = state
-        .inner
-        .read()
-        .await
-        .devices
-        .iter()
-        .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
-        .collect();
+    let local = state.outbox_mode() != OutboxMode::Shared;
+    let devices: Vec<_> = {
+        let guard = state.inner.read().await;
+        guard
+            .devices
+            .iter()
+            .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
+            .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
+            .collect()
+    };
     let artifact_count = state
-        .artifacts()
+        .artifacts_for(&auth.tenant_id)
         .await
         .into_iter()
         .filter(|a| !is_self_lineage(auth, None, Some(&a.source_agent)))
@@ -223,11 +276,16 @@ pub async fn search_inventory_filtered(state: &AppState, auth: &AuthContext) -> 
 }
 
 pub async fn coverage_filtered(state: &AppState, auth: &AuthContext) -> Value {
-    let ov = state.overview().await;
+    let ov = state.overview(&auth.tenant_id).await;
+    let local = state.outbox_mode() != OutboxMode::Shared;
     let guard = state.inner.read().await;
     let mut hidden_agents = 0usize;
     let mut hidden_mcp = 0usize;
-    for dev in &guard.devices {
+    for dev in guard
+        .devices
+        .iter()
+        .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
+    {
         hidden_agents = hidden_agents.saturating_add(
             dev.agents
                 .iter()
@@ -265,12 +323,6 @@ pub(super) async fn dispatch_list_sessions(
         .take(state.limits.server.rest.mcp_read_page_max)
         .map(|s| sanitize_session_summary_for_mcp(&s))
         .collect();
-    audit_access(
-        state,
-        auth,
-        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
-    )
-    .await?;
     Ok(json!({ "sessions": sessions }))
 }
 
@@ -289,12 +341,6 @@ pub(super) async fn dispatch_get_session(
     ) {
         return Err(self_lineage_err());
     }
-    audit_access(
-        state,
-        auth,
-        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
-    )
-    .await?;
     Ok(sanitize_session_detail_for_mcp(&detail, auth))
 }
 
@@ -337,12 +383,6 @@ pub(super) async fn dispatch_sample_query(
         .await?;
     res.rows
         .retain(|row| !sample_row_is_self_lineage(auth, row));
-    audit_access(
-        state,
-        auth,
-        "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
-    )
-    .await?;
     Ok(sanitize_json_tree_untrusted(
         serde_json::to_value(res).unwrap_or_default(),
         "query.sample",

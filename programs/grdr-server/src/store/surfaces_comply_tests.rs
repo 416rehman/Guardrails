@@ -174,7 +174,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             detected_at: now,
         });
     }
-    let live_incidents = state.incidents().await;
+    let live_incidents = state.incidents_for("org-default").await;
     let open_inc = live_incidents
         .iter()
         .find(|inc| inc.session_id == "sess-drill-open")
@@ -777,7 +777,10 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .unwrap();
     {
         let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Pseudonymous);
+        assert_eq!(
+            g.effective_privacy_for("org-default").identity_mode,
+            IdentityMode::Pseudonymous
+        );
         assert_eq!(
             g.surfaces.compliance.as_ref().unwrap().privacy_profile,
             PrivacyCeilingProfile::WorksCouncil
@@ -826,7 +829,10 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .unwrap();
     {
         let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
+        assert_eq!(
+            g.effective_privacy_for("org-default").identity_mode,
+            IdentityMode::Named
+        );
     }
 
     // 4. Corrupt lake manifest on disk fails closed -> evidence becomes not-evaluable.
@@ -1017,7 +1023,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     // customer Compliance co-approver quorum.
     {
         let mut g = state.inner.write().await;
-        g.privacy.identity_mode = IdentityMode::Named;
+        g.org_privacy_mut("org-default").identity_mode = IdentityMode::Named;
         let comp = g.surfaces.compliance.as_mut().unwrap();
         comp.privacy_profile = PrivacyCeilingProfile::Standard;
         comp.pending_capture_change = None;
@@ -1063,7 +1069,10 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .unwrap();
     {
         let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
+        assert_eq!(
+            g.org_privacy("org-default").identity_mode,
+            IdentityMode::Named
+        );
         assert_eq!(
             g.surfaces.compliance.as_ref().unwrap().privacy_profile,
             PrivacyCeilingProfile::Standard
@@ -1097,7 +1106,10 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .unwrap();
     {
         let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Pseudonymous);
+        assert_eq!(
+            g.org_privacy("org-default").identity_mode,
+            IdentityMode::Pseudonymous
+        );
         assert_eq!(
             g.surfaces.compliance.as_ref().unwrap().privacy_profile,
             PrivacyCeilingProfile::WorksCouncil
@@ -1117,7 +1129,10 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .unwrap();
     {
         let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
+        assert_eq!(
+            g.org_privacy("org-default").identity_mode,
+            IdentityMode::Named
+        );
         assert_eq!(
             g.surfaces.compliance.as_ref().unwrap().privacy_profile,
             PrivacyCeilingProfile::Standard
@@ -1153,6 +1168,9 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     let now = Timestamp::now();
     let cluster_id = {
         let mut g = state.inner.write().await;
+        g.respond
+            .register_tenant_binding(other_org, Some("sess-rev-other"), Some("dev-other"))
+            .unwrap();
         ensure_compliance_seeded(&mut g, now);
         g.user_directory.push(DirectoryUserRecord {
             id: "usr-other-target".into(),
@@ -1421,17 +1439,76 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     );
     drop(g);
 
+    let third_org = "org_third";
+    let mut default_rx = state.live_tx.subscribe();
     let other_oversight = state
         .build_server_oversight_report(other_org)
         .await
         .unwrap();
     assert_eq!(other_oversight.organisation, other_org);
+    assert_eq!(other_oversight.rule_class_stats.len(), 1);
     assert!(
         state
-            .build_server_oversight_report(crate::auth::DEFAULT_TENANT)
+            .privacy_config_for(crate::auth::DEFAULT_TENANT)
             .await
-            .is_err(),
-        "DEFAULT_TENANT must not inherit reviewers or audit entries from {other_org}"
+            .identity_mode
+            == IdentityMode::Named,
+        "DEFAULT_TENANT privacy must remain Named when {other_org} switched to Pseudonymous"
+    );
+    assert_eq!(
+        state.privacy_config_for(third_org).await.identity_mode,
+        IdentityMode::Named
+    );
+
+    let default_oversight_empty = state
+        .build_server_oversight_report(crate::auth::DEFAULT_TENANT)
+        .await
+        .expect("empty oversight report for DEFAULT_TENANT");
+    assert!(
+        default_oversight_empty.rule_class_stats.is_empty(),
+        "DEFAULT_TENANT must not include approvals owned by {other_org}"
+    );
+    {
+        let mut g = state.inner.write().await;
+        let comp = g.surfaces.compliance.as_mut().unwrap();
+        for idx in 0..5 {
+            comp.co_approver_group
+                .push(format!("default-reviewer-{idx}@acme.example"));
+        }
+    }
+    let default_oversight_isolated = state
+        .build_server_oversight_report(crate::auth::DEFAULT_TENANT)
+        .await
+        .expect("oversight report with reviewers still excludes foreign org approvals");
+    assert!(default_oversight_isolated.rule_class_stats.is_empty());
+
+    // Mutating DEFAULT_TENANT privacy does not leak into third_org or other_org.
+    let default_auth = test_auth(crate::auth::DEFAULT_TENANT, "admin@default.example");
+    let updated_default = state
+        .update_privacy_config_with_auth(
+            UpdatePrivacyConfigInput {
+                identity_mode: Some(IdentityMode::Pseudonymous),
+                user_risk_scoring: Some(false),
+                actor: Some("admin@default.example".into()),
+            },
+            &default_auth,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated_default.identity_mode, IdentityMode::Pseudonymous);
+    assert_eq!(
+        state.privacy_config_for(third_org).await.identity_mode,
+        IdentityMode::Named
+    );
+    let mut live_seen = Vec::new();
+    while let Ok(ev) = default_rx.try_recv() {
+        live_seen.push(ev);
+    }
+    assert!(
+        live_seen
+            .iter()
+            .all(|ev| ev.tenant == crate::auth::DEFAULT_TENANT),
+        "live events must match caller tenant"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

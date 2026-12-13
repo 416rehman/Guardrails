@@ -55,7 +55,13 @@ pub struct StoreData {
     #[serde(default)]
     pub privacy: OrgPrivacyConfig,
     #[serde(default)]
+    pub privacy_by_org: BTreeMap<String, OrgPrivacyConfig>,
+    #[serde(default)]
     pub integrations: Vec<IntegrationEntry>,
+    #[serde(default)]
+    pub integrations_by_org: BTreeMap<String, Vec<IntegrationEntry>>,
+    #[serde(default)]
+    pub packs_by_org: BTreeMap<String, Vec<PolicyPack>>,
     #[serde(default)]
     pub otlp_config: OtlpFanoutConfig,
     #[serde(default)]
@@ -69,6 +75,8 @@ pub struct StoreData {
     #[serde(default)]
     pub device_owners: BTreeMap<String, DeviceOwner>,
     pub kill_switch: KillSwitchState,
+    #[serde(default)]
+    pub kill_switch_by_org: BTreeMap<String, KillSwitchState>,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
     pub retained: RetainedHorizons,
@@ -94,9 +102,72 @@ pub(crate) struct LiveStreamTicket {
 }
 
 impl StoreData {
-    /// The tenant's privacy settings narrowed by the operator ceiling.
-    pub fn effective_privacy(&self) -> grdr_model::OrgPrivacyConfig {
-        self.operator_ceiling.privacy(&self.privacy)
+    /// Owning organisation for `device_id`, falling back to `DEFAULT_TENANT` for local/unbound records.
+    pub fn org_for_device(&self, device_id: &str) -> &str {
+        self.respond
+            .device_orgs
+            .get(device_id)
+            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+    }
+
+    /// Owning organisation for a session/device record, falling back to `DEFAULT_TENANT`.
+    pub fn org_for_record(&self, session_id: &str, device_id: &str) -> &str {
+        self.respond
+            .device_orgs
+            .get(device_id)
+            .or_else(|| self.respond.session_orgs.get(session_id))
+            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+    }
+
+    /// The baseline or per-organisation privacy configuration before applying the operator ceiling.
+    pub fn org_privacy(&self, org_id: &str) -> &grdr_model::OrgPrivacyConfig {
+        self.privacy_by_org.get(org_id).unwrap_or(&self.privacy)
+    }
+
+    /// Ensures an isolated per-organisation copy of the privacy configuration before mutating.
+    pub fn org_privacy_mut(&mut self, org_id: &str) -> &mut grdr_model::OrgPrivacyConfig {
+        let base = self.privacy.clone();
+        self.privacy_by_org.entry(org_id.to_owned()).or_insert(base)
+    }
+
+    /// The organisation's privacy settings narrowed by the operator ceiling.
+    pub fn effective_privacy_for(&self, org_id: &str) -> grdr_model::OrgPrivacyConfig {
+        self.operator_ceiling.privacy(self.org_privacy(org_id))
+    }
+
+    /// The effective kill-switch state for `org_id`.
+    pub fn kill_switch_for(&self, org_id: &str) -> &KillSwitchState {
+        self.kill_switch_by_org
+            .get(org_id)
+            .unwrap_or(&self.kill_switch)
+    }
+
+    /// The effective integrations slice for `org_id`.
+    pub fn integrations_for(&self, org_id: &str) -> &[IntegrationEntry] {
+        self.integrations_by_org
+            .get(org_id)
+            .map_or(self.integrations.as_slice(), Vec::as_slice)
+    }
+
+    /// Ensures an isolated per-organisation copy of integrations before mutating.
+    pub fn org_integrations_mut(&mut self, org_id: &str) -> &mut Vec<IntegrationEntry> {
+        let base = self.integrations.clone();
+        self.integrations_by_org
+            .entry(org_id.to_owned())
+            .or_insert(base)
+    }
+
+    /// The effective policy packs slice for `org_id`.
+    pub fn packs_for(&self, org_id: &str) -> &[PolicyPack] {
+        self.packs_by_org
+            .get(org_id)
+            .map_or(self.packs.as_slice(), Vec::as_slice)
+    }
+
+    /// Ensures an isolated per-organisation copy of policy packs before mutating.
+    pub fn org_packs_mut(&mut self, org_id: &str) -> &mut Vec<PolicyPack> {
+        let base = self.packs.clone();
+        self.packs_by_org.entry(org_id.to_owned()).or_insert(base)
     }
 
     /// The tenant's compliance settings narrowed by the operator ceiling.
@@ -129,7 +200,10 @@ impl Default for StoreData {
             packs: Vec::new(),
             user_directory: Vec::new(),
             privacy: OrgPrivacyConfig::default(),
+            privacy_by_org: BTreeMap::new(),
             integrations: Vec::new(),
+            integrations_by_org: BTreeMap::new(),
+            packs_by_org: BTreeMap::new(),
             otlp_config: OtlpFanoutConfig::default(),
             browser_policies: Vec::new(),
             devices: Vec::new(),
@@ -140,6 +214,7 @@ impl Default for StoreData {
             findings: Vec::new(),
             device_owners: BTreeMap::new(),
             kill_switch: KillSwitchState::Inactive,
+            kill_switch_by_org: BTreeMap::new(),
             audit: Vec::new(),
             retained: RetainedHorizons::default(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),

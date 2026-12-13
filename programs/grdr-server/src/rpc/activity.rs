@@ -31,8 +31,8 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::rpc::activity_reads::{audit_access, read_activity_with_sessions, tenant_ctx};
 use crate::rpc::{
-    CollectionPageSpec, PageBinding, PageParams, page_collection_bound, revision_for_ctx,
-    run_rpc_ctx,
+    AuditedResponse, CollectionPageSpec, PageBinding, PageParams, page_collection_bound,
+    revision_for_ctx, run_rpc_ctx, run_rpc_scoped,
 };
 use crate::store::AppState;
 
@@ -75,13 +75,18 @@ pub(crate) fn check_session_filter_privacy(
 }
 
 pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc_ctx(
+    run_rpc_scoped(
         LIST_SESSIONS,
         state,
         request,
         |state, auth, req: ListSessionsRequest| async move {
             let tenant = tenant_ctx(&auth)?;
-            let identity_mode = state.inner.read().await.effective_privacy().identity_mode;
+            let identity_mode = state
+                .inner
+                .read()
+                .await
+                .effective_privacy_for(&auth.tenant_id)
+                .identity_mode;
             check_session_filter_privacy(identity_mode, &req.filter, &state.limits.filter)?;
             let (sessions, lens) = match &req.lens {
                 Some(lens) => {
@@ -131,9 +136,9 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                     etag: &answer_digest,
                 },
             )?;
-            audit_access(&state, &auth, LIST_SESSIONS).await?;
-            Ok((
-                ListSessionsResponse {
+            let audit_state = state.clone();
+            Ok(AuditedResponse {
+                response: ListSessionsResponse {
                     sessions: paged.items.iter().map(session_to_proto).collect(),
                     match_counts: lens
                         .as_ref()
@@ -152,8 +157,12 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                     page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },
-                Some(rev),
-            ))
+                revision: Some(rev),
+                accessed_organisation: None,
+                on_audited: Some(Box::pin(async move {
+                    audit_access(&audit_state, &auth, LIST_SESSIONS).await
+                })),
+            })
         },
     )
     .await
@@ -180,7 +189,7 @@ async fn session_matches(
 }
 
 pub async fn get_session(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc_ctx(
+    run_rpc_scoped(
         GET_SESSION,
         state,
         request,
@@ -193,9 +202,9 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
                 &format!("session={}", req.id),
             );
             let detail = state.org_session_detail(&tenant, &req.id).await?;
-            audit_access(&state, &auth, GET_SESSION).await?;
-            Ok((
-                GetSessionResponse {
+            let audit_state = state.clone();
+            Ok(AuditedResponse {
+                response: GetSessionResponse {
                     session: Some(session_to_proto(&detail.session)),
                     attempts: detail.attempts.iter().map(attempt_to_proto).collect(),
                     receipts: detail.receipts.iter().map(receipt_to_proto).collect(),
@@ -203,8 +212,12 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
                     user: detail.user.as_ref().map(user_to_proto),
                     revision: Some(rev.clone()),
                 },
-                Some(rev),
-            ))
+                revision: Some(rev),
+                accessed_organisation: None,
+                on_audited: Some(Box::pin(async move {
+                    audit_access(&audit_state, &auth, GET_SESSION).await
+                })),
+            })
         },
     )
     .await
@@ -217,7 +230,7 @@ pub async fn get_query_schema(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, _req: GetQuerySchemaRequest| async move {
             let _tenant = tenant_ctx(&auth)?;
-            let schemas = state.query_schema(false).await;
+            let schemas = state.query_schema(&auth.tenant_id, false).await;
             Ok((
                 GetQuerySchemaResponse {
                     entities: schema_list_to_proto(&schemas),
@@ -237,7 +250,7 @@ pub async fn get_query_entities(State(state): State<AppState>, request: Request<
         |state, auth, _req: GetQueryEntitiesRequest| async move {
             let _tenant = tenant_ctx(&auth)?;
             let entities = state
-                .query_entities(false)
+                .query_entities(&auth.tenant_id, false)
                 .await
                 .into_iter()
                 .map(|e| EntitySummaryInfo {
@@ -262,7 +275,7 @@ pub async fn get_query_user_intent(
         request,
         |state, auth, _req: GetQueryUserIntentRequest| async move {
             let _tenant = tenant_ctx(&auth)?;
-            let desc = state.query_user_intent(false).await;
+            let desc = state.query_user_intent(&auth.tenant_id, false).await;
             Ok((
                 GetQueryUserIntentResponse {
                     descriptor: Some(user_intent_to_proto(&desc)),
@@ -275,7 +288,7 @@ pub async fn get_query_user_intent(
 }
 
 pub async fn sample_query(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc_ctx(
+    run_rpc_scoped(
         SAMPLE_QUERY,
         state,
         request,
@@ -293,8 +306,15 @@ pub async fn sample_query(State(state): State<AppState>, request: Request<Body>)
                     false,
                 )
                 .await?;
-            audit_access(&state, &auth, SAMPLE_QUERY).await?;
-            Ok((query_sample_to_proto(&sample), None))
+            let audit_state = state.clone();
+            Ok(AuditedResponse {
+                response: query_sample_to_proto(&sample),
+                revision: None,
+                accessed_organisation: None,
+                on_audited: Some(Box::pin(async move {
+                    audit_access(&audit_state, &auth, SAMPLE_QUERY).await
+                })),
+            })
         },
     )
     .await

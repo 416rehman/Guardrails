@@ -101,7 +101,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = tenant_evidence(&guard, tenant, local);
-        summarize_sessions_for(&owned, &guard)
+        summarize_sessions_for(&owned, &guard, tenant.organisation_id().as_str())
     }
 
     /// Detail for one session, built strictly from the records `tenant` owns.
@@ -112,10 +112,8 @@ impl AppState {
     ) -> Result<SessionDetailResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let mut owned = tenant_evidence(&guard, tenant, local);
-        owned.privacy = guard.privacy.clone();
-        owned.operator_ceiling = guard.operator_ceiling;
-        build_session_detail(self, &owned, session_id)
+        let owned = tenant_evidence(&guard, tenant, local);
+        build_session_detail(self, &owned, tenant.organisation_id().as_str(), session_id)
     }
 
     /// Activity rows over the receipts, attempts and Findings this server holds for `tenant`,
@@ -127,10 +125,10 @@ impl AppState {
     pub(crate) async fn org_activity(&self, tenant: &SingleCtx) -> OrgActivity {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let mut owned = tenant_evidence(&guard, tenant, local);
-        let sessions = summarize_sessions_for(&owned, &guard);
-        users::mask_attempts(&mut owned.attempts, &guard);
         let org = tenant.organisation_id().as_str();
+        let mut owned = tenant_evidence(&guard, tenant, local);
+        let sessions = summarize_sessions_for(&owned, &guard, org);
+        users::mask_attempts(&mut owned.attempts, &guard, org);
         let horizon = guard.retained.for_org(org, owns_unassigned(org, local));
         let held = u64::try_from(owned.receipts.len().saturating_add(owned.findings.len()))
             .unwrap_or(u64::MAX);
@@ -145,7 +143,7 @@ impl AppState {
         OrgActivity {
             source,
             sessions,
-            identity_mode: guard.effective_privacy().identity_mode,
+            identity_mode: guard.effective_privacy_for(org).identity_mode,
         }
     }
 }
@@ -153,20 +151,22 @@ impl AppState {
 pub(super) fn summarize_sessions_for(
     data: &StoreData,
     mask_source: &StoreData,
+    org_id: &str,
 ) -> Vec<SessionSummary> {
     let states = session::replay_session_states(&data.attempts, &data.receipts);
     let mut summaries = summarize_sessions(&data.attempts, &data.receipts);
     session::attach_session_labels(&mut summaries, &states);
-    users::mask_sessions(&mut summaries, mask_source);
+    users::mask_sessions(&mut summaries, mask_source, org_id);
     summaries
 }
 
 pub(super) fn build_session_detail(
     state: &AppState,
     data: &StoreData,
+    org_id: &str,
     session_id: &str,
 ) -> Result<SessionDetailResponse, CodedError> {
-    let summary = summarize_sessions_for(data, data)
+    let summary = summarize_sessions_for(data, data, org_id)
         .into_iter()
         .find(|s| s.id == session_id)
         .ok_or_else(|| {
@@ -183,7 +183,7 @@ pub(super) fn build_session_detail(
         .filter(|a| a.session_id == session_id)
         .cloned()
         .collect();
-    users::mask_attempts(&mut attempts, data);
+    users::mask_attempts(&mut attempts, data, org_id);
 
     let enrolled_keys = state.receipt_device_keys()?;
     let fleet_keys = state.trusted_keys();
@@ -210,7 +210,7 @@ pub(super) fn build_session_detail(
 
     let turns = summarize_session_turns(&attempts, &receipts);
     let user = summary.user_id.as_deref().and_then(|uid| {
-        users::build_user_profiles(data)
+        users::build_user_profiles_for(data, org_id)
             .into_iter()
             .find(|u| u.id == uid)
     });

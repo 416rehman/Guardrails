@@ -475,7 +475,10 @@ mod tests {
         assert_eq!(preset_src.source, "distribution");
         assert!(ws.config_options.is_some());
 
-        let connect = state.connect_config().await.expect("connect config");
+        let connect = state
+            .connect_config(crate::auth::DEFAULT_TENANT)
+            .await
+            .expect("connect config");
         assert_eq!(connect.default_key_profile, "enforced");
         assert_eq!(connect.default_key_wave, "wave-canary");
         assert_eq!(connect.default_key_max_uses, 25);

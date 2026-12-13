@@ -40,7 +40,11 @@ pub async fn list_packs(
         return not_mod;
     }
     let guard = state.inner.read().await;
-    let packs: Vec<_> = guard.packs.iter().map(pack_to_proto).collect();
+    let packs: Vec<_> = guard
+        .packs_for(&auth.tenant_id)
+        .iter()
+        .map(pack_to_proto)
+        .collect();
     with_etag(
         (
             StatusCode::OK,
@@ -320,7 +324,7 @@ pub async fn rule_action(
             else {
                 return bad_arg("Invalid candidate_mode");
             };
-            match state.replay_rule(id, candidate_mode).await {
+            match state.replay_rule(&auth.tenant_id, id, candidate_mode).await {
                 Ok(sum) => Json(json!({ "summary": replay_to_proto(&sum) })).into_response(),
                 Err(err) => api_error_json_response(&err.into()),
             }

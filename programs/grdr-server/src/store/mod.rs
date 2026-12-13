@@ -163,6 +163,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
+pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
@@ -173,7 +174,7 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
-pub(crate) use surfaces_exports::{OutboxMode, outbox};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 

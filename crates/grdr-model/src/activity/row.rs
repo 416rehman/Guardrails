@@ -74,13 +74,16 @@ impl ActivityRow {
 
 impl FilterRecord for ActivityRow {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
-        let reg = super::registry().ok()?;
-        let spec = reg.field(field)?;
         let value = self.value(field)?;
         Some(match value {
             RowValue::Bool(b) => FilterValue::Bool(b),
             RowValue::Number(n) => FilterValue::U64(n),
-            other => FilterValue::Text(wire_value(spec, &other)),
+            RowValue::Enum(n) => FilterValue::Enum(n),
+            other => {
+                let reg = super::registry().ok()?;
+                let spec = reg.field(field)?;
+                FilterValue::Text(wire_value(spec, &other))
+            }
         })
     }
 }

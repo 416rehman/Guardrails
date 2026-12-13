@@ -29,7 +29,7 @@ use super::surfaces_comply_helpers::{
     build_first_run_state, clean_customer_basis, comply_to_coded, retention_summary_from_policy,
 };
 use super::surfaces_comply_seed::ensure_compliance_seeded;
-use super::surfaces_exports::{OutboxMode, outbox::OutboxWorker, tenant_evidence};
+use super::surfaces_exports::{OutboxMode, org_owns_record, outbox::OutboxWorker, tenant_evidence};
 use super::surfaces_types::DisclosureRecord;
 use super::{AppState, StoreData};
 
@@ -196,7 +196,8 @@ impl AppState {
             PrivacyCeilingProfile::Standard => IdentityMode::Named,
             PrivacyCeilingProfile::WorksCouncil => IdentityMode::Pseudonymous,
         };
-        let is_downgrade = (guard.privacy.identity_mode == IdentityMode::Pseudonymous
+        let is_downgrade = (guard.org_privacy(&auth.tenant_id).identity_mode
+            == IdentityMode::Pseudonymous
             || current_profile == PrivacyCeilingProfile::WorksCouncil)
             && next_mode == IdentityMode::Named;
         if is_downgrade && (!auth.confirmation.is_step_up() || caller_basis.is_none()) {
@@ -237,9 +238,12 @@ impl AppState {
             comp.pending_profile_downgrade = None;
         }
 
-        guard.privacy.identity_mode = next_mode;
-        if profile == PrivacyCeilingProfile::WorksCouncil {
-            guard.privacy.user_risk_scoring = false;
+        {
+            let org_privacy = guard.org_privacy_mut(&auth.tenant_id);
+            org_privacy.identity_mode = next_mode;
+            if profile == PrivacyCeilingProfile::WorksCouncil {
+                org_privacy.user_risk_scoring = false;
+            }
         }
 
         let mut notice_note = String::new();
@@ -419,9 +423,18 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<OversightQualityReport, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let audit = self.audit_snapshot_for(&guard, tenant_id)?;
-        ops::build_server_oversight_doc(&guard, &audit, tenant_id, now)
+        let scoped_approvals: Vec<_> = guard
+            .approvals
+            .iter()
+            .filter(|apr| {
+                org_owns_record(&guard, tenant_id, &apr.session_id, &apr.device_id, local)
+            })
+            .cloned()
+            .collect();
+        ops::build_server_oversight_doc(&guard, &scoped_approvals, &audit, tenant_id, now)
     }
 
     #[allow(dead_code)]

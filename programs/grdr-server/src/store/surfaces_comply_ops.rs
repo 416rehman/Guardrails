@@ -18,7 +18,10 @@ use grdr_comply::{
     schedule_capture_change, try_default_registry,
 };
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{ApprovalState, AuditEntry, CodedError, FindingLifecycle, IntegrationHealthState};
+use grdr_model::{
+    ApprovalRequest, ApprovalState, AuditEntry, CodedError, FindingLifecycle,
+    IntegrationHealthState,
+};
 
 use crate::store::StoreData;
 use crate::store::surfaces_comply_helpers::{clean_customer_basis, comply_to_coded};
@@ -88,7 +91,7 @@ pub(crate) fn build_server_ropa_doc(
     let registry = try_default_registry().map_err(comply_to_coded)?;
     let retention = resolve_policy_for_comp(comp, tenant_id)?;
     let subprocessors = data
-        .integrations
+        .integrations_for(tenant_id)
         .iter()
         .filter(|i| i.state != IntegrationHealthState::NotConfigured)
         .map(|i| i.name.clone())
@@ -124,7 +127,7 @@ pub(crate) fn build_server_privacy_docs(
     now: Timestamp,
 ) -> Result<ServerPrivacyDocsBundle, CodedError> {
     let rules: Vec<RuleCatalogSummary> = data
-        .packs
+        .packs_for(tenant_id)
         .iter()
         .flat_map(|pack| {
             pack.rules.iter().map(move |rule| {
@@ -242,13 +245,15 @@ pub(crate) fn build_server_privacy_docs(
 
 pub(crate) fn build_server_oversight_doc(
     data: &StoreData,
+    approvals: &[ApprovalRequest],
     audit: &[AuditEntry],
     tenant_id: &str,
     now: Timestamp,
 ) -> Result<OversightQualityReport, CodedError> {
-    let mut events = Vec::with_capacity(data.approvals.len());
+    let mut events = Vec::with_capacity(approvals.len());
     let mut expected_classes = BTreeSet::new();
-    for apr in &data.approvals {
+    let cohort_size = count_oversight_reviewers(data, audit, tenant_id);
+    for apr in approvals {
         let rc = format!("{:?}", apr.action_class).to_ascii_lowercase();
         expected_classes.insert(rc.clone());
         let outcome = match apr.state {
@@ -278,7 +283,6 @@ pub(crate) fn build_server_oversight_doc(
             .unwrap_or(0),
             _ => 0,
         };
-        let cohort_size = count_oversight_reviewers(data, audit, tenant_id);
         events.push(OversightEventInput {
             rule_id: apr.rule_id.clone(),
             rule_class: rc,

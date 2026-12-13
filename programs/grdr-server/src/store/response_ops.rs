@@ -8,13 +8,25 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
+    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
     UpdateFindingInput,
 };
 
 use super::AppState;
+use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
 
 impl AppState {
+    pub async fn findings_for(&self, org_id: &str) -> Vec<Finding> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        guard
+            .findings
+            .iter()
+            .filter(|f| org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local))
+            .cloned()
+            .collect()
+    }
+
     pub async fn decide_approval(
         &self,
         org_id: &str,
@@ -22,6 +34,7 @@ impl AppState {
         input: DecideApprovalInput,
     ) -> Result<ApprovalRequest, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let actor = input.actor.unwrap_or_else(|| "console-operator".into());
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
@@ -32,7 +45,10 @@ impl AppState {
                 let idx = guard
                     .approvals
                     .iter()
-                    .position(|a| a.id == approval_id)
+                    .position(|a| {
+                        a.id == approval_id
+                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
+                    })
                     .ok_or_else(|| {
                         CodedError::new(
                             CODE_NOT_FOUND,
@@ -158,9 +174,24 @@ impl AppState {
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
             let mut guard = self.inner.write().await;
-            let Some(item) = guard.findings.iter_mut().find(|f| f.id == finding_id) else {
+            let idx = guard
+                .findings
+                .iter()
+                .position(|f| {
+                    f.id == finding_id
+                        && org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local)
+                })
+                .ok_or_else(|| {
+                    CodedError::new(
+                        CODE_NOT_FOUND,
+                        format!("Finding `{finding_id}` does not exist."),
+                        "Refresh Respond to reload findings.",
+                    )
+                })?;
+            let Some(item) = guard.findings.get_mut(idx) else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     format!("Finding `{finding_id}` does not exist."),
@@ -212,6 +243,9 @@ impl AppState {
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let target_id = input.target_id.clone();
+        let scope = input.scope;
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -235,7 +269,27 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
-            guard.kill_switch = next.clone();
+            if input.action != KillAction::Release && !target_id.trim().is_empty() {
+                let owns_target = match scope {
+                    KillScope::Device => org_owns_device(&guard, org_id, &target_id, local),
+                    KillScope::Session => guard
+                        .respond
+                        .session_orgs
+                        .get(&target_id)
+                        .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
+                    KillScope::Organisation => target_id == org_id,
+                };
+                if !owns_target {
+                    return Err(CodedError::new(
+                        CODE_NOT_FOUND,
+                        format!("Kill-switch target `{target_id}` not found in this organisation."),
+                        "Select a target owned by your organisation.",
+                    ));
+                }
+            }
+            guard
+                .kill_switch_by_org
+                .insert(org_id.to_owned(), next.clone());
             guard.audit.insert(
                 0,
                 AuditEntry {

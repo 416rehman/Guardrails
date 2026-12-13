@@ -98,20 +98,16 @@ impl AppState {
         let tenant_id = writer.tenant_id.to_owned();
         {
             let mut guard = self.inner.write().await;
-            let Some(slot) = guard.packs.iter().position(|p| p.id == pack_id) else {
+            let packs = guard.packs_for(&tenant_id);
+            let Some(slot) = packs.iter().position(|p| p.id == pack_id) else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     format!("Policy pack `{pack_id}` was not found."),
                     "Select an existing policy pack.",
                 ));
             };
-            let mut pack = guard
-                .packs
-                .get(slot)
-                .cloned()
-                .ok_or_else(pack_revision_error)?;
-            if guard
-                .packs
+            let mut pack = packs.get(slot).cloned().ok_or_else(pack_revision_error)?;
+            if packs
                 .iter()
                 .flat_map(|pack| &pack.rules)
                 .any(|saved| saved.id == rule.id)
@@ -160,7 +156,7 @@ impl AppState {
         let tenant_id = writer.tenant_id.to_owned();
         let updated = {
             let mut guard = self.inner.write().await;
-            let (slot, mut pack) = rule_pack(&guard, rule_id)?;
+            let (slot, mut pack) = rule_pack(&guard, &tenant_id, rule_id)?;
             let rule = pack
                 .rules
                 .iter_mut()
@@ -236,7 +232,7 @@ impl AppState {
         let tenant_id = writer.tenant_id.to_owned();
         let updated = {
             let mut guard = self.inner.write().await;
-            let (slot, mut pack) = rule_pack(&guard, rule_id)?;
+            let (slot, mut pack) = rule_pack(&guard, &tenant_id, rule_id)?;
             let rule = pack
                 .rules
                 .iter_mut()
@@ -324,7 +320,7 @@ impl AppState {
         let tenant_id = writer.tenant_id.to_owned();
         let removed = {
             let mut guard = self.inner.write().await;
-            let (slot, mut pack) = rule_pack(&guard, rule_id)?;
+            let (slot, mut pack) = rule_pack(&guard, &tenant_id, rule_id)?;
             let position = pack
                 .rules
                 .iter()
@@ -367,12 +363,14 @@ impl AppState {
 
     pub async fn replay_rule(
         &self,
+        tenant_id: &str,
         rule_id: &str,
         candidate_mode: Mode,
     ) -> Result<ReplaySummary, CodedError> {
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
         let rule = guard
-            .packs
+            .packs_for(tenant_id)
             .iter()
             .flat_map(|p| p.rules.iter())
             .find(|r| r.id == rule_id)
@@ -384,7 +382,21 @@ impl AppState {
                     "Refresh policy rules before replaying.",
                 )
             })?;
-        Ok(policy::replay_rule(&guard.attempts, &rule, candidate_mode))
+        let attempts: Vec<_> = guard
+            .attempts
+            .iter()
+            .filter(|a| {
+                super::surfaces_exports::org_owns_record(
+                    &guard,
+                    tenant_id,
+                    &a.session_id,
+                    &a.device_id,
+                    local,
+                )
+            })
+            .cloned()
+            .collect();
+        Ok(policy::replay_rule(&attempts, &rule, candidate_mode))
     }
 }
 

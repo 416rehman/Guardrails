@@ -1212,12 +1212,26 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let b_cluster = queue_b
-        .clusters
-        .iter()
-        .find(|c| c.id == locked_cluster.id)
-        .expect("tenant b cluster");
-    assert_eq!(b_cluster.status, 1);
+    assert!(
+        !queue_b.clusters.iter().any(|c| c.id == locked_cluster.id),
+        "tenant b must not see tenant a review clusters"
+    );
+
+    let (st_cross_decide, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(TENANT_B_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: locked_cluster.id.clone(),
+            decision: "suppress".into(),
+            target_mode: None,
+            note: Some("Cross-tenant override attempt".into()),
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_cross_decide, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1464,7 +1478,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         // tenant's own stored setting is left untouched.
         let guard = state.inner.read().await;
         assert_eq!(guard.privacy, privacy_before);
-        let effective = guard.effective_privacy();
+        let effective = guard.effective_privacy_for(crate::auth::DEFAULT_TENANT);
         assert_eq!(
             effective.identity_mode,
             grdr_model::IdentityMode::Pseudonymous
@@ -1478,7 +1492,10 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         }
     }
     assert_eq!(
-        state.privacy_config().await.identity_mode,
+        state
+            .privacy_config_for(crate::auth::DEFAULT_TENANT)
+            .await
+            .identity_mode,
         grdr_model::IdentityMode::Pseudonymous
     );
     assert!(
