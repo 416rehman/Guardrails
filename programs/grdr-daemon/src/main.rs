@@ -77,9 +77,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use grdr_model::InstallProfile;
-use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
+#[cfg(test)]
 pub(crate) use crate::cli_startup::has_protected_override;
 use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
