@@ -13,7 +13,7 @@ use grdr_ports::{
 };
 
 use crate::cloud::{CloudFault, KmsCall, RotationWait, TransportFault, prove_binding};
-use crate::foreign_key;
+use crate::foreign_key_error;
 use crate::gcp_fault::{FAILED_PRECONDITION, PERMISSION_DENIED, classify, version_state_failure};
 
 const ENCRYPT_DECRYPT: &str = "ENCRYPT_DECRYPT";
@@ -151,7 +151,7 @@ impl<A: GcpKmsApi> KeyPort for GcpKms<A> {
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::GcpKms || wrapped.key_ref != self.key_ref {
-            return Err(foreign_key());
+            return Err(foreign_key_error());
         }
         let ciphertext = B64
             .decode(wrapped.ciphertext.as_bytes())

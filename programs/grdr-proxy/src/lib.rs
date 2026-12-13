@@ -118,9 +118,26 @@ pub enum ProxyError {
 pub type ProxyDecideFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DecisionReceipt, ProxyError>> + Send + 'a>>;
 
+/// Authorization delegate for one mediated session (`grdr-proxy` -> `grdr-daemon`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionPrincipal {
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub windows_sid: Option<String>,
+}
+
 /// Zero local policy state: all authorization decisions delegate to `grdr-daemon`.
 pub trait ProxyDecisionClient: Send + Sync {
     fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> ProxyDecideFuture<'a>;
+
+    fn decide_with_owner<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+        _session_owner: Option<&'a SessionPrincipal>,
+    ) -> ProxyDecideFuture<'a> {
+        self.decide(attempt)
+    }
 }
 
 /// Authoritative per-route tenant-restriction headers set (never appended) on upstream calls.
