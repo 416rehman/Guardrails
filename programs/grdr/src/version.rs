@@ -15,10 +15,7 @@ use grdr_model::{InstallProfile, UpdateAuthority};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_peer_os::win_registry::read_windows_update_authority;
 use grdr_wire::data_dirs::{current_platform, data_dirs};
-use grdr_wire::install_settings::{
-    InstallNetworkMode, InstallSettings, default_update_authority, load_install_settings,
-    resolve_update_environment,
-};
+use grdr_wire::install_settings::{default_update_authority, resolve_update_environment};
 use grdr_wire::peer_auth::Profile as WireProfile;
 use serde::{Deserialize, Serialize};
 
@@ -26,12 +23,10 @@ use crate::brand::brand_paths;
 use crate::cli_contract::emit_json_success;
 use crate::cli_term::{ExitStatusCode, TermKit, detect_install_profile};
 use crate::egress::NetworkMode;
-use crate::fs_safe::read_bounded_utf8;
+pub use crate::version_install::load_local_install_config;
+use crate::version_install::{load_release_manifest_summary, load_slot_journal_summary};
 
 pub const VERSION_SCHEMA_VERSION: &str = "grdr.version.v1";
-
-const MAX_JOURNAL_META_BYTES: u64 = 512 * 1024;
-const MAX_RELEASE_MANIFEST_BYTES: u64 = 512 * 1024;
 
 pub const COMPONENT_CATALOG: &[ComponentSpec] = &[
     ComponentSpec {
@@ -215,48 +210,6 @@ pub struct ReleaseManifestSummary {
     pub component_versions: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct SignedSlotJournalDoc {
-    journal: SlotJournalDoc,
-}
-
-#[derive(Debug, Deserialize)]
-struct SlotJournalDoc {
-    authority: UpdateAuthorityKind,
-    security_floor: u64,
-    active: SlotSnapshotDoc,
-    #[serde(default)]
-    pack_channels: BTreeMap<String, PackChannelDoc>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SlotSnapshotDoc {
-    slot: String,
-    version: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct PackChannelDoc {
-    channel: String,
-    active_version: String,
-    active_generation: u64,
-    active_sha256: String,
-    lkg_version: Option<String>,
-    lkg_sha256: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ReleaseManifestDoc {
-    bundle_version: String,
-    #[serde(default)]
-    components: BTreeMap<String, ReleaseComponentDoc>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ReleaseComponentDoc {
-    version: String,
-}
-
 impl UpdateAuthorityKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -317,35 +270,47 @@ pub fn collect_version_report(
 ) -> VersionReport {
     let data_dir = effective_data_dir(profile, state_dir);
     let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
+    let registry_auth = read_windows_update_authority();
     let mut update_env = resolve_update_environment(
         profile,
         &data_dir,
         state_dir,
-        read_windows_update_authority(),
+        registry_auth,
         env_auth.as_deref(),
     );
     if update_env.project_root_path.is_none()
         && let Some(sd) = state_dir
         && sd != data_dir
     {
-        let fallback_env = resolve_update_environment(
-            profile,
-            sd,
-            state_dir,
-            read_windows_update_authority(),
-            env_auth.as_deref(),
-        );
+        let fallback_env =
+            resolve_update_environment(profile, sd, state_dir, registry_auth, env_auth.as_deref());
         if fallback_env.project_root_path.is_some() {
             update_env.project_root_path = fallback_env.project_root_path;
             update_env.missing_project_root_reason = None;
         }
     }
-    let install_cfg = from_wire_settings(&update_env.settings);
+    let mut install_cfg = load_local_install_config(profile, state_dir);
+    let env_override = env_auth
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<UpdateAuthority>().ok());
+    if profile == InstallProfile::User
+        && let Some(auth) = env_override
+    {
+        install_cfg.update_authority = Some(from_wire_authority(auth));
+    } else if install_cfg.update_authority.is_none()
+        && (update_env.settings.update_authority.is_some()
+            || registry_auth.is_some()
+            || env_override.is_some())
+    {
+        install_cfg.update_authority = Some(from_wire_authority(update_env.authority));
+    }
     let slot_journal = load_slot_journal_summary(profile, state_dir);
     let manifest = load_release_manifest_summary(profile, state_dir);
     let bin_dir = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
+        .and_then(|p| crate::version_install::canonical_exe_bin_dir(&p));
     let mut report = build_version_report_from_parts(
         profile,
         &install_cfg,
@@ -354,9 +319,6 @@ pub fn collect_version_report(
         bin_dir.as_deref(),
         daemon_version,
     );
-    if install_cfg.update_authority.is_none() {
-        report.update_authority = from_wire_authority(update_env.authority);
-    }
     report.project_root_present = update_env.project_root_path.is_some();
     report.missing_project_root_reason = update_env.missing_project_root_reason;
     report
@@ -421,94 +383,11 @@ pub fn resolve_update_authority(
     from_wire_authority(default_update_authority(profile, current_platform()))
 }
 
-#[must_use]
-pub fn load_local_install_config(
-    profile: InstallProfile,
-    state_dir: Option<&Path>,
-) -> LocalInstallConfig {
-    let data_dir = effective_data_dir(profile, state_dir);
-    let settings = load_install_settings(profile, current_platform(), &data_dir, state_dir);
-    from_wire_settings(&settings)
-}
-
-#[must_use]
-pub fn load_slot_journal_summary(
-    profile: InstallProfile,
-    state_dir: Option<&Path>,
-) -> Option<SlotJournalSummary> {
-    for dir in candidate_state_dirs(profile, state_dir) {
-        let path = dir.join("slots.journal.json");
-        let Ok(raw) = read_bounded_utf8(&path, MAX_JOURNAL_META_BYTES) else {
-            continue;
-        };
-        if let Ok(signed) = serde_json::from_str::<SignedSlotJournalDoc>(&raw) {
-            return Some(slot_doc_to_summary(signed.journal));
-        }
-        if let Ok(plain) = serde_json::from_str::<SlotJournalDoc>(&raw) {
-            return Some(slot_doc_to_summary(plain));
-        }
-    }
-    None
-}
-
-#[must_use]
-pub fn load_release_manifest_summary(
-    profile: InstallProfile,
-    state_dir: Option<&Path>,
-) -> Option<ReleaseManifestSummary> {
-    let mut candidates = candidate_state_dirs(profile, state_dir);
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        candidates.push(parent.to_path_buf());
-    }
-    for dir in candidates {
-        let path = dir.join("release-manifest.json");
-        let Ok(raw) = read_bounded_utf8(&path, MAX_RELEASE_MANIFEST_BYTES) else {
-            continue;
-        };
-        if let Ok(doc) = serde_json::from_str::<ReleaseManifestDoc>(&raw) {
-            let component_versions = doc
-                .components
-                .into_iter()
-                .map(|(k, v)| (k, v.version))
-                .collect();
-            return Some(ReleaseManifestSummary {
-                bundle_version: doc.bundle_version,
-                component_versions,
-            });
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-pub fn parse_install_toml_minimal(raw: &str) -> LocalInstallConfig {
-    from_wire_settings(&grdr_wire::install_settings::parse_install_toml(raw))
-}
-
-fn from_wire_authority(auth: UpdateAuthority) -> UpdateAuthorityKind {
+const fn from_wire_authority(auth: UpdateAuthority) -> UpdateAuthorityKind {
     match auth {
         UpdateAuthority::SelfManaged => UpdateAuthorityKind::SelfManaged,
         UpdateAuthority::Managed => UpdateAuthorityKind::Managed,
         UpdateAuthority::Image => UpdateAuthorityKind::Image,
-    }
-}
-
-fn from_wire_settings(settings: &InstallSettings) -> LocalInstallConfig {
-    LocalInstallConfig {
-        profile: settings.profile,
-        update_authority: settings.update_authority.map(from_wire_authority),
-        network_mode: settings.network_mode.map(|mode| match mode {
-            InstallNetworkMode::Isolated => NetworkMode::Isolated,
-            InstallNetworkMode::Standard => NetworkMode::Standard,
-        }),
-        network_allow: settings.network_allow.clone(),
-        updates_enabled: settings.updates_enabled,
-        config_path: settings
-            .config_path
-            .as_ref()
-            .map(|p| p.display().to_string()),
     }
 }
 
@@ -528,68 +407,6 @@ fn effective_data_dir(profile: InstallProfile, state_dir: Option<&Path>) -> Path
     data_dirs(wire_profile)
         .map(|d| d.data_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn slot_doc_to_summary(doc: SlotJournalDoc) -> SlotJournalSummary {
-    let pack_channels = doc
-        .pack_channels
-        .into_values()
-        .map(|p| PackDigestSummary {
-            channel: p.channel,
-            active_version: p.active_version,
-            active_generation: p.active_generation,
-            active_sha256: p.active_sha256,
-            lkg_version: p.lkg_version,
-            lkg_sha256: p.lkg_sha256,
-        })
-        .collect();
-    SlotJournalSummary {
-        authority: doc.authority,
-        active_slot: doc.active.slot,
-        active_version: doc.active.version,
-        security_floor: doc.security_floor,
-        pack_channels,
-    }
-}
-
-fn candidate_state_dirs(profile: InstallProfile, state_dir: Option<&Path>) -> Vec<PathBuf> {
-    if let Some(dir) = state_dir {
-        return vec![dir.to_path_buf()];
-    }
-    let mut dirs = Vec::new();
-    let ns = brand_paths().map_or("grdr", |p| p.namespace);
-    if profile == InstallProfile::Protected {
-        #[cfg(windows)]
-        {
-            let data_dir = brand_paths().map_or("grdr", |p| p.windows_data_dir);
-            dirs.push(PathBuf::from(r"C:\ProgramData").join(data_dir));
-            dirs.push(
-                PathBuf::from(r"C:\ProgramData")
-                    .join(data_dir)
-                    .join("state"),
-            );
-        }
-        #[cfg(target_os = "macos")]
-        {
-            dirs.push(
-                PathBuf::from("/Library/Application Support")
-                    .join(ns)
-                    .join("state"),
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            dirs.push(PathBuf::from("/var/lib").join(ns).join("state"));
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-    {
-        dirs.push(home.join(".local").join("share").join(ns).join("state"));
-        dirs.push(home.join(".local").join("state").join(ns));
-    }
-    dirs
 }
 
 fn inspect_component(
@@ -687,6 +504,7 @@ fn resolve_component_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::version_install::parse_install_toml_minimal;
 
     #[test]
     fn parses_install_toml_and_resolves_authority_and_manifest_versions() {
@@ -736,6 +554,41 @@ mod tests {
             .expect("daemon entry");
         assert_eq!(daemon.version.as_deref(), Some("0.2.2"));
         assert_eq!(daemon.version_source, VersionSource::DaemonIpc);
+
+        let dir = std::env::temp_dir().join(format!("grdr-ver-slots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let slots_sub = dir.join("updater-slots");
+        std::fs::create_dir_all(&slots_sub).expect("slots subdir");
+        std::fs::write(
+            slots_sub.join("slots.journal.json"),
+            r#"{"journal":{"authority":"managed","security_floor":3,"active":{"slot":"slot_a","version":"0.4.2"},"pack_channels":{}}}"#,
+        )
+        .expect("write slots.journal.json");
+        let loaded = load_slot_journal_summary(InstallProfile::User, Some(&dir))
+            .expect("loads updater-slots/slots.journal.json");
+        assert_eq!(loaded.authority, UpdateAuthorityKind::Managed);
+        assert_eq!(loaded.security_floor, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_exe_bin_dir_resolves_homebrew_style_symlink_target_dir() {
+        let root = std::env::temp_dir().join(format!("grdr-sym-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cellar_bin = root.join("Cellar/grdr/0.1.0/bin");
+        let brew_bin = root.join("bin");
+        std::fs::create_dir_all(&cellar_bin).expect("create cellar bin");
+        std::fs::create_dir_all(&brew_bin).expect("create brew bin");
+        let real_exe = cellar_bin.join("grdr");
+        std::fs::write(&real_exe, b"bin").expect("write real exe");
+        let link_exe = brew_bin.join("grdr");
+        std::os::unix::fs::symlink("../Cellar/grdr/0.1.0/bin/grdr", &link_exe).expect("symlink");
+
+        let resolved =
+            crate::version_install::canonical_exe_bin_dir(&link_exe).expect("resolved parent dir");
+        assert_eq!(resolved, std::fs::canonicalize(&cellar_bin).expect("canon"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -302,31 +302,6 @@ async fn send_pins_refuses_redirects_and_caps_bodies() {
 async fn fips_provider_filters_unapproved_algorithms_and_enrolment_rejects_non_ca_anchor() {
     use grdr_wire::tls_fips::FipsStartupMode;
 
-    fn encode_b64(bytes: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-        for chunk in bytes.chunks(3) {
-            let b0 = u32::from(chunk[0]);
-            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-            let triple = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-            out.push(if chunk.len() > 1 {
-                TABLE[((triple >> 6) & 0x3f) as usize] as char
-            } else {
-                '='
-            });
-            out.push(if chunk.len() > 2 {
-                TABLE[(triple & 0x3f) as usize] as char
-            } else {
-                '='
-            });
-        }
-        out
-    }
-
     let strict = rustls_provider_for_mode(FipsStartupMode::RequireValidated).expect("FIPS");
     assert!(
         !strict
@@ -347,12 +322,174 @@ async fn fips_provider_filters_unapproved_algorithms_and_enrolment_rejects_non_c
         port: 8443,
         addrs: vec![SocketAddr::from(([198, 51, 100, 1], 8443))],
     };
-    let leaf_b64 = encode_b64(include_bytes!(
+    let non_ca = pem_cert(include_bytes!(
         "../../../programs/grdr-uplink/tests/fixtures/test-leaf.der"
     ));
-    let non_ca = format!("-----BEGIN CERTIFICATE-----\n{leaf_b64}\n-----END CERTIFICATE-----\n");
     assert!(matches!(
         verify_enrolment(target, "enrol-tok", Some(&non_ca), Duration::from_secs(2)).await,
         Err(EgressError::Settings(_))
     ));
+}
+
+#[test]
+fn custom_ca_pem_rejects_invalid_and_non_ca_inputs_and_defaults_to_none() {
+    let base = EgressPolicy::embedded().expect("policy");
+    assert!(base.tls_client_config().expect("default").is_none());
+    assert!(matches!(
+        base.clone().with_custom_ca_pem(b""),
+        Err(EgressError::Settings(_))
+    ));
+    assert!(matches!(
+        base.clone().with_custom_ca_pem(b"not a pem block"),
+        Err(EgressError::Settings(_))
+    ));
+    assert!(matches!(
+        base.clone()
+            .with_custom_ca_pem(b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",),
+        Err(EgressError::Settings(_))
+    ));
+    let non_ca = pem_cert(include_bytes!(
+        "../../../programs/grdr-uplink/tests/fixtures/test-leaf.der"
+    ));
+    assert!(matches!(
+        base.clone().with_custom_ca_pem(non_ca.as_bytes()),
+        Err(EgressError::Settings(_))
+    ));
+    let max_pem_bytes = usize::try_from(
+        load_embedded_limits()
+            .expect("limits")
+            .server
+            .tls
+            .max_pem_bytes,
+    )
+    .expect("max_pem_bytes");
+    let oversized = vec![b'A'; max_pem_bytes.saturating_add(1)];
+    assert!(matches!(
+        base.clone().with_custom_ca_pem(&oversized),
+        Err(EgressError::Settings(_))
+    ));
+
+    let root_pem = pem_cert(include_bytes!(
+        "../../../programs/grdr-uplink/tests/fixtures/test-root.der"
+    ));
+    let with_root = base
+        .with_custom_ca_pem(root_pem.as_bytes())
+        .expect("valid root CA");
+    assert!(with_root.tls_client_config().expect("tls cfg").is_some());
+}
+
+#[tokio::test]
+async fn connect_tls_and_https_send_trust_custom_ca_and_reject_without_it() {
+    use std::sync::Arc;
+
+    use rustls::ServerConfig;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::TlsAcceptor;
+
+    let root_pem = pem_cert(include_bytes!(
+        "../../../programs/grdr-uplink/tests/fixtures/test-root.der"
+    ));
+    let leaf_der = include_bytes!("../../../programs/grdr-uplink/tests/fixtures/test-leaf.der");
+    let leaf_key = include_bytes!("../../../programs/grdr-uplink/tests/fixtures/test-leaf.key.der");
+    let server_cfg = Arc::new(
+        ServerConfig::builder_with_provider(crate::fips_rustls_provider().expect("fips"))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(leaf_der.to_vec())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.to_vec())),
+            )
+            .expect("server cert"),
+    );
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let srv = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    let mut buf = [0_u8; 1024];
+                    if let Ok(n) = tls.read(&mut buf).await
+                        && n > 0
+                        && buf.get(..n).is_some_and(|b| b.starts_with(b"POST "))
+                    {
+                        let _ = tls
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                            .await;
+                        let _ = tls.shutdown().await;
+                    }
+                }
+            });
+        }
+    });
+
+    let untrusted = allowing(&["127.0.0.0/8"]);
+    let trusted = untrusted
+        .clone()
+        .with_custom_ca_pem(root_pem.as_bytes())
+        .expect("custom CA");
+    let sock = pin_host_port("127.0.0.1", addr.port(), &untrusted, Duration::from_secs(2))
+        .await
+        .expect("pin");
+
+    let tcp1 = connect_tcp(&sock, Duration::from_secs(2))
+        .await
+        .expect("tcp1");
+    let untrusted_tls = connect_tls(&sock, tcp1, None, Duration::from_secs(2)).await;
+    assert!(matches!(untrusted_tls, Err(EgressError::Transient(_))));
+
+    let tcp2 = connect_tcp(&sock, Duration::from_secs(2))
+        .await
+        .expect("tcp2");
+    let custom_cfg = trusted.tls_client_config().expect("cfg");
+    let mut tls2 = connect_tls(&sock, tcp2, custom_cfg, Duration::from_secs(2))
+        .await
+        .expect("trusted TLS");
+    tls2.write_all(b"PING\n").await.expect("write");
+    tls2.shutdown().await.expect("close_notify");
+
+    let url = format!("https://127.0.0.1:{}/hook", addr.port());
+    assert!(matches!(
+        send(&request(url.clone()), &untrusted).await,
+        Err(EgressError::Transient(_))
+    ));
+    let ok = send(&request(url), &trusted)
+        .await
+        .expect("https send with custom CA");
+    assert_eq!(ok.http_status, 200);
+    assert_eq!(ok.body, b"ok");
+    srv.abort();
+}
+
+fn pem_cert(der: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(der.len().div_ceil(3).saturating_mul(4));
+    for chunk in der.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    format!("-----BEGIN CERTIFICATE-----\n{out}\n-----END CERTIFICATE-----\n")
 }

@@ -31,6 +31,14 @@ pub enum OpenNofollowAccess {
     AppendCreate,
 }
 
+#[derive(Clone, Copy)]
+enum DirOpenAccess {
+    Read,
+    Inspect,
+    #[cfg(windows)]
+    ReadNoDeleteShare,
+}
+
 pub fn open_nofollow_file(
     path: &Path,
     access: OpenNofollowAccess,
@@ -119,17 +127,24 @@ pub fn open_nofollow_file(
 }
 
 pub fn open_nofollow_dir(dir: &Path) -> Result<File, PeerError> {
-    open_dir_handle(dir, false)
+    open_dir_handle(dir, DirOpenAccess::Read)
 }
 
 /// Opens `dir` like [`open_nofollow_dir`] for checks of its identity, owner and mode only. On
 /// Linux the handle is `O_PATH`, which needs no read access to the folder, so a process under a
 /// Landlock ruleset can still check the ancestors of a file it may run.
 pub fn open_nofollow_dir_for_inspection(dir: &Path) -> Result<File, PeerError> {
-    open_dir_handle(dir, true)
+    open_dir_handle(dir, DirOpenAccess::Inspect)
 }
 
-fn open_dir_handle(dir: &Path, inspect_only: bool) -> Result<File, PeerError> {
+/// Opens `dir` without following reparse points and without `FILE_SHARE_DELETE` so it cannot
+/// be renamed or junction-swapped while pinned.
+#[cfg(windows)]
+pub(crate) fn open_nofollow_dir_pinned(dir: &Path) -> Result<File, PeerError> {
+    open_dir_handle(dir, DirOpenAccess::ReadNoDeleteShare)
+}
+
+fn open_dir_handle(dir: &Path, access: DirOpenAccess) -> Result<File, PeerError> {
     let pre = fs::symlink_metadata(dir)
         .map_err(|e| PeerError::PathUnsafe(format!("stat dir {} failed: {e}", dir.display())))?;
     if is_reparse_or_symlink(&pre) || !pre.is_dir() {
@@ -142,12 +157,28 @@ fn open_dir_handle(dir: &Path, inspect_only: bool) -> Result<File, PeerError> {
     opts.read(true);
     apply_platform_open_flags(&mut opts, true, 0o700);
     #[cfg(target_os = "linux")]
-    if inspect_only {
+    if matches!(access, DirOpenAccess::Inspect) {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_DIRECTORY);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = inspect_only;
+    #[cfg(windows)]
+    match access {
+        DirOpenAccess::Inspect => {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // `FILE_READ_ATTRIBUTES | READ_CONTROL`: lets unprivileged callers inspect a dropbox
+            // directory handle without requiring `FILE_LIST_DIRECTORY`.
+            const INSPECT_ACCESS_MASK: u32 = 0x0002_0080;
+            opts.access_mode(INSPECT_ACCESS_MASK);
+        }
+        DirOpenAccess::ReadNoDeleteShare => {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        }
+        DirOpenAccess::Read => {}
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = access;
     let file = opts
         .open(dir)
         .map_err(|e| PeerError::PathUnsafe(format!("open dir {} failed: {e}", dir.display())))?;
@@ -214,7 +245,7 @@ pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
 }
 
 #[cfg(windows)]
-fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
+pub(crate) fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const WRITE_DAC_AND_QUERY: u32 = 0x0016_0081;
     let pre = fs::symlink_metadata(dir)
@@ -306,18 +337,18 @@ pub fn sync_parent_dir(_dir: &Path) -> Result<(), PeerError> {
 }
 
 #[cfg(unix)]
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
 #[cfg(windows)]
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
     meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
 #[cfg(not(any(unix, windows)))]
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 

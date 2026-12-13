@@ -3,12 +3,19 @@
 
 //! CLI arguments, error types, and snapshot/authored-record envelopes for `grdr-engine`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::Parser;
+use grdr_core::analyze::path::{OsKind, VolumeCase};
 use grdr_core::detect::types::DetectState;
 use grdr_core::policy::EngineSnapshot;
+use grdr_core::session::baseline::WorkspaceBaselineFile;
+use grdr_core::session::taint::ReturnFieldSchema;
 use grdr_model::{InstallProfile, Mode, TrustedKeyInfo};
+use grdr_wire::defaults::{
+    ResolvedDefaults, parse_detect_mode, parse_install_profile as parse_wire_profile,
+};
 use grdr_wire::frame::DEFAULT_INITIAL_CREDIT;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -22,6 +29,9 @@ pub(crate) const LOCAL_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 pub(crate) const LOCAL_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 pub(crate) const LOCAL_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
+pub(crate) const LOCAL_CMD_SPAWN_QUARANTINED_CHILD: &str = "spawn_quarantined_child";
+pub(crate) const LOCAL_CMD_BIND_BASELINE: &str = "bind_workspace_baseline";
+pub(crate) const LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT: &str = "issue_declassification_grant";
 
 pub(crate) const ERROR_CODE_INVALID_BUNDLE: &str = "GRDR-ENGINE-0003";
 
@@ -67,8 +77,8 @@ pub(crate) struct Args {
     pub(crate) device_id: String,
     #[arg(long)]
     pub(crate) infer_bin: Option<PathBuf>,
-    #[arg(long, default_value = "user")]
-    pub(crate) profile: String,
+    #[arg(long)]
+    pub(crate) profile: Option<String>,
     #[arg(long)]
     pub(crate) detect_mode: Option<String>,
 }
@@ -118,6 +128,27 @@ pub(crate) struct IntelPacksSyncReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SpawnQuarantinedChildEnvelope {
+    pub(crate) parent_session_id: String,
+    pub(crate) child_session_id: String,
+    #[serde(default)]
+    pub(crate) allowed_return_fields: BTreeMap<String, ReturnFieldSchema>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BindWorkspaceBaselineEnvelope {
+    pub(crate) session_id: String,
+    pub(crate) snapshot_id: String,
+    pub(crate) workspace_root: String,
+    #[serde(default)]
+    pub(crate) os: Option<OsKind>,
+    #[serde(default)]
+    pub(crate) volume_case: Option<VolumeCase>,
+    #[serde(default)]
+    pub(crate) files: Vec<WorkspaceBaselineFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CompiledDownPayload {
     pub(crate) bundle_hash: String,
     pub(crate) claude_settings_json: String,
@@ -126,33 +157,25 @@ pub(crate) struct CompiledDownPayload {
     pub(crate) codex_rules: usize,
 }
 
-pub(crate) fn parse_install_profile(raw: &str) -> Result<InstallProfile, EngineError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "user" => Ok(InstallProfile::User),
-        "protected" => Ok(InstallProfile::Protected),
-        other => Err(EngineError::ProtocolError(format!(
-            "unsupported engine --profile `{other}` (expected user|protected)"
-        ))),
-    }
+pub(crate) fn parse_install_profile(
+    raw: Option<&str>,
+    defaults: &ResolvedDefaults,
+) -> Result<InstallProfile, EngineError> {
+    let target = raw.unwrap_or(&defaults.config.install.profile);
+    parse_wire_profile(target).map_err(|e| EngineError::ProtocolError(e.to_string()))
 }
 
 pub(crate) fn resolve_default_detect_mode(
     profile: InstallProfile,
     override_mode: Option<&str>,
+    defaults: &ResolvedDefaults,
 ) -> Result<Mode, EngineError> {
-    match override_mode {
-        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
-            "off" => Ok(Mode::Off),
-            "watch" => Ok(Mode::Watch),
-            "ask" => Ok(Mode::Ask),
-            "block" => Ok(Mode::Block),
-            other => Err(EngineError::ProtocolError(format!(
-                "unsupported --detect-mode `{other}` (expected off|watch|ask|block)"
-            ))),
+    let target = match override_mode {
+        Some(raw) => raw,
+        None => match profile {
+            InstallProfile::Protected => &defaults.config.baseline.protected_detect_mode,
+            InstallProfile::User => &defaults.config.baseline.detect_mode,
         },
-        None => Ok(match profile {
-            InstallProfile::Protected => Mode::Block,
-            InstallProfile::User => Mode::Watch,
-        }),
-    }
+    };
+    parse_detect_mode(target).map_err(|e| EngineError::ProtocolError(e.to_string()))
 }

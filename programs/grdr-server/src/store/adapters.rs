@@ -76,6 +76,35 @@ impl ServerRelational {
         }
     }
 
+    pub(crate) fn write_policy_audit(
+        &self,
+        ctx: &SingleCtx,
+        packs: &[PolicyPack],
+        removed_pack_ids: &[&str],
+        audit_location: (&str, &str),
+        audit_json: &str,
+        finding: Option<&Finding>,
+    ) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(store) => store.write_policy_audit(
+                ctx,
+                packs,
+                removed_pack_ids,
+                audit_location,
+                audit_json,
+                finding,
+            ),
+            Self::Postgres(store) => store.write_policy_audit(
+                ctx,
+                packs,
+                removed_pack_ids,
+                audit_location,
+                audit_json,
+                finding,
+            ),
+        }
+    }
+
     pub(crate) fn get_device(
         &self,
         ctx: &TenantCtx,
@@ -279,6 +308,18 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.delete_operator_kv(namespace, key),
             Self::Postgres(p) => p.delete_operator_kv(namespace, key),
+        }
+    }
+
+    pub(crate) fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_operator_kv_if_unchanged(namespace, key, expected),
+            Self::Postgres(p) => p.delete_operator_kv_if_unchanged(namespace, key, expected),
         }
     }
 }

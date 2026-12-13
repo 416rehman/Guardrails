@@ -13,26 +13,34 @@ use grdr_wire::messages::WireVerdict;
 use crate::dialect::{DecisionRenderExtras, HookDialect, format_dialect_decision_ext};
 use crate::floor_fallback::HookVerdictOutcome;
 use crate::json_scan::{HookCodecError, ScannedHookInput};
-use crate::offline_spool::{enqueue_offline_metadata, resolve_offline_spool_dir};
+use crate::offline_spool::{OfflineSpoolEntry, enqueue_offline_entry, resolve_offline_spool_dir};
 use crate::provider_exec::write_native_messaging_frame;
 
 const NO_HOOK_FORMAT_LABEL: &str = "hook-no-format";
 const MAX_RECORDED_AGENT_ID_CHARS: usize = 64;
 
-pub fn record_offline(state_dir: &Path, input: &ScannedHookInput, outcome: &HookVerdictOutcome) {
+pub fn record_offline(
+    protected: bool,
+    spool_dir: &Path,
+    input: &ScannedHookInput,
+    outcome: &HookVerdictOutcome,
+) {
     let verdict_label = match outcome.verdict {
         WireVerdict::Allow => "allow",
         WireVerdict::Ask => "ask",
         WireVerdict::Block | WireVerdict::Unspecified => "block",
     };
-    if let Err(err) = enqueue_offline_metadata(
-        state_dir,
-        input.dialect.as_agent_str(),
-        &input.session_id,
-        &input.target,
-        verdict_label,
-        &outcome.reason,
-        wall_clock_ms(),
+    if let Err(err) = enqueue_offline_entry(
+        protected,
+        spool_dir,
+        OfflineSpoolEntry {
+            agent: input.dialect.as_agent_str(),
+            session_id: &input.session_id,
+            target: &input.target,
+            verdict: verdict_label,
+            reason: &outcome.reason,
+            ts_unix_ms: wall_clock_ms(),
+        },
     ) {
         eprintln!("hook offline spool write failed: {}", err.kind());
     }
@@ -90,14 +98,17 @@ pub fn fail_no_hook_format(
         DecisionRenderExtras::default(),
     );
     let spool_dir = resolve_offline_spool_dir(protected, state_dir);
-    if let Err(err) = enqueue_offline_metadata(
+    if let Err(err) = enqueue_offline_entry(
+        protected,
         &spool_dir,
-        &agent_label,
-        session_id.unwrap_or_default(),
-        NO_HOOK_FORMAT_LABEL,
-        NO_HOOK_FORMAT_LABEL,
-        &reason,
-        wall_clock_ms(),
+        OfflineSpoolEntry {
+            agent: &agent_label,
+            session_id: session_id.unwrap_or_default(),
+            target: NO_HOOK_FORMAT_LABEL,
+            verdict: NO_HOOK_FORMAT_LABEL,
+            reason: &reason,
+            ts_unix_ms: wall_clock_ms(),
+        },
     ) {
         eprintln!("hook health spool write failed: {}", err.kind());
     }

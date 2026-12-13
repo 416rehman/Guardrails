@@ -118,12 +118,17 @@ pub(crate) fn run_cli_prepare_handover(
         DaemonError::InitFailed("--prepare-handover requires grdr-updater".to_owned())
     })?;
     let is_protected = install_profile == InstallProfile::Protected;
+    let authority =
+        crate::runtime_loops::resolve_effective_update_authority(is_protected, data_dir, state_dir);
     let spec = crate::child_loop::build_updater_spec(
         bin_path,
-        state_dir,
-        data_dir,
-        deployment_id,
-        is_protected,
+        crate::child_loop::UpdaterSpecConfig {
+            state_dir,
+            data_dir,
+            deployment_id,
+            is_protected,
+            authority,
+        },
     )?;
     let mut child = SupervisedChild::spawn(&spec, now_wall())
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;

@@ -49,6 +49,34 @@ use crate::rpc::{
 };
 use crate::store::AppState;
 
+static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
+    service: "grdr.fleet.v1alpha1.FleetService",
+    method: "ReportUpdate",
+    path: REPORT_UPDATE_PATH,
+    idempotency: IdempotencyLevel::Unknown,
+    scope: "inventory:write",
+    alt_scope: None,
+    audit: AuditClass::Mutation,
+    rate_class: RateClass::Standard,
+    confirm: ConfirmClass::None,
+    mcp_exposed: false,
+    collection: Some(CollectionKind::Devices),
+};
+
+static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
+    service: "grdr.fleet.v1alpha1.FleetService",
+    method: "PendingCommands",
+    path: PENDING_COMMANDS_PATH,
+    idempotency: IdempotencyLevel::NoSideEffects,
+    scope: "inventory:read",
+    alt_scope: None,
+    audit: AuditClass::Read,
+    rate_class: RateClass::Standard,
+    confirm: ConfirmClass::None,
+    mcp_exposed: false,
+    collection: Some(CollectionKind::Devices),
+};
+
 pub async fn list_devices(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
@@ -456,32 +484,6 @@ pub async fn check_integration_readiness(
     )
     .await
 }
-
-static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.fleet.v1alpha1.FleetService",
-    method: "ReportUpdate",
-    path: REPORT_UPDATE_PATH,
-    idempotency: IdempotencyLevel::Unknown,
-    scope: "inventory:write",
-    audit: AuditClass::Mutation,
-    rate_class: RateClass::Standard,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: Some(CollectionKind::Devices),
-};
-
-static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.fleet.v1alpha1.FleetService",
-    method: "PendingCommands",
-    path: PENDING_COMMANDS_PATH,
-    idempotency: IdempotencyLevel::NoSideEffects,
-    scope: "inventory:read",
-    audit: AuditClass::Read,
-    rate_class: RateClass::Standard,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: Some(CollectionKind::Devices),
-};
 
 pub async fn report_update(
     State(state): State<AppState>,

@@ -5,7 +5,6 @@
 use std::process::ExitCode;
 
 use grdr_agents::discover_local_agents;
-use grdr_model::InstallProfile;
 use grdr_wire::peer_auth::Profile;
 
 use crate::{
@@ -196,11 +195,9 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
     }
 }
 
-fn run_scan(json: bool, profile: ProfileArg) -> ExitCode {
-    let install_profile = match profile {
-        ProfileArg::User => InstallProfile::User,
-        ProfileArg::Protected => InstallProfile::Protected,
-    };
+fn run_scan(json: bool, profile: Option<ProfileArg>) -> ExitCode {
+    let resolved_wire = profile.map_or_else(check::active_default_profile, to_wire_profile);
+    let install_profile = check::wire_to_install_profile(resolved_wire);
     let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
 
     if json {

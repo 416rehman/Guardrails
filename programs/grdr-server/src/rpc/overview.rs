@@ -145,6 +145,7 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
         request,
         |state, auth, _req: ExportAuditJsonlRequest| async move {
             require_tenant_console(&auth)?;
+            state.prune_support_retention().await;
             let incidents = state.incidents().await;
             let guard = state.inner.read().await;
             let audit = state.audit_snapshot(&guard)?;

@@ -61,16 +61,19 @@ impl SlotActivationManager {
         }
         let version = initial_version.into();
         let initial_sha = canonical_sha256(initial_bytes);
-        let entry_rel = DEFAULT_SLOT_ENTRY_BINARY.to_owned();
-        let files = BTreeMap::from([(entry_rel.clone(), (0o755, initial_bytes.to_vec()))]);
-        materialize_slot_files(&state_root, UpdateSlot::SlotA, &version, &files)?;
+        let entry_rel = (authority == UpdateAuthority::SelfManaged)
+            .then(|| DEFAULT_SLOT_ENTRY_BINARY.to_owned());
+        if let Some(ref rel) = entry_rel {
+            let files = BTreeMap::from([(rel.clone(), (0o755, initial_bytes.to_vec()))]);
+            materialize_slot_files(&state_root, UpdateSlot::SlotA, &version, &files)?;
+        }
 
         let journal = initial_slot_journal(
             authority,
             version,
             initial_generation,
             initial_sha,
-            Some(entry_rel.clone()),
+            entry_rel.clone(),
         );
         let mgr = Self {
             state_root: state_root.clone(),
@@ -78,12 +81,9 @@ impl SlotActivationManager {
             journal_signer: journal_signer.clone(),
             journal,
         };
-        persist_active_slot_pointer(
-            &state_root,
-            &journal_signer,
-            &mgr.journal.active,
-            &entry_rel,
-        )?;
+        if let Some(ref rel) = entry_rel {
+            persist_active_slot_pointer(&state_root, &journal_signer, &mgr.journal.active, rel)?;
+        }
         mgr.persist()?;
         Ok(mgr)
     }
@@ -109,7 +109,7 @@ impl SlotActivationManager {
             journal,
         };
         verify_active_slot_pointer(&state_root, &journal_signer, &mgr.journal.active)?;
-        mgr.verify_active_binary_on_disk(false)?;
+        mgr.verify_active_binary_on_disk(authority != UpdateAuthority::SelfManaged)?;
         Ok(mgr)
     }
 

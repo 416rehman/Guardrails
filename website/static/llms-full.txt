@@ -191,7 +191,7 @@ node scripts/check-architecture.mjs
 
 See [Adding a Rule or Pack](../../extending/adding-a-rule-or-pack.md) for pack authoring fixtures and negative test requirements.
 
-<!-- source: docs/product/lifecycle/releases-and-upgrades.md sha256:a4bf1d1f934c866e0fc47c2bfbbc31cd0a0fe03e13730cd9b8c87e9144716762 -->
+<!-- source: docs/product/lifecycle/releases-and-upgrades.md sha256:2df144427e292aabc4daa735a6af2ccf6f968ee01484c4766258812c988dd9a1 -->
 ---
 id: releases-and-upgrades
 type: reference
@@ -215,10 +215,9 @@ title: Releases, Support Windows, and Upgrades
 
 Release cadence, upgrade hops, deprecations, and platform support tiers are defined machine-readably in:
 
-- `contracts/support.toml` (supported OSes, architectures, databases, Kubernetes `1.35..1.37`, sensor skew `+1` / `-2`)
-- `lifecycle.toml` (release lines, cadence, deprecation notice windows)
-- `contracts/upgrade-path.json` (SemVer series hop and rollback policy matrix)
-- `upgrade-path.json` (lifecycle command, preflight/migrate invocations, and runbook bindings)
+- `lifecycle.toml` (single authoritative source for release lines, canonical channels, cadence, hop/rollback bounds, deprecation notice windows, and sensor skew `+1` / `-2`)
+- `contracts/support.toml` (supported OSes, architectures, databases, Kubernetes `1.35..1.37`, and component protocol matrix)
+- `contracts/upgrade-path.json` (generated SemVer series hop matrix, rollback rules, and operator commands)
 - `docs/lifecycle/deprecations.toml` and `docs/lifecycle/known-issues.toml`
 
 ## Upgrade Constraints
@@ -368,7 +367,7 @@ Organisations can migrate between hosted cells or export cleanly to self-hosted 
 - Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
 - Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:fc7aa119b259d0cef18852ef29668d80259b2bc99e2c02fc3ad18dc5a9869170 -->
+<!-- source: docs/product/operate/server-profiles.md sha256:15e536f4bc1fde72c8f9b4b2e2316fb0b0519047117c42015d42b23f01ef1887 -->
 ---
 id: server-profiles
 type: how-to
@@ -421,7 +420,7 @@ Run preflight checks before starting or upgrading a deployment profile:
 cargo run -p grdr -- server preflight --profile ha --strict --json
 ```
 
-Preflight checks disk headroom; logs in to PostgreSQL and confirms the supported server version; completes a verified TLS handshake with NATS and confirms JetStream is enabled for the account; refuses a NATS release or PostgreSQL major the support matrix in `contracts/support.toml` has not tested, and a NATS host that answers on the leafnode or MQTT port; refuses a database an embedded import has not finished; checks S3 signing, clock skew and bucket versioning; and checks sensor skew constraints (`-2` / `+1` minor versions per `contracts/support.toml`).
+Preflight checks disk headroom; logs in to PostgreSQL and confirms the supported server version; completes a verified TLS handshake with NATS and confirms JetStream is enabled for the account; refuses a NATS release or PostgreSQL major the support matrix in `contracts/support.toml` has not tested, and a NATS host that answers on the leafnode or MQTT port; refuses a database an embedded import has not finished; checks S3 signing, clock skew and bucket versioning; and when `--target <VERSION>` is passed, enforces `lifecycle.toml`, `contracts/upgrade-path.json` hop/rollback limits, and sensor skew constraints (`-2` / `+1` minor versions per `lifecycle.toml`).
 
 Add `--check-object-store-data` to also write, read back, list, range-read, overwrite, upload in parts and delete scratch objects in the lake bucket under `grdr-preflight/`. It needs object-store credentials, removes only the versions it wrote, and reports the store's support tier: Tier 1 when the store is one the support matrix names, Tier 2 (a warning) when it passes every probe but is untested.
 
@@ -663,7 +662,7 @@ If restored WAL or lake segments fail digest checks, place the replacement cell 
 
 Page Security On-Call (`RB-07`) immediately if checksum mismatches suggest tampering rather than crash recovery.
 
-<!-- source: docs/runbooks/RB-02-release-upgrade-rollback.md sha256:26a26b77200b3955be6a5e4d362311d1ac0c880719a2197ede63f45bdef8318e -->
+<!-- source: docs/runbooks/RB-02-release-upgrade-rollback.md sha256:758c9f894fd0980d603bc9fa7abcd67b74d156fcf72b16c81b77e2ee95d7b2c8 -->
 ---
 id: RB-02
 actor: release-manager
@@ -675,9 +674,9 @@ rpo: 0m
 
 ## Diagnosis
 
-1. Inspect `lifecycle.toml` and `upgrade-path.json` for approved hop paths (`max_upgrade_minor_hop = 2`, `rollback_window_minors = 1`).
-2. Check active endpoint versions against sensor skew policy (`2` minors behind to `1` minor ahead per `contracts/support.toml`).
-3. Run the new release's `grdr server preflight --profile ha --strict --json` against the cluster. Check `PF-13 relational_schema`: it lists the migrations already applied, the ones the new release will add, and any the database has that this release does not know.
+1. Inspect `lifecycle.toml` and `contracts/upgrade-path.json` for approved hop paths (`max_upgrade_minor_hop = 2`, `rollback_window_minors = 1`).
+2. Check active endpoint versions against sensor skew policy (`2` minors behind to `1` minor ahead per `lifecycle.toml`).
+3. Run the new release's `grdr server preflight --profile ha --target <VERSION> --strict --json` against the cluster. Check `PF-13 relational_schema` and `PF-14 compat_upgrade_path`: preflight lists pending/applied migrations and refuses any jump outside `contracts/upgrade-path.json`.
 4. Preview the schema change with the new release: `grdr server migrate --schema --dry-run --json` (uses `GRDR_POSTGRES_DSN`; pass `--data-dir <dir>` for `embedded`). `will_apply` lists the expand and backfill steps the upgrade applies.
 
 ## Actions
@@ -1123,17 +1122,18 @@ cargo test -p grdr-core -p grdr-engine --locked
 node scripts/licence-lint.mjs
 ```
 
-<!-- source: docs/extending/adding-an-agent-manifest.md sha256:0ab44b137a5fe7c2e1afb670d545a2a91a349b60d1745b3ff7e334d22f354ae2 -->
+<!-- source: docs/extending/adding-an-agent-manifest.md sha256:eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2 -->
 # Adding an Agent Harness Manifest
 
-AI coding agents, CLI harnesses, and MCP clients are described in declarative manifests loaded dynamically by `crates/grdr-agents` rather than hardcoded Rust `enum` variants.
+Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/agents/<id>.yaml`, loaded by `crates/grdr-agents`. Nothing else names the agent: its hook format, protected folders, SIEM image names, macOS containment, icon and support tier are all read from that file.
 
 ## Steps
 
 1. Inspect [crates/grdr-agents/src/catalogue.rs](../../crates/grdr-agents/src/catalogue.rs) and existing harness manifests to confirm field schema.
-2. Add the agent's typed discovery patterns (binary paths, config files, MCP registry locations, and hook dialect identifiers). Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
-3. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
-4. Run full verification:
+2. Add `packs/catalogue/agents/<id>.yaml` with the agent's discovery patterns (binary paths, config files, MCP registry locations), its `icon`, `support_tier` and, for an agent with a native hook, the hook's `response_format`, `default_event` and payload hints. Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
+3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, the WASM Essentials pack, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
+4. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
+5. Run full verification:
 
 ```powershell
 cargo test -p grdr-agents --locked
@@ -1247,14 +1247,14 @@ Guardrails ADR separates dynamic domain content from compiled core engines. Foll
 4. Pipe an inert JSON hook event into `cargo run -p grdr-hook` and verify deterministic fail-closed evaluation.
 5. Verify hash-chained local receipts using `cargo run -p grdr -- audit verify --json`.
 
-<!-- source: docs/training/operator-lab.md sha256:e778b5011958dd91ff96ac343179a71a5e33be28db53704ef664e0b39a5f4521 -->
+<!-- source: docs/training/operator-lab.md sha256:60c3f5254f1c62490f8979910bbfc29a12f9887047187c8cf8be1c2d4f751bbd -->
 # Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells
 
 ## Objectives
 
 1. Launch `grdr-server` with split Console (`--bind 127.0.0.1:8787`) and Operator (`--operator-bind 127.0.0.1:8788`) bindings and verify startup rejects colliding sockets.
 2. Run `cargo run -p grdr-daemon -- --self-test` and confirm OS peer IPC initialization with zero open TCP listeners.
-3. Run `cargo run -p grdr -- server preflight --profile embedded --strict --json` and cross-check `upgrade-path.json` and `contracts/upgrade-path.json` against `lifecycle.toml`.
+3. Run `cargo run -p grdr -- server preflight --profile embedded --target 0.1.0 --strict --json` and cross-check `contracts/upgrade-path.json` against `lifecycle.toml`.
 4. Inspect `crates/grdr-saas/tests/saas_ops_tests.rs` and run `cargo test -p grdr-saas --locked` to validate cell splitting (`[0, 4096)`), signed bundle roundtrips (`lake/` + `audit/`), and zero-variance billing reconciliation.
 5. Walk through [FLEET-VERIFY.md](../runbooks/FLEET-VERIFY.md) and [RB-01](../runbooks/RB-01-cell-restore-and-dr.md).
 
@@ -1266,7 +1266,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:2f7582683db29422b9c246f8a336088fe2e835a779255fa0c1c352cf1c07cb79 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:3c585a2c6c791a844d4352e63c37d5e1ef470c179ef5916ea2e63548800635c2 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1288,7 +1288,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (669 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (681 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1306,6 +1306,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-AGENTS-0006` | `grdr-agents` | `crates/grdr-agents/src/mdm_render.rs` |
 | `GRDR-AGENTS-0007` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
 | `GRDR-AGENTS-0008` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
+| `GRDR-AGENTS-0009` | `grdr-agents` | `crates/grdr-agents/src/derived_lists.rs` |
 | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
@@ -1391,6 +1392,8 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-CFG-0021` | `grdr` | `programs/grdr/src/egress.rs` |
 | `GRDR-CFG-0030` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
 | `GRDR-CFG-0031` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+| `GRDR-CFG-0040` | `grdr-schema` | `crates/grdr-schema/src/defaults.rs` |
+| `GRDR-CFG-0041` | `grdr-wire` | `crates/grdr-wire/src/defaults.rs` |
 | `GRDR-CLI-0001` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0002` | `grdr` | `programs/grdr/src/mcp_proxy.rs` |
 | `GRDR-CLI-0003` | `grdr` | `programs/grdr/src/runner.rs` |
@@ -1453,6 +1456,9 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
+| `GRDR-DAEM-0018` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0019` | `grdr-daemon` | `programs/grdr-daemon/src/floor_compiler.rs` |
+| `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -1525,6 +1531,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-ENGINE-0005` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
+| `GRDR-ENGINE-0008` | `grdr-engine` | `programs/grdr-engine/src/reply_fit.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_state.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -1590,6 +1597,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -1650,6 +1658,8 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KITSCHEMA-0001` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
+| `GRDR-KITSCHEMA-0002` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -1731,6 +1741,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
+| `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -1755,6 +1766,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-POL-0009` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |
@@ -1962,7 +1974,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:79ae72751abbbefd0b35017e12832878dc6106657d6c3d076643d6ff5f0b5b4b -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:b0b1aa169b8c038df93ffcae9f9411655b2b1abd0253a643b90994612480c191 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1982,10 +1994,11 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (70 registered crates).
+Generated automatically from `contracts/architecture.toml` (72 registered crates).
 
 | Layer | Crate |
 | --- | --- |
+| `0` | `grdr-kit-schema` |
 | `0` | `grdr-proto` |
 | `0` | `grdr-schema` |
 | `1` | `grdr-compat` |
@@ -2053,11 +2066,12 @@ Generated automatically from `contracts/architecture.toml` (70 registered crates
 | `4` | `grdr-uplink` |
 | `4` | `grdr-wsl-guest` |
 | `4` | `grdr-wsl-plugin` |
+| `tool` | `grdr-cabi-testkit` |
 | `tool` | `grdr-conformance` |
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:66f55ef7f5a1ec1a957a6c830d21df81ecff94fefb1f14ddcd3e188c3d13ae46 -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2078,7 +2092,7 @@ title: Public Surfaces and Support Matrix
 
 # Public Surfaces and Support Matrix
 
-Generated automatically from `contracts/surfaces.toml` and `contracts/support.toml`.
+Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `contracts/support.toml`.
 
 ## Support Policy Bounds
 
@@ -2090,10 +2104,11 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (54)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
+| `grdr-kit-schema` | `experimental` | `Verdict-free telemetry kit protobuf and ProtoJSON codecs (contracts/proto/grdr/kit/*).` |
 | `grdr-proto` | `experimental` | `Generated protobuf wire and contract messages (contracts/proto/grdr/*).` |
 | `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts.` |
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
@@ -2122,6 +2137,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:common.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:entity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:event.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:kit.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:decision.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:finding.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:assurance.v1alpha1` | `experimental` | `contracts/proto/grdr` |

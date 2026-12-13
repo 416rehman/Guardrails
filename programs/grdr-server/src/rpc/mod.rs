@@ -15,11 +15,17 @@ pub mod overview;
 pub mod policy;
 pub(crate) mod quota;
 pub mod response;
+pub mod support_access;
+#[cfg(test)]
+mod support_access_store_tests;
+#[cfg(test)]
+mod support_access_tests;
 pub mod surfaces;
 pub mod tenancy;
 pub mod verdict;
 
 use std::future::Future;
+use std::pin::Pin;
 
 use axum::RequestExt as _;
 use axum::body::{Body, to_bytes};
@@ -76,6 +82,36 @@ pub struct CollectionPageSpec {
     pub default_order: OrderSpec,
 }
 
+/// One call past authorisation and its quota.
+struct Call {
+    desc: &'static MethodDescriptor,
+    auth: AuthContext,
+    rpc_contract: RpcContract,
+    request_id: String,
+    encoding: WireEncoding,
+}
+
+/// A decoded call past its replay lookup.
+struct Execution {
+    call: Call,
+    state: AppState,
+    parts: Parts,
+    enc: WireEncoding,
+    replay: Replay,
+}
+
+/// Post-audit work run only after the handler's `AuditClass::SensitiveRead` entry is persisted.
+pub(crate) type AuditCommitHook = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>;
+
+/// Handler output with optional customer-organisation attribution and post-audit commit work for
+/// grant-scoped operator reads (`AuditClass::SensitiveRead`).
+pub(crate) struct AuditedResponse<Resp> {
+    pub(crate) response: Resp,
+    pub(crate) revision: Option<RevisionMeta>,
+    pub(crate) accessed_organisation: Option<String>,
+    pub(crate) on_audited: Option<AuditCommitHook>,
+}
+
 pub async fn run_rpc<Req, Resp, F, Fut>(
     method_path: &'static str,
     state: AppState,
@@ -109,10 +145,38 @@ where
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
+    run_rpc_scoped(method_path, state, request, |state, auth, req| async move {
+        let (response, revision) = handler(state, auth, req).await?;
+        Ok(AuditedResponse {
+            response,
+            revision,
+            accessed_organisation: None,
+            on_audited: None,
+        })
+    })
+    .await
+}
+
+/// Runs one Connect RPC like `run_rpc_ctx` while allowing a handler to override the audited
+/// customer organisation and defer read-side state commits until access auditing succeeds.
+pub(crate) async fn run_rpc_scoped<Req, Resp, F, Fut>(
+    method_path: &'static str,
+    state: AppState,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
+{
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+
     let Some(desc) = find_method(method_path) else {
-        let request_id = extract_request_id(request.headers());
-        let encoding = negotiate_encoding(request.method(), request.headers(), request.uri())
-            .unwrap_or(WireEncoding::Json);
         return encode_connect_error(
             encoding,
             &request_id,
@@ -127,7 +191,7 @@ where
             }),
         );
     };
-    run_rpc_descriptor(desc, state, request, handler).await
+    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
 }
 
 pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
@@ -142,13 +206,59 @@ where
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
-    let method_path = desc.path;
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+    serve_descriptor_parts(
+        desc,
+        state,
+        parts,
+        body,
+        request_id,
+        encoding,
+        |state, auth, req| async move {
+            let (response, revision) = handler(state, auth, req).await?;
+            Ok(AuditedResponse {
+                response,
+                revision,
+                accessed_organisation: None,
+                on_audited: None,
+            })
+        },
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_rpc_request(
+    request: Request<Body>,
+) -> Result<(Parts, Body, String, WireEncoding), Response> {
     let (parts, body) = request.with_limited_body().into_parts();
     let request_id = extract_request_id(&parts.headers);
     let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
         Ok(enc) => enc,
-        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
+        Err(err) => return Err(encode_connect_error(WireEncoding::Json, &request_id, &err)),
     };
+    Ok((parts, body, request_id, encoding))
+}
+
+async fn serve_descriptor_parts<Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: AppState,
+    parts: Parts,
+    body: Body,
+    request_id: String,
+    encoding: WireEncoding,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
+{
+    let method_path = desc.path;
 
     let auth = if method_path == PUBLIC_HEALTH_PATH {
         AuthContext {
@@ -160,6 +270,12 @@ where
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
         ctx
+    } else if desc.scope == "policy:write" {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
     } else {
         return encode_connect_error(
             encoding,
@@ -170,6 +286,14 @@ where
             ),
         );
     };
+
+    if desc.scope == "policy:write" && auth.principal_id.trim().is_empty() {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
+    }
 
     if let Err(err) = authorize_descriptor(desc, &auth) {
         return encode_connect_error(encoding, &request_id, &err);
@@ -199,24 +323,6 @@ where
     contract::with_quota(response, quota.as_ref(), &limits)
 }
 
-/// One call past authorisation and its quota.
-struct Call {
-    desc: &'static MethodDescriptor,
-    auth: AuthContext,
-    rpc_contract: RpcContract,
-    request_id: String,
-    encoding: WireEncoding,
-}
-
-/// A decoded call past its replay lookup.
-struct Execution {
-    call: Call,
-    state: AppState,
-    parts: Parts,
-    enc: WireEncoding,
-    replay: Replay,
-}
-
 impl Call {
     async fn serve<Req, Resp, F, Fut>(
         self,
@@ -229,7 +335,7 @@ impl Call {
         Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
         Resp: Message + Serialize + Default + Send + 'static,
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
+        Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
         let fail = |err: &ApiError| encode_connect_error(self.encoding, &self.request_id, err);
 
@@ -316,7 +422,7 @@ impl Call {
         Req: Message + Serialize,
         Resp: Message + Serialize,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
-        Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
+        Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
         let desc = self.desc;
         let mutation = desc.idempotency != IdempotencyLevel::NoSideEffects;
@@ -344,19 +450,36 @@ impl Call {
         {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
         }
-        if let Some(request) = audited_request {
-            let response = serde_json::to_value(&done.0).unwrap_or(serde_json::Value::Null);
-            access::record_sensitive_read(
+        let audit_entry = if let Some(request) = audited_request {
+            let response = serde_json::to_value(&done.response).unwrap_or(serde_json::Value::Null);
+            let organisation = done
+                .accessed_organisation
+                .as_deref()
+                .unwrap_or(&self.auth.tenant_id);
+            Some(access::record_sensitive_read_for(
                 state,
                 desc,
                 &self.auth,
-                Some(&self.request_id),
-                AccessChannel::Api,
-                &request,
-                &response,
-            )?;
+                access::SensitiveRead {
+                    organisation,
+                    request_id: Some(&self.request_id),
+                    channel: AccessChannel::Api,
+                    request: &request,
+                    response: &response,
+                },
+            )?)
+        } else {
+            None
+        };
+        if let Some(on_audited) = done.on_audited
+            && let Err(err) = on_audited.await
+        {
+            if let Some(entry) = audit_entry {
+                access::rollback_sensitive_read(state, entry);
+            }
+            return Err(err);
         }
-        Ok(done)
+        Ok((done.response, done.revision))
     }
 }
 
@@ -366,7 +489,7 @@ impl Execution {
         Req: Message + Serialize,
         Resp: Message + Serialize,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
-        Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
+        Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
         let Execution {
             call,

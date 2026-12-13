@@ -124,6 +124,8 @@ pub fn run_phased_ceremony(
             draft: None,
             threshold,
             expires_days: Some(90),
+            env_keys: Vec::new(),
+            contribution_digests: Vec::new(),
             out: None,
             out_dir: None,
             json: false,
@@ -160,11 +162,20 @@ pub fn run_phased_ceremony(
         .filter(|c| root_keys.contains(&c.key_id))
     {
         let out = work.join(format!("signatures/{}.json", contribution.role));
+        let env_bindings: Vec<String> = custodians
+            .iter()
+            .filter(|(_, env)| {
+                env.trim()
+                    .eq_ignore_ascii_case(contribution.environment.trim())
+            })
+            .map(|(role, _)| format!("{role}={}", custodian_key_path(work, role).display()))
+            .collect();
         step(
             CeremonyPhase::Sign,
             Some(&contribution.role),
             Some(&contribution.environment),
             &|a| {
+                a.env_keys = env_bindings.clone();
                 a.draft = Some(draft.clone());
                 a.out = Some(out.clone());
             },

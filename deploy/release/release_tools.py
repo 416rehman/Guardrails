@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
@@ -38,6 +40,7 @@ from component_tools import (
     load_components_config,
     release_uri_for_asset,
     sha256_file,
+    support_triple_map,
     validate_components_config,
 )
 from sbom_tools import (
@@ -53,6 +56,9 @@ from sbom_tools import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_HOMEBREW_TEMPLATE = ROOT / "deploy" / "packaging" / "homebrew" / "grdr.rb.in"
+DEFAULT_DIST_TOML = ROOT / "deploy" / "release" / "dist.toml"
+DEFAULT_BRAND_TOML = ROOT / "contracts" / "interface" / "brand" / "brand.toml"
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
 SHA256_PREFIX_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
@@ -206,8 +212,141 @@ def parse_utc_timestamp(value: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def load_lifecycle_contract(root: Path = ROOT) -> dict[str, Any]:
+    return tomllib.loads((root / "lifecycle.toml").read_text("utf-8"))
+
+
 def load_support_contract(root: Path = ROOT) -> dict[str, Any]:
     return tomllib.loads((root / "contracts" / "support.toml").read_text("utf-8"))
+
+
+AGENT_SUPPORT_REL = Path("contracts") / "interface" / "generated" / "agent-support.json"
+
+
+def tier1_agents(root: Path = ROOT) -> list[str]:
+    """Agent ids whose catalogue entry declares `support_tier: tier1` (generated list)."""
+    doc = json.loads((root / AGENT_SUPPORT_REL).read_text("utf-8"))
+    return sorted(a["id"] for a in doc["agents"] if a["support_tier"] == "tier1")
+
+
+def _cargo_lock_package_version(root: Path, pkg_name: str) -> str:
+    lock_path = root / "Cargo.lock"
+    if not lock_path.is_file():
+        raise FileNotFoundError(f"missing Cargo.lock at {lock_path}")
+    in_pkg = False
+    cur_name: str | None = None
+    cur_ver: str | None = None
+    for raw in lock_path.read_text("utf-8").splitlines():
+        line = raw.strip()
+        if line == "[[package]]":
+            if in_pkg and cur_name == pkg_name and cur_ver:
+                return cur_ver
+            in_pkg = True
+            cur_name = None
+            cur_ver = None
+            continue
+        if not in_pkg:
+            continue
+        if line.startswith("name = "):
+            cur_name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("version = "):
+            cur_ver = line.split("=", 1)[1].strip().strip('"')
+    if in_pkg and cur_name == pkg_name and cur_ver:
+        return cur_ver
+    raise ValueError(f"package `{pkg_name}` not found in Cargo.lock")
+
+
+def check_lifecycle_and_support_drift(root: Path = ROOT) -> None:
+    version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
+    lifecycle = load_lifecycle_contract(root)
+    support = load_support_contract(root)
+    dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+
+    if support.get("lifecycle_contract") != "lifecycle.toml":
+        raise ValueError("contracts/support.toml lifecycle_contract must equal 'lifecycle.toml'")
+    if lifecycle.get("support_contract") != "contracts/support.toml":
+        raise ValueError("lifecycle.toml support_contract must equal 'contracts/support.toml'")
+    if lifecycle.get("upgrade_path_contract") != "contracts/upgrade-path.json":
+        raise ValueError("lifecycle.toml upgrade_path_contract must equal 'contracts/upgrade-path.json'")
+    if "release_policy" in support:
+        raise ValueError("contracts/support.toml must not define [release_policy] (moved to lifecycle.toml)")
+
+    lc_cur = lifecycle["current"]
+    sup_cm = support["compatibility_matrix"]
+    if "sensor_skew_behind" in sup_cm or "sensor_skew_ahead" in sup_cm:
+        raise ValueError("contracts/support.toml must not define sensor_skew_* (moved to lifecycle.toml)")
+    if lc_cur["version"] != version_file:
+        raise ValueError(f"lifecycle.toml [current].version ({lc_cur['version']}) != VERSION ({version_file})")
+    if int(lc_cur["wire_major"]) != int(sup_cm["wire_major"]):
+        raise ValueError("lifecycle.toml wire_major diverges from contracts/support.toml")
+    if int(lc_cur["schema_rev"]) != int(sup_cm["schema_rev"]):
+        raise ValueError("lifecycle.toml schema_rev diverges from contracts/support.toml")
+
+    channels = lifecycle["channels"]
+    allowed_channels = list(channels["allowed"])
+    default_channel = str(channels["default"])
+    if default_channel not in allowed_channels:
+        raise ValueError(f"lifecycle.toml default channel {default_channel!r} not in allowed {allowed_channels}")
+    if dist.get("channel_default") != default_channel:
+        raise ValueError(f"deploy/release/dist.toml channel_default ({dist.get('channel_default')!r}) != lifecycle.toml ({default_channel!r})")
+
+    links = dist.get("links", {})
+    if links.get("compatibility_matrix") != "contracts/support.toml":
+        raise ValueError("deploy/release/dist.toml [links].compatibility_matrix must be 'contracts/support.toml'")
+    manifest_schema_rel = str(links.get("release_manifest_schema", ""))
+    if support.get("manifest_schema") != manifest_schema_rel:
+        raise ValueError(
+            f"contracts/support.toml manifest_schema ({support.get('manifest_schema')!r}) != dist.toml ({manifest_schema_rel!r})"
+        )
+
+    schema_doc = json.loads(_confine_repo_path(root, manifest_schema_rel).read_text("utf-8"))
+    schema_channels = schema_doc.get("properties", {}).get("channel", {}).get("enum", [])
+    if list(schema_channels) != allowed_channels:
+        raise ValueError(
+            f"release-manifest.schema.json channel enum {schema_channels} != lifecycle.toml {allowed_channels}"
+        )
+
+    rusqlite_ver = _cargo_lock_package_version(root, "rusqlite")
+    expected_sqlite = f"rusqlite-{rusqlite_ver}"
+    actual_sqlite = str(support["platform"]["databases"].get("sqlite_embedded_via", ""))
+    if actual_sqlite != expected_sqlite:
+        raise ValueError(
+            f"contracts/support.toml sqlite_embedded_via ({actual_sqlite!r}) != Cargo.lock ({expected_sqlite!r})"
+        )
+
+    if (root / "upgrade-path.json").exists():
+        raise ValueError("root upgrade-path.json must not exist; single source is contracts/upgrade-path.json")
+    up_path = root / "contracts" / "upgrade-path.json"
+    if not up_path.is_file():
+        raise ValueError("missing contracts/upgrade-path.json")
+    up_doc = json.loads(up_path.read_text("utf-8"))
+    lc_pol = lifecycle["policy"]
+    lc_skew = lifecycle["sensor_skew"]
+    if (
+        up_doc.get("schema") != "grdr.upgrade-path.v1"
+        or up_doc.get("generated_from") != "lifecycle.toml"
+        or up_doc.get("current_version") != lc_cur["version"]
+        or up_doc.get("current_line") != lc_cur["release_line"]
+        or int(up_doc.get("max_upgrade_minor_hop", -1)) != int(lc_pol["max_upgrade_minor_hop"])
+        or int(up_doc.get("rollback_window_minors", -1)) != int(lc_pol["rollback_window_minors"])
+        or int(up_doc.get("lts_interval_minors", -1)) != int(lc_pol["lts_interval_minors"])
+        or up_doc.get("default_channel") != default_channel
+        or up_doc.get("channels") != allowed_channels
+        or up_doc.get("sensor_skew") != {"behind_minors": int(lc_skew["behind_minors"]), "ahead_minors": int(lc_skew["ahead_minors"])}
+    ):
+        raise ValueError("contracts/upgrade-path.json diverges from lifecycle.toml")
+
+    op_fmt = root / "web" / "apps" / "operator" / "src" / "operatorFormat.ts"
+    if op_fmt.is_file():
+        text = op_fmt.read_text("utf-8")
+        m = re.search(r"export const RELEASE_CHANNEL_OPTIONS[^=]*=\s*\[(.*?)\];", text, re.S)
+        if not m:
+            raise ValueError("missing RELEASE_CHANNEL_OPTIONS in web/apps/operator/src/operatorFormat.ts")
+        ui_channels = re.findall(r'value:\s*"([a-z0-9_-]+)"', m.group(1))
+        if ui_channels != allowed_channels:
+            raise ValueError(
+                f"Operator UI RELEASE_CHANNEL_OPTIONS {ui_channels} != lifecycle.toml {allowed_channels}"
+            )
 
 
 def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
@@ -230,6 +369,8 @@ def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
         "postgresql_major": platform["databases"]["postgresql_major"],
         "nats_minimum": platform["bus"]["distributed"],
         "contracts": contracts,
+        "agents_tier1": tier1_agents(root),
+        "agents_supported_minor_window": support["agents"]["supported_minor_window"],
     }
 
 
@@ -304,7 +445,19 @@ def compute_upgrade_hops(
     return hops
 
 
-def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) -> None:
+def max_root_expires_days(root: Path = ROOT) -> int:
+    limits = tomllib.loads((root / "contracts" / "limits.toml").read_text("utf-8"))
+    value = limits.get("airgap", {}).get("max_root_expires_days")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError("contracts/limits.toml: airgap.max_root_expires_days must be a positive integer")
+    return value
+
+
+def validate_tuf_root_doc(
+    tuf_doc: dict[str, Any],
+    now: datetime | None = None,
+    max_expires_days: int | None = None,
+) -> None:
     if "signed" not in tuf_doc or "signatures" not in tuf_doc:
         raise ValueError("TUF root must contain 'signed' and 'signatures'")
     signed = tuf_doc["signed"]
@@ -313,12 +466,18 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
     if int(signed.get("version", 0)) < 1:
         raise ValueError("TUF root version must be >= 1")
     expires_raw = signed.get("expires")
-    if not expires_raw:
+    if not isinstance(expires_raw, str) or not expires_raw.strip():
         raise ValueError("TUF root missing 'expires'")
-    expires = parse_utc_timestamp(str(expires_raw))
+    expires = parse_utc_timestamp(expires_raw)
     ref_now = now or datetime.now(timezone.utc)
     if expires <= ref_now:
         raise ValueError(f"TUF root expired at {expires_raw}")
+    cap_days = max_expires_days if max_expires_days is not None else max_root_expires_days()
+    if isinstance(cap_days, bool) or not isinstance(cap_days, int) or cap_days < 1:
+        raise ValueError("TUF root max_expires_days must be a positive integer")
+    max_expires = ref_now + timedelta(days=cap_days)
+    if expires > max_expires:
+        raise ValueError(f"TUF root expiry {expires_raw} exceeds max lifetime {cap_days} days from {ref_now.isoformat()}")
 
     keys = signed.get("keys", {})
     roles = signed.get("roles", {})
@@ -451,6 +610,205 @@ def _extract_dist_oidc(dist: dict[str, Any], root: Path | None = None) -> dict[s
     }
 
 
+PLACEHOLDER_TOKEN_RE = re.compile(r"@([A-Z0-9_]+)@")
+DEFAULT_BRAND_REL = "contracts/interface/brand/brand.toml"
+DEFAULT_DIST_REL = "deploy/release/dist.toml"
+
+
+def _sh_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def _sh_write_file_body(value: str, sentinel: str) -> str:
+    normalized = value.replace("\r\n", "\n")
+    if normalized.endswith("\n") and f"\n{sentinel}\n" not in f"\n{normalized}":
+        return f"  cat <<'{sentinel}' > \"$1\"\n{normalized}{sentinel}"
+    return f"  printf '%s' {_sh_single_quote(normalized)} > \"$1\""
+
+
+def _escape_identity_regex(uri: str) -> str:
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", uri)
+
+
+def _render_token_template(template_text: str, mapping: dict[str, str], label: str) -> str:
+    missing_keys = [k for k in mapping if f"@{k}@" not in template_text]
+    if missing_keys:
+        raise ValueError(f"{label} template missing expected placeholder(s): {', '.join(missing_keys)}")
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in mapping:
+            raise ValueError(f"{label} template contains unsupported placeholder @{key}@")
+        return mapping[key]
+
+    return PLACEHOLDER_TOKEN_RE.sub(_replace, template_text).replace("\r\n", "\n")
+
+
+def render_user_install(
+    manifest_path: Path,
+    out_dir: Path,
+    *,
+    root: Path = ROOT,
+    brand_path: Path | None = None,
+    dist_path: Path | None = None,
+    script_template_path: Path | None = None,
+    unit_template_path: Path | None = None,
+) -> tuple[Path, Path]:
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    bundle_version = str(manifest.get("bundle_version", "")).strip()
+    if not SEMVER_RE.match(bundle_version):
+        raise ValueError(f"release manifest has invalid bundle_version: {bundle_version!r}")
+
+    components_cfg = load_components_config(root)
+    templates_cfg = components_cfg.get("templates", {})
+    default_script_rel = str(templates_cfg.get("user_install_script", "")).strip()
+    default_unit_rel = str(templates_cfg.get("user_systemd_unit", "")).strip()
+    if not default_script_rel or not default_unit_rel:
+        raise ValueError("components.toml missing [templates] entries for user install")
+
+    resolved_brand_path = brand_path or (root / DEFAULT_BRAND_REL)
+    resolved_dist_path = dist_path or (root / DEFAULT_DIST_REL)
+    resolved_script_tpl = script_template_path or _confine_repo_path(root, default_script_rel)
+    resolved_unit_tpl = unit_template_path or _confine_repo_path(root, default_unit_rel)
+
+    brand = tomllib.loads(resolved_brand_path.read_text("utf-8"))
+    dist = tomllib.loads(resolved_dist_path.read_text("utf-8"))
+
+    namespace = str(brand.get("identity", {}).get("namespace", "")).strip()
+    display_name = str(
+        brand.get("display", {}).get("name")
+        or brand.get("identity", {}).get("product_name")
+        or ""
+    ).strip()
+    unit_prefix = str(brand.get("os_identity", {}).get("linux_systemd_unit_prefix", "")).strip()
+    if not namespace or not display_name or not unit_prefix:
+        raise ValueError("brand contract must define namespace, display name, and linux_systemd_unit_prefix")
+
+    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip().rstrip("/")
+    if not release_origin:
+        raise ValueError("distribution config missing [endpoints].release_origin")
+    oidc = _extract_dist_oidc(dist, root=None if dist_path is not None else root)
+    parsed_origin = urlsplit(release_origin)
+    origin_base = (
+        f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+        if parsed_origin.scheme and parsed_origin.netloc
+        else release_origin
+    )
+    identity_uri = f"{origin_base}/{oidc['repository']}/{oidc['workflow_path'].lstrip('/')}@{oidc['source_ref']}"
+    identity_regexp = f"^{_escape_identity_regex(identity_uri)}$"
+
+    trusted_root_rel = str(dist.get("trust", {}).get("trusted_root_path", "")).strip()
+    if not trusted_root_rel:
+        raise ValueError("distribution config missing [trust].trusted_root_path")
+    if dist_path is not None and (dist_path.parent / trusted_root_rel).is_file():
+        trusted_root_path = _confine_repo_path(dist_path.parent, trusted_root_rel)
+    else:
+        trusted_root_path = _confine_repo_path(root, trusted_root_rel)
+    trusted_root_bytes = trusted_root_path.read_bytes()
+    json.loads(trusted_root_bytes.decode("utf-8"))
+    trusted_root_sha256 = sha256_file(trusted_root_path)
+
+    linux_triples = {
+        arch: triple
+        for triple, (target_os, arch) in support_triple_map(root).items()
+        if target_os == "linux"
+    }
+    linux_user_archives: dict[str, dict[str, Any]] = {}
+    for entry in manifest.get("artefacts", []):
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == "user-archive"
+            and entry.get("os") == "linux"
+        ):
+            arch = str(entry.get("arch", "")).strip()
+            if arch in linux_triples:
+                linux_user_archives[arch] = entry
+    if not linux_user_archives:
+        raise ValueError("release manifest contains no Linux user-archive artefact")
+
+    def _archive_fields(arch: str) -> tuple[str, str, str, str]:
+        triple = linux_triples.get(arch, "")
+        entry = linux_user_archives.get(arch)
+        if entry is None:
+            return triple, "", "", ""
+        name = str(entry.get("name", "")).strip()
+        digest = str(entry.get("sha256", "")).strip()
+        bundle_name = str(entry.get("sigstore_bundle") or f"{name}.sigstore.json").strip()
+        if not name or not HEX64_RE.match(digest) or not bundle_name:
+            raise ValueError(f"invalid Linux {arch} user-archive manifest entry: {entry!r}")
+        return triple, name, digest, bundle_name
+
+    triple_x86_64, archive_x86_64, sha_x86_64, sig_x86_64 = _archive_fields("x86_64")
+    triple_aarch64, archive_aarch64, sha_aarch64, sig_aarch64 = _archive_fields("aarch64")
+
+    cli_bin = namespace
+    hook_bin = f"{namespace}-hook"
+    daemon_bin = f"{namespace}-daemon"
+    unit_name = f"{unit_prefix}-daemon.service"
+    user_daemon_exec_target = f"%h/.local/share/{namespace}/bin/{daemon_bin}"
+
+    unit_text = _render_token_template(
+        resolved_unit_tpl.read_text("utf-8"),
+        {
+            "PRODUCT_NAME": display_name,
+            "DAEMON_BIN": user_daemon_exec_target,
+        },
+        "systemd user unit",
+    )
+
+    script_filename = "install.sh"
+    script_text = _render_token_template(
+        resolved_script_tpl.read_text("utf-8"),
+        {
+            "DISPLAY_NAME": display_name,
+            "NAMESPACE": namespace,
+            "CLI_BIN": cli_bin,
+            "HOOK_BIN": hook_bin,
+            "DAEMON_BIN": daemon_bin,
+            "SYSTEMD_UNIT_NAME": unit_name,
+            "BUNDLE_VERSION": bundle_version,
+            "TAG_PREFIX": f"{namespace}-v",
+            "SCRIPT_FILENAME": script_filename,
+            "RELEASE_ORIGIN": release_origin,
+            "TRIPLE_X86_64": triple_x86_64,
+            "ARCHIVE_X86_64": archive_x86_64,
+            "SHA256_X86_64": sha_x86_64,
+            "SIG_BUNDLE_X86_64": sig_x86_64,
+            "TRIPLE_AARCH64": triple_aarch64,
+            "ARCHIVE_AARCH64": archive_aarch64,
+            "SHA256_AARCH64": sha_aarch64,
+            "SIG_BUNDLE_AARCH64": sig_aarch64,
+            "COSIGN_OIDC_ISSUER": oidc["issuer"],
+            "COSIGN_IDENTITY_REGEXP": identity_regexp,
+            "EXPECTED_REPOSITORY": oidc["repository"],
+            "EXPECTED_WORKFLOW": oidc["workflow_path"],
+            "EXPECTED_REF": oidc["source_ref"],
+            "TRUSTED_ROOT_SHA256": trusted_root_sha256,
+            "WRITE_TRUSTED_ROOT_BODY": _sh_write_file_body(
+                trusted_root_bytes.decode("utf-8"),
+                "__USER_INSTALL_TRUSTED_ROOT_EOF__",
+            ),
+            "WRITE_USER_UNIT_BODY": _sh_write_file_body(
+                unit_text,
+                "__USER_INSTALL_SYSTEMD_UNIT_EOF__",
+            ),
+        },
+        "user-install script",
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    script_out = out_dir / script_filename
+    unit_out = out_dir / unit_name
+    script_out.write_bytes(script_text.encode("utf-8"))
+    unit_out.write_bytes(unit_text.encode("utf-8"))
+    try:
+        os.chmod(script_out, 0o755)
+        os.chmod(unit_out, 0o644)
+    except OSError:
+        pass
+    return script_out, unit_out
+
+
 def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
     if not SEMVER_RE.match(version_file):
@@ -484,7 +842,10 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     _extract_dist_oidc(dist, root=root)
     tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
     sigstore_path = _confine_repo_path(root, dist["trust"]["trusted_root_path"])
-    validate_tuf_root_doc(json.loads(tuf_path.read_text("utf-8")))
+    validate_tuf_root_doc(
+        json.loads(tuf_path.read_text("utf-8")),
+        max_expires_days=max_root_expires_days(root),
+    )
     validate_sigstore_trusted_root(json.loads(sigstore_path.read_text("utf-8")))
 
     checklist = tomllib.loads((root / "deploy" / "release" / "checklist.toml").read_text("utf-8"))
@@ -497,6 +858,7 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     if fips["platforms"]["macos"]["cmvp_certificate"]:
         raise ValueError("security/fips-policy.toml must not specify macOS CMVP certificate")
 
+    check_lifecycle_and_support_drift(root)
     comp_summary = validate_components_config(root=root)
 
     return {
@@ -515,10 +877,12 @@ def build_release_manifest(
     artefacts: list[dict[str, Any]],
     root: Path = ROOT,
 ) -> dict[str, Any]:
+    lifecycle = load_lifecycle_contract(root)
+    allowed_channels = lifecycle["channels"]["allowed"]
     if not COMMIT_SHA_RE.match(commit_sha):
         raise ValueError(f"commit must be 40-char lowercase hex: {commit_sha}")
-    if channel not in ("nightly", "canary", "beta", "broad", "lts"):
-        raise ValueError(f"invalid release channel: {channel}")
+    if channel not in allowed_channels:
+        raise ValueError(f"invalid release channel {channel!r}; expected one of {allowed_channels}")
     if not artefacts:
         raise ValueError("release manifest requires at least one artefact")
 
@@ -556,8 +920,9 @@ def build_release_manifest(
         else None
     )
 
+    max_hop = int(lifecycle["policy"]["max_upgrade_minor_hop"])
     t_maj, t_min, _ = parse_semver(bundle_version)
-    min_upgrade_from = f"{t_maj}.{max(0, t_min - 2)}.0"
+    min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
     oidc = _extract_dist_oidc(dist)
 
     return {
@@ -603,6 +968,151 @@ def build_release_manifest(
             }
         ],
     }
+
+
+def _escape_ruby_string(value: str, field_name: str) -> str:
+    if any(ch in value for ch in ("\n", "\r", "\0")):
+        raise ValueError(f"{field_name} contains forbidden control characters")
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("#{", "\\#{")
+
+
+def _ruby_formula_class(formula_name: str) -> str:
+    parts = [part for part in re.split(r"[^A-Za-z0-9]+", formula_name) if part]
+    if not parts:
+        raise ValueError(f"cannot derive Ruby Formula class name from {formula_name!r}")
+    class_name = "".join(part[0].upper() + part[1:] for part in parts)
+    if not class_name[0].isalpha():
+        raise ValueError(f"Ruby Formula class name must start with a letter: {class_name!r}")
+    return class_name
+
+
+def homebrew_tap_github_repo(homebrew_tap: str) -> str:
+    tap = homebrew_tap.strip()
+    if not REPO_SLUG_RE.match(tap):
+        raise ValueError(f"invalid registries.homebrew_tap slug: {homebrew_tap!r}")
+    owner, repo = tap.split("/", 1)
+    tap_repo = repo if repo.startswith("homebrew-") else f"homebrew-{repo}"
+    return f"{owner}/{tap_repo}"
+
+
+def _resolve_homebrew_archive_entry(
+    artefacts: list[dict[str, Any]],
+    arch_kind: str,
+    bundle_version: str,
+    release_origin: str,
+) -> tuple[str, str]:
+    matches = [
+        item
+        for item in artefacts
+        if isinstance(item, dict)
+        and item.get("kind") == "user-archive"
+        and item.get("os") == "macos"
+        and item.get("arch") == arch_kind
+    ]
+    if not matches:
+        raise ValueError(f"release manifest missing macos {arch_kind} user-archive artefact")
+    if len(matches) > 1:
+        raise ValueError(f"release manifest contains multiple macos {arch_kind} user-archive artefacts")
+    entry = matches[0]
+    sha256 = str(entry.get("sha256", "")).strip().lower()
+    if not HEX64_RE.match(sha256):
+        raise ValueError(f"invalid macos {arch_kind} user-archive sha256: {sha256!r}")
+    raw_uri = str(entry.get("uri", "")).strip()
+    if not raw_uri:
+        name = str(entry.get("name", "")).strip()
+        if not name:
+            raise ValueError(f"macos {arch_kind} user-archive entry missing uri and name")
+        url = f"{release_origin.rstrip('/')}/{bundle_tag_for_version(bundle_version)}/{name.lstrip('/')}"
+    elif "://" in raw_uri:
+        url = raw_uri
+    else:
+        url = f"{release_origin.rstrip('/')}/{raw_uri.lstrip('/')}"
+    if not url.startswith("https://"):
+        raise ValueError(f"macos {arch_kind} user-archive URL must use https://: {url!r}")
+    return url, sha256
+
+
+def render_homebrew_formula(
+    manifest_path: Path,
+    out_path: Path | None = None,
+    *,
+    dist_path: Path = DEFAULT_DIST_TOML,
+    brand_path: Path = DEFAULT_BRAND_TOML,
+    template_path: Path = DEFAULT_HOMEBREW_TEMPLATE,
+) -> str:
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    bundle_version = str(manifest.get("bundle_version", "")).strip()
+    parse_semver(bundle_version)
+
+    dist = tomllib.loads(dist_path.read_text("utf-8"))
+    brand = tomllib.loads(brand_path.read_text("utf-8"))
+
+    tap_slug = str(dist.get("registries", {}).get("homebrew_tap", "")).strip()
+    homebrew_tap_github_repo(tap_slug)
+    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
+    if not release_origin.startswith("https://"):
+        raise ValueError(f"dist.toml endpoints.release_origin must use https://: {release_origin!r}")
+
+    identity = brand.get("identity", {})
+    links = brand.get("links", {})
+    legal = brand.get("legal", {})
+    namespace = str(identity.get("namespace", "")).strip()
+    product_name = str(identity.get("product_name", "")).strip()
+    description = str(identity.get("description", "")).strip()
+    homepage = str(links.get("homepage", "")).strip()
+    licence = str(legal.get("licence", "")).strip()
+    for field_name, val in (
+        ("identity.namespace", namespace),
+        ("identity.product_name", product_name),
+        ("identity.description", description),
+        ("links.homepage", homepage),
+        ("legal.licence", licence),
+    ):
+        if not val:
+            raise ValueError(f"brand.toml missing required field {field_name}")
+    if not homepage.startswith("https://"):
+        raise ValueError(f"brand.toml links.homepage must use https://: {homepage!r}")
+    if not re.match(r"^[a-z0-9][a-z0-9-]*\Z", namespace):
+        raise ValueError(f"brand.toml identity.namespace invalid for Homebrew formula: {namespace!r}")
+
+    artefacts = manifest.get("artefacts")
+    if not isinstance(artefacts, list):
+        raise ValueError("release manifest missing artefacts array")
+
+    arm64_url, arm64_sha256 = _resolve_homebrew_archive_entry(
+        artefacts, "aarch64", bundle_version, release_origin
+    )
+    x86_64_url, x86_64_sha256 = _resolve_homebrew_archive_entry(
+        artefacts, "x86_64", bundle_version, release_origin
+    )
+
+    template = template_path.read_text("utf-8")
+    replacements = {
+        "@FORMULA_CLASS@": _ruby_formula_class(namespace),
+        "@FORMULA_NAME@": namespace,
+        "@NAMESPACE@": namespace,
+        "@CLI_BIN@": namespace,
+        "@DAEMON_BIN@": f"{namespace}-daemon",
+        "@PRODUCT_NAME@": product_name,
+        "@DESCRIPTION@": _escape_ruby_string(description, "identity.description"),
+        "@HOMEPAGE@": _escape_ruby_string(homepage, "links.homepage"),
+        "@LICENSE@": _escape_ruby_string(licence, "legal.licence"),
+        "@ARM64_URL@": _escape_ruby_string(arm64_url, "aarch64.uri"),
+        "@ARM64_SHA256@": arm64_sha256,
+        "@X86_64_URL@": _escape_ruby_string(x86_64_url, "x86_64.uri"),
+        "@X86_64_SHA256@": x86_64_sha256,
+    }
+    rendered = template
+    for token, value in replacements.items():
+        rendered = rendered.replace(token, value)
+    unresolved = re.findall(r"@[A-Z0-9_]+@", rendered)
+    if unresolved:
+        raise ValueError(f"unsubstituted template placeholders in Homebrew formula: {unresolved}")
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, "utf-8", newline="\n")
+    return rendered
 
 
 def collect_release_artefacts(
@@ -677,7 +1187,7 @@ def main(argv: list[str] | None = None) -> int:
     rm = sub.add_parser("build-manifest")
     rm.add_argument("--version", required=True)
     rm.add_argument("--commit", required=True)
-    rm.add_argument("--channel", default="broad")
+    rm.add_argument("--channel", default="stable")
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
@@ -758,6 +1268,12 @@ def main(argv: list[str] | None = None) -> int:
     vc = sub.add_parser("verify-containerfile")
     vc.add_argument("--path", type=Path, action="append", required=True)
 
+    ru = sub.add_parser("render-user-install")
+    ru.add_argument("--manifest", type=Path, required=True)
+    ru.add_argument("--out", type=Path, required=True)
+    ru.add_argument("--brand", type=Path)
+    ru.add_argument("--dist", type=Path)
+
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
     fp.add_argument("--build-script", type=Path, default=ROOT / ".clusterfuzzlite" / "build.sh")
@@ -768,6 +1284,14 @@ def main(argv: list[str] | None = None) -> int:
 
     cg = sub.add_parser("check-grype-report")
     cg.add_argument("--report", type=Path, required=True)
+
+    hf = sub.add_parser("homebrew-formula")
+    hf.add_argument("--manifest", type=Path, required=True)
+    hf.add_argument("--out", type=Path, required=True)
+    hf.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    hf.add_argument("--brand", type=Path, default=DEFAULT_BRAND_TOML)
+    hf.add_argument("--template", type=Path, default=DEFAULT_HOMEBREW_TEMPLATE)
+    hf.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
     if args.cmd == "check-config":
@@ -931,6 +1455,44 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "check-grype-report":
         total = check_grype_report(json.loads(args.report.read_text("utf-8")))
         print(f"check-grype-report PASS ({total} matches checked, 0 KEV/High/Critical)")
+        return 0
+    if args.cmd == "homebrew-formula":
+        rendered = render_homebrew_formula(
+            args.manifest,
+            args.out,
+            dist_path=args.dist,
+            brand_path=args.brand,
+            template_path=args.template,
+        )
+        dist = tomllib.loads(args.dist.read_text("utf-8"))
+        brand = tomllib.loads(args.brand.read_text("utf-8"))
+        manifest_doc = json.loads(args.manifest.read_text("utf-8"))
+        tap_slug = str(dist["registries"]["homebrew_tap"]).strip()
+        formula_name = str(brand["identity"]["namespace"]).strip()
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "formula_name": formula_name,
+                        "formula_path": str(args.out),
+                        "version": str(manifest_doc["bundle_version"]),
+                        "tap_slug": tap_slug,
+                        "tap_repo": homebrew_tap_github_repo(tap_slug),
+                        "bytes": len(rendered.encode("utf-8")),
+                    }
+                )
+            )
+        else:
+            print(f"homebrew-formula PASS ({formula_name} {manifest_doc['bundle_version']} -> {args.out})")
+        return 0
+    if args.cmd == "render-user-install":
+        script_out, unit_out = render_user_install(
+            args.manifest,
+            args.out,
+            brand_path=args.brand,
+            dist_path=args.dist,
+        )
+        print(f"render-user-install PASS ({script_out}, {unit_out})")
         return 0
     return 2
 

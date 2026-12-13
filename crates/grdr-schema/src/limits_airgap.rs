@@ -33,6 +33,8 @@ pub(crate) const AIRGAP_KEYS: &[&str] = &[
     "max_meta_json_bytes",
     "default_bundle_expires_days",
     "default_root_expires_days",
+    "max_root_expires_days",
+    "max_ceremony_draft_skew_s",
     "default_freshness_vouch_hours",
     "max_freshness_vouch_hours",
 ];
@@ -61,6 +63,8 @@ pub struct AirgapLimits {
     pub max_meta_json_bytes: u64,
     pub default_bundle_expires_days: u32,
     pub default_root_expires_days: u32,
+    pub max_root_expires_days: u32,
+    pub max_ceremony_draft_skew_s: u64,
     pub default_freshness_vouch_hours: u32,
     pub max_freshness_vouch_hours: u32,
 }
@@ -90,6 +94,8 @@ pub(crate) fn parse_airgap(sections: &SectionMap<'_>) -> Result<AirgapLimits, Li
         max_meta_json_bytes: req_u64(sections, s, "max_meta_json_bytes")?,
         default_bundle_expires_days: req_u32(sections, s, "default_bundle_expires_days")?,
         default_root_expires_days: req_u32(sections, s, "default_root_expires_days")?,
+        max_root_expires_days: req_u32(sections, s, "max_root_expires_days")?,
+        max_ceremony_draft_skew_s: req_u64(sections, s, "max_ceremony_draft_skew_s")?,
         default_freshness_vouch_hours: req_u32(sections, s, "default_freshness_vouch_hours")?,
         max_freshness_vouch_hours: req_u32(sections, s, "max_freshness_vouch_hours")?,
     })
@@ -146,6 +152,14 @@ pub(crate) fn validate_airgap(l: &AirgapLimits) -> Result<(), LimitsError> {
             u64::from(l.default_root_expires_days),
         ),
         (
+            "airgap.max_root_expires_days",
+            u64::from(l.max_root_expires_days),
+        ),
+        (
+            "airgap.max_ceremony_draft_skew_s",
+            l.max_ceremony_draft_skew_s,
+        ),
+        (
             "airgap.default_freshness_vouch_hours",
             u64::from(l.default_freshness_vouch_hours),
         ),
@@ -161,6 +175,12 @@ pub(crate) fn validate_airgap(l: &AirgapLimits) -> Result<(), LimitsError> {
                 reason: "must be > 0".into(),
             });
         }
+    }
+    if l.default_root_expires_days > l.max_root_expires_days {
+        return Err(LimitsError::InvalidBound {
+            key: "airgap.default_root_expires_days".into(),
+            reason: "exceeds airgap.max_root_expires_days".into(),
+        });
     }
     if l.default_freshness_vouch_hours > l.max_freshness_vouch_hours {
         return Err(LimitsError::InvalidBound {
@@ -184,8 +204,20 @@ mod tests {
     #[test]
     fn embedded_airgap_limits_load() {
         let limits = load_embedded_limits().unwrap().airgap;
+        assert!(limits.default_root_expires_days <= limits.max_root_expires_days);
+        assert!(limits.max_ceremony_draft_skew_s > 0);
         assert!(limits.default_freshness_vouch_hours <= limits.max_freshness_vouch_hours);
         assert!(limits.max_part_bytes <= limits.max_reassembled_archive_bytes);
+    }
+
+    #[test]
+    fn default_root_expiry_above_cap_is_rejected() {
+        let src = EMBEDDED_LIMITS_TOML.replace(
+            "default_root_expires_days = 365",
+            "default_root_expires_days = 731",
+        );
+        let err = parse_limits_toml(&src).unwrap_err().to_string();
+        assert!(err.contains("airgap.default_root_expires_days"), "{err}");
     }
 
     #[test]

@@ -102,3 +102,81 @@ fn shim_bounds_enforce_signed_handover_250ms_ack_and_2s_max_ceiling() {
         })
     ));
 }
+
+#[test]
+fn catalogue_aliases_match_canonical_agent_ids_across_core_and_ref() {
+    use grdr_core::policy::evaluate;
+    use grdr_model::{
+        ActionAttempt, ApprovalGrade, ControlPoint, KillSwitchState, Mode, PolicyPack, PolicyRule,
+        RuleMatch,
+    };
+    use grdr_policy_ref::evaluate_ref;
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH);
+    let packs = vec![PolicyPack {
+        id: "conformance.alias".into(),
+        name: "Conformance Alias".into(),
+        description: String::new(),
+        version: "1.0.0".into(),
+        channel: "local".into(),
+        rules: vec![PolicyRule {
+            id: "conf.alias.read".into(),
+            title: "Alias scope".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G2,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/vault/".into()],
+                target_contains: Vec::new(),
+                agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Blocked by alias".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    }];
+
+    for canon in ["gemini-cli", "claude-code", "github-copilot"] {
+        let attempt = ActionAttempt {
+            id: format!("conf-{canon}"),
+            session_id: "sess-conf".into(),
+            device_id: "dev-conf".into(),
+            device_name: "host-conf".into(),
+            agent_name: canon.into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/vault/secret".into(),
+            summary: "/vault/secret".into(),
+            timestamp: now,
+            ..Default::default()
+        };
+        let core_res = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+        let ref_res = evaluate_ref(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+        assert_eq!(core_res.verdict, Verdict::Deny, "core missed {canon}");
+        assert_eq!(ref_res.verdict, Verdict::Deny, "ref missed {canon}");
+    }
+    let other = ActionAttempt {
+        id: "conf-codex".into(),
+        session_id: "sess-conf".into(),
+        device_id: "dev-conf".into(),
+        device_name: "host-conf".into(),
+        agent_name: "codex".into(),
+        action_class: ActionClass::FileRead,
+        control_point: ControlPoint::Hook,
+        target: "/vault/secret".into(),
+        summary: "/vault/secret".into(),
+        timestamp: now,
+        ..Default::default()
+    };
+    assert_eq!(
+        evaluate(&other, &packs, &[], &KillSwitchState::Inactive, now).verdict,
+        Verdict::Allow
+    );
+}

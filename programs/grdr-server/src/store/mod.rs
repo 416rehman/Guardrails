@@ -12,6 +12,7 @@ pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
 mod device_audit;
@@ -28,7 +29,8 @@ mod operator_ceiling;
 mod operator_realm;
 mod overview;
 mod persistence;
-mod policy_ops;
+mod policy_audit;
+pub(crate) mod policy_ops;
 pub mod profile;
 mod query_ir;
 mod receipt_audit;
@@ -37,6 +39,14 @@ mod response_ops;
 mod session_evidence;
 mod session_ops;
 mod state_types;
+pub(crate) mod support_access;
+pub(crate) mod support_access_audit;
+pub(crate) mod support_access_notice;
+pub(crate) mod support_access_ops;
+pub(crate) mod support_access_owner;
+pub(crate) mod support_access_reads;
+pub(crate) mod support_access_store;
+pub(crate) mod support_policy;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 mod surfaces_comply_seed;
@@ -139,9 +149,7 @@ use grdr_core::policy;
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
-use grdr_ports::{ErasureReceipt, LakeManifest, ProfileKind};
-#[cfg(test)]
-use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
+use grdr_ports::ProfileKind;
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
@@ -151,7 +159,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-pub(crate) use operator_realm::OperatorAuditRecord;
+pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
@@ -199,13 +207,24 @@ pub struct AppState {
     pub(crate) vpa: Arc<VpaHooks>,
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
+    pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
     pub kv: kv::DurableKv,
     pub operator_kv: kv::DurableKv,
     pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises support access request quota checks and reservations inside one process.
+    pub(crate) support_request_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises pending support audit flushes inside one process.
+    pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    /// Makes store snapshots fail, to test what callers do when the store refuses a write.
+    #[cfg(test)]
+    pub(crate) fail_persist: Arc<std::sync::atomic::AtomicBool>,
+    /// Makes organisation support audit appends fail, to test narrowing resilience and rollbacks.
+    #[cfg(test)]
+    pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
     pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
@@ -235,6 +254,16 @@ impl AppState {
         backend: StorageBackend,
         seed: SeedMode,
         trust: BackendTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_boot_defaults(profile, backend, seed, trust, None)
+    }
+
+    pub(crate) fn init_with_boot_defaults(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+        defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
     ) -> Result<Self, CodedError> {
         validate_backend_endpoints(profile, &backend, trust)?;
         let policy = backend.transport_policy()?;
@@ -305,10 +334,30 @@ impl AppState {
             .map(EmbeddedStorage::schema_version)
             .transpose()?
             .unwrap_or_default();
+        let defaults = match defaults_override {
+            Some(d) => Arc::new(d),
+            None => Arc::new(defaults_source::load_server_defaults()?),
+        };
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?;
         let mut data = match &storage {
             Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
+        let is_fresh_store =
+            storage.is_none() || (data.surfaces.compliance.is_none() && data.devices.is_empty());
+        data.defaults = Arc::clone(&defaults);
+        if is_fresh_store {
+            data.privacy.identity_mode = defaults_source::identity_mode_from_defaults(&defaults);
+            data.otlp_config.enabled = defaults.config.privacy.otlp_enabled;
+            data.surfaces.first_run.selected_profile =
+                defaults.config.install.recommended_profile.clone();
+        }
         let essentials = policy::essentials_pack();
         let mut signed_essentials = essentials.clone();
         policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
@@ -330,19 +379,13 @@ impl AppState {
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
-        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Embedded operational limits failed to load: {e}"),
-                "Restore contracts/limits.toml.",
-            )
-        })?;
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
             &operator_kv,
             &signing_key,
             limits.server.operator.max_audit_entries,
+            &defaults,
         )?);
         let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
         data.operator_ceiling =
@@ -361,11 +404,18 @@ impl AppState {
         ));
         Ok(Self {
             limits: Arc::new(limits),
+            defaults,
             kv,
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            #[cfg(test)]
+            fail_persist: Arc::default(),
+            #[cfg(test)]
+            fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
             write_gate,
             inner: Arc::new(RwLock::new(data)),
@@ -429,6 +479,14 @@ impl AppState {
     }
 
     pub(super) fn persist_store_snapshot(&self, data: &StoreData) -> Result<(), CodedError> {
+        #[cfg(test)]
+        if self.fail_persist.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "The test store refuses snapshots.",
+                "Clear fail_persist.",
+            ));
+        }
         if let Some(store) = &self.storage {
             store.persist_store_data(data)?;
         }
@@ -445,7 +503,7 @@ impl AppState {
         Ok(())
     }
 
-    pub(in crate::store) fn observe_live_feed(&self, data: &StoreData) {
+    pub(crate) fn observe_live_feed(&self, data: &StoreData) {
         if self.outbox_mode().supports_live_feed() {
             self.feed.observe(self, data);
         }
@@ -470,44 +528,5 @@ impl AppState {
                 timestamp: Timestamp::now(),
             },
         });
-    }
-
-    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, CodedError> {
-        self.storage.as_deref().ok_or_else(|| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("{op} requires disk-backed EmbeddedStorage."),
-                "Initialize server with StorageBackend::Disk.",
-            )
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        self.disk_storage("Lake flush")?.flush_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        self.disk_storage("Lake query")?.query_lake(query)
-    }
-
-    pub(crate) fn erase_lake_session(
-        &self,
-        root_session_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<ErasureReceipt, CodedError> {
-        self.disk_storage("Lake session erasure")?
-            .erase_lake_session(root_session_id, reason, now_ms)
-    }
-
-    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
-        self.disk_storage("Lake manifest")?.lake_manifest()
     }
 }

@@ -3,6 +3,7 @@
 """Manifest, packaging, container, Helm, Terraform, and QA security tests for W5-2."""
 
 import fnmatch
+import inspect
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 
@@ -357,6 +359,16 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
         control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
         self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])
+        uninstall_seq = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrUninstall']", ns)
+        self.assertIsNotNone(uninstall_seq)
+        self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
+        self.assertNotIn("Before", uninstall_seq.attrib)
+        uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        win_cfg = uninstall_manifest["windows"]
+        self.assertEqual(win_cfg["services"], ["grdr-daemon", "grdr-proxy"])
+        self.assertGreater(win_cfg["service_stop_timeout_ms"], 0)
+        self.assertGreater(win_cfg["service_stop_poll_ms"], 0)
+        self.assertLessEqual(win_cfg["service_stop_poll_ms"], win_cfg["service_stop_timeout_ms"])
         ns["util"] = "http://wixtoolset.org/schemas/v4/wxs/util"
         recovery = daemon.find("util:ServiceConfig", ns)
         self.assertEqual(
@@ -1213,6 +1225,370 @@ class DeployManifestTests(unittest.TestCase):
                     expected_ne,
                     f"{ent_path} must declare -systemextension NetworkExtension capabilities",
                 )
+
+    def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import homebrew_cell as hc  # noqa: PLC0415
+
+        manifest = hc.build_test_manifest(
+            "0.4.2",
+            "aarch64-apple-darwin",
+            "aarch64",
+            ROOT / "grdr-0.4.2-aarch64-apple-darwin-user.tar.zst",
+            "a" * 64,
+        )
+        self.assertEqual(manifest["bundle_version"], "0.4.2")
+        arches = {item["arch"]: item for item in manifest["artefacts"]}
+        self.assertEqual(set(arches), {"aarch64", "x86_64"})
+        self.assertEqual(arches["aarch64"]["sha256"], "a" * 64)
+
+        sample_doctor = {
+            "data": {
+                "install_profile": "user",
+                "verdict": "ready",
+                "sections": [
+                    {
+                        "id": "service",
+                        "state": "pass",
+                        "details": {"service_name": "homebrew.mxcl.grdr"},
+                    },
+                    {
+                        "id": "daemon",
+                        "state": "pass",
+                        "summary": "Daemon (pid 42) is reachable over peer-verified User decide and local IPC.",
+                        "details": {"engine": "running", "updater": "running"},
+                    },
+                    {
+                        "id": "updates",
+                        "state": "pass",
+                        "details": {"update_authority": "managed"},
+                    },
+                ],
+            }
+        }
+        hc.validate_doctor_report_for_brew(sample_doctor, "grdr", "homebrew.mxcl.grdr")
+        bad_doctor = json.loads(json.dumps(sample_doctor))
+        bad_doctor["data"]["sections"][2]["details"]["update_authority"] = "self"
+        with self.assertRaises(AssertionError):
+            hc.validate_doctor_report_for_brew(bad_doctor, "grdr", "homebrew.mxcl.grdr")
+
+        seen_cmds: list[tuple[list[str], bool]] = []
+
+        def fake_run_supported(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+            seen_cmds.append((cmd, check))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        self.assertTrue(
+            hc.trust_ephemeral_formula(
+                "416rehman/guardrails/grdr",
+                env={"HOMEBREW_NO_AUTO_UPDATE": "1"},
+                run_fn=fake_run_supported,
+            )
+        )
+        hc.untrust_ephemeral_formula(
+            "416rehman/guardrails/grdr",
+            env={"HOMEBREW_NO_AUTO_UPDATE": "1"},
+            run_fn=fake_run_supported,
+        )
+        self.assertEqual(
+            seen_cmds,
+            [
+                (["brew", "command", "trust"], False),
+                (["brew", "trust", "--formula", "416rehman/guardrails/grdr"], True),
+                (["brew", "untrust", "--formula", "416rehman/guardrails/grdr"], False),
+            ],
+        )
+
+        unsupported_cmds: list[list[str]] = []
+
+        def fake_run_unsupported(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+            unsupported_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "Error: Unknown command: brew trust")
+
+        self.assertFalse(
+            hc.trust_ephemeral_formula("416rehman/guardrails/grdr", run_fn=fake_run_unsupported)
+        )
+        self.assertEqual(unsupported_cmds, [["brew", "command", "trust"]])
+
+        self.assertEqual(
+            hc.launchd_user_targets(501, "homebrew.mxcl.grdr"),
+            ("gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"),
+        )
+
+        probed_targets: list[str] = []
+
+        def fake_launchd_user_fallback(cmd: list[str], *, check: bool = True):
+            del check
+            probed_targets.append(cmd[-1])
+            if cmd[-1].startswith("gui/"):
+                return subprocess.CompletedProcess(cmd, 113, "", "Could not find service")
+            return subprocess.CompletedProcess(cmd, 0, "state = running\n\tpid = 8812\n", "")
+
+        self.assertEqual(
+            hc._wait_launchd_running(
+                "homebrew.mxcl.grdr",
+                timeout_s=1.0,
+                uid=501,
+                run_fn=fake_launchd_user_fallback,
+            ),
+            "8812",
+        )
+        self.assertEqual(
+            probed_targets,
+            ["gui/501/homebrew.mxcl.grdr", "user/501/homebrew.mxcl.grdr"],
+        )
+
+        doctor_cwds: list[object] = []
+        expected_cwd = ROOT / "deploy" / "qa"
+
+        def fake_doctor_ok(cmd: list[str], *, cwd: object = None, check: bool = True):
+            del check
+            doctor_cwds.append(cwd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sample_doctor), "")
+
+        hc._wait_doctor_ready(
+            expected_cwd / "grdr",
+            "grdr",
+            "homebrew.mxcl.grdr",
+            timeout_s=1.0,
+            cwd=expected_cwd,
+            run_fn=fake_doctor_ok,
+        )
+        self.assertEqual(doctor_cwds, [expected_cwd])
+
+        release_yml = (ROOT / ".github/workflows/release.yml").read_text("utf-8")
+        self.assertIn("publish-homebrew-tap:", release_yml)
+        self.assertIn("brew style", release_yml)
+        self.assertIn("brew trust --formula", release_yml)
+        self.assertIn("brew audit --strict --formula", release_yml)
+        self.assertIn("HOMEBREW_TAP_TOKEN", release_yml)
+
+        smoke_yml = (ROOT / ".github/workflows/install-smoke.yml").read_text("utf-8")
+        self.assertIn("homebrew-smoke:", smoke_yml)
+        self.assertIn("aarch64-apple-darwin", smoke_yml)
+        self.assertIn("x86_64-apple-darwin", smoke_yml)
+        self.assertIn("macos-26", smoke_yml)
+        self.assertIn("macos-15-intel", smoke_yml)
+        self.assertIn("python3 -u -I -B deploy/qa/homebrew_cell.py", smoke_yml)
+
+    def test_homebrew_cell_timeout_noninteractive_env_and_fast_archive(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        release_dir = str(ROOT / "deploy" / "release")
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import archive_tools as at  # noqa: PLC0415
+        import component_tools as ct  # noqa: PLC0415
+        import homebrew_cell as hc  # noqa: PLC0415
+
+        self.assertEqual(
+            inspect.signature(hc.pack_local_user_archive).parameters["zstd_level"].default,
+            1,
+        )
+        self.assertEqual(
+            inspect.signature(at.write_reproducible_archive).parameters["zstd_level"].default,
+            19,
+        )
+        for key in (
+            "HOMEBREW_NO_AUTO_UPDATE",
+            "HOMEBREW_NO_INSTALL_CLEANUP",
+            "HOMEBREW_NO_ENV_HINTS",
+            "HOMEBREW_NO_ANALYTICS",
+            "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK",
+            "HOMEBREW_NO_INSTALL_UPGRADE",
+            "CI",
+        ):
+            self.assertEqual(hc.BREW_ENV.get(key), "1")
+
+        seen_run_kwargs: list[dict[str, object]] = []
+
+        def fake_subproc_ok(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_run_kwargs.append(dict(kwargs))
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        with unittest.mock.patch.object(hc.subprocess, "run", side_effect=fake_subproc_ok):
+            proc = hc._run(["brew", "--prefix"], timeout_s=42.0)
+        self.assertEqual(proc.stdout, "ok")
+        self.assertEqual(seen_run_kwargs[0]["stdin"], subprocess.DEVNULL)
+        self.assertEqual(seen_run_kwargs[0]["timeout"], 42.0)
+
+        def fake_subproc_timeout_bytes(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            del kwargs
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=12.5,
+                output=b"partial stdout",
+                stderr=b"partial stderr",
+            )
+
+        with unittest.mock.patch.object(hc.subprocess, "run", side_effect=fake_subproc_timeout_bytes):
+            with self.assertRaises(RuntimeError) as ctx:
+                hc._run(["brew", "install", "416rehman/guardrails/grdr"], timeout_s=12.5)
+        msg = str(ctx.exception)
+        self.assertIn("brew install 416rehman/guardrails/grdr", msg)
+        self.assertIn("12.5", msg)
+        self.assertIn("partial stdout", msg)
+        self.assertIn("partial stderr", msg)
+
+        cfg = ct.load_components_config(ROOT)
+        expected_bins = [
+            ct.component_filename(comp, "macos", cfg)
+            for comp in ct.components_for_os(cfg, "macos", archive="user", scope="workspace")
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            bin_dir = tmp_path / "bin"
+            out_dir = tmp_path / "out"
+            bin_dir.mkdir()
+            out_dir.mkdir()
+            for fname in expected_bins:
+                (bin_dir / fname).write_bytes(b"stub-macho")
+
+            captured_levels: list[int] = []
+
+            def fake_write_archive(
+                archive_path: pathlib.Path,
+                fmt: str,
+                top_dir: str,
+                files: list[tuple[str, pathlib.Path, int]],
+                source_date_epoch: int,
+                *,
+                zstd_level: int = 19,
+            ) -> None:
+                del fmt, top_dir, files, source_date_epoch
+                captured_levels.append(zstd_level)
+                archive_path.write_bytes(f"zstd-{zstd_level}".encode("utf-8"))
+
+            with unittest.mock.patch.object(hc.at, "write_reproducible_archive", side_effect=fake_write_archive):
+                arc_path, arc_sha, bin_names = hc.pack_local_user_archive(
+                    "x86_64-apple-darwin",
+                    "0.4.2",
+                    bin_dir,
+                    out_dir,
+                )
+            self.assertEqual(bin_names, expected_bins)
+            self.assertEqual(captured_levels, [1])
+            self.assertEqual(arc_sha, ct.sha256_file(arc_path))
+
+            brew_prefix = tmp_path / "homebrew"
+            self.assertEqual(
+                hc._brew_install_cmd("416rehman/guardrails/grdr", brew_prefix),
+                ["brew", "install", "416rehman/guardrails/grdr"],
+            )
+            unzstd_bin = brew_prefix / "opt" / "zstd" / "bin" / "unzstd"
+            unzstd_bin.parent.mkdir(parents=True)
+            unzstd_bin.write_bytes(b"stub-unzstd")
+            self.assertEqual(
+                hc._brew_install_cmd("416rehman/guardrails/grdr", brew_prefix),
+                ["brew", "install", "--ignore-dependencies", "416rehman/guardrails/grdr"],
+            )
+
+            pass_calls: list[list[str]] = []
+
+            def fake_brew_test_pass(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+                del env, check
+                pass_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+            hc._run_brew_test_step(
+                "416rehman/guardrails/grdr",
+                brew_prefix,
+                "grdr",
+                "0.4.2",
+                tmp_path / "brew-test-pass",
+                env={"CI": "1"},
+                run_fn=fake_brew_test_pass,
+            )
+            self.assertEqual(pass_calls, [["brew", "test", "416rehman/guardrails/grdr"]])
+
+            fallback_calls: list[tuple[list[str], object]] = []
+
+            def fake_brew_test_outdated_deps(
+                cmd: list[str],
+                *,
+                env: dict[str, str] | None = None,
+                cwd: object = None,
+                check: bool = True,
+            ):
+                del env, check
+                fallback_calls.append((cmd, cwd))
+                if cmd[:2] == ["brew", "test"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "Error: grdr has outdated test dependencies: lz4 xz zstd")
+                if cmd[-1] == "--version":
+                    return subprocess.CompletedProcess(cmd, 0, "grdr 0.4.2\n", "")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    json.dumps({"data": {"schema_version": "grdr.doctor.v1", "install_profile": "user"}}),
+                    "",
+                )
+
+            test_dir = tmp_path / "brew-test-fallback"
+            hc._run_brew_test_step(
+                "416rehman/guardrails/grdr",
+                brew_prefix,
+                "grdr",
+                "0.4.2",
+                test_dir,
+                env={"CI": "1"},
+                run_fn=fake_brew_test_outdated_deps,
+            )
+            expected_cli = str(brew_prefix / "bin" / "grdr")
+            self.assertEqual(
+                fallback_calls,
+                [
+                    (["brew", "test", "416rehman/guardrails/grdr"], None),
+                    ([expected_cli, "--version"], test_dir),
+                    ([expected_cli, "doctor", "--json", "--profile", "user"], test_dir),
+                ],
+            )
+
+            def fake_brew_test_real_failure(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True):
+                del env, check
+                return subprocess.CompletedProcess(cmd, 1, "", "Error: assertion failed in formula test")
+
+            with self.assertRaisesRegex(RuntimeError, "brew test 416rehman/guardrails/grdr"):
+                hc._run_brew_test_step(
+                    "416rehman/guardrails/grdr",
+                    brew_prefix,
+                    "grdr",
+                    "0.4.2",
+                    tmp_path / "brew-test-fail",
+                    env={"CI": "1"},
+                    run_fn=fake_brew_test_real_failure,
+                )
+
+            unzstd_bin.unlink()
+            with self.assertRaisesRegex(RuntimeError, "brew test 416rehman/guardrails/grdr"):
+                hc._run_brew_test_step(
+                    "416rehman/guardrails/grdr",
+                    brew_prefix,
+                    "grdr",
+                    "0.4.2",
+                    tmp_path / "brew-test-no-zstd",
+                    env={"CI": "1"},
+                    run_fn=fake_brew_test_outdated_deps,
+                )
+
+    def test_user_install_templates_and_systemd_containers(self) -> None:
+        install_tpl = (ROOT / "deploy/packaging/user-install/install.sh.in").read_text("utf-8")
+        self.assertTrue(install_tpl.startswith("#!/bin/sh\n"))
+        self.assertIn("verify-artefact", install_tpl)
+        self.assertIn("uninstall", install_tpl)
+
+        unit_tpl = (ROOT / "deploy/packaging/systemd/user/grdr-daemon.service.in").read_text("utf-8")
+        self.assertIn("@PRODUCT_NAME@", unit_tpl)
+        self.assertIn("@DAEMON_BIN@", unit_tpl)
+
+        for distro in ("ubuntu-26.04", "debian-13", "fedora"):
+            cfile = ROOT / f"deploy/qa/containers/systemd-{distro}.Containerfile"
+            txt = cfile.read_text("utf-8")
+            self.assertIn("@sha256:", txt, f"{cfile} must pin base image by digest")
+            self.assertIn("/var/lib/systemd/linger/testuser", txt)
+            self.assertIn("zstd", txt)
 
 
 if __name__ == "__main__":
