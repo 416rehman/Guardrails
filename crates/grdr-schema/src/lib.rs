@@ -21,6 +21,7 @@ mod limits_federation;
 mod limits_hook;
 mod limits_ipc;
 mod limits_keys;
+mod limits_linux_sensor;
 mod limits_local_identity;
 mod limits_model;
 mod limits_parse;
@@ -38,10 +39,12 @@ mod limits_validate;
 mod limits_validate_endpoint;
 mod limits_validate_enrolment;
 mod limits_validate_outbox;
+mod limits_validate_seccheck;
 mod limits_validate_windows;
 pub mod privacy;
 pub mod registry;
 pub mod special_actions;
+pub mod tokens;
 pub mod windows_services;
 
 use std::collections::BTreeMap;
@@ -55,6 +58,10 @@ pub use brand::{
     is_valid_brand_domain, is_valid_brand_namespace, schema_base_uri,
 };
 pub use privacy::{AuditLane, CommitmentClass, ContentKind, DataClass, FiveWayCommitments};
+pub use tokens::{
+    is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
+    max_deployment_id_bytes,
+};
 pub use windows_services::{
     ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
     WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
