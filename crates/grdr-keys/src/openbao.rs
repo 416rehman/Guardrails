@@ -13,7 +13,7 @@ use grdr_ports::{
 };
 
 use crate::cloud::prove_binding;
-use crate::foreign_key;
+use crate::foreign_key_error;
 
 /// Transit key types that authenticate `associated_data`; any other type would silently drop
 /// the organisation and version binding.
@@ -139,7 +139,7 @@ impl<T: TransitTransport> KeyPort for OpenBaoTransit<T> {
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::OpenbaoTransit || wrapped.key_ref != self.key_ref {
-            return Err(foreign_key());
+            return Err(foreign_key_error());
         }
         let body = json!({
             "ciphertext": wrapped.ciphertext,

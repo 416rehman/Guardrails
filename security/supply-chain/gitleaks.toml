@@ -75,3 +75,24 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''^0b8f6a3e-7a43-4d7e-9a43-5a4c3b2a1f10$''']
 paths = ['''^programs/grdr-server/src/rpc_contract_hardening_tests\.rs$''']
+
+# Deterministic test session token fixture in daemon IPC proxy mediation tests' history.
+[[allowlists]]
+description = "deterministic proxy mediation test session token in daemon IPC tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^tok_0123456789abcdef0123456789abcdef$''']
+paths = ['''^programs/grdr-daemon/tests/daemon_ipc_tests\.rs$''']
+
+# Deterministic test session token fixtures in proxy local-control tests' history.
+[[allowlists]]
+description = "deterministic local-control test session tokens in proxy tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = [
+  '''^tok-valid-attribution-12345$''',
+  '''^tok-blank-sid-123456$''',
+]
+paths = ['''^programs/grdr-proxy/src/local_control\.rs$''']
