@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::catalogue_icons::{AGENT_KIND, load_catalogue_harness_icons};
 use crate::loader_extra::{
     ensure_not_symlink, load_optional_cli, load_optional_notifications, load_optional_shortcuts,
     load_translations, opt_str, opt_str_array, opt_table_array, parse_toml_file, req_str,
@@ -33,6 +34,8 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
     let translations = load_translations(&iface.join("strings").join("tr"))?;
     let vocabulary = load_vocabulary(&iface.join("vocabulary.toml"))?;
     let icon_catalog = load_icons(&iface.join("icons.toml"))?;
+    let mut harness_icons = load_catalogue_harness_icons(repo_root)?;
+    harness_icons.extend(icon_catalog.harnesses);
     let presentations = load_presentations(&iface.join("presentation.toml"))?;
     let routes = load_route_tree(&iface, &icon_catalog.icons, &messages)?;
     let cli = load_optional_cli(&iface.join("cli.toml"))?;
@@ -48,7 +51,7 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
         translations,
         vocabulary,
         icons: icon_catalog.icons,
-        harness_icons: icon_catalog.harnesses,
+        harness_icons,
         os_icons: icon_catalog.operating_systems,
         presentations,
         routes,
@@ -56,7 +59,7 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
         shortcuts,
         notifications,
     };
-    validate_bundle(&bundle, repo_root)?;
+    validate_bundle(&bundle)?;
     Ok(bundle)
 }
 
@@ -93,6 +96,9 @@ fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
     let file = "contracts/interface/brand/brand.toml".to_owned();
     let identity = req_table(&doc, "identity", &file)?;
     let tokens = req_table(&doc, "tokens", &file)?;
+    let hosts = req_table(&doc, "hosts", &file)?;
+    let docs_host_tbl = req_table(hosts, "docs", &file)?;
+    let links = req_table(&doc, "links", &file)?;
     Ok(BrandSpec {
         product_name: req_str(identity, "product_name", &file)?,
         short_name: req_str(identity, "short_name", &file)?,
@@ -102,6 +108,9 @@ fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
         surface_dark: req_str(tokens, "surface_dark", &file)?,
         font_sans: req_str(tokens, "font_sans", &file)?,
         font_mono: req_str(tokens, "font_mono", &file)?,
+        docs_host: req_str(docs_host_tbl, "value", &file)?,
+        docs_url: req_str(links, "docs", &file)?,
+        source_url: req_str(links, "source", &file)?,
     })
 }
 
@@ -315,7 +324,7 @@ fn load_icons(path: &Path) -> Result<IconCatalogSpec, GenError> {
             id: req_str(row, "id", &file)?,
             display_name: req_str(row, "display_name", &file)?,
             vendor: opt_str(row, "vendor").unwrap_or_default(),
-            kind: opt_str(row, "kind").unwrap_or_else(|| "coding-agent".to_owned()),
+            kind: harness_kind(row, &file)?,
             aliases: opt_str_array(row, "aliases"),
             simple_icon: opt_str(row, "simple_icon").unwrap_or_default(),
             lucide: req_str(row, "lucide", &file)?,
@@ -341,6 +350,20 @@ fn load_icons(path: &Path) -> Result<IconCatalogSpec, GenError> {
         harnesses,
         operating_systems,
     })
+}
+
+fn harness_kind(row: &BTreeMap<String, TomlValue>, file: &str) -> Result<String, GenError> {
+    let kind = req_str(row, "kind", file)?;
+    if kind == AGENT_KIND {
+        return Err(GenError::Validation {
+            file: file.to_owned(),
+            detail: format!(
+                "harness_icon '{}' is a coding agent: declare it in packs/catalogue/agents instead",
+                opt_str(row, "id").unwrap_or_default()
+            ),
+        });
+    }
+    Ok(kind)
 }
 
 fn load_presentations(path: &Path) -> Result<Vec<PresentationSpec>, GenError> {

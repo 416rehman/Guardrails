@@ -1,31 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import type { OperatorRuntimeConfig } from "@grdr/api";
+import type { ConfigOption, OperatorRuntimeConfig } from "@grdr/api";
 
-export interface EnumSelectOption {
-  value: string;
-  label: string;
-}
-
-export const CAPTURE_LEVEL_OPTIONS: readonly EnumSelectOption[] = [
-  { value: "metadata-only", label: "Metadata only" },
-  { value: "metadata-and-signals", label: "Metadata and signals" },
-];
-
-export const PRIVACY_PROFILE_OPTIONS: readonly EnumSelectOption[] = [
-  { value: "standard", label: "Standard" },
-  { value: "works-council", label: "Works council" },
-];
-
-export const RETENTION_PRESET_OPTIONS: readonly EnumSelectOption[] = [
-  { value: "default", label: "Default" },
-  { value: "eu-ai-act-deployer", label: "EU AI Act deployer" },
-  { value: "pci-dss-4", label: "PCI DSS 4.0" },
-  { value: "hipaa", label: "HIPAA" },
-  { value: "nydfs-500", label: "NYDFS 23 NYCRR 500" },
-  { value: "colorado-adm", label: "Colorado AI Act" },
-  { value: "sox-itgc", label: "SOX ITGC" },
-];
+export type EnumSelectOption = ConfigOption;
 
 export const RELEASE_CHANNEL_OPTIONS: readonly EnumSelectOption[] = [
   { value: "nightly", label: "Nightly" },
@@ -41,24 +18,34 @@ const CAPTURE_RANK: Record<string, number> = {
   "metadata-and-signals": 1,
 };
 
-function labelFrom(options: readonly EnumSelectOption[], value: string): string {
-  return options.find((opt) => opt.value === value)?.label ?? value.replace(/-/g, " ");
+function labelFrom(options: readonly ConfigOption[] | undefined, value: string): string {
+  return options?.find((opt) => opt.value === value)?.label ?? value.replace(/-/g, " ");
 }
 
-export function formatCaptureLevel(value: string): string {
-  return labelFrom(CAPTURE_LEVEL_OPTIONS, value);
+export function selectOptionsWithFallback(
+  options: readonly ConfigOption[] | undefined,
+  currentValue: string,
+): readonly ConfigOption[] {
+  if (options && options.length > 0) {
+    return options;
+  }
+  return currentValue ? [{ value: currentValue, label: labelFrom(undefined, currentValue) }] : [];
 }
 
-export function formatPrivacyProfile(value: string): string {
-  return labelFrom(PRIVACY_PROFILE_OPTIONS, value);
+export function formatCaptureLevel(value: string, options?: readonly ConfigOption[]): string {
+  return labelFrom(options, value);
 }
 
-export function formatRetentionPreset(value: string): string {
-  return labelFrom(RETENTION_PRESET_OPTIONS, value);
+export function formatPrivacyProfile(value: string, options?: readonly ConfigOption[]): string {
+  return labelFrom(options, value);
 }
 
-export function formatReleaseChannel(value: string): string {
-  return labelFrom(RELEASE_CHANNEL_OPTIONS, value);
+export function formatRetentionPreset(value: string, options?: readonly ConfigOption[]): string {
+  return labelFrom(options, value);
+}
+
+export function formatReleaseChannel(value: string, options?: readonly ConfigOption[]): string {
+  return labelFrom(options, value);
 }
 
 export function isRuntimeConfigWidening(

@@ -112,10 +112,17 @@ pub struct SignalPatternCatalog {
 }
 
 impl PathRulePatterns {
-    pub(crate) fn matches(&self, lower_path: &str) -> bool {
+    fn matches(&self, lower_path: &str, segment_contains: bool) -> bool {
+        let contains_hit = self.contains.iter().any(|n| {
+            if segment_contains {
+                grdr_fastpath::contains_segment_icase(lower_path, n)
+            } else {
+                grdr_fastpath::contains_path_pattern(lower_path, n)
+            }
+        });
         if self.exact.iter().any(|p| lower_path == p)
             || self.prefixes.iter().any(|p| lower_path.starts_with(p))
-            || self.contains.iter().any(|n| lower_path.contains(n))
+            || contains_hit
             || ends_with_any_segment(lower_path, &self.segments)
         {
             return true;
@@ -127,6 +134,23 @@ impl PathRulePatterns {
             });
         }
         false
+    }
+
+    /// Adds a pack path: a folder (`dir/`) matches inside it and as the folder itself, a relative
+    /// path matches anywhere in the event path, and a bare file name matches as the last segment.
+    fn push_path(&mut self, raw: &str) {
+        let norm = normalize_pack_path_item(raw);
+        if norm.is_empty() {
+            return;
+        }
+        if let Some(dir) = norm.strip_suffix('/') {
+            push_unique(&mut self.segments, dir.to_owned());
+            push_unique(&mut self.contains, norm);
+        } else if norm.contains('/') {
+            push_unique(&mut self.contains, norm);
+        } else {
+            push_unique(&mut self.segments, norm);
+        }
     }
 
     fn extend_unique_contains(&mut self, items: impl IntoIterator<Item = String>) {
@@ -152,11 +176,13 @@ impl ProtectedPathCatalog {
         let agt = parse_lists_map(agents_yaml)?;
         let sec = parse_lists_map(secrets_yaml)?;
 
-        let mut grdr_control = PathRulePatterns {
-            contains: extract_list(&base, "grdr_control_contains"),
-            ..PathRulePatterns::default()
-        };
-        grdr_control.extend_unique_contains(extract_list(&ess, "grdr_control"));
+        let mut grdr_control = PathRulePatterns::default();
+        for item in extract_list(&base, "grdr_control_contains")
+            .into_iter()
+            .chain(extract_list(&ess, "grdr_control"))
+        {
+            grdr_control.push_path(&item);
+        }
 
         let mut agent_control = PathRulePatterns {
             contains: extract_list(&base, "agent_control_contains"),
@@ -164,22 +190,19 @@ impl ProtectedPathCatalog {
             ..PathRulePatterns::default()
         };
         for item in extract_list(&ess, "agent_control") {
-            let norm = normalize_pack_path_item(&item);
-            if norm.is_empty() {
-                continue;
-            }
-            if norm.contains('/') {
-                push_unique(&mut agent_control.contains, norm);
-            } else {
-                push_unique(&mut agent_control.segments, norm);
-            }
+            agent_control.push_path(&item);
         }
-        for item in extract_list(&agt, "protected_control_paths") {
-            let norm = normalize_pack_path_item(&item);
-            if norm.is_empty() || grdr_control.contains.contains(&norm) {
-                continue;
+        let agent_paths = extract_list(&agt, "protected_control_paths");
+        for item in agent_paths
+            .iter()
+            .chain(&extract_list(&agt, "protected_control_names"))
+        {
+            if !grdr_control
+                .contains
+                .contains(&normalize_pack_path_item(item))
+            {
+                agent_control.push_path(item);
             }
-            push_unique(&mut agent_control.contains, norm);
         }
 
         let mut monitoring_config = PathRulePatterns {
@@ -213,10 +236,13 @@ impl ProtectedPathCatalog {
             }
         }
 
-        let agent_store = PathRulePatterns {
+        let mut agent_store = PathRulePatterns {
             contains: extract_list(&base, "agent_store_contains"),
             ..PathRulePatterns::default()
         };
+        for item in extract_list(&agt, "protected_transcript_paths") {
+            agent_store.push_path(&item);
+        }
         let browser_store = PathRulePatterns {
             contains: extract_list(&base, "browser_store_contains"),
             ..PathRulePatterns::default()
@@ -261,21 +287,22 @@ impl ProtectedPathCatalog {
         let lower = path.replace('\\', "/").to_ascii_lowercase();
         let mut classes = Vec::new();
         let checks = [
-            (ProtectedPathClass::AgentControl, &self.agent_control),
-            (ProtectedPathClass::GrdrControl, &self.grdr_control),
+            (ProtectedPathClass::AgentControl, &self.agent_control, true),
+            (ProtectedPathClass::GrdrControl, &self.grdr_control, true),
             (
                 ProtectedPathClass::MonitoringConfig,
                 &self.monitoring_config,
+                false,
             ),
-            (ProtectedPathClass::CredStore, &self.cred_store),
-            (ProtectedPathClass::PrivateKey, &self.private_key),
-            (ProtectedPathClass::AgentStore, &self.agent_store),
-            (ProtectedPathClass::BrowserStore, &self.browser_store),
-            (ProtectedPathClass::Autorun, &self.autorun),
-            (ProtectedPathClass::SessionTmp, &self.session_tmp),
+            (ProtectedPathClass::CredStore, &self.cred_store, false),
+            (ProtectedPathClass::PrivateKey, &self.private_key, false),
+            (ProtectedPathClass::AgentStore, &self.agent_store, true),
+            (ProtectedPathClass::BrowserStore, &self.browser_store, false),
+            (ProtectedPathClass::Autorun, &self.autorun, false),
+            (ProtectedPathClass::SessionTmp, &self.session_tmp, false),
         ];
-        for (class, rules) in checks {
-            if rules.matches(&lower) {
+        for (class, rules, segment_contains) in checks {
+            if rules.matches(&lower, segment_contains) {
                 classes.push(class);
             }
         }
@@ -416,8 +443,16 @@ fn is_private_key_pattern(norm: &str) -> bool {
 fn ends_with_any_segment(path: &str, segs: &[String]) -> bool {
     segs.iter().any(|seg| {
         path == seg
-            || path
-                .strip_suffix(seg.as_str())
-                .is_some_and(|prefix| prefix.ends_with('/'))
+            || path.strip_suffix(seg.as_str()).is_some_and(|prefix| {
+                let slash_idx = if seg.starts_with('/') {
+                    Some(prefix.len())
+                } else if prefix.ends_with('/') {
+                    prefix.len().checked_sub(1)
+                } else {
+                    None
+                };
+                slash_idx
+                    .is_some_and(|idx| !grdr_fastpath::is_uri_scheme_slash(path.as_bytes(), idx))
+            })
     })
 }

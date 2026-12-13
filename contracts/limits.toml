@@ -235,7 +235,6 @@ erasure_cancel_window_days = 30
 payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90
-structural_default_retention_days = 184
 
 [server.preflight]
 backup_max_age_hours = 24
@@ -687,3 +686,7 @@ attempt_secondary_actions = 256
 artifact_risk_flags = 64
 key_purposes = 32
 server_tls_pins = 4
+
+# Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
+[docs]
+max_site_versions = 6

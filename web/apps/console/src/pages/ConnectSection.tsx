@@ -79,11 +79,30 @@ export function ConnectSection() {
     try {
       const next = await api.getConnectConfig();
       setLoadState({ kind: "ready", config: next });
-      setKeyForm((prev) =>
-        prev.wave === "wave-1" && next.deployment_keys.length > 0
-          ? { ...prev, wave: `wave-${next.deployment_keys.length + 1}` }
-          : prev,
-      );
+      setKeyForm((prev) => {
+        const defaultWave = next.default_key_wave ?? "";
+        const wave =
+          prev.wave ||
+          (next.deployment_keys.length > 0 && defaultWave.startsWith("wave-")
+            ? `wave-${next.deployment_keys.length + 1}`
+            : defaultWave);
+        const profile =
+          prev.profile ||
+          next.default_key_profile ||
+          next.deployment_key_profile_options?.[0]?.value ||
+          "";
+        const maxUses =
+          prev.maxUses ||
+          (next.default_key_max_uses && next.default_key_max_uses > 0
+            ? String(next.default_key_max_uses)
+            : "");
+        const ttlDays =
+          prev.ttlDays ||
+          (next.default_key_ttl_days && next.default_key_ttl_days > 0
+            ? String(next.default_key_ttl_days)
+            : "");
+        return { ...prev, wave, profile, maxUses, ttlDays };
+      });
       setSelectedKeyId((prev) => {
         if (prev && next.deployment_keys.some((k) => k.id === prev)) return prev;
         return next.deployment_keys.find((k) => k.status === "active")?.id ?? "";
@@ -164,12 +183,20 @@ export function ConnectSection() {
   async function handleIssueKey() {
     setIssueState({ kind: "issuing" });
     try {
+      const fallbackMaxUses =
+        loadedConfig?.default_key_max_uses && loadedConfig.default_key_max_uses > 0
+          ? loadedConfig.default_key_max_uses
+          : 1;
+      const fallbackTtlDays =
+        loadedConfig?.default_key_ttl_days && loadedConfig.default_key_ttl_days > 0
+          ? loadedConfig.default_key_ttl_days
+          : 1;
       const res = await api.createDeploymentKey({
         label: keyForm.label,
         wave: keyForm.wave,
         install_profile: keyForm.profile,
-        max_uses: Math.max(1, Number.parseInt(keyForm.maxUses, 10) || 50),
-        ttl_days: Math.max(1, Number.parseInt(keyForm.ttlDays, 10) || 30),
+        max_uses: Math.max(1, Number.parseInt(keyForm.maxUses, 10) || fallbackMaxUses),
+        ttl_days: Math.max(1, Number.parseInt(keyForm.ttlDays, 10) || fallbackTtlDays),
         requires_approval: keyForm.requiresApproval,
         readers: keyForm.readers.split(",").map((r) => r.trim()).filter(Boolean),
       });
@@ -463,6 +490,7 @@ export function ConnectSection() {
 
       <ConnectWaveKeysSection
         keys={config.deployment_keys}
+        profileOptions={config.deployment_key_profile_options ?? []}
         form={keyForm}
         onChangeForm={(patch) => setKeyForm((prev) => ({ ...prev, ...patch }))}
         issuingKey={issuingKey}

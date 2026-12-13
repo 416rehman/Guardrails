@@ -5,10 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use grdr_model::InstallProfile;
-use grdr_model::enrolment::{
-    CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
-};
+#[cfg(test)]
+use grdr_model::enrolment::{CaptureLevel, LOCAL_ORG_ID};
+use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_wire::data_dirs::data_dirs;
 use grdr_wire::limits::EmbeddedLimits;
@@ -61,10 +62,19 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
             SignedEnrolmentRecord::extract_record(raw.as_bytes()).map_err(EnrolCliError::Invalid)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let defaults = grdr_wire::defaults::load_effective_defaults_for_state_dir(Some(dir))
+                .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            let profile =
+                grdr_wire::defaults::parse_install_profile(&defaults.config.install.profile)
+                    .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            let capture_level = grdr_wire::defaults::parse_endpoint_capture_level(
+                &defaults.config.capture.endpoint_level,
+            )
+            .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
             Ok(DeviceLifecycleState::Standalone {
-                profile: InstallProfile::User,
-                capture_level: CaptureLevel::Metadata,
-                local_org_id: LOCAL_ORG_ID.into(),
+                profile,
+                capture_level,
+                local_org_id: defaults.config.install.local_org_id,
                 history_preserved_entries: count_local_audit_entries(dir),
                 updated_at: Timestamp::now(),
             })
@@ -164,5 +174,43 @@ fn io_err(path: &Path, detail: &str) -> EnrolCliError {
     EnrolCliError::Io {
         path: path.display().to_string(),
         detail: detail.to_owned(),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_override_changes_fresh_cli_standalone_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "cli-defaults-override-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("install.toml"),
+            "[install]\nprofile = \"protected\"\nlocal_org_id = \"org_custom_override\"\n[capture]\nendpoint_level = \"structural\"\n",
+        )
+        .expect("write install.toml");
+
+        let state = load_or_init_state(&dir).expect("load state with override");
+        match state {
+            DeviceLifecycleState::Standalone {
+                profile,
+                capture_level,
+                local_org_id,
+                ..
+            } => {
+                assert_eq!(profile, grdr_model::InstallProfile::Protected);
+                assert_eq!(
+                    capture_level,
+                    grdr_model::enrolment::CaptureLevel::Structural
+                );
+                assert_eq!(local_org_id, "org_custom_override");
+            }
+            other => panic!("expected standalone state, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

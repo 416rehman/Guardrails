@@ -18,6 +18,7 @@ mod brand;
 mod catalogue_guard;
 mod child_loop;
 mod cli_args;
+mod cli_startup;
 mod data_dir_lock;
 mod decision;
 mod decision_outcome;
@@ -93,10 +94,9 @@ use crate::child_loop::{
     build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
     supervise_children,
 };
-use crate::cli_args::{
-    Args, DaemonError, has_protected_override, notify_systemd_msg, profiles, resolve_dirs,
-    run_self_test, run_state_reset,
-};
+use crate::cli_args::{Args, DaemonError, notify_systemd_msg, run_self_test, run_state_reset};
+pub(crate) use crate::cli_startup::has_protected_override;
+use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
@@ -116,9 +116,13 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     let res = if let Some(path) = &args.enrol_approver {
-        let (profile, _) = profiles(args.profile);
-        approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
-            .map_err(DaemonError::InitFailed)
+        match resolve_profile(&args) {
+            Ok((profile, _)) => {
+                approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
+                    .map_err(DaemonError::InitFailed)
+            }
+            Err(err) => Err(err),
+        }
     } else if args.self_test {
         run_self_test(&args)
     } else if args.reset_state {
@@ -156,7 +160,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
     install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
 
-    let (install_profile, profile) = profiles(args.profile);
+    let (install_profile, profile) = resolve_profile(args)?;
     if profile == Profile::Protected && has_protected_override(args) {
         return Err(DaemonError::InitFailed(
             "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),

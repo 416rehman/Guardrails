@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
-import type { DeploymentKey } from "@grdr/api";
+import type { ConfigOption, DeploymentKey } from "@grdr/api";
 import { presentDeploymentKeyStatus, presentInstallProfile } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
@@ -37,16 +37,17 @@ export interface WaveKeyForm {
 
 export const DEFAULT_WAVE_KEY_FORM: WaveKeyForm = {
   label: "Finance Pilot",
-  wave: "wave-1",
-  profile: "standard",
-  maxUses: "50",
-  ttlDays: "30",
+  wave: "",
+  profile: "",
+  maxUses: "",
+  ttlDays: "",
   requiresApproval: false,
   readers: "",
 };
 
 interface ConnectWaveKeysSectionProps {
   keys: DeploymentKey[];
+  profileOptions: readonly ConfigOption[];
   form: WaveKeyForm;
   onChangeForm: (patch: Partial<WaveKeyForm>) => void;
   issuingKey: boolean;
@@ -56,6 +57,7 @@ interface ConnectWaveKeysSectionProps {
 
 export function ConnectWaveKeysSection({
   keys,
+  profileOptions,
   form,
   onChangeForm,
   issuingKey,
@@ -84,11 +86,13 @@ export function ConnectWaveKeysSection({
             size="md"
             variant="input"
             value={form.profile}
-            options={[
-              { value: "standard", label: "Standard" },
-              { value: "enforced", label: "Enforced boundary" },
-              { value: "watch", label: "Watch baseline" },
-            ]}
+            options={
+              profileOptions.length > 0
+                ? [...profileOptions]
+                : form.profile
+                  ? [{ value: form.profile, label: form.profile }]
+                  : []
+            }
             onChange={(profile) => onChangeForm({ profile })}
           />
           <TextInput label="Max uses" value={form.maxUses} onChange={(maxUses) => onChangeForm({ maxUses })} />
