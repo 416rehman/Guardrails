@@ -3,7 +3,7 @@
 schema = "grdr.architecture.v1"
 
 [layers]
-0 = ["grdr-proto", "grdr-schema"]
+0 = ["grdr-kit-schema", "grdr-proto", "grdr-schema"]
 1 = [
   "grdr-compat",
   "grdr-core",

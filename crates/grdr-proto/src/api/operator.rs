@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    RevisionMeta, TrustedKeyInfo, backup_drill_status_serde, compat_outcome_kind_serde,
-    config_revision_lifecycle_serde, target_health_status_serde,
+    ConfigSchemaOptions, RevisionMeta, SettingValueSource, TrustedKeyInfo,
+    backup_drill_status_serde, compat_outcome_kind_serde, config_revision_lifecycle_serde,
+    target_health_status_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -227,6 +228,15 @@ pub struct GetOperatorStateResponse {
     pub drills: Vec<BackupDrillRecord>,
     #[prost(message, optional, tag = "8")]
     pub revision: Option<RevisionMeta>,
+    #[prost(message, optional, tag = "9")]
+    #[serde(alias = "config_options")]
+    pub config_options: Option<ConfigSchemaOptions>,
+    #[prost(string, tag = "10")]
+    #[serde(alias = "default_residency_zone")]
+    pub default_residency_zone: String,
+    #[prost(message, repeated, tag = "11")]
+    #[serde(alias = "setting_sources")]
+    pub setting_sources: Vec<SettingValueSource>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

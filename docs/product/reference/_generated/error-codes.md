@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (669 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (679 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -123,6 +123,8 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-CFG-0021` | `grdr` | `programs/grdr/src/egress.rs` |
 | `GRDR-CFG-0030` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
 | `GRDR-CFG-0031` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+| `GRDR-CFG-0040` | `grdr-schema` | `crates/grdr-schema/src/defaults.rs` |
+| `GRDR-CFG-0041` | `grdr-wire` | `crates/grdr-wire/src/defaults.rs` |
 | `GRDR-CLI-0001` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0002` | `grdr` | `programs/grdr/src/mcp_proxy.rs` |
 | `GRDR-CLI-0003` | `grdr` | `programs/grdr/src/runner.rs` |
@@ -185,6 +187,10 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
+| `GRDR-DAEM-0018` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0019` | `grdr-daemon` | `programs/grdr-daemon/src/floor_compiler.rs` |
+| `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
+| `GRDR-DAEM-0021` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -257,6 +263,7 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-ENGINE-0005` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
+| `GRDR-ENGINE-0008` | `grdr-engine` | `programs/grdr-engine/src/reply_fit.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_state.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -322,7 +329,8 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
+| `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
+| `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -383,6 +391,8 @@ Generated automatically from `contracts/codes/registry.toml` (669 registered cod
 | `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KITSCHEMA-0001` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
+| `GRDR-KITSCHEMA-0002` | `grdr-kit-schema` | `crates/grdr-kit-schema/src/lib.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |

@@ -18,7 +18,9 @@ pub struct BrandDisplayStrings {
     pub product_name: String,
     pub short_name: String,
     pub namespace: String,
+    pub macos_daemon_label: String,
     pub macos_agent_label: String,
+    pub linux_systemd_unit_prefix: String,
     pub windows_program_dir: String,
 }
 
@@ -303,8 +305,12 @@ pub fn parse_brand_display_toml(raw: &str) -> Result<BrandDisplayStrings, String
         .ok_or_else(|| "brand manifest missing display.name or identity.product_name".to_owned())?;
     let short = find("identity", "short_name").unwrap_or_else(|| product_name.clone());
     let namespace = find("identity", "namespace").unwrap_or_else(|| "grdr".into());
+    let macos_daemon_label = find("os_identity", "macos_daemon_label")
+        .unwrap_or_else(|| format!("local.{namespace}.daemon"));
     let macos_agent_label = find("os_identity", "macos_agent_label")
         .unwrap_or_else(|| format!("local.{namespace}.agent"));
+    let linux_systemd_unit_prefix =
+        find("os_identity", "linux_systemd_unit_prefix").unwrap_or_else(|| namespace.clone());
     let windows_program_dir =
         find("os_identity", "windows_program_dir").unwrap_or_else(|| product_name.clone());
 
@@ -312,7 +318,9 @@ pub fn parse_brand_display_toml(raw: &str) -> Result<BrandDisplayStrings, String
         product_name,
         short_name: short,
         namespace,
+        macos_daemon_label,
         macos_agent_label,
+        linux_systemd_unit_prefix,
         windows_program_dir,
     })
 }

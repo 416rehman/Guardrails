@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("GRDR-HOOK-0008: {error}");
+            eprintln!("GRDR-HOOK-0009: {error}");
             ExitCode::FAILURE
         }
     }

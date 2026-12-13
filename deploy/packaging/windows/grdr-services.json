@@ -14,46 +14,131 @@
   },
   "services": [
     {
-      "name": "grdr-daemon",
+      "role": "daemon",
+      "var_prefix": "Daemon",
+      "brand_key": "windows_daemon_service",
+      "feature": "Core",
       "display_name": "Guardrails ADR Daemon",
+      "description": "Core endpoint decision broker and sensor coordinator.",
       "binary": "grdr-daemon.exe",
       "args": ["--service", "--profile", "protected"],
-      "account": "NT SERVICE\\grdr-daemon",
+      "msi_args": ["--service", "--profile", "protected", "--data-dir", "\"[DataDir].\""],
+      "account_kind": "local_system",
       "start_type": "auto",
-      "sid_type": "restricted",
-      "outbound_network": false
-    }
-  ],
-  "child_workers": [
+      "started_by": "scm",
+      "sid_type": "unrestricted",
+      "network": "none",
+      "outbound_network": false,
+      "dir_acls": {
+        "DataDir": "generic_all",
+        "StateDir": "generic_all"
+      },
+      "service_dacl": {
+        "allow_system": true,
+        "allow_administrators": true,
+        "allow_service_sid_query": true,
+        "allow_daemon_service_sid": false
+      },
+      "service_control": {
+        "start_on_install": true,
+        "stop": "both",
+        "remove": "uninstall"
+      }
+    },
     {
-      "name": "grdr-engine",
+      "role": "engine",
+      "var_prefix": "Engine",
+      "brand_key": "windows_engine_service",
+      "feature": "Core",
       "display_name": "Guardrails ADR Rule Engine",
+      "description": "Sandboxed endpoint detection and policy rule worker.",
       "binary": "grdr-engine.exe",
       "args": ["--device-id", "local-endpoint"],
-      "transport": "inherited_stdio",
-      "account": "NT SERVICE\\grdr-engine",
+      "msi_args": ["--device-id", "local-endpoint"],
+      "account_kind": "virtual_service",
+      "start_type": "demand",
+      "started_by": "daemon",
       "sid_type": "restricted",
-      "outbound_network": false
+      "network": "none",
+      "outbound_network": false,
+      "dir_acls": {
+        "DataDir": "read",
+        "StateDir": "read"
+      },
+      "service_dacl": {
+        "allow_system": true,
+        "allow_administrators": true,
+        "allow_service_sid_query": false,
+        "allow_daemon_service_sid": true
+      },
+      "service_control": {
+        "start_on_install": false,
+        "stop": "both",
+        "remove": "uninstall"
+      }
     },
     {
-      "name": "grdr-uplink",
+      "role": "uplink",
+      "var_prefix": "Uplink",
+      "brand_key": "windows_uplink_service",
+      "feature": "Core",
       "display_name": "Guardrails ADR Fleet Uplink",
+      "description": "Fleet check-in and signed evidence uploader.",
       "binary": "grdr-uplink.exe",
       "args": ["daemon-worker"],
-      "transport": "inherited_stdio",
-      "account": "NT SERVICE\\grdr-daemon",
+      "msi_args": ["daemon-worker"],
+      "account_kind": "virtual_service",
+      "start_type": "demand",
+      "started_by": "daemon",
       "sid_type": "restricted",
-      "outbound_network": true
+      "network": "outbound_server_and_updates",
+      "outbound_network": true,
+      "dir_acls": {
+        "DataDir": "read",
+        "StateDir": "read"
+      },
+      "service_dacl": {
+        "allow_system": true,
+        "allow_administrators": true,
+        "allow_service_sid_query": false,
+        "allow_daemon_service_sid": true
+      },
+      "service_control": {
+        "start_on_install": false,
+        "stop": "both",
+        "remove": "uninstall"
+      }
     },
     {
-      "name": "grdr-proxy",
+      "role": "proxy",
+      "var_prefix": "Proxy",
+      "brand_key": "windows_proxy_service",
+      "feature": "Proxy",
       "display_name": "Guardrails ADR Local Proxy",
+      "description": "Explicit local LLM and MCP inspection proxy.",
       "binary": "grdr-proxy.exe",
       "args": ["--protected"],
-      "transport": "on_demand",
-      "account": "NT SERVICE\\grdr-proxy",
+      "msi_args": ["--protected"],
+      "account_kind": "virtual_service",
+      "start_type": "demand",
+      "started_by": "daemon",
       "sid_type": "restricted",
-      "outbound_network": true
+      "network": "loopback_and_policy_upstreams",
+      "outbound_network": true,
+      "dir_acls": {
+        "DataDir": "read"
+      },
+      "service_dacl": {
+        "allow_system": true,
+        "allow_administrators": true,
+        "allow_service_sid_query": false,
+        "allow_daemon_service_sid": true
+      },
+      "service_control": {
+        "start_on_install": false,
+        "stop": "both",
+        "remove": "uninstall"
+      }
     }
   ]
 }

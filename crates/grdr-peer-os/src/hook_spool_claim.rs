@@ -9,26 +9,33 @@ use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(unix)]
 use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
     lock_spool_within,
 };
 
 use crate::PeerError;
-#[cfg(not(unix))]
-use crate::fs_open::sync_parent_dir;
-use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink, open_nofollow_dir};
+#[cfg(unix)]
+use crate::fs_open::open_nofollow_dir;
+use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink};
+#[cfg(windows)]
+use crate::hook_spool_claim_win::claim_spool_pinned;
 
 /// Claims `hook-offline-spool.jsonl` (and optional `hook-offline-drops.count`) from `source_dir`
 /// into `state_dir` under the spool lock without following symlinks or reparse points.
 /// On Unix, file operations are pinned to open `O_NOFOLLOW` directory file descriptors via
-/// `openat`, `fstatat`, and `renameat`.
+/// `openat`, `fstatat`, and `renameat`. On Windows, source and destination directories are
+/// pinned without `FILE_SHARE_DELETE`, candidate files are opened exclusively with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` and verified before copying into daemon-owned `.ingest` files
+/// (Protected mode) or relocating via `FileRenameInfo` (User mode).
 pub fn claim_spool_dir_entries(
     source_dir: &Path,
     state_dir: &Path,
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    protected: bool,
 ) -> Result<bool, PeerError> {
     check_no_ancestor_symlinks(source_dir)?;
     check_no_ancestor_symlinks(state_dir)?;
@@ -55,6 +62,7 @@ pub fn claim_spool_dir_entries(
         lock_wait,
         pending_spool_name,
         pending_drops_name,
+        protected,
     )
 }
 
@@ -75,8 +83,10 @@ fn claim_spool_pinned(
     lock_wait: Duration,
     pending_spool_name: &str,
     pending_drops_name: &str,
+    protected: bool,
 ) -> Result<bool, PeerError> {
     use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
+    let _ = protected;
 
     let src_dir = open_nofollow_dir(source_dir)?;
     let dst_dir = open_nofollow_dir(state_dir)?;
@@ -184,72 +194,16 @@ fn claim_spool_pinned(
     Ok(true)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn claim_spool_pinned(
-    source_dir: &Path,
-    state_dir: &Path,
-    lock_wait: Duration,
-    pending_spool_name: &str,
-    pending_drops_name: &str,
+    _source_dir: &Path,
+    _state_dir: &Path,
+    _lock_wait: Duration,
+    _pending_spool_name: &str,
+    _pending_drops_name: &str,
+    _protected: bool,
 ) -> Result<bool, PeerError> {
-    let src_handle = open_nofollow_dir(source_dir)?;
-    let spool = source_dir.join(HOOK_OFFLINE_SPOOL_FILE);
-    match fs::symlink_metadata(&spool) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(PeerError::PathUnsafe(format!(
-                "stat offline hook spool: {err}"
-            )));
-        }
-    }
-    let lock = crate::fs_open::open_nofollow_file(
-        &source_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
-        crate::fs_open::OpenNofollowAccess::ReadWriteCreate,
-        0o600,
-    )?;
-    if !lock_spool_within(&lock, lock_wait)
-        .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
-    {
-        return Ok(false);
-    }
-    check_no_ancestor_symlinks(source_dir)?;
-    let post_meta = src_handle
-        .metadata()
-        .map_err(|e| PeerError::PathUnsafe(format!("stat spool source failed: {e}")))?;
-    if is_reparse_or_symlink(&post_meta) || !post_meta.is_dir() {
-        return Err(PeerError::PathUnsafe(
-            "spool source became a symlink or reparse point".to_string(),
-        ));
-    }
-    match fs::symlink_metadata(&spool) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(PeerError::PathUnsafe(format!(
-                "re-stat offline hook spool: {err}"
-            )));
-        }
-    }
-    let pending_drops = state_dir.join(pending_drops_name);
-    if let Err(err) = fs::remove_file(&pending_drops)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(PeerError::PathUnsafe(format!(
-            "clear stale pending drop count: {err}"
-        )));
-    }
-    let pending_spool = state_dir.join(pending_spool_name);
-    fs::rename(&spool, &pending_spool)
-        .map_err(|e| PeerError::PathUnsafe(format!("claim offline hook spool: {e}")))?;
-    let drops = source_dir.join(HOOK_OFFLINE_DROPS_FILE);
-    if fs::symlink_metadata(&drops).is_ok() {
-        fs::rename(&drops, &pending_drops)
-            .map_err(|e| PeerError::PathUnsafe(format!("claim offline hook drop count: {e}")))?;
-    }
-    if source_dir != state_dir {
-        sync_parent_dir(source_dir)?;
-    }
-    sync_parent_dir(state_dir)?;
-    Ok(true)
+    Err(PeerError::Unverifiable(
+        "pinned spool claim unsupported on this platform".to_string(),
+    ))
 }
