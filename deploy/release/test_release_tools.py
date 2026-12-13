@@ -475,6 +475,35 @@ class ReleaseToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "grdr-fake-helper.exe"):
                 ct.check_component_manifest_drift(wix_paths=[bad_wxs])
 
+            unknown_var_wxs = tmp_path / "Package-unknown-var.wxs"
+            unknown_var_wxs.write_text(
+                orig_wxs.replace("$(var.WindowsWslPluginDll)", "$(var.UnknownWslPluginDll)"),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, re.escape("$(var.UnknownWslPluginDll)")):
+                ct.check_component_manifest_drift(wix_paths=[unknown_var_wxs])
+
+            fake_root = tmp_path / "repo"
+            for rel in (
+                "deploy/release/components.toml",
+                "deploy/packaging/wix/Package.wxs",
+                "deploy/packaging/deb/nfpm.yaml",
+                "deploy/packaging/deb/nfpm-server.yaml",
+                "deploy/packaging/rpm/nfpm.yaml",
+                "deploy/packaging/rpm/nfpm-server.yaml",
+                "deploy/packaging/windows/grdr-services.json",
+            ):
+                dst = fake_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
+            self.assertIn("grdr-wsl.dll", ct.check_component_manifest_drift(root=fake_root))
+            svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
+            svc_doc = json.loads(svc_path.read_text("utf-8"))
+            svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"
+            svc_path.write_text(json.dumps(svc_doc), "utf-8")
+            with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
+                ct.check_component_manifest_drift(root=fake_root)
+
     def test_sbom_merges_out_of_workspace_manifest_packages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
