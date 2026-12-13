@@ -38,7 +38,6 @@ use crate::doctor::model::{
     DoctorProbeOptions, DoctorReport, DoctorSectionReport, DoctorSectionState, EnrolmentLoadResult,
     NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
 };
-use crate::doctor::probes_core::SystemDaemonProbe;
 use crate::doctor::probes_enrolment::SystemServerTlsProbe;
 use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor_report_json};
 use crate::doctor::service_probe::SystemServiceProbe;
