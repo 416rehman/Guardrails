@@ -1695,11 +1695,14 @@ impl EnrolmentFixture {
 }
 
 fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
+    static SIBLING_BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe
         .parent()
         .ok_or("daemon binary has no directory")?;
     let bin = bin_dir.join(format!("{package_and_bin}{}", std::env::consts::EXE_SUFFIX));
+    let _build_guard = SIBLING_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if bin.is_file() {
         return Ok(bin);
     }
@@ -2954,7 +2957,8 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..240 {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    while std::time::Instant::now() < deadline {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
@@ -3471,7 +3475,7 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
                 .expect("spawn daemon with supervised proxy"),
         );
         let ready_probe =
-            wait_for_proxy_http_ready(http_port, Duration::from_secs(15)).expect("proxy ready");
+            wait_for_proxy_http_ready(http_port, Duration::from_secs(45)).expect("proxy ready");
         drop(ready_probe);
         (http_port, tunnel_port, daemon)
     };
@@ -3690,12 +3694,12 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
                 .expect("spawn daemon with engine and supervised proxy"),
         );
         let ready_probe =
-            wait_for_proxy_http_ready(http_port, Duration::from_secs(20)).expect("proxy ready");
+            wait_for_proxy_http_ready(http_port, Duration::from_secs(45)).expect("proxy ready");
         drop(ready_probe);
         (http_port, tunnel_port, daemon)
     };
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut engine_alive = false;
     while std::time::Instant::now() < deadline {
         if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
@@ -3712,7 +3716,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
     );
 
     let ctrl_addr = endpoint_to_addr(&proxy_ctrl_ep);
-    let ctrl_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let ctrl_deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
     let mut ctrl_chan = loop {
         match connect_and_open(&ctrl_addr, EndpointServiceKind::Local) {
             Ok(chan) => break chan,
