@@ -533,7 +533,7 @@ mod tests {
             control_point: WireControlPoint::Sensor as i32,
             ..request("loss-3", WireActionClass::Exec, "ls -la")
         };
-        let person = state.decide_sensor_request(&sensor).unwrap();
+        let person = state.decide_sensor_request(&sensor, None).unwrap();
         assert_eq!(
             (person.verdict, person.rule_id.as_str()),
             (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW"),
