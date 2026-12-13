@@ -36,8 +36,7 @@ pub(crate) fn record_receipt_side_effects(
     receipt: &DecisionReceipt,
     now: Timestamp,
 ) {
-    let packs = guard.org_packs_mut(org_id);
-    bump_rule_counters(packs, receipt);
+    bump_rule_counters(guard, org_id, receipt);
 
     if receipt.verdict == Verdict::StepUp {
         let (rule_title, required_grade) =
@@ -95,19 +94,28 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
     keep_within_budgets(&mut guard.audit);
 }
 
-pub(crate) fn bump_rule_counters(packs: &mut [PolicyPack], receipt: &DecisionReceipt) {
+pub(crate) fn bump_rule_counters(guard: &mut StoreData, org_id: &str, receipt: &DecisionReceipt) {
     let Some(rule_id) = &receipt.rule_id else {
         return;
     };
-    for pack in packs {
-        if let Some(rule) = pack.rules.iter_mut().find(|r| &r.id == rule_id) {
-            rule.hits = rule.hits.saturating_add(1);
-            if receipt.verdict == Verdict::StepUp {
-                rule.would_ask_hits = rule.would_ask_hits.saturating_add(1);
-            } else if receipt.verdict == Verdict::Deny {
-                rule.would_block_hits = rule.would_block_hits.saturating_add(1);
-            }
-        }
+    let rule_exists = guard
+        .packs_for(org_id)
+        .iter()
+        .any(|pack| pack.rules.iter().any(|rule| &rule.id == rule_id));
+    if !rule_exists {
+        return;
+    }
+    let counters = guard
+        .rule_hits_by_org
+        .entry(org_id.to_owned())
+        .or_default()
+        .entry(rule_id.clone())
+        .or_default();
+    counters.hits = counters.hits.saturating_add(1);
+    if receipt.verdict == Verdict::StepUp {
+        counters.would_ask_hits = counters.would_ask_hits.saturating_add(1);
+    } else if receipt.verdict == Verdict::Deny {
+        counters.would_block_hits = counters.would_block_hits.saturating_add(1);
     }
 }
 

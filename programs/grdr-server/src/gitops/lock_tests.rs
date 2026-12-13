@@ -600,3 +600,130 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     );
     assert_eq!(reason(&bi_chal_body), "STEP_UP_KEY_NOT_REGISTERED");
 }
+
+#[tokio::test]
+async fn operator_reconcile_and_edit_anyway_override_org_packs_and_receipt_orgs() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-beta-ops".into(), "org-beta".into());
+    }
+    state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-beta-ops".into()),
+            device_id: Some("dev-beta-ops".into()),
+            device_name: Some("beta-host".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::FileRead,
+            control_point: None,
+            target: "/Users/beta/.ssh/id_rsa".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    {
+        let mut guard = state.inner.write().await;
+        assert!(guard.packs_by_org.is_empty());
+        let mut custom = guard.packs[0].clone();
+        custom.id = "pack-beta-stale".into();
+        custom.rules.clear();
+        guard.org_packs_mut("org-beta").push(custom);
+    }
+
+    let (app, op_app) = both_apps(state.clone());
+    let (st_bind, bound) = send_req(
+        &op_app,
+        "PUT",
+        "/v1/gitops-binding",
+        "op-alice",
+        Some(&idem("bind-ops")),
+        Some(git_binding_body()),
+    )
+    .await;
+    assert_eq!(st_bind, StatusCode::OK, "{bound}");
+
+    let (st_export, mut exported) =
+        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    assert_eq!(st_export, StatusCode::OK, "{exported}");
+    let mut bundle: GitopsBundle = serde_json::from_value(exported.clone()).unwrap();
+    let mut extra_pack = bundle.packs[0].clone();
+    extra_pack.id = "pack-gitops-reconciled".into();
+    extra_pack.name = "Reconciled Extra".into();
+    let mut extra_rule = bundle.packs[0].rules[0].clone();
+    extra_rule.id = "custom.gitops.reconciled".into();
+    extra_rule.title = "GitOps Reconciled Watch".into();
+    extra_rule.locked = false;
+    extra_rule.mode = grdr_model::Mode::Watch;
+    extra_pack.rules = vec![extra_rule];
+    bundle.packs.push(extra_pack);
+    exported = serde_json::to_value(&bundle).unwrap();
+
+    let (st_rec, rec) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some(&idem("rec-ops")),
+        Some(json!({ "bundle": ci_signed(&exported, 1) })),
+    )
+    .await;
+    assert_eq!(st_rec, StatusCode::OK, "{rec}");
+    {
+        let guard = state.inner.read().await;
+        assert!(guard.packs_by_org.is_empty());
+        assert!(
+            guard
+                .packs_for("org-beta")
+                .iter()
+                .any(|p| p.id == "pack-gitops-reconciled"),
+            "GitOps reconcile must take effect in org-beta despite prior receipts or overrides"
+        );
+    }
+
+    {
+        let mut guard = state.inner.write().await;
+        let _ = guard.org_packs_mut("org-beta");
+    }
+    let (st_ea, requested) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some(&idem("ea-ops")),
+        Some(json!({
+            "reason": "emergency break-glass across orgs",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "watch"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_ea, StatusCode::OK, "{requested}");
+    let op_id = requested["operation"]["id"].as_str().unwrap().to_owned();
+    let hash = requested["operation"]["diffHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        prove(&op_app, "op-alice", "op-alice", &op_id, &hash)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (st_bob, bob) = prove(&op_app, "op-bob", "op-bob", &op_id, &hash).await;
+    assert_eq!(st_bob, StatusCode::OK, "{bob}");
+    let guard = state.inner.read().await;
+    assert!(guard.packs_by_org.is_empty());
+    let beta_mode = guard
+        .packs_for("org-beta")
+        .iter()
+        .flat_map(|p| &p.rules)
+        .find(|r| r.id == "essentials.credential-stores")
+        .map(|r| r.mode);
+    assert_eq!(beta_mode, Some(grdr_model::Mode::Watch));
+}

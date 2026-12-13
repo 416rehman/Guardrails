@@ -27,8 +27,7 @@ impl PostgresRelationalStore {
         ctx: &SingleCtx,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
-        (audit_namespace, audit_key): (&str, &str),
-        audit_json: &str,
+        kv_entries: &[(&str, &str, &str)],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         let org = ctx.organisation_id().as_str();
@@ -48,12 +47,9 @@ impl PostgresRelationalStore {
             if let Some(finding) = finding {
                 stmts.extend(crate::repos_core::wire_finding_statements(org, finding)?);
             }
-            stmts.push(crate::repos_kv::wire_put_kv(
-                org,
-                audit_namespace,
-                audit_key,
-                audit_json,
-            ));
+            for &(ns, key, val) in kv_entries {
+                stmts.push(crate::repos_kv::wire_put_kv(org, ns, key, val));
+            }
             self.execute_wire_statements(&rls, &stmts)?;
             return Ok(());
         }
@@ -74,7 +70,9 @@ impl PostgresRelationalStore {
         if let Some(finding) = finding {
             crate::repos_core::write_finding(&tx, org, finding)?;
         }
-        crate::repos_kv::write_kv(&tx, org, audit_namespace, audit_key, audit_json)?;
+        for &(ns, key, val) in kv_entries {
+            crate::repos_kv::write_kv(&tx, org, ns, key, val)?;
+        }
         tx.commit().map_err(pg_sql_err)
     }
 }

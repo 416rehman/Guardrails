@@ -364,19 +364,100 @@ async fn stale_if_match_is_refused_and_validate_only_is_refused_unchecked() {
 #[tokio::test]
 async fn sensitive_reads_append_audit_access_naming_the_principal() {
     let (state, app) = app();
-    state
-        .inner
-        .write()
-        .await
-        .user_directory
-        .push(crate::store::users::DirectoryUserRecord {
-            id: "usr_contract".into(),
-            display_name: "Contract User".into(),
-            email: "contract@alpha.example".into(),
-            department: "Platform".into(),
-            idp_source: "scim".into(),
-            pseudonym_id: "prn_contract".into(),
+    {
+        let now = jiff::Timestamp::now();
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-contract-alpha".into(), ALPHA_TENANT.into());
+        guard.devices.push(grdr_model::Device {
+            id: "dev-contract-alpha".into(),
+            hostname: "alpha-contract-ws".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            install_profile: grdr_model::InstallProfile::Protected,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: Vec::new(),
+            artifacts: Vec::new(),
+            mcp_servers: Vec::new(),
+            user_id: Some("usr_contract".into()),
+            user_display: Some("Contract User".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
         });
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-contract-beta".into(), "org-beta".into());
+        guard.devices.push(grdr_model::Device {
+            id: "dev-contract-beta".into(),
+            hostname: "beta-contract-ws".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            install_profile: grdr_model::InstallProfile::Protected,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: Vec::new(),
+            artifacts: Vec::new(),
+            mcp_servers: Vec::new(),
+            user_id: Some("usr_beta_only".into()),
+            user_display: Some("Beta Only User".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
+        guard.findings.push(grdr_model::Finding {
+            id: "fnd-beta-contract".into(),
+            session_id: "sess-beta-contract".into(),
+            device_id: "dev-contract-beta".into(),
+            device_name: "beta-contract-ws".into(),
+            agent_name: "claude-code".into(),
+            class: grdr_model::FindingClass::PolicyViolation,
+            finding_class_other: None,
+            severity: grdr_model::FindingSeverity::High,
+            lifecycle: grdr_model::FindingLifecycle::Open,
+            rule_id: None,
+            title: "Beta finding".into(),
+            summary: "Beta finding".into(),
+            target: "/tmp/beta".into(),
+            detected_at: now,
+        });
+        guard
+            .user_directory
+            .push(crate::store::users::DirectoryUserRecord {
+                id: "usr_contract".into(),
+                display_name: "Contract User".into(),
+                email: "contract@alpha.example".into(),
+                department: "Platform".into(),
+                idp_source: "scim".into(),
+                pseudonym_id: "prn_contract".into(),
+            });
+        guard
+            .user_directory
+            .push(crate::store::users::DirectoryUserRecord {
+                id: "usr_beta_only".into(),
+                display_name: "Beta Only User".into(),
+                email: "beta@beta.example".into(),
+                department: "Sec".into(),
+                idp_source: "scim".into(),
+                pseudonym_id: "prn_beta_only".into(),
+            });
+        guard
+            .user_directory
+            .push(crate::store::users::DirectoryUserRecord {
+                id: "usr_unassigned".into(),
+                display_name: "Unassigned User".into(),
+                email: "unassigned@default.example".into(),
+                department: "Ops".into(),
+                idp_source: "scim".into(),
+                pseudonym_id: "prn_unassigned".into(),
+            });
+    }
     assert!(access_records(&state, ALPHA_TENANT).is_empty());
 
     let listed = call(
@@ -443,6 +524,58 @@ async fn sensitive_reads_append_audit_access_naming_the_principal() {
         access_records(&state, ALPHA_TENANT).len(),
         2,
         "a read of class READ adds no access record"
+    );
+
+    let alpha_ids: Vec<&str> = listed.body["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|u| u["id"].as_str())
+        .collect();
+    assert_eq!(alpha_ids, vec!["usr_contract"]);
+
+    let beta_list = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(beta_list.status, StatusCode::OK, "{}", beta_list.body);
+    let beta_ids: Vec<&str> = beta_list.body["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|u| u["id"].as_str())
+        .collect();
+    assert_eq!(
+        beta_ids,
+        vec!["usr_beta_only"],
+        "BETA_TOK ListUsers must exclude ALPHA_TENANT and unassigned users: {}",
+        beta_list.body
+    );
+
+    for foreign_id in ["usr_contract", "prn_contract", "usr_unassigned"] {
+        let beta_get = call(
+            &app,
+            BETA_TOK,
+            "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
+            json!({ "id": foreign_id }),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            beta_get.status,
+            StatusCode::NOT_FOUND,
+            "BETA_TOK GetUser({foreign_id}) must return NOT_FOUND: {}",
+            beta_get.body
+        );
+    }
+    assert_eq!(
+        access_records(&state, "org-beta").len(),
+        1,
+        "refused cross-tenant GetUser must not write access audit"
     );
 }
 
@@ -1166,6 +1299,101 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         Some("KILL_STATE_INACTIVE")
     );
 
+    let beta_wildcard_freeze = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        serde_json::to_value(SetKillSwitchRequest {
+            action: KillAction::Freeze as i32,
+            scope: KillScope::Organisation as i32,
+            target_id: "*".into(),
+            reason: "fleet-wide org-beta containment".into(),
+            duration_minutes: None,
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        beta_wildcard_freeze.status,
+        StatusCode::OK,
+        "KillScope::Organisation with target_id `*` must succeed: {}",
+        beta_wildcard_freeze.body
+    );
+    assert_eq!(
+        beta_wildcard_freeze.body["killSwitch"]["targetId"].as_str(),
+        Some("*")
+    );
+    assert_eq!(
+        beta_wildcard_freeze.body["killSwitch"]["state"].as_str(),
+        Some("KILL_STATE_FROZEN")
+    );
+
+    let beta_foreign_org = call(
+        &app,
+        BETA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        serde_json::to_value(SetKillSwitchRequest {
+            action: KillAction::Freeze as i32,
+            scope: KillScope::Organisation as i32,
+            target_id: ALPHA_TENANT.into(),
+            reason: "foreign org probe".into(),
+            duration_minutes: None,
+        })
+        .unwrap(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        beta_foreign_org.status,
+        StatusCode::NOT_FOUND,
+        "KillScope::Organisation targeting a foreign org must fail: {}",
+        beta_foreign_org.body
+    );
+
+    let beta_rest_req = Request::builder()
+        .method(axum::http::Method::PUT)
+        .uri("/v1/kill-switch")
+        .header(header::AUTHORIZATION, format!("Bearer {BETA_TOK}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "idem-beta-wildcard-release")
+        .body(Body::from(
+            json!({
+                "action": "release",
+                "scope": "organisation",
+                "targetId": "*",
+                "reason": "resume org-beta"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let beta_rest_resp = app.clone().oneshot(beta_rest_req).await.unwrap();
+    let beta_rest_status = beta_rest_resp.status();
+    let beta_rest_bytes = axum::body::to_bytes(beta_rest_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let beta_rest_release: Value = serde_json::from_slice(&beta_rest_bytes).unwrap_or(Value::Null);
+    assert_eq!(beta_rest_status, StatusCode::OK, "{beta_rest_release}");
+    assert_eq!(
+        beta_rest_release["killSwitch"]["state"].as_str(),
+        Some("KILL_STATE_INACTIVE")
+    );
+
+    let alpha_ks_still = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        alpha_ks_still.body["killSwitch"]["targetId"].as_str(),
+        Some("sess-alpha-neg-1"),
+        "org-beta wildcard freeze/release must leave ALPHA_TENANT kill switch intact"
+    );
+
     // Verify per-org isolation across packs, integrations, grants, and kill switch in StoreData.
     {
         let data = state.inner.read().await;
@@ -1497,6 +1725,106 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await
         .expect("ingest_batch");
     assert_eq!(ingested.accepted, 1);
+
+    // 4b. An org-alpha device carrying a session_id owned by org-beta cannot inject into org-beta
+    // or pollute org-beta rule hit counters / packs_by_org / org-alpha approvals.
+    let (beta_rule_id, beta_approvals_before, alpha_approvals_before, beta_hits_before) = {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .session_orgs
+            .insert("sess-beta-shared-neg".into(), "org-beta".into());
+        let rid = guard
+            .packs_for("org-beta")
+            .iter()
+            .flat_map(|p| &p.rules)
+            .find(|r| r.id == "essentials.credential-stores")
+            .or_else(|| {
+                guard
+                    .packs_for("org-beta")
+                    .iter()
+                    .flat_map(|p| &p.rules)
+                    .next()
+            })
+            .map(|r| r.id.clone())
+            .expect("rule id");
+        let beta_hits = guard
+            .rule_hits_by_org
+            .get("org-beta")
+            .and_then(|m| m.get(&rid))
+            .map_or(0, |c| c.hits);
+        let beta_apps = guard
+            .approvals
+            .iter()
+            .filter(|a| a.session_id == "sess-beta-shared-neg")
+            .count();
+        (rid, beta_apps, guard.approvals.len(), beta_hits)
+    };
+    let mut forged_session_receipt = DecisionReceipt {
+        receipt_id: "rcpt-alpha-forged-beta-sess".into(),
+        attempt_id: "att-alpha-forged-beta-sess".into(),
+        session_id: "sess-beta-shared-neg".into(),
+        device_id: ep.id.clone(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::FileRead,
+        control_point: ControlPoint::Hook,
+        target: "/Users/alpha/.ssh/id_rsa".into(),
+        verdict: Verdict::StepUp,
+        would_be: None,
+        rule_id: Some(beta_rule_id.clone()),
+        pack_id: Some("pack-essentials-slice0".into()),
+        mode_applied: Some(Mode::Ask),
+        grant_id: None,
+        reason: "Cross-org probe".into(),
+        next_step: "Blocked".into(),
+        receipt_digest: "dig-forged-beta-sess".into(),
+        decided_at: jiff::Timestamp::now(),
+        key_id: None,
+        signature: None,
+        signature_verified: None,
+    };
+    next_ep
+        .key
+        .sign_receipt(&mut forged_session_receipt)
+        .expect("sign forged receipt");
+    let forged_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
+    let forged_err = state
+        .ingest_batch(
+            &forged_req,
+            BatchEventsInput {
+                device_id: ep.id.clone(),
+                attempts: Vec::new(),
+                receipts: vec![forged_session_receipt],
+            },
+        )
+        .await
+        .expect_err("org-alpha device must not ingest into org-beta owned session");
+    assert_eq!(
+        forged_err.code,
+        crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    );
+    {
+        let guard = state.inner.read().await;
+        assert!(
+            !guard.packs_by_org.contains_key("org-beta"),
+            "rejected shared session ingest must not fork org-beta packs_by_org"
+        );
+        let beta_hits_after = guard
+            .rule_hits_by_org
+            .get("org-beta")
+            .and_then(|m| m.get(&beta_rule_id))
+            .map_or(0, |c| c.hits);
+        assert_eq!(beta_hits_after, beta_hits_before);
+        assert_eq!(guard.approvals.len(), alpha_approvals_before);
+        assert_eq!(
+            guard
+                .approvals
+                .iter()
+                .filter(|a| a.session_id == "sess-beta-shared-neg")
+                .count(),
+            beta_approvals_before
+        );
+    }
 
     // 5. Device admin: neither DEFAULT_TENANT nor BETA_TOK may revoke or reset re-enrolment for
     // org-alpha's bound device; org-alpha's own Console admin succeeds and stamps org-alpha.

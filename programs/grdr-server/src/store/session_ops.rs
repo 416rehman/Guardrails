@@ -127,6 +127,28 @@ impl AppState {
             {
                 return Err(forbidden("Ingest device ID does not match the credential."));
             }
+            let foreign_session = batch
+                .attempts
+                .iter()
+                .map(|attempt| attempt.session_id.as_str())
+                .chain(
+                    batch
+                        .receipts
+                        .iter()
+                        .map(|receipt| receipt.session_id.as_str()),
+                )
+                .any(|sid| {
+                    guard
+                        .respond
+                        .session_orgs
+                        .get(sid)
+                        .is_some_and(|owner| owner != org_id.as_str())
+                });
+            if foreign_session {
+                return Err(forbidden(
+                    "Ingest session ID belongs to a different organisation.",
+                ));
+            }
             let mut staged = guard.clone();
             let mut staged_dedup = self.load_receipt_dedup(device_id)?;
             let raw_attempts = std::mem::take(&mut batch.attempts);
@@ -259,14 +281,10 @@ impl AppState {
                     *grant = updated;
                 }
             }
-            let batch_org = staged.org_for_device(device_id).to_owned();
             for receipt in &batch.receipts {
                 let findings_before = staged.findings.len();
                 let rec_org = staged
-                    .respond
-                    .session_orgs
-                    .get(&receipt.session_id)
-                    .map_or(batch_org.as_str(), String::as_str)
+                    .org_for_record(&receipt.session_id, device_id)
                     .to_owned();
                 record_receipt_side_effects(&mut staged, &rec_org, &device_name, receipt, now);
                 if staged.findings.len() > findings_before {

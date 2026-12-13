@@ -47,6 +47,14 @@ pub struct RetainedHorizons {
     pub unassigned: RetainedHorizon,
 }
 
+/// Per-organisation runtime rule hit counters stored outside signed policy packs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleHitCounters {
+    pub hits: u64,
+    pub would_ask_hits: u64,
+    pub would_block_hits: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreData {
     pub packs: Vec<PolicyPack>,
@@ -62,6 +70,8 @@ pub struct StoreData {
     pub integrations_by_org: BTreeMap<String, Vec<IntegrationEntry>>,
     #[serde(default)]
     pub packs_by_org: BTreeMap<String, Vec<PolicyPack>>,
+    #[serde(default)]
+    pub rule_hits_by_org: BTreeMap<String, BTreeMap<String, RuleHitCounters>>,
     #[serde(default)]
     pub otlp_config: OtlpFanoutConfig,
     #[serde(default)]
@@ -164,10 +174,63 @@ impl StoreData {
             .map_or(self.packs.as_slice(), Vec::as_slice)
     }
 
+    /// Effective policy packs for `org_id` with per-organisation runtime rule hit counters overlaid.
+    pub fn packs_with_hits_for(&self, org_id: &str) -> Vec<PolicyPack> {
+        let mut packs = self.packs_for(org_id).to_vec();
+        let Some(org_hits) = self.rule_hits_by_org.get(org_id) else {
+            return packs;
+        };
+        for pack in &mut packs {
+            for rule in &mut pack.rules {
+                if let Some(counters) = org_hits.get(&rule.id) {
+                    rule.hits = rule.hits.saturating_add(counters.hits);
+                    rule.would_ask_hits =
+                        rule.would_ask_hits.saturating_add(counters.would_ask_hits);
+                    rule.would_block_hits = rule
+                        .would_block_hits
+                        .saturating_add(counters.would_block_hits);
+                }
+            }
+        }
+        packs
+    }
+
     /// Ensures an isolated per-organisation copy of policy packs before mutating.
     pub fn org_packs_mut(&mut self, org_id: &str) -> &mut Vec<PolicyPack> {
         let base = self.packs.clone();
         self.packs_by_org.entry(org_id.to_owned()).or_insert(base)
+    }
+
+    pub fn prune_rule_hits_for(&mut self, org_id: &str, rule_id: &str) {
+        let Some(org_hits) = self.rule_hits_by_org.get_mut(org_id) else {
+            return;
+        };
+        org_hits.remove(rule_id);
+        if org_hits.is_empty() {
+            self.rule_hits_by_org.remove(org_id);
+        }
+    }
+
+    pub fn prune_stale_rule_hits_for(&mut self, org_id: &str) {
+        let active_ids: std::collections::BTreeSet<String> = self
+            .packs_for(org_id)
+            .iter()
+            .flat_map(|pack| pack.rules.iter().map(|rule| rule.id.clone()))
+            .collect();
+        let Some(org_hits) = self.rule_hits_by_org.get_mut(org_id) else {
+            return;
+        };
+        org_hits.retain(|rule_id, _| active_ids.contains(rule_id));
+        if org_hits.is_empty() {
+            self.rule_hits_by_org.remove(org_id);
+        }
+    }
+
+    pub fn prune_all_stale_rule_hits(&mut self) {
+        let org_ids: Vec<String> = self.rule_hits_by_org.keys().cloned().collect();
+        for org_id in org_ids {
+            self.prune_stale_rule_hits_for(&org_id);
+        }
     }
 
     /// The tenant's compliance settings narrowed by the operator ceiling.
@@ -204,6 +267,7 @@ impl Default for StoreData {
             integrations: Vec::new(),
             integrations_by_org: BTreeMap::new(),
             packs_by_org: BTreeMap::new(),
+            rule_hits_by_org: BTreeMap::new(),
             otlp_config: OtlpFanoutConfig::default(),
             browser_policies: Vec::new(),
             devices: Vec::new(),

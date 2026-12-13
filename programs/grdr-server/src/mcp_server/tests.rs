@@ -1013,7 +1013,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
         .mint_test_token(
             "org-2",
             "analyst2",
-            "mcp:read mcp:api-read activity:read",
+            "mcp:read mcp:api-read activity:read users:read",
             MCP_AUDIENCE,
             TOKEN_TTL_SECS,
         )
@@ -1137,6 +1137,54 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
         assert!(org2_audit.iter().any(|e| e.target == "ListSessions"));
         assert!(org2_audit.iter().any(|e| e.target == "GetSession"));
     }
+
+    let (_, _, org2_list_users) = mcp_rpc(
+        &app,
+        &org2_api,
+        "tools/call",
+        json!({ "name": "list_users", "arguments": {} }),
+    )
+    .await;
+    let org2_users_txt = org2_list_users.to_string();
+    assert!(org2_users_txt.contains("usr_org2"), "{org2_list_users}");
+    assert!(
+        !org2_users_txt.contains("usr_org1"),
+        "org-2 MCP list_users must exclude org-1 users: {org2_list_users}"
+    );
+
+    for tool_name in ["get_user_activity", "get_user_risk"] {
+        let (_, _, cross_user) = mcp_rpc(
+            &app,
+            &org2_api,
+            "tools/call",
+            json!({ "name": tool_name, "arguments": { "id": "usr_org1" } }),
+        )
+        .await;
+        assert!(
+            cross_user.get("error").is_some(),
+            "org-2 MCP {tool_name} must reject org-1 user: {cross_user}"
+        );
+    }
+
+    let (_, _, dispatch_users2) = mcp_rpc(
+        &app,
+        &org2_api,
+        "tools/call",
+        json!({
+            "name": "call_read_method",
+            "arguments": { "method": "/grdr.api.tenancy.v1alpha1.UserService/ListUsers" }
+        }),
+    )
+    .await;
+    let dispatch_users2_txt = dispatch_users2.to_string();
+    assert!(
+        dispatch_users2_txt.contains("usr_org2"),
+        "{dispatch_users2}"
+    );
+    assert!(
+        !dispatch_users2_txt.contains("usr_org1"),
+        "org-2 UserService/ListUsers dispatch must exclude org-1 users: {dispatch_users2}"
+    );
 
     state.inner.write().await.privacy.identity_mode = grdr_model::IdentityMode::Pseudonymous;
     for (tool_name, arguments) in [

@@ -1513,3 +1513,64 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let beta_org = "org-beta";
+    let now = Timestamp::now();
+    let (beta_items, default_items) = {
+        let guard = state.inner.read().await;
+        assert!(!guard.packs.is_empty());
+        assert!(!guard.packs_by_org.contains_key(beta_org));
+        let beta_scoped =
+            super::super::surfaces_exports::tenant_evidence_for_org(&guard, beta_org, false);
+        assert_eq!(beta_scoped.packs, guard.packs);
+        let default_scoped = super::super::surfaces_exports::tenant_evidence_for_org(
+            &guard,
+            crate::auth::DEFAULT_TENANT,
+            true,
+        );
+        assert_eq!(beta_scoped.packs, default_scoped.packs);
+        let b_items = super::super::surfaces_comply_helpers::evaluate_live_evidence_with_lake(
+            &beta_scoped,
+            &state.signing_key,
+            beta_org,
+            Ok(None),
+            now,
+        )
+        .unwrap();
+        let d_items = super::super::surfaces_comply_helpers::evaluate_live_evidence_with_lake(
+            &default_scoped,
+            &state.signing_key,
+            crate::auth::DEFAULT_TENANT,
+            Ok(None),
+            now,
+        )
+        .unwrap();
+        (b_items, d_items)
+    };
+    let beta_digests: Vec<String> = beta_items
+        .iter()
+        .map(|item| item.pack_digest.clone())
+        .collect();
+    let default_digests: Vec<String> = default_items
+        .iter()
+        .map(|item| item.pack_digest.clone())
+        .collect();
+    let empty_packs_digest = grdr_crypto::sha256_hex(
+        grdr_comply::default_compliance_pack_digest()
+            .unwrap()
+            .as_bytes(),
+    );
+    assert!(!beta_digests.is_empty());
+    assert_ne!(beta_digests[0], empty_packs_digest);
+    assert_eq!(beta_digests, default_digests);
+
+    let beta_auth = test_auth(beta_org, "compliance@beta.example");
+    let exported = state
+        .export_compliance_artifact("oscal-component", &beta_auth)
+        .await
+        .expect("export oscal-component for non-default org");
+    assert!(!exported.payload.is_empty());
+}

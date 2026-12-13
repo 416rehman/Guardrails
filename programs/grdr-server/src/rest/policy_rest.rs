@@ -41,7 +41,7 @@ pub async fn list_packs(
     }
     let guard = state.inner.read().await;
     let packs: Vec<_> = guard
-        .packs_for(&auth.tenant_id)
+        .packs_with_hits_for(&auth.tenant_id)
         .iter()
         .map(pack_to_proto)
         .collect();

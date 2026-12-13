@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use grdr_crypto::{SigningKeypair, open_token, seal_token, sha256_hex, validate_public_key_b64};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{
     CodedError, DecisionReceipt, Finding, FindingClass, FindingLifecycle, FindingSeverity,
-    KeyPurpose, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, verify_pack,
+    KeyPurpose, PolicyPack, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, verify_pack,
     verify_receipt,
 };
 use grdr_ports::TenantCtx;
@@ -15,7 +15,9 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::persistence::{EmbeddedStorage, KV_KEY_RECEIPTS, KV_NAMESPACE_STATE};
+use super::persistence::{
+    EmbeddedStorage, KV_KEY_PACKS_BY_ORG, KV_KEY_RECEIPTS, KV_NAMESPACE_STATE,
+};
 use super::{AppState, StoreData};
 
 const QUARANTINE: &str = "store_quarantine";
@@ -97,6 +99,7 @@ impl EmbeddedStorage {
                 }
             }
         }
+        self.restore_packs_by_org(&keys, &mut data, now)?;
 
         let mut device_receipt_ids = HashMap::<String, HashSet<String>>::new();
         if let Some(raw) = self.kv_get(KV_NAMESPACE_STATE, KV_KEY_RECEIPTS)? {
@@ -152,6 +155,71 @@ impl EmbeddedStorage {
         }
         super::session_evidence::resolve_stored_provenance(&mut data, &device_receipt_ids);
         Ok(data)
+    }
+
+    fn restore_packs_by_org(
+        &self,
+        keys: &[TrustedKeyInfo],
+        data: &mut StoreData,
+        now: Timestamp,
+    ) -> Result<(), CodedError> {
+        let Some(raw) = self.kv_get(KV_NAMESPACE_STATE, KV_KEY_PACKS_BY_ORG)? else {
+            return Ok(());
+        };
+        let raw_by_org: BTreeMap<String, Vec<Value>> =
+            serde_json::from_str(&raw).map_err(|_| {
+                CodedError::new(
+                    CODE_STORE_CORRUPT,
+                    "Could not read stored per-organisation policy packs.",
+                    "Inspect the per-organisation policy packs in the relational store.",
+                )
+            })?;
+        let mut had_invalid = false;
+        let mut verified = BTreeMap::new();
+        for (org_id, entries) in raw_by_org {
+            let mut org_packs = Vec::new();
+            for row in entries {
+                if let Ok(pack) = serde_json::from_value::<PolicyPack>(row.clone())
+                    && !pack.id.trim().is_empty()
+                    && verify_pack(&pack, keys) == SignatureStatus::Verified
+                {
+                    org_packs.push(pack);
+                    continue;
+                }
+                had_invalid = true;
+                let row_id = row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map_or_else(|| org_id.clone(), |id| format!("{org_id}:{id}"));
+                let raw_pack = encode(&row)?;
+                self.quarantine(
+                    &row_id,
+                    Artifact::PolicyPack(&raw_pack),
+                    &mut data.findings,
+                    now,
+                )?;
+            }
+            if !org_packs.is_empty() {
+                verified.insert(org_id, org_packs);
+            }
+        }
+        data.packs_by_org = verified;
+        if had_invalid
+            && !self.kv_put_if_unchanged(
+                KV_NAMESPACE_STATE,
+                KV_KEY_PACKS_BY_ORG,
+                Some(&raw),
+                &encode(&data.packs_by_org)?,
+            )?
+        {
+            return Err(CodedError::new(
+                CODE_STORE_IO,
+                "Stored per-organisation policy packs changed during verification.",
+                "Restart to verify the current policy packs.",
+            ));
+        }
+        Ok(())
     }
 
     fn quarantine(

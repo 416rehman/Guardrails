@@ -96,17 +96,13 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     let owns_unassigned = owns_unassigned(org, local);
     let owns = |session: &str, device: &str| org_owns_record(data, org, session, device, local);
     let mut scoped = StoreData {
+        packs: data.packs_for(org).to_vec(),
         privacy: data.org_privacy(org).clone(),
         kill_switch: data.kill_switch_for(org).clone(),
         integrations: data.integrations_for(org).to_vec(),
         operator_ceiling: data.operator_ceiling,
         ..StoreData::default()
     };
-    if owns_unassigned {
-        scoped.packs = data.packs_for(org).to_vec();
-    } else if let Some(org_packs) = data.packs_by_org.get(org) {
-        scoped.packs = org_packs.clone();
-    }
     scoped.devices.extend(
         data.devices
             .iter()
@@ -171,6 +167,12 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
             .cloned(),
     );
     scoped
+}
+
+pub(super) fn tenant_evidence_for_org(data: &StoreData, org_id: &str, local: bool) -> StoreData {
+    grdr_ports::OrgId::new(org_id)
+        .map(|id| tenant_evidence(data, &SingleCtx::new(id), local))
+        .unwrap_or_default()
 }
 
 impl AppState {

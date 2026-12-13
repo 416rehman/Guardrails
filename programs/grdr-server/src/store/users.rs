@@ -266,8 +266,10 @@ pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData, or
 
 impl AppState {
     pub async fn users_for(&self, org_id: &str) -> Vec<UserProfile> {
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
-        build_user_profiles_for(&guard, org_id)
+        let owned = super::surfaces_exports::tenant_evidence_for_org(&guard, org_id, local);
+        build_user_profiles_for(&owned, org_id)
     }
 
     pub async fn user_detail_for(
@@ -277,7 +279,8 @@ impl AppState {
     ) -> Result<UserDetailResponse, CodedError> {
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let users = build_user_profiles_for(&guard, org_id);
+        let owned = super::surfaces_exports::tenant_evidence_for_org(&guard, org_id, local);
+        let users = build_user_profiles_for(&owned, org_id);
         let user = users
             .into_iter()
             .find(|u| u.id == user_id || u.pseudonym_id == user_id)
@@ -290,82 +293,45 @@ impl AppState {
             })?;
 
         let uid = user.id.clone();
-        let devices: Vec<Device> = guard
+        let devices: Vec<Device> = owned
             .devices
             .iter()
-            .filter(|d| {
-                d.user_id.as_deref() == Some(uid.as_str())
-                    && super::surfaces_exports::org_owns_device(&guard, org_id, &d.id, local)
-            })
+            .filter(|d| d.user_id.as_deref() == Some(uid.as_str()))
             .cloned()
             .collect();
         let dev_ids: BTreeSet<&str> = devices.iter().map(|d| d.id.as_str()).collect();
 
-        let org_attempts: Vec<ActionAttempt> = guard
-            .attempts
-            .iter()
-            .filter(|a| {
-                super::surfaces_exports::org_owns_record(
-                    &guard,
-                    org_id,
-                    &a.session_id,
-                    &a.device_id,
-                    local,
-                )
-            })
-            .cloned()
-            .collect();
-        let org_receipts: Vec<_> = guard
-            .receipts
-            .iter()
-            .filter(|r| {
-                super::surfaces_exports::org_owns_record(
-                    &guard,
-                    org_id,
-                    &r.session_id,
-                    &r.device_id,
-                    local,
-                )
-            })
-            .cloned()
-            .collect();
-
-        let states = replay_session_states(&org_attempts, &org_receipts);
-        let mut sessions = summarize_sessions(&org_attempts, &org_receipts);
+        let states = replay_session_states(&owned.attempts, &owned.receipts);
+        let mut sessions = summarize_sessions(&owned.attempts, &owned.receipts);
         grdr_core::session::attach_session_labels(&mut sessions, &states);
         sessions.retain(|s| {
             s.user_id.as_deref() == Some(uid.as_str()) || dev_ids.contains(s.device_id.as_str())
         });
-        mask_sessions(&mut sessions, &guard, org_id);
+        mask_sessions(&mut sessions, &owned, org_id);
 
         let session_ids: BTreeSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
-        let mut recent_attempts: Vec<ActionAttempt> = org_attempts
-            .into_iter()
+        let mut recent_attempts: Vec<ActionAttempt> = owned
+            .attempts
+            .iter()
             .filter(|a| {
                 a.user_id.as_deref() == Some(uid.as_str())
                     || session_ids.contains(a.session_id.as_str())
             })
+            .cloned()
             .collect();
         recent_attempts.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
-        mask_attempts(&mut recent_attempts, &guard, org_id);
+        mask_attempts(&mut recent_attempts, &owned, org_id);
 
-        let receipts = org_receipts
-            .into_iter()
+        let receipts = owned
+            .receipts
+            .iter()
             .filter(|r| session_ids.contains(r.session_id.as_str()))
+            .cloned()
             .collect();
-        let findings = guard
+        let findings = owned
             .findings
             .iter()
-            .filter(|f| {
-                session_ids.contains(f.session_id.as_str())
-                    && super::surfaces_exports::org_owns_record(
-                        &guard,
-                        org_id,
-                        &f.session_id,
-                        &f.device_id,
-                        local,
-                    )
-            })
+            .filter(|f| session_ids.contains(f.session_id.as_str()))
             .cloned()
             .collect();
         let artifacts: Vec<ArtifactEntry> = devices
@@ -381,7 +347,7 @@ impl AppState {
             receipts,
             findings,
             artifacts,
-            identity_mode: guard.effective_privacy_for(org_id).identity_mode,
+            identity_mode: owned.effective_privacy_for(org_id).identity_mode,
             recent_session_details: Vec::new(),
         })
     }

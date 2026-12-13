@@ -359,3 +359,69 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
         "invalid"
     );
 }
+
+#[tokio::test]
+async fn startup_quarantines_unverified_packs_by_org_once() {
+    let dir = StateDir::new();
+    let state = dir.open();
+    let mut valid_custom = essentials_pack();
+    valid_custom.id = "pack-org-alpha-valid".into();
+    state.signing_key.sign_pack(&mut valid_custom).unwrap();
+
+    let mut unsigned_pack = essentials_pack();
+    unsigned_pack.id = "pack-org-alpha-unsigned".into();
+
+    let mut tampered_pack = essentials_pack();
+    tampered_pack.id = "pack-org-beta-tampered".into();
+    state.signing_key.sign_pack(&mut tampered_pack).unwrap();
+    let rule = tampered_pack.rules.first_mut().unwrap();
+    rule.enabled = !rule.enabled;
+
+    let poisoned = serde_json::to_string(&BTreeMap::from([
+        (
+            "org-alpha",
+            vec![valid_custom.clone(), unsigned_pack.clone()],
+        ),
+        ("org-beta", vec![tampered_pack.clone()]),
+    ]))
+    .unwrap();
+    state
+        .storage
+        .as_ref()
+        .unwrap()
+        .relational
+        .put_kv(
+            &state.storage.as_ref().unwrap().org_ctx,
+            KV_NAMESPACE_STATE,
+            super::persistence::KV_KEY_PACKS_BY_ORG,
+            &poisoned,
+        )
+        .unwrap();
+    drop(state);
+
+    for _ in 0..2 {
+        let reopened = dir.open();
+        let data = reopened.inner.read().await;
+        assert_eq!(
+            data.packs_by_org.get("org-alpha"),
+            Some(&vec![valid_custom.clone()])
+        );
+        assert!(
+            !data.packs_by_org.contains_key("org-beta"),
+            "org with only invalid packs must fall back to verified baseline"
+        );
+        assert_eq!(data.packs_for("org-beta"), data.packs.as_slice());
+        assert_eq!(
+            data.findings
+                .iter()
+                .filter(
+                    |f| f.class == FindingClass::Tamper && f.summary.contains(CODE_STORE_CORRUPT)
+                )
+                .count(),
+            2
+        );
+        let storage = reopened.storage.as_ref().unwrap();
+        let quarantine = storage.kv_list("store_quarantine").unwrap();
+        assert_eq!(quarantine.len(), 2);
+    }
+}

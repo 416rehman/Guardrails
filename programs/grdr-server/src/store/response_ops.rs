@@ -277,7 +277,7 @@ impl AppState {
                         .session_orgs
                         .get(&target_id)
                         .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
-                    KillScope::Organisation => target_id == org_id,
+                    KillScope::Organisation => target_id == "*" || target_id == org_id,
                 };
                 if !owns_target {
                     return Err(CodedError::new(

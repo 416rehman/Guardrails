@@ -450,3 +450,75 @@ async fn pack_and_audit_survive_restart_and_roll_back_together() {
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn receipts_do_not_freeze_packs_by_org_and_org_packs_roll_back_atomically() {
+    let dir = std::env::temp_dir().join(format!("grdr-policy-org-atomic-{}", uuid::Uuid::now_v7()));
+    let backend = StorageBackend::Disk(dir.clone());
+    let state = AppState::init(backend.clone(), true).unwrap();
+    let app = router(state.clone());
+
+    let receipt = state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-no-fork-1".into()),
+            device_id: Some("dev-no-fork-1".into()),
+            device_name: Some("dev-no-fork".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::FileRead,
+            control_point: None,
+            target: "/Users/dev/.ssh/id_rsa".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    let hit_rule_id = receipt.rule_id.clone().expect("matching essentials rule");
+    {
+        let guard = state.inner.read().await;
+        assert!(
+            guard.packs_by_org.is_empty(),
+            "processing receipts must not fork packs_by_org"
+        );
+        let hits = guard
+            .packs_with_hits_for(crate::auth::DEFAULT_TENANT)
+            .iter()
+            .flat_map(|pack| &pack.rules)
+            .find(|rule| rule.id == hit_rule_id)
+            .expect("rule present")
+            .hits;
+        assert!(hits >= 1, "rule hit counters must still track hits");
+    }
+
+    let id = create(&app, "Atomic org pack rule").await;
+    let baseline = latest_change(&state, &id, ALICE).await;
+    let db = rusqlite::Connection::open(dir.join("relational.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_refuse_packs_by_org BEFORE UPDATE ON tenant_kv
+          WHEN NEW.entry_key = 'packs_by_org'
+          BEGIN SELECT RAISE(ABORT, 'packs_by_org write failed'); END;",
+    )
+    .unwrap();
+
+    let (status, _) = post(
+        &app,
+        &format!("{POLICY}/UpdateRuleMode"),
+        Some(BOB),
+        json!({"id": id, "mode": "MODE_ASK"}),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(latest_change(&state, &id, ALICE).await, baseline);
+    db.execute_batch("DROP TRIGGER test_refuse_packs_by_org")
+        .unwrap();
+    drop(db);
+    drop(app);
+    drop(state);
+
+    let reopened = AppState::init(backend, false).unwrap();
+    assert_eq!(
+        latest_change(&reopened, &id, ALICE).await,
+        baseline,
+        "audit entry and packs_by_org must roll back atomically on failure"
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}

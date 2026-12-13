@@ -39,6 +39,8 @@ pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
+pub(super) const KV_KEY_PACKS_BY_ORG: &str = "packs_by_org";
+const KV_KEY_RULE_HITS: &str = "rule_hits_by_org";
 /// What the store dropped to stay bounded, so Activity Coverage survives a restart.
 const KV_KEY_RETAINED: &str = "retained_horizon";
 const EVENTS_STREAM: &str = "events";
@@ -339,8 +341,8 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations_by_org")? {
             data.integrations_by_org = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "packs_by_org")? {
-            data.packs_by_org = v;
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_RULE_HITS)? {
+            data.rule_hits_by_org = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "browser_policies")? {
             data.browser_policies = v;
@@ -441,8 +443,14 @@ impl EmbeddedStorage {
         put_kv_json(
             &self.relational,
             &self.org_ctx,
-            "packs_by_org",
+            KV_KEY_PACKS_BY_ORG,
             &data.packs_by_org,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            KV_KEY_RULE_HITS,
+            &data.rule_hits_by_org,
         )?;
         put_kv_json(
             &self.relational,
@@ -548,23 +556,11 @@ impl EmbeddedStorage {
         self.lake.manifest(&read_ctx)
     }
 
-    pub(crate) fn persist_packs_by_org(
-        &self,
-        packs_by_org: &std::collections::BTreeMap<String, Vec<PolicyPack>>,
-    ) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "packs_by_org",
-            packs_by_org,
-        )
-    }
-
     pub(crate) fn persist_policy_audit(
         &self,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
+        extra_kv: &[(&str, &str)],
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
@@ -581,12 +577,16 @@ impl EmbeddedStorage {
                 "Retry the policy change.",
             )
         })?;
+        let mut kv_entries = Vec::with_capacity(extra_kv.len().saturating_add(1));
+        kv_entries.push((KV_NAMESPACE_STATE, AUDIT_KEY, audit_json.as_str()));
+        for &(key, val) in extra_kv {
+            kv_entries.push((KV_NAMESPACE_STATE, key, val));
+        }
         self.relational.write_policy_audit(
             &self.org_ctx,
             &signed_packs,
             removed_pack_ids,
-            (KV_NAMESPACE_STATE, AUDIT_KEY),
-            &audit_json,
+            &kv_entries,
             finding,
         )
     }

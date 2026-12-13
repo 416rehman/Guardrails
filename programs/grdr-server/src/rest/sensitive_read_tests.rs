@@ -353,6 +353,13 @@ async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
     );
     let beta_users = rest_get(&app, Some(BETA_TOK), "/v1/users", &[]).await;
     assert_eq!(beta_users.status, StatusCode::OK);
+    let beta_user_list = beta_users.body["users"].as_array().unwrap();
+    assert!(
+        beta_user_list.is_empty(),
+        "BETA_TENANT GET /v1/users must exclude ALPHA_TENANT users: {}",
+        beta_users.body
+    );
+    assert!(!beta_users.body.to_string().contains(USER_ID));
     let beta_records = access_records(&state, BETA_TENANT);
     assert_eq!(beta_records.len(), 1);
     assert_eq!(beta_records[0].principal, BETA_PRINCIPAL);
@@ -568,6 +575,28 @@ async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_par
             now,
         );
         let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-rest-audit-2".into(), ALPHA_TENANT.into());
+        guard.devices.push(grdr_model::Device {
+            id: "dev-rest-audit-2".into(),
+            hostname: "laptop-rest-2".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            install_profile: grdr_model::InstallProfile::Protected,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: Vec::new(),
+            artifacts: Vec::new(),
+            mcp_servers: Vec::new(),
+            user_id: Some("usr_rest_audit_2".into()),
+            user_display: Some("Rest Audit User Two".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
         guard.user_directory.push(DirectoryUserRecord {
             id: "usr_rest_audit_2".into(),
             display_name: "Rest Audit User Two".into(),

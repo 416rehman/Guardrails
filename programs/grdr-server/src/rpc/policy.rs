@@ -35,7 +35,7 @@ pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "packs");
             let guard = state.inner.read().await;
             let packs = guard
-                .packs_for(&auth.tenant_id)
+                .packs_with_hits_for(&auth.tenant_id)
                 .iter()
                 .map(pack_to_proto)
                 .collect();

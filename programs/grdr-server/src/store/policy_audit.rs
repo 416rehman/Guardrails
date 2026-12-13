@@ -38,13 +38,46 @@ impl AppState {
         &self,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
+        packs_by_org: Option<&BTreeMap<String, Vec<PolicyPack>>>,
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
-        if let Some(storage) = &self.storage {
-            storage.persist_policy_audit(packs, removed_pack_ids, audit, finding)?;
-        }
-        Ok(())
+        let Some(storage) = &self.storage else {
+            return Ok(());
+        };
+        let packs_by_org_json = packs_by_org
+            .map(|by_org| {
+                let signed_by_org: BTreeMap<&str, Vec<&PolicyPack>> = by_org
+                    .iter()
+                    .map(|(org, org_packs)| {
+                        (
+                            org.as_str(),
+                            org_packs
+                                .iter()
+                                .filter(|pack| pack.signature.is_some())
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                serde_json::to_string(&signed_by_org).map_err(|_| {
+                    CodedError::new(
+                        CODE_STORE_IO,
+                        "The server could not serialize per-organisation policy packs.",
+                        "Retry the policy change.",
+                    )
+                })
+            })
+            .transpose()?;
+        let extra_kv = packs_by_org_json
+            .as_deref()
+            .map(|raw| [(super::persistence::KV_KEY_PACKS_BY_ORG, raw)]);
+        storage.persist_policy_audit(
+            packs,
+            removed_pack_ids,
+            extra_kv.as_ref().map_or(&[][..], |entries| &entries[..]),
+            audit,
+            finding,
+        )
     }
 
     pub(crate) fn persist_org_policy_audit(
@@ -53,11 +86,7 @@ impl AppState {
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
-        self.persist_policy_audit(&[], &[], audit, finding)?;
-        if let Some(storage) = &self.storage {
-            storage.persist_packs_by_org(packs_by_org)?;
-        }
-        Ok(())
+        self.persist_policy_audit(&[], &[], Some(packs_by_org), audit, finding)
     }
 
     pub(super) fn publish_rule_change(
@@ -86,6 +115,8 @@ impl AppState {
             .ok_or_else(pack_revision_error)?
             .id
             .clone();
+        let deleted_rule_id =
+            (event.before.is_some() && event.after.is_none()).then(|| target.clone());
         let id = format!("aud_{}", Uuid::now_v7().simple());
         let entry = AuditEntry {
             timestamp: Timestamp::now(),
@@ -120,6 +151,9 @@ impl AppState {
             data.audit = prev_audit;
             data.packs_by_org = prev_packs_by_org;
             return Err(err);
+        }
+        if let Some(deleted_id) = deleted_rule_id {
+            data.prune_rule_hits_for(&org_id, &deleted_id);
         }
         self.observe_live_feed(data);
         self.bump_revision(CollectionKind::Packs);

@@ -313,14 +313,17 @@ pub async fn apply_packs_to_store(
         res
     } else {
         let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+        let prev_by_org = std::mem::take(&mut store.packs_by_org);
         let res = app_state.persist_policy_audit(
             &store.packs,
             &removed_pack_refs,
+            Some(&store.packs_by_org),
             &store.audit,
             maybe_finding.as_ref(),
         );
         if res.is_err() {
             store.packs = previous_packs;
+            store.packs_by_org = prev_by_org;
         }
         res
     };
@@ -334,6 +337,11 @@ pub async fn apply_packs_to_store(
             app_state.record_operator_abort(&intent).await;
         }
         return Err(ApiError::from_coded(err));
+    }
+    if let Some(org_id) = console_org.as_deref() {
+        store.prune_stale_rule_hits_for(org_id);
+    } else {
+        store.prune_all_stale_rule_hits();
     }
     app_state.observe_live_feed(&store);
     drop(store);
