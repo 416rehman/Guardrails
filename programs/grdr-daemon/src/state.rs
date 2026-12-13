@@ -34,7 +34,7 @@ use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
-    DecisionOrigin, FleetEnrollment, UplinkState,
+    DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,
 };
 
 #[derive(Clone)]
@@ -45,6 +45,7 @@ pub struct DaemonState {
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub(crate) pending_handover: Arc<Mutex<Option<crate::update_handover::HandoverPlan>>>,
     pub ipc_drops: Arc<AtomicU64>,
+    pub(crate) supervised_proxy: Arc<Mutex<SupervisedProxyIdentity>>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
     /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
     /// snapshot is saved, so bundles reach the engine in epoch order and a new epoch is never
@@ -381,6 +382,7 @@ impl DaemonState {
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
             pending_handover: Arc::new(Mutex::new(None)),
             ipc_drops: Arc::new(AtomicU64::new(0)),
+            supervised_proxy: Arc::new(Mutex::new(SupervisedProxyIdentity::Inactive)),
             sensor_ingest_limiter: Arc::new(
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
@@ -399,6 +401,17 @@ impl DaemonState {
 
     pub fn record_ipc_drop(&self) {
         self.ipc_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_supervised_proxy_peer(
+        &self,
+        pid: Option<u32>,
+        started_at_ticks: Option<u64>,
+    ) -> bool {
+        self.supervised_proxy
+            .lock()
+            .is_ok_and(|slot| slot.matches(pid, started_at_ticks))
     }
 
     pub fn try_acquire_sensor_ingest_budget(&self, now_mono_ms: u64) -> bool {
