@@ -967,6 +967,11 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
+        key: "nav.operator_support",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
         key: "provenance.unverified",
         lucide: "circle-question-mark",
         mirror: false,
@@ -3008,13 +3013,21 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.policy.history_change" => Some("Change {$value}"),
         "console.policy.history_close" => Some("Close"),
         "console.policy.history_details" => Some("View details"),
+        "console.policy.history_details_entry" => {
+            Some("View details for {$summary} ({$timestamp}, {$change})")
+        }
         "console.policy.history_empty" => Some("No recorded changes for this rule."),
+        "console.policy.history_entries" => Some("History entries"),
         "console.policy.history_error" => Some("Could not load rule history."),
         "console.policy.history_hide" => Some("Hide details"),
+        "console.policy.history_hide_entry" => {
+            Some("Hide details for {$summary} ({$timestamp}, {$change})")
+        }
         "console.policy.history_loading" => Some("Loading rule history"),
         "console.policy.history_more" => Some("Load more"),
         "console.policy.history_no_rule" => Some("Rule absent"),
         "console.policy.history_open" => Some("Rule history"),
+        "console.policy.history_open_rule" => Some("Rule history for {$rule}"),
         "console.policy.history_retry" => Some("Try again"),
         "console.policy.history_revision" => Some("Pack revision {$value}"),
         "console.policy.history_source" => Some("Source {$value}"),
@@ -3376,6 +3389,51 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.why.step_up" => Some("Why this needs approval"),
         "desktop.why.title" => Some("Why this happened"),
         "desktop.why.unknown_rule" => Some("unknown"),
+        "docs.fallback.notice" => {
+            Some("This page is not yet translated into {$locale}. Showing the English version.")
+        }
+        "docs.home.concepts_cta" => Some("Modes and verdicts"),
+        "docs.home.concepts_desc" => {
+            Some("Verdicts, assurance levels, and offline receipt verification.")
+        }
+        "docs.home.concepts_title" => Some("Core concepts"),
+        "docs.home.getting_started_desc" => {
+            Some("Overview of enforcement modes, workspace checks, and CLI status commands.")
+        }
+        "docs.home.getting_started_title" => Some("Getting started"),
+        "docs.home.hero_subtitle" => Some(
+            "Offline-ready documentation for AI agent detection, enforcement modes, and signed receipts.",
+        ),
+        "docs.home.hero_title" => Some("{$brand} Documentation"),
+        "docs.home.llms_label" => Some("LLM text index (llms.txt)"),
+        "docs.home.section_heading" => Some("Documentation sections"),
+        "docs.home.start_cta" => Some("Get started"),
+        "docs.locale.label" => Some("Documentation language"),
+        "docs.nav.docs" => Some("Docs"),
+        "docs.nav.github_label" => Some("Source repository"),
+        "docs.nav.home" => Some("Home"),
+        "docs.nav.menu" => Some("Navigation"),
+        "docs.nav.next_page" => Some("Next page"),
+        "docs.nav.prev_page" => Some("Previous page"),
+        "docs.nav.toc" => Some("On this page"),
+        "docs.page.copied" => Some("Copied"),
+        "docs.page.copy_code" => Some("Copy code"),
+        "docs.page.external_label" => Some("External link"),
+        "docs.page.report_problem" => Some("Report a problem"),
+        "docs.page.view_markdown" => Some("View Markdown"),
+        "docs.search.empty" => Some("No matching documentation pages found"),
+        "docs.search.placeholder" => Some("Search pages and headings"),
+        "docs.search.shortcut" => Some("Ctrl K"),
+        "docs.search.trigger" => Some("Search documentation"),
+        "docs.site.tagline" => {
+            Some("Policy, approvals, and signed audit receipts for AI coding agents")
+        }
+        "docs.site.title" => Some("{$brand} Documentation"),
+        "docs.theme.dark" => Some("Dark"),
+        "docs.theme.light" => Some("Light"),
+        "docs.theme.toggle" => Some("Switch color theme"),
+        "docs.version.label" => Some("Documentation version"),
+        "docs.version.next_label" => Some("Next (development)"),
         "format.clock.12h" => Some(
             ".input {$hour :string}\n.input {$minute :string}\n.input {$period :string}\n{{{$hour}:{$minute} {$period}}}",
         ),
@@ -3458,6 +3516,8 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "operator.route.settings.verification_keys.purpose" => {
             Some("Which keys verify signed receipts here?")
         }
+        "operator.route.support" => Some("Support access"),
+        "operator.route.support.purpose" => Some("Who has temporary access to customer metadata?"),
         "operator.route.upgrades" => Some("Upgrades"),
         "operator.route.upgrades.available" => Some("Available"),
         "operator.route.upgrades.available.purpose" => {
@@ -4148,6 +4208,51 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "console.verdict.deny" => Some("رفض"),
             "console.verdict.modify" => Some("تم التعديل"),
             "console.verdict.step_up" => Some("طلب إذن"),
+            "docs.fallback.notice" => {
+                Some("هذه الصفحة غير مترجمة بعد إلى {$locale}. يتم عرض النسخة الإنجليزية.")
+            }
+            "docs.home.concepts_cta" => Some("الأوضاع والأحكام"),
+            "docs.home.concepts_desc" => {
+                Some("الأحكام ومستويات الضمان والتحقق من الإيصالات دون اتصال.")
+            }
+            "docs.home.concepts_title" => Some("المفاهيم الأساسية"),
+            "docs.home.getting_started_desc" => {
+                Some("نظرة عامة على أوضاع التطبيق وفحوصات مساحة العمل وأوامر الحالة.")
+            }
+            "docs.home.getting_started_title" => Some("البدء"),
+            "docs.home.hero_subtitle" => Some(
+                "وثائق تعمل دون اتصال لاكتشاف وكلاء الذكاء الاصطناعي وأوضاع التطبيق والإيصالات الموقعة.",
+            ),
+            "docs.home.hero_title" => Some("وثائق {$brand}"),
+            "docs.home.llms_label" => Some("فهرس النصوص للنماذج اللغوية (llms.txt)"),
+            "docs.home.section_heading" => Some("أقسام الوثائق"),
+            "docs.home.start_cta" => Some("ابدأ الآن"),
+            "docs.locale.label" => Some("لغة الوثائق"),
+            "docs.nav.docs" => Some("الوثائق"),
+            "docs.nav.github_label" => Some("مستودع الشيفرة"),
+            "docs.nav.home" => Some("الرئيسية"),
+            "docs.nav.menu" => Some("التنقل"),
+            "docs.nav.next_page" => Some("الصفحة التالية"),
+            "docs.nav.prev_page" => Some("الصفحة السابقة"),
+            "docs.nav.toc" => Some("في هذه الصفحة"),
+            "docs.page.copied" => Some("تم النسخ"),
+            "docs.page.copy_code" => Some("نسخ الشيفرة"),
+            "docs.page.external_label" => Some("رابط خارجي"),
+            "docs.page.report_problem" => Some("الإبلاغ عن مشكلة"),
+            "docs.page.view_markdown" => Some("عرض بصيغة Markdown"),
+            "docs.search.empty" => Some("لم يتم العثور على صفحات مطابقة"),
+            "docs.search.placeholder" => Some("ابحث في الصفحات والعناوين"),
+            "docs.search.shortcut" => Some("Ctrl K"),
+            "docs.search.trigger" => Some("البحث في الوثائق"),
+            "docs.site.tagline" => {
+                Some("السياسات والموافقات وسجلات التدقيق الموقعة لوكلاء البرمجة بالذكاء الاصطناعي")
+            }
+            "docs.site.title" => Some("وثائق {$brand}"),
+            "docs.theme.dark" => Some("داكن"),
+            "docs.theme.light" => Some("فاتح"),
+            "docs.theme.toggle" => Some("تبديل سمة الألوان"),
+            "docs.version.label" => Some("إصدار الوثائق"),
+            "docs.version.next_label" => Some("التالي (قيد التطوير)"),
             "grdr.brand.operator_subtitle" => Some("لوحة المشغل"),
             "grdr.brand.subtitle" => Some("حماية الوكلاء"),
             "kit.approval.allow_hour" => Some("سماح لمدة ساعة"),

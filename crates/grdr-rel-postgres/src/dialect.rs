@@ -40,6 +40,7 @@ pub enum PostgresStatementId {
     GetOperatorKv,
     ListOperatorKv,
     DeleteOperatorKv,
+    DeleteOperatorKvIfUnchanged,
     ConsumeTokenUse,
     RecordTokenRevocation,
     CheckTokenUseActive,
@@ -90,6 +91,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetOperatorKv,
         PostgresStatementId::ListOperatorKv,
         PostgresStatementId::DeleteOperatorKv,
+        PostgresStatementId::DeleteOperatorKvIfUnchanged,
         PostgresStatementId::ConsumeTokenUse,
         PostgresStatementId::RecordTokenRevocation,
         PostgresStatementId::CheckTokenUseActive,
@@ -285,6 +287,9 @@ impl PostgresSqlRegistry {
             PostgresStatementId::DeleteOperatorKv => {
                 "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
             }
+            PostgresStatementId::DeleteOperatorKvIfUnchanged => {
+                "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2 AND value_json = $3::jsonb RETURNING 1"
+            }
             // Expiry is judged against the earlier of the caller's clock and the database
             // clock, so a replica whose clock runs ahead cannot treat a live record as expired.
             // The schedule insert relies on ON CONFLICT alone: a NOT EXISTS probe would read
@@ -439,6 +444,10 @@ mod tests {
         let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutOperatorKvIfUnchanged);
         assert!(sql.contains("AND value_json = $4::jsonb"));
         assert!(!sql.contains("value_json::text = $4"));
+        let del_sql =
+            PostgresSqlRegistry::sql_for(PostgresStatementId::DeleteOperatorKvIfUnchanged);
+        assert!(del_sql.contains("AND value_json = $3::jsonb"));
+        assert!(!del_sql.contains("value_json::text = $3"));
     }
 
     #[test]

@@ -16,9 +16,9 @@ use crate::canary::HookHealthState;
 use crate::catalogue::{AgentCatalogue, AgentManifest};
 use crate::hook_dialects::HookFormatState;
 use crate::install_entries::{
-    HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview, hook_format_state,
-    read_existing_regular_config, remove_grdr_entries, require_hook_format, resolve_hook_manifest,
-    safe_join_home, timeout_rounding, validate_hook_command,
+    HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
+    read_existing_regular_config, remove_grdr_entries, resolve_hook_manifest, safe_join_home,
+    timeout_rounding, validate_hook_command,
 };
 use crate::install_journal::{
     PriorFile, detect_state_dir, read_journal_hook_command, restore_from_journal,
@@ -213,7 +213,7 @@ pub fn hook_status_with_catalogue(
         }
     }
 
-    let (state, health) = match (hook_format_state(manifest)?, installed) {
+    let (state, health) = match (HookFormatState::of(manifest), installed) {
         (HookFormatState::Declared { .. }, true) => {
             (HookInstallState::Effective, HookHealthState::Configured)
         }
@@ -221,7 +221,7 @@ pub fn hook_status_with_catalogue(
             HookInstallState::NotConfigured,
             HookHealthState::NotConfigured,
         ),
-        (HookFormatState::NoHookFormat { .. } | HookFormatState::NoNativeHook, _) => (
+        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _) => (
             HookInstallState::NoHookFormat,
             HookHealthState::NoHookFormat,
         ),
@@ -269,7 +269,7 @@ pub fn dry_run_hook_diff(
 ) -> Result<HookDryRunDiff, String> {
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
-    require_hook_format(manifest)?;
+    HookFormatState::require(manifest)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let before_content = read_existing_regular_config(&config_path, fs)?;
 
@@ -329,7 +329,7 @@ pub fn install_hook_with_catalogue(
 ) -> Result<HookInstallReport, String> {
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
-    require_hook_format(manifest)?;
+    HookFormatState::require(manifest)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
 

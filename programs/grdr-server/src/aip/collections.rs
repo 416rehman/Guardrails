@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::{
-    ArtifactEntry, AssuranceLevel, Device, DiscoveredAgent, InstallProfile, McpServerEntry,
-    RiskTier, SessionSummary, UserProfile,
+use grdr_model::proto_conv::{
+    artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto, install_profile_to_proto,
+};
+use grdr_model::{ArtifactEntry, Device, DiscoveredAgent, McpServerEntry};
+use grdr_proto::common::{
+    ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, INSTALL_PROFILE_VALUES,
 };
 
+pub use super::collections_activity::{
+    SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT, USER_DEFAULT_ORDER, USER_FILTERS,
+    USER_SORT,
+};
 use super::filter::{FilterFieldSpec, FilterFieldType, FilterRecord, FilterValue};
 use super::pagination::{KeysetItem, OrderSpec, SortKeyValue};
 
@@ -44,7 +51,7 @@ pub const DEVICE_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "install_profile",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&INSTALL_PROFILE_VALUES),
     },
     FilterFieldSpec {
         name: "daemon_version",
@@ -100,7 +107,7 @@ pub const AGENT_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "assurance_level",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&ASSURANCE_LEVEL_VALUES),
     },
     FilterFieldSpec {
         name: "detected_at",
@@ -156,11 +163,11 @@ pub const ARTIFACT_FILTERS: &[FilterFieldSpec] = &[
     },
     FilterFieldSpec {
         name: "kind",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&ARTIFACT_KIND_VALUES),
     },
     FilterFieldSpec {
         name: "scope",
-        ty: FilterFieldType::Text,
+        ty: FilterFieldType::Enum(&ARTIFACT_SCOPE_VALUES),
     },
     FilterFieldSpec {
         name: "source_agent",
@@ -193,118 +200,6 @@ pub const ARTIFACT_DEFAULT_ORDER: OrderSpec = OrderSpec {
     desc: true,
 };
 
-pub const SESSION_FILTERS: &[FilterFieldSpec] = &[
-    FilterFieldSpec {
-        name: "id",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "device_id",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "device_name",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "agent_name",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "user_id",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "blocked_count",
-        ty: FilterFieldType::U64,
-    },
-    FilterFieldSpec {
-        name: "assurance_level",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "started_at",
-        ty: FilterFieldType::Timestamp,
-    },
-    FilterFieldSpec {
-        name: "last_activity",
-        ty: FilterFieldType::Timestamp,
-    },
-];
-pub const SESSION_SORT: &[&str] = &[
-    "id",
-    "device_name",
-    "agent_name",
-    "turn_count",
-    "started_at",
-    "last_activity",
-    "total_actions",
-    "blocked_count",
-    "step_up_count",
-    "watch_hits",
-    "assurance_level",
-];
-pub const SESSION_DEFAULT_ORDER: OrderSpec = OrderSpec {
-    field: "last_activity",
-    desc: true,
-};
-
-pub const USER_FILTERS: &[FilterFieldSpec] = &[
-    FilterFieldSpec {
-        name: "id",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "display_name",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "email",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "department",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "idp_source",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "pseudonym_id",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "risk_score",
-        ty: FilterFieldType::U64,
-    },
-    FilterFieldSpec {
-        name: "risk_tier",
-        ty: FilterFieldType::Text,
-    },
-    FilterFieldSpec {
-        name: "last_active",
-        ty: FilterFieldType::Timestamp,
-    },
-];
-pub const USER_SORT: &[&str] = &[
-    "id",
-    "display_name",
-    "artifact_count",
-    "session_count",
-    "blocked_count",
-    "asked_count",
-    "watch_count",
-    "finding_count",
-    "risk_score",
-    "risk_tier",
-    "last_active",
-];
-pub const USER_DEFAULT_ORDER: OrderSpec = OrderSpec {
-    field: "risk_score",
-    desc: true,
-};
-
 impl FilterRecord for Device {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
         match field {
@@ -312,9 +207,9 @@ impl FilterRecord for Device {
             "hostname" => Some(FilterValue::Text(self.hostname.clone())),
             "os" => Some(FilterValue::Text(self.os.clone())),
             "arch" => Some(FilterValue::Text(self.arch.clone())),
-            "install_profile" => Some(FilterValue::Text(
-                install_profile_str(self.install_profile).into(),
-            )),
+            "install_profile" => Some(FilterValue::Enum(install_profile_to_proto(
+                self.install_profile,
+            ))),
             "daemon_version" => Some(FilterValue::Text(self.daemon_version.clone())),
             "online" => Some(FilterValue::Bool(self.online)),
             "hook_effective" => Some(FilterValue::Bool(self.hook_effective)),
@@ -349,9 +244,9 @@ impl FilterRecord for AgentInventoryRow {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "hook_installed" => Some(FilterValue::Bool(self.agent.hook_installed)),
-            "assurance_level" => Some(FilterValue::Text(
-                assurance_str(self.agent.assurance_level).into(),
-            )),
+            "assurance_level" => Some(FilterValue::Enum(assurance_to_proto(
+                self.agent.assurance_level,
+            ))),
             "detected_at" => Some(FilterValue::Timestamp(self.agent.detected_at)),
             _ => None,
         }
@@ -369,9 +264,12 @@ impl KeysetItem for AgentInventoryRow {
             "mcp_count" => {
                 SortKeyValue::U64(u64::try_from(self.agent.mcp_count).unwrap_or(u64::MAX))
             }
-            "assurance_level" => {
-                SortKeyValue::Text(assurance_str(self.agent.assurance_level).into())
-            }
+            "assurance_level" => SortKeyValue::Text(
+                ASSURANCE_LEVEL_VALUES
+                    .to_wire_name(assurance_to_proto(self.agent.assurance_level))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             "detected_at" => SortKeyValue::TimestampNanos(self.agent.detected_at.as_nanosecond()),
             _ => SortKeyValue::Text(self.composite_id.clone()),
         }
@@ -411,12 +309,8 @@ impl FilterRecord for ArtifactEntry {
         match field {
             "id" => Some(FilterValue::Text(self.id.clone())),
             "name" => Some(FilterValue::Text(self.name.clone())),
-            "kind" => Some(FilterValue::Text(
-                format!("{:?}", self.kind).to_ascii_lowercase(),
-            )),
-            "scope" => Some(FilterValue::Text(
-                format!("{:?}", self.scope).to_ascii_lowercase(),
-            )),
+            "kind" => Some(FilterValue::Enum(artifact_kind_to_proto(self.kind))),
+            "scope" => Some(FilterValue::Enum(artifact_scope_to_proto(self.scope))),
             "source_agent" => Some(FilterValue::Text(self.source_agent.clone())),
             "pinned" => Some(FilterValue::Bool(self.pinned)),
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
@@ -436,124 +330,15 @@ impl KeysetItem for ArtifactEntry {
     fn sort_key(&self, field: &str) -> SortKeyValue {
         match field {
             "name" => SortKeyValue::Text(self.name.clone()),
-            "kind" => SortKeyValue::Text(format!("{:?}", self.kind).to_ascii_lowercase()),
+            "kind" => SortKeyValue::Text(
+                ARTIFACT_KIND_VALUES
+                    .to_wire_name(artifact_kind_to_proto(self.kind))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             "usage_count" => SortKeyValue::U64(u64::from(self.usage_count)),
             "detected_at" => SortKeyValue::TimestampNanos(self.detected_at.as_nanosecond()),
             _ => SortKeyValue::Text(self.id.clone()),
         }
-    }
-}
-
-impl FilterRecord for SessionSummary {
-    fn field_value(&self, field: &str) -> Option<FilterValue> {
-        match field {
-            "id" => Some(FilterValue::Text(self.id.clone())),
-            "device_id" => Some(FilterValue::Text(self.device_id.clone())),
-            "device_name" => Some(FilterValue::Text(self.device_name.clone())),
-            "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "user_id" => self.user_id.clone().map(FilterValue::Text),
-            "blocked_count" => Some(FilterValue::U64(self.blocked_count)),
-            "assurance_level" => Some(FilterValue::Text(
-                assurance_str(self.assurance_level).into(),
-            )),
-            "started_at" => Some(FilterValue::Timestamp(self.started_at)),
-            "last_activity" => Some(FilterValue::Timestamp(self.last_activity)),
-            _ => None,
-        }
-    }
-}
-
-impl KeysetItem for SessionSummary {
-    fn item_id(&self) -> &str {
-        &self.id
-    }
-
-    fn sort_key(&self, field: &str) -> SortKeyValue {
-        match field {
-            "device_name" => SortKeyValue::Text(self.device_name.clone()),
-            "agent_name" => SortKeyValue::Text(self.agent_name.clone()),
-            "turn_count" => SortKeyValue::U64(u64::try_from(self.turn_count).unwrap_or(u64::MAX)),
-            "started_at" => SortKeyValue::TimestampNanos(self.started_at.as_nanosecond()),
-            "last_activity" => SortKeyValue::TimestampNanos(self.last_activity.as_nanosecond()),
-            "total_actions" => SortKeyValue::U64(self.total_actions),
-            "blocked_count" => SortKeyValue::U64(self.blocked_count),
-            "step_up_count" => SortKeyValue::U64(self.step_up_count),
-            "watch_hits" => SortKeyValue::U64(self.watch_hits),
-            "assurance_level" => SortKeyValue::Text(assurance_str(self.assurance_level).into()),
-            _ => SortKeyValue::Text(self.id.clone()),
-        }
-    }
-}
-
-impl FilterRecord for UserProfile {
-    fn field_value(&self, field: &str) -> Option<FilterValue> {
-        match field {
-            "id" => Some(FilterValue::Text(self.id.clone())),
-            "display_name" => Some(FilterValue::Text(self.display_name.clone())),
-            "email" => Some(FilterValue::Text(self.email.clone())),
-            "department" => Some(FilterValue::Text(self.department.clone())),
-            "idp_source" => Some(FilterValue::Text(self.idp_source.clone())),
-            "pseudonym_id" => Some(FilterValue::Text(self.pseudonym_id.clone())),
-            "risk_score" => Some(FilterValue::U64(u64::from(self.risk_score))),
-            "risk_tier" => Some(FilterValue::Text(risk_tier_str(self.risk_tier).into())),
-            "last_active" => Some(FilterValue::Timestamp(self.last_active)),
-            _ => None,
-        }
-    }
-}
-
-impl KeysetItem for UserProfile {
-    fn item_id(&self) -> &str {
-        &self.id
-    }
-
-    fn sort_key(&self, field: &str) -> SortKeyValue {
-        match field {
-            "display_name" => SortKeyValue::Text(self.display_name.clone()),
-            "artifact_count" => {
-                SortKeyValue::U64(u64::try_from(self.artifact_count).unwrap_or(u64::MAX))
-            }
-            "session_count" => {
-                SortKeyValue::U64(u64::try_from(self.session_count).unwrap_or(u64::MAX))
-            }
-            "blocked_count" => {
-                SortKeyValue::U64(u64::try_from(self.blocked_count).unwrap_or(u64::MAX))
-            }
-            "asked_count" => SortKeyValue::U64(u64::try_from(self.asked_count).unwrap_or(u64::MAX)),
-            "watch_count" => SortKeyValue::U64(u64::try_from(self.watch_count).unwrap_or(u64::MAX)),
-            "finding_count" => {
-                SortKeyValue::U64(u64::try_from(self.finding_count).unwrap_or(u64::MAX))
-            }
-            "risk_score" => SortKeyValue::U64(u64::from(self.risk_score)),
-            "risk_tier" => SortKeyValue::Text(risk_tier_str(self.risk_tier).into()),
-            "last_active" => SortKeyValue::TimestampNanos(self.last_active.as_nanosecond()),
-            _ => SortKeyValue::Text(self.id.clone()),
-        }
-    }
-}
-
-fn install_profile_str(profile: InstallProfile) -> &'static str {
-    match profile {
-        InstallProfile::User => "user",
-        InstallProfile::Protected => "protected",
-    }
-}
-
-fn assurance_str(level: AssuranceLevel) -> &'static str {
-    match level {
-        AssuranceLevel::Al0Inventoried => "al0",
-        AssuranceLevel::Al1Observed => "al1",
-        AssuranceLevel::Al2Guided => "al2",
-        AssuranceLevel::Al3Contained => "al3",
-        AssuranceLevel::Al4Enforced => "al4",
-    }
-}
-
-fn risk_tier_str(tier: RiskTier) -> &'static str {
-    match tier {
-        RiskTier::Low => "low",
-        RiskTier::Elevated => "elevated",
-        RiskTier::High => "high",
-        RiskTier::Critical => "critical",
     }
 }

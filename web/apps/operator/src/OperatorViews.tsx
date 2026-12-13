@@ -97,12 +97,22 @@ export function OperatorOverviewView({
             <div className="metric-cell">
               <div className="metric-value tabular">{`v${cfg.version}`}</div>
               <div className="metric-label">Active config</div>
-              <div className="metric-note">{formatCaptureLevel(cfg.capture_level)}</div>
+              <div className="metric-note">
+                {formatCaptureLevel(
+                  cfg.capture_level,
+                  snapshot.operatorState.config_options?.operator_capture_levels,
+                )}
+              </div>
             </div>
             <div className="metric-cell">
               <div className="metric-value tabular">{snapshot.operatorState.revisions.length}</div>
               <div className="metric-label">Config revisions</div>
-              <div className="metric-note">{`${formatReleaseChannel(cfg.release_channel)} channel`}</div>
+              <div className="metric-note">
+                {`${formatReleaseChannel(
+                  cfg.release_channel,
+                  snapshot.operatorState.config_options?.release_channels,
+                )} channel`}
+              </div>
             </div>
           </>
         ) : (
