@@ -1696,6 +1696,7 @@ impl EnrolmentFixture {
 
 fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
     static SIBLING_BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const SIBLING_BINS: &[&str] = &["grdr-engine", "grdr-proxy", "grdr-uplink"];
 
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe
@@ -1706,8 +1707,23 @@ fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
     if bin.is_file() {
         return Ok(bin);
     }
+    let mut packages: Vec<&str> = SIBLING_BINS
+        .iter()
+        .copied()
+        .filter(|pkg| {
+            !bin_dir
+                .join(format!("{pkg}{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        })
+        .collect();
+    if !packages.contains(&package_and_bin) {
+        packages.push(package_and_bin);
+    }
     let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    build.args(["build", "--locked", "-p", package_and_bin]);
+    build.args(["build", "--locked"]);
+    for pkg in packages {
+        build.args(["-p", pkg]);
+    }
     if bin_dir.file_name().is_some_and(|name| name == "release") {
         build.arg("--release");
     }
