@@ -46,6 +46,10 @@ pub enum SupervisorError {
     LinkFailed { role: &'static str, reason: String },
     #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
     LimitsUnavailable(String),
+    #[error(
+        "GRDR-DAEM-0018: the request to {role} is larger than one message may be ({detail}); it is refused whole, never shortened"
+    )]
+    TooLarge { role: &'static str, detail: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
