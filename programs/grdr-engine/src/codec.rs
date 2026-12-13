@@ -124,13 +124,14 @@ pub(crate) fn build_attempt(
 ) -> Result<ActionAttempt, EngineError> {
     let action_class = decode_action_class(fwd.action_class)?;
     let control_point = decode_control_point(fwd.control_point)?;
-    let resolved_target = grdr_wire::messages::decision_target(
+    let resolved_target = grdr_wire::messages::resolved_decision_target(
         action_class,
         &fwd.target,
         &fwd.command_line,
         &fwd.summary,
+        &fwd.cwd,
     )
-    .to_owned();
+    .into_owned();
     let summary = if !fwd.summary.trim().is_empty() {
         fwd.summary.clone()
     } else if !fwd.tool_name.trim().is_empty() {

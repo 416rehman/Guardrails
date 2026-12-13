@@ -215,12 +215,12 @@ fn build_windows_pipe_security_for_token(
         let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
             .map_err(|err| {
                 IpcServerError::Failed(format!(
-                    "GRDR-DAEM-0018: declared Windows service identity manifest invalid: {err}"
+                    "GRDR-DAEM-0021: declared Windows service identity manifest invalid: {err}"
                 ))
             })?;
         let Some(token_sid) = current_sid else {
             return Err(IpcServerError::Failed(
-                "GRDR-DAEM-0018: unable to read daemon token SID for Protected pipe".to_string(),
+                "GRDR-DAEM-0021: unable to read daemon token SID for Protected pipe".to_string(),
             ));
         };
         if !identities.daemon_token_matches(token_sid) {
@@ -229,7 +229,7 @@ fn build_windows_pipe_security_for_token(
                 .map(|d| d.account_sid.as_str())
                 .unwrap_or("<missing>");
             return Err(IpcServerError::Failed(format!(
-                "GRDR-DAEM-0018: daemon process token `{token_sid}` does not match declared Protected identity `{expected}`"
+                "GRDR-DAEM-0021: daemon process token `{token_sid}` does not match declared Protected identity `{expected}`"
             )));
         }
         let owner_sid = identities
@@ -237,7 +237,7 @@ fn build_windows_pipe_security_for_token(
             .map(|d| d.account_sid.clone())
             .ok_or_else(|| {
                 IpcServerError::Failed(
-                    "GRDR-DAEM-0018: declared Windows daemon identity missing".to_string(),
+                    "GRDR-DAEM-0021: declared Windows daemon identity missing".to_string(),
                 )
             })?;
         let mandatory_label = PipeMandatoryLabel::for_minimum_integrity(minimum_integrity_rid(
@@ -523,7 +523,7 @@ mod tests {
                 bad_sid,
             )
             .expect_err("non-declared token must refuse Protected pipe setup");
-            assert!(err.to_string().contains("GRDR-DAEM-0018"), "{err}");
+            assert!(err.to_string().contains("GRDR-DAEM-0021"), "{err}");
         }
     }
 
