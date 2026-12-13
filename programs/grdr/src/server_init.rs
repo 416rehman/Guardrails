@@ -384,7 +384,7 @@ fn leaf_spki_fingerprint(cert_file: &Path, max_pem_bytes: u64) -> Result<String,
 /// `enrol.toml`: the enrolment key and the server's identity, signed with the fleet key the
 /// server will load from `data`, so a joining machine pins that key before it asks the server.
 fn load_or_create_deployment_id(dir: &Path) -> Result<String, String> {
-    let max_bytes = grdr_wire::limits::embedded_limits()
+    let max_bytes = grdr_schema::limits::load_embedded_limits()
         .map_err(|e| e.to_string())?
         .server
         .keys
