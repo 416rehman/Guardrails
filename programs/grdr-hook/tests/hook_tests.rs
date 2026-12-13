@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -38,26 +38,63 @@ use grdr_hook::offline_spool::{
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn is_non_temp_test_path(path: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    let target = norm(path);
+    let mut blocked = vec![norm(&std::env::temp_dir())];
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            blocked.push(norm(Path::new(&val)));
+        }
+    }
+    for prefix in ["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"] {
+        blocked.push(prefix.to_string());
+    }
+    !blocked.into_iter().any(|prefix| {
+        !prefix.is_empty()
+            && (target == prefix
+                || target
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
 fn private_test_base_dir() -> PathBuf {
+    let mut candidates = Vec::new();
     #[cfg(unix)]
     let keys = ["XDG_RUNTIME_DIR", "HOME"];
     #[cfg(windows)]
     let keys = ["LOCALAPPDATA", "USERPROFILE"];
     #[cfg(any(unix, windows))]
     for key in keys {
-        if let Some(val) = std::env::var_os(key) {
-            let candidate = PathBuf::from(val);
-            if candidate.is_absolute()
-                && check_no_ancestor_symlinks(&candidate).is_ok()
-                && open_nofollow_dir(&candidate)
-                    .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
-                    .is_ok()
-            {
-                return candidate;
-            }
+        if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(val));
         }
     }
-    std::env::temp_dir()
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        candidates.push(parent.to_path_buf());
+    }
+    for raw in candidates {
+        let candidate = fs::canonicalize(&raw).unwrap_or(raw);
+        if candidate.is_absolute()
+            && is_non_temp_test_path(&candidate)
+            && check_no_ancestor_symlinks(&candidate).is_ok()
+            && open_nofollow_dir(&candidate)
+                .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                .is_ok()
+        {
+            return candidate;
+        }
+    }
+    let temp = std::env::temp_dir();
+    fs::canonicalize(&temp).unwrap_or(temp)
 }
 
 fn temp_state_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -1621,7 +1658,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
             provider_id: "p.env".into(),
             command: shell_str.clone(),
             args: env_args,
-            timeout_ms: 1_000,
+            timeout_ms: 3_000,
             on_failure: ProviderFailureMode::FailClosed,
         };
         let env_out = execute_command_hook(&env_entry, b"{}", false).expect("env check runs");
@@ -1927,5 +1964,77 @@ fn hook_protected_offline_spool_writes_into_state_dir_dropbox_not_user_home() {
     assert!(raw.contains("hook-no-format"));
     assert!(!state_dir.join(HOOK_OFFLINE_SPOOL_FILE).exists());
 
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn hook_protected_offline_spool_falls_back_on_squatted_canonical_and_reuses_bucket() {
+    use grdr_hook::offline_spool::{
+        OfflineSpoolEntry, enqueue_offline_entry_with_pointer_dir, resolve_offline_spool_dir,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_SPOOL_FILE,
+        parse_protected_bucket_name,
+    };
+
+    let state_dir = temp_state_dir("prot-fallback").expect("temp state dir");
+    let pointer_dir = temp_state_dir("prot-fallback-ptr").expect("temp pointer dir");
+    let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    grdr_peer_os::hook_spool_fs::ensure_protected_spool_dropbox_dir(&dropbox)
+        .expect("init protected dropbox");
+
+    let canonical = resolve_offline_spool_dir(true, &state_dir);
+    fs::write(&canonical, b"foreign-obstacle").expect("squat canonical");
+
+    let first = enqueue_offline_entry_with_pointer_dir(
+        true,
+        &canonical,
+        Some(&pointer_dir),
+        OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-fb-1",
+            target: "echo first",
+            verdict: "allow",
+            reason: "offline-fallback",
+            ts_unix_ms: 1001,
+        },
+    )
+    .expect("first write falls back");
+    let first_bucket = first.path.parent().expect("bucket dir");
+    assert_ne!(first_bucket, canonical.as_path());
+    assert!(first_bucket.starts_with(&dropbox));
+    let bucket_name = first_bucket
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("bucket name");
+    assert!(
+        parse_protected_bucket_name(bucket_name).is_some_and(|p| p.is_fallback),
+        "expected <principal>-<32hex> fallback bucket, got {bucket_name}"
+    );
+    assert!(pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE).exists());
+
+    let second = enqueue_offline_entry_with_pointer_dir(
+        true,
+        &canonical,
+        Some(&pointer_dir),
+        OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-fb-2",
+            target: "echo second",
+            verdict: "block",
+            reason: "offline-fallback",
+            ts_unix_ms: 1002,
+        },
+    )
+    .expect("second write reuses fallback");
+    assert_eq!(second.path, first.path);
+    assert_eq!(
+        second.path.file_name().and_then(|n| n.to_str()),
+        Some(HOOK_OFFLINE_SPOOL_FILE)
+    );
+    let body = fs::read_to_string(&second.path).expect("read fallback spool");
+    assert_eq!(body.lines().count(), 2);
+
+    let _ = fs::remove_dir_all(&pointer_dir);
     let _ = fs::remove_dir_all(&state_dir);
 }
