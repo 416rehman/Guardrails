@@ -12,7 +12,7 @@ use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, InstallProfile,
     KeyPurpose, KillScope, KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
 };
-use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
 use jiff::Timestamp;
 
 use crate::approval_ops::{
@@ -393,9 +393,7 @@ pub(crate) fn verify_matching_active_grant(
     }
     let action_class =
         WireActionClass::from_wire_i32(req.action_class).and_then(WireActionClass::to_model)?;
-    let control_point = WireControlPoint::from_wire_i32(req.control_point)
-        .and_then(WireControlPoint::to_model)
-        .unwrap_or(ControlPoint::Hook);
+    let control_point = crate::decision_outcome::effective_model_control_point(req);
     let resolved_target = grdr_wire::messages::decision_target(
         action_class,
         &req.target,
@@ -525,7 +523,7 @@ mod tests {
         Mode, PolicyPack, PolicyRule, ProvenanceSource, RuleMatch, SigningKeypairExt as _,
     };
     use grdr_wire::approval::{ApprovalStatement, StepUpNote};
-    use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+    use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
     use jiff::{SignedDuration, Timestamp};
 
     use super::*;

@@ -517,7 +517,8 @@ mod tests {
             device_id: "dev-1".into(),
             agent_name: "codex".into(),
             caller_program: "grdr-proxy".into(),
-            instance_token: "tok-valid-attribution-12345".into(),
+            instance_token: crate::sr39::InstanceTokenRegistry::issue_token()
+                .expect("issue test token"),
             attribution_grade: 4,
             has_session_container: true,
             expected_phantom_tokens: BTreeMap::new(),
@@ -545,7 +546,8 @@ mod tests {
 
         let blank_sid = ControlSessionSpec {
             session_id: "sess-blank-sid".into(),
-            instance_token: "tok-blank-sid-123456".into(),
+            instance_token: crate::sr39::InstanceTokenRegistry::issue_token()
+                .expect("issue test token"),
             session_owner: Some(SessionPrincipal {
                 uid: None,
                 windows_sid: Some("   ".into()),

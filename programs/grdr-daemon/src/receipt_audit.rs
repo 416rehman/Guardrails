@@ -19,8 +19,7 @@ use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encod
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
-    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireControlPoint,
-    WireVerdict,
+    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -263,7 +262,7 @@ pub(crate) fn build_signed_receipt(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: effective_receipt_control_point(req),
+        control_point: crate::decision_outcome::effective_model_control_point(req),
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -282,24 +281,6 @@ pub(crate) fn build_signed_receipt(
     key.sign_receipt(&mut receipt)
         .map_err(|e| format!("sign receipt: {e}"))?;
     Ok(receipt)
-}
-
-fn effective_receipt_control_point(req: &DecideRequestFrame) -> ControlPoint {
-    let parsed = WireControlPoint::from_wire_i32(req.control_point)
-        .and_then(WireControlPoint::to_model)
-        .unwrap_or(ControlPoint::Hook);
-    if matches!(
-        parsed,
-        ControlPoint::Proxy | ControlPoint::McpBroker | ControlPoint::Gateway
-    ) && !crate::decision::proxy_payload_is_mediated(req)
-    {
-        return if crate::decision::proxy_payload_is_claimed(req) {
-            ControlPoint::Connector
-        } else {
-            ControlPoint::Sandbox
-        };
-    }
-    parsed
 }
 
 pub(crate) fn now_wall_checked() -> Result<Timestamp, String> {
@@ -492,7 +473,7 @@ pub(crate) fn record_decision_audit_with_id(
 mod tests {
     use super::*;
     use grdr_model::{ApprovalGrade, Grant, GrantScope, InstallProfile};
-    use grdr_wire::messages::EngineResultFrame;
+    use grdr_wire::messages::{EngineResultFrame, WireControlPoint};
 
     use crate::decision_outcome::resolve_outcome;
     use crate::dir_guard::default_principal;

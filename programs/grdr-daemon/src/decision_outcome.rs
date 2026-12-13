@@ -176,9 +176,10 @@ pub(crate) fn resolve_outcome(
             approval: None,
         },
         Err(EngineMiss::Unavailable(err_reason)) => {
+            let effective_cp = effective_control_point(req);
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
-                req.control_point,
+                effective_cp as i32,
                 &req.agent,
                 &req.target,
                 &req.command_line,
@@ -292,6 +293,29 @@ pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
 
 pub(crate) fn proxy_payload_is_claimed(req: &DecideRequestFrame) -> bool {
     parse_proxy_attempt_with_provenance(req, ProvenanceSource::Claimed).is_some()
+}
+
+pub(crate) fn effective_control_point(req: &DecideRequestFrame) -> WireControlPoint {
+    let parsed =
+        WireControlPoint::from_wire_i32(req.control_point).unwrap_or(WireControlPoint::Hook);
+    if matches!(
+        parsed,
+        WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway
+    ) && !proxy_payload_is_mediated(req)
+    {
+        return if proxy_payload_is_claimed(req) {
+            WireControlPoint::Connector
+        } else {
+            WireControlPoint::Hook
+        };
+    }
+    parsed
+}
+
+pub(crate) fn effective_model_control_point(req: &DecideRequestFrame) -> ControlPoint {
+    effective_control_point(req)
+        .to_model()
+        .unwrap_or(ControlPoint::Hook)
 }
 
 pub(crate) fn verified_provenance_for_request(

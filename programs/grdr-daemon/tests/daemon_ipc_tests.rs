@@ -4078,6 +4078,10 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         .filter_map(|rec| serde_json::from_slice(&rec.payload).ok())
         .collect();
     assert!(
+        !spine_attempts.is_empty(),
+        "expected Spine ActionAttempt records from live engine"
+    );
+    assert!(
         spine_attempts.iter().any(|att| {
             att.session_id == "sess-proxy-mediated"
                 && att.control_point == ControlPoint::Proxy
@@ -4141,6 +4145,10 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
                    resource is Grdr::Sink\n\
                  ) when {\n\
                    context.control_point == \"proxy\"\n\
+                     || context.control_point == \"mcp-broker\"\n\
+                     || context.control_point == \"gateway\"\n\
+                     || context.control_point == \"sandbox\"\n\
+                     || context.assurance.control >= 2\n\
                  };"
                 .into(),
             ),
@@ -4279,6 +4287,34 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         panic!("expected DecideVerdict for claimed broker request");
     };
     assert_eq!(broker_verdict.verdict, WireVerdict::Allow as i32);
+
+    decide_chan
+        .send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "req-unmediated-gateway".into(),
+                session_id: "sess-unmediated-gateway".into(),
+                agent: "gateway-probe".into(),
+                control_point: WireControlPoint::Gateway as i32,
+                action_class: WireActionClass::DataFlow as i32,
+                target: "otlp://metrics/json".into(),
+                summary: "unmediated empty gateway payload".into(),
+                raw_payload: Vec::new(),
+                ..Default::default()
+            }),
+        ))
+        .expect("send unmediated gateway DecideRequest");
+    assert!(matches!(
+        decide_chan.recv_frame().expect("recv ack").payload,
+        Some(WirePayload::DecideAck(_))
+    ));
+    let Some(WirePayload::DecideVerdict(gateway_verdict)) =
+        decide_chan.recv_frame().expect("recv verdict").payload
+    else {
+        panic!("expected DecideVerdict for unmediated gateway request");
+    };
+    assert_eq!(gateway_verdict.verdict, WireVerdict::Allow as i32);
     drop(decide_chan);
 
     drop(daemon);
@@ -4305,10 +4341,20 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
     assert!(
         wal_receipts.iter().any(|r| {
             r.session_id == "sess-claimed-broker"
+                && r.attempt_id == "req-claimed-broker"
                 && r.control_point == ControlPoint::Connector
                 && r.action_class == ActionClass::DataFlow
         }),
         "expected Connector receipt (never McpBroker) for claimed broker payload, got: {wal_receipts:?}"
+    );
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.session_id == "sess-unmediated-gateway"
+                && r.attempt_id == "req-unmediated-gateway"
+                && r.control_point == ControlPoint::Hook
+                && r.action_class == ActionClass::DataFlow
+        }),
+        "expected Hook receipt (never Gateway or Sandbox) for unmediated gateway payload, got: {wal_receipts:?}"
     );
 
     let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
@@ -4320,6 +4366,10 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         .filter_map(|rec| serde_json::from_slice(&rec.payload).ok())
         .collect();
     assert!(
+        !spine_attempts.is_empty(),
+        "expected Spine ActionAttempt records from live engine"
+    );
+    assert!(
         spine_attempts.iter().any(|att| {
             att.session_id == "sess-otlp"
                 && att.control_point == ControlPoint::Connector
@@ -4330,8 +4380,43 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
     );
     assert!(
         spine_attempts.iter().any(|att| {
-            att.session_id == "sess-claimed-broker" && att.provenance == ProvenanceSource::Claimed
+            att.session_id == "sess-claimed-broker"
+                && att.id == "req-claimed-broker"
+                && att.control_point == ControlPoint::Connector
+                && att.provenance == ProvenanceSource::Claimed
         }),
-        "expected Claimed Spine ActionAttempt for claimed broker request, got: {spine_attempts:?}"
+        "expected Claimed Connector Spine ActionAttempt for claimed broker request, got: {spine_attempts:?}"
+    );
+    assert!(
+        spine_attempts.iter().any(|att| {
+            att.session_id == "sess-unmediated-gateway"
+                && att.id == "req-unmediated-gateway"
+                && att.control_point == ControlPoint::Hook
+                && att.provenance == ProvenanceSource::Unverified
+        }),
+        "expected Unverified Hook Spine ActionAttempt for unmediated gateway request, got: {spine_attempts:?}"
+    );
+    for att in &spine_attempts {
+        let receipt = wal_receipts
+            .iter()
+            .find(|r| r.attempt_id == att.id)
+            .expect("matching WAL receipt for Spine ActionAttempt");
+        assert_eq!(
+            att.control_point, receipt.control_point,
+            "Spine ActionAttempt.control_point must match WAL DecisionReceipt.control_point for {}",
+            att.id
+        );
+    }
+    assert!(
+        wal_receipts.iter().all(|r| {
+            !matches!(
+                r.control_point,
+                ControlPoint::Proxy
+                    | ControlPoint::McpBroker
+                    | ControlPoint::Gateway
+                    | ControlPoint::Sandbox
+            )
+        }),
+        "unmediated requests must never stamp Proxy/McpBroker/Gateway/Sandbox receipts: {wal_receipts:?}"
     );
 }

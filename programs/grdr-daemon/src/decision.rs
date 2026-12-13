@@ -11,8 +11,9 @@ use grdr_wire::messages::{
 
 use crate::decision_outcome::{EngineMiss, resolve_outcome};
 pub(crate) use crate::decision_outcome::{
-    extract_trusted_proxy_attributes, origin_may_spend_grants, proxy_payload_is_claimed,
-    proxy_payload_is_mediated, validate_control_point_for_origin, verified_provenance_for_request,
+    effective_control_point, extract_trusted_proxy_attributes, origin_may_spend_grants,
+    proxy_payload_is_claimed, proxy_payload_is_mediated, validate_control_point_for_origin,
+    verified_provenance_for_request,
 };
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
@@ -102,6 +103,7 @@ impl DaemonState {
             req.request_id.clone()
         };
         let principal = caller.cloned().unwrap_or_else(default_principal);
+        let effective_cp = effective_control_point(req);
         let verified_provenance = verified_provenance_for_request(origin, req);
         let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids, receipt_principal) = {
             let mut guard = self
@@ -148,7 +150,7 @@ impl DaemonState {
                 request_id: internal_req_id.clone(),
                 attempt_id: attempt_id.clone(),
                 agent: req.agent.clone(),
-                control_point: req.control_point,
+                control_point: effective_cp as i32,
                 action_class: req.action_class,
                 session_id: req.session_id.clone(),
                 target: req.target.clone(),
@@ -429,7 +431,7 @@ mod tests {
     use grdr_wire::messages::{WireActionClass, WireControlPoint};
 
     use super::*;
-    use crate::decision_outcome::EngineOutcome;
+    use crate::decision_outcome::{EngineOutcome, effective_model_control_point};
 
     fn engine_loss_state(
         tag: &str,
@@ -1452,6 +1454,18 @@ mod tests {
         };
 
         assert_eq!(
+            effective_control_point(&connector_req),
+            WireControlPoint::Connector
+        );
+        assert_eq!(
+            effective_control_point(&proxy_claimed_req),
+            WireControlPoint::Connector
+        );
+        assert_eq!(
+            effective_control_point(&empty_proxy_req),
+            WireControlPoint::Hook
+        );
+        assert_eq!(
             verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &connector_req),
             ProvenanceSource::Claimed
         );
@@ -1487,7 +1501,7 @@ mod tests {
                     &proxy_claimed_req,
                     ControlPoint::Connector,
                 ),
-                ("att-empty-rcpt", &empty_proxy_req, ControlPoint::Sandbox),
+                ("att-empty-rcpt", &empty_proxy_req, ControlPoint::Hook),
             ] {
                 let out = EngineOutcome {
                     verdict: WireVerdict::Allow,
@@ -1517,9 +1531,167 @@ mod tests {
                     .find(|r| r.receipt_id == verdict.receipt_id)
                     .expect("saved receipt");
                 assert_eq!(saved.control_point, expected_cp);
+                assert_ne!(saved.control_point, ControlPoint::Sandbox);
+                assert_ne!(saved.control_point, ControlPoint::Proxy);
             }
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn effective_control_point_normalizes_unmediated_proxy_broker_gateway_through_decide_and_floor()
+    {
+        let state = engine_loss_state("effective-cp", true, Vec::new());
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let now = now_wall_checked().expect("wall time");
+        let make_payload = |cp: ControlPoint, prov: ProvenanceSource, session_id: &str| {
+            serde_json::to_vec(&grdr_model::ActionAttempt {
+                id: format!("att-{session_id}"),
+                session_id: session_id.to_owned(),
+                agent_name: "codex".to_owned(),
+                action_class: grdr_model::ActionClass::Exec,
+                control_point: cp,
+                target: "echo ok".to_owned(),
+                timestamp: now,
+                provenance: prov,
+                ..Default::default()
+            })
+            .expect("serialize attempt")
+        };
+
+        let cases = [
+            (
+                "req-proxy-mediated",
+                "sess-proxy-mediated",
+                WireControlPoint::Proxy,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::Proxy,
+                    ProvenanceSource::Mediated,
+                    "sess-proxy-mediated",
+                ),
+                WireControlPoint::Proxy,
+                ControlPoint::Proxy,
+            ),
+            (
+                "req-broker-mediated",
+                "sess-broker-mediated",
+                WireControlPoint::McpBroker,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::McpBroker,
+                    ProvenanceSource::Mediated,
+                    "sess-broker-mediated",
+                ),
+                WireControlPoint::McpBroker,
+                ControlPoint::McpBroker,
+            ),
+            (
+                "req-gateway-mediated",
+                "sess-gateway-mediated",
+                WireControlPoint::Gateway,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::Gateway,
+                    ProvenanceSource::Mediated,
+                    "sess-gateway-mediated",
+                ),
+                WireControlPoint::Gateway,
+                ControlPoint::Gateway,
+            ),
+            (
+                "req-proxy-claimed",
+                "sess-proxy-claimed",
+                WireControlPoint::Proxy,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::Proxy,
+                    ProvenanceSource::Claimed,
+                    "sess-proxy-claimed",
+                ),
+                WireControlPoint::Connector,
+                ControlPoint::Connector,
+            ),
+            (
+                "req-broker-claimed",
+                "sess-broker-claimed",
+                WireControlPoint::McpBroker,
+                DecisionOrigin::Interactive,
+                make_payload(
+                    ControlPoint::McpBroker,
+                    ProvenanceSource::Claimed,
+                    "sess-broker-claimed",
+                ),
+                WireControlPoint::Connector,
+                ControlPoint::Connector,
+            ),
+            (
+                "req-proxy-empty",
+                "sess-proxy-empty",
+                WireControlPoint::Proxy,
+                DecisionOrigin::SupervisedProxy,
+                Vec::new(),
+                WireControlPoint::Hook,
+                ControlPoint::Hook,
+            ),
+            (
+                "req-gateway-unverified",
+                "sess-gateway-unverified",
+                WireControlPoint::Gateway,
+                DecisionOrigin::Interactive,
+                make_payload(
+                    ControlPoint::Gateway,
+                    ProvenanceSource::Unverified,
+                    "sess-gateway-unverified",
+                ),
+                WireControlPoint::Hook,
+                ControlPoint::Hook,
+            ),
+        ];
+
+        for (req_id, session_id, wire_cp, origin, raw_payload, expected_wire, expected_model) in
+            cases
+        {
+            let frame = DecideRequestFrame {
+                request_id: req_id.to_owned(),
+                session_id: session_id.to_owned(),
+                agent: "codex".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::Exec as i32,
+                target: "echo ok".to_owned(),
+                command_line: "echo ok".to_owned(),
+                raw_payload,
+                ..Default::default()
+            };
+            assert_eq!(effective_control_point(&frame), expected_wire, "{req_id}");
+            assert_eq!(
+                effective_model_control_point(&frame),
+                expected_model,
+                "{req_id}"
+            );
+            let verdict = state
+                .decide_request_with_origin(&frame, Some(&caller), origin, None)
+                .expect("decide_request_with_origin");
+            assert!(verdict.floor_fallback, "{req_id}");
+            assert_eq!(verdict.verdict, WireVerdict::Block as i32, "{req_id}");
+            assert_eq!(
+                verdict.rule_id, "system.engine-unavailable.exec",
+                "{req_id}"
+            );
+
+            let guard = state.inner.lock().expect("lock daemon state");
+            let saved = guard
+                .recent_receipts
+                .iter()
+                .find(|r| r.receipt_id == verdict.receipt_id)
+                .expect("saved WAL receipt");
+            assert_eq!(saved.control_point, expected_model, "{req_id}");
+            assert_ne!(saved.control_point, ControlPoint::Sandbox, "{req_id}");
+        }
     }
 }
