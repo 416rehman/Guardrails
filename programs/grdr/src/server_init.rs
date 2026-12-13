@@ -15,11 +15,12 @@ use grdr_model::CodedError;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, sync_parent_dir};
 use grdr_ports::server_boot::TlsCaKeys;
+use grdr_server_config::identity::{adopt_or_create_deployment_id, new_deployment_id};
 use grdr_server_config::render::{
     InstalledDefaults, RenderApiBoot, RenderBootConfig, RenderOperatorBoot, RenderServerBoot,
     RenderTlsBoot, is_unconfigured_defaults, read_installed_defaults,
 };
-use grdr_server_config::state_layout::{SIGNING_KEY_FILE, load_or_create_deployment_id};
+use grdr_server_config::state_layout::SIGNING_KEY_FILE;
 use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
     check_distinct_tls_hosts, check_listeners_distinct,
@@ -382,6 +383,16 @@ fn leaf_spki_fingerprint(cert_file: &Path, max_pem_bytes: u64) -> Result<String,
 
 /// `enrol.toml`: the enrolment key and the server's identity, signed with the fleet key the
 /// server will load from `data`, so a joining machine pins that key before it asks the server.
+fn load_or_create_deployment_id(dir: &Path) -> Result<String, String> {
+    let max_bytes = grdr_wire::limits::embedded_limits()
+        .map_err(|e| e.to_string())?
+        .server
+        .keys
+        .max_deployment_id_bytes;
+    let fresh = new_deployment_id().map_err(|e| e.message)?;
+    adopt_or_create_deployment_id(dir, &fresh, max_bytes).map_err(|e| e.message)
+}
+
 fn signed_enrolment_file(
     data: &Path,
     public_url: &str,

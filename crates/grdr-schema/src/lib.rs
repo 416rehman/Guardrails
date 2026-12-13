@@ -44,6 +44,7 @@ mod limits_validate_seccheck;
 mod limits_validate_windows;
 pub mod registry;
 pub mod special_actions;
+pub mod tokens;
 pub mod windows_services;
 
 use std::collections::BTreeMap;
@@ -62,6 +63,10 @@ pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml}
 pub use brand_windows::{
     BrandWindowsIdentity, WfpRuleNames, WindowsDisplayStrings, load_embedded_brand_windows,
     parse_brand_windows_toml,
+};
+pub use tokens::{
+    is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
+    max_deployment_id_bytes,
 };
 pub use windows_services::{
     ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
