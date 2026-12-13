@@ -7,11 +7,9 @@
 
 #![cfg(target_pointer_width = "64")]
 
-#[macro_use]
-#[path = "../../grdr-fastpath-ffi/tests/abi_support/mod.rs"]
-mod abi_support;
+use std::path::Path;
 
-use abi_support::{Abi, ConstDesc};
+use grdr_cabi_testkit::{Abi, ConstDesc, abi_enum, abi_fn, abi_struct};
 use grdr_sensor_macos::ffi::{
     grdr_macos_abi_version, grdr_macos_eval_es_event_bin_c, grdr_macos_eval_es_event_c,
     grdr_macos_follower_add_protected_path, grdr_macos_follower_add_self_path,
@@ -412,7 +410,10 @@ fn declared_abi() -> Abi {
 
 #[test]
 fn the_checked_in_abi_files_match_the_exported_surface() {
-    declared_abi().check_files("grdr_sensor_macos").unwrap();
+    let abi_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/abi");
+    declared_abi()
+        .check_files(&abi_dir, "grdr_sensor_macos")
+        .unwrap();
 }
 
 /// An export added to the crate without a declaration in `declared_abi` would never reach the

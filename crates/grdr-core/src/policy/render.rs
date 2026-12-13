@@ -9,6 +9,7 @@ use grdr_model::{ApprovalGrade, LossBehaviour, Mode, PolicyRule};
 
 use super::PolicyError;
 use super::compiler::runtime_schema;
+use super::request_ctx::agent_entity_id;
 use super::views::{parse_grade_attr, parse_loss_attr, parse_mode_attr};
 
 pub(crate) const PARSER_DEPTH_LIMIT: usize = 64;
@@ -40,6 +41,7 @@ pub fn validate_cedar_rule(source: &str) -> Result<Policy, PolicyError> {
     }
     let mut set = PolicySet::new();
     let pid = policy.id().to_string();
+    super::lint::check_canonical_agent_entities(&pid, &policy.to_string())?;
     add_policy_to_set(&mut set, policy.clone(), &pid)?;
     validate_policy_set(schema, &set, &pid)?;
     Ok(policy)
@@ -83,7 +85,7 @@ pub fn render_rule_cedar(rule: &PolicyRule) -> String {
             .agents
             .iter()
             .map(|agent| {
-                let norm = escape_cedar_string(&agent.trim().to_ascii_lowercase());
+                let norm = escape_cedar_string(&agent_entity_id(agent));
                 format!("principal in Grdr::Agent::\"{norm}\"")
             })
             .collect();

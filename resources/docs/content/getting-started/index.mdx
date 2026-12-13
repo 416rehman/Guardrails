@@ -1,0 +1,30 @@
+---
+title: Getting started
+description: Architecture overview, policy enforcement modes, and status verification for AI coding agents.
+---
+
+Guardrails evaluates tool calls, file writes, credential access, and network egress across AI coding agents before execution.
+
+## Enforcement modes
+
+Every policy rule runs in one of four operational modes:
+
+<div className="flex flex-wrap gap-2 my-3">
+  <ModeBadge mode="off" />
+  <ModeBadge mode="watch" />
+  <ModeBadge mode="ask" />
+  <ModeBadge mode="block" />
+</div>
+
+<Callout type="info">
+  Policy decisions generate signed audit receipts so security and platform operators can verify what happened offline.
+</Callout>
+
+## Quick status check
+
+Inspect local daemon health and attached coding agent adapters from the command line:
+
+```bash
+grdr status --verbose
+grdr agent list
+```

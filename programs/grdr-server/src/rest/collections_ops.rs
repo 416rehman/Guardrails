@@ -151,6 +151,7 @@ pub async fn list_audit_events(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("audit:read")) {
         return api_error_json_response(&err);
     }
+    state.prune_support_retention().await;
     let rows = {
         let data = state.inner.read().await;
         match state.audit_snapshot(&data) {

@@ -156,8 +156,8 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         json: bool,
 
-        #[arg(long, value_enum, default_value_t = ProfileArg::User)]
-        profile: ProfileArg,
+        #[arg(long, value_enum)]
+        profile: Option<ProfileArg>,
     },
     /// Show status from the local grdr-daemon endpoint agent over OS peer IPC.
     Status {

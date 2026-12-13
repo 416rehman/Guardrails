@@ -100,7 +100,7 @@ fn the_node_sensor_chart_args_start_the_daemon_in_the_protected_profile() {
     let mut argv = vec!["grdr-daemon".to_string()];
     argv.extend(chart_args());
     let parsed = Args::try_parse_from(&argv).expect("the chart args parse");
-    assert_eq!(parsed.profile, CliProfile::Protected);
+    assert_eq!(parsed.profile, Some(CliProfile::Protected));
     assert!(
         !has_protected_override(&parsed),
         "the protected profile refuses overrides, so the chart must not pass any: {argv:?}"

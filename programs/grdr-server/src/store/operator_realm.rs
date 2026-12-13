@@ -27,7 +27,9 @@ use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::surfaces_types::OperatorGovernanceState;
 
-pub(crate) use ledger::{OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
+pub(crate) use ledger::{
+    CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec,
+};
 
 const KEY_OPERATOR_STATE: &str = "state";
 const MAX_CAS_ATTEMPTS: usize = 4;
@@ -51,9 +53,10 @@ impl OperatorRealmStore {
         kv: &DurableKv,
         server_key: &SigningKeypair,
         max_audit_entries: usize,
+        defaults: &grdr_wire::defaults::ResolvedDefaults,
     ) -> Result<Self, CodedError> {
         if load_governance(kv)?.is_none() {
-            let initial = seed::seeded_operator_governance(Timestamp::now())?;
+            let initial = seed::seeded_operator_governance(Timestamp::now(), &defaults.config)?;
             match kv.put(
                 OPERATOR_GOVERNANCE,
                 KEY_OPERATOR_STATE,
