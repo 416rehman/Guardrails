@@ -264,18 +264,15 @@ fn open_unix_claim_lock(
 
 #[cfg(unix)]
 fn unlink_unix_lock_if_same_inode(src_dir: &File, lock_c: &std::ffi::CStr, lock: &File) {
-    use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::io::AsFd as _;
 
-    let Ok(lock_meta) = lock.metadata() else {
+    let Ok(lock_st) = crate::unix_at_sys::fstat_fd(lock.as_fd()) else {
         return;
     };
     let Ok(st) = crate::unix_at_sys::fstatat_nofollow(src_dir.as_fd(), lock_c) else {
         return;
     };
-    if u64::try_from(st.st_dev).ok() == Some(lock_meta.dev())
-        && u64::try_from(st.st_ino).ok() == Some(lock_meta.ino())
-    {
+    if st.st_dev == lock_st.st_dev && st.st_ino == lock_st.st_ino {
         let _ = crate::unix_at_sys::unlinkat_entry(src_dir.as_fd(), lock_c, 0);
     }
 }
