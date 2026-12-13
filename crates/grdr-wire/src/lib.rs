@@ -10,6 +10,8 @@ pub mod checkin_reply;
 pub mod codes;
 mod credit_flow;
 pub mod data_dirs;
+mod decision_target;
+pub mod defaults;
 #[cfg(feature = "json-envelope")]
 pub mod device_request;
 pub mod dialer;
@@ -17,6 +19,7 @@ mod dialer_net;
 pub mod endpoint;
 pub mod enrolment_file;
 pub mod hook_spool;
+pub mod install_layout;
 pub mod socket_units;
 pub use codes::{
     CODE_WIRE_CODEC, CODE_WIRE_CRYPTO, CODE_WIRE_EGRESS_BLOCKED, CODE_WIRE_EXPIRED_TIMESTAMP,
@@ -47,6 +50,11 @@ pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
+pub mod windows_identity;
+pub use grdr_schema::{
+    BrandDisplayStrings, BrandWindowsIdentity, load_embedded_brand_display,
+    load_embedded_brand_windows, parse_brand_display_toml, parse_brand_windows_toml,
+};
 pub mod tls_fips {
     pub use grdr_crypto::{
         FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,

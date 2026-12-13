@@ -5,6 +5,14 @@
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
+#[cfg(windows)]
+mod fs_open_win;
+mod hook_spool_claim;
+#[cfg(windows)]
+mod hook_spool_claim_win;
+#[cfg(windows)]
+mod hook_spool_claim_win_copy;
+pub mod hook_spool_fs;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
@@ -19,13 +27,26 @@ mod scm_probe;
 pub mod tcp_peer;
 #[cfg(target_os = "linux")]
 mod unix_adopt;
+#[cfg(unix)]
+mod unix_at_sys;
+#[cfg(unix)]
+pub mod unix_dir_tree;
+#[cfg(unix)]
+mod unix_dir_walk;
+#[cfg(unix)]
+pub mod unix_local_fs;
+pub mod unix_parent_death;
 pub mod unix_path;
 pub mod unix_peer;
 mod unix_peer_hold;
+#[cfg(unix)]
+mod unix_peer_ids;
 #[cfg(windows)]
 pub mod win_account_domain;
 #[cfg(windows)]
 mod win_acl;
+#[cfg(any(windows, test))]
+mod win_acl_sddl;
 #[cfg(windows)]
 mod win_cmdline;
 #[cfg(windows)]
@@ -35,6 +56,8 @@ mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
+#[cfg(windows)]
+mod win_spool_acl;
 #[cfg(windows)]
 mod win_tcb;
 #[cfg(windows)]
@@ -83,6 +106,7 @@ pub const CODE_PEER_SERVICE_RESTARTING: &str = "GRDR-PEER-0004";
 pub const CODE_PEER_UNVERIFIABLE: &str = "GRDR-PEER-0005";
 pub const CODE_PEER_PID_REUSE: &str = "GRDR-PEER-0006";
 pub const CODE_PEER_PROCESS_EXITED: &str = "GRDR-PEER-0007";
+pub const CODE_PEER_PATH_NOT_FOUND: &str = "GRDR-PEER-0008";
 const PROC_STAT_STARTTIME_OFFSET_AFTER_COMM: usize = 19;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -103,6 +127,8 @@ pub enum PeerError {
     ProcessExited(u32),
     #[error("GRDR-PEER-0005: process belongs to a more privileged account and cannot be opened")]
     HiddenByPrivilegedOwner(HiddenProcess),
+    #[error("GRDR-PEER-0008: path not found: {0}")]
+    PathNotFound(String),
 }
 
 pub trait PeerReader: Send + Sync {
@@ -142,6 +168,7 @@ impl From<PeerError> for CodedError {
             }
             PeerError::PidReuse => CODE_PEER_PID_REUSE,
             PeerError::ProcessExited(_) => CODE_PEER_PROCESS_EXITED,
+            PeerError::PathNotFound(_) => CODE_PEER_PATH_NOT_FOUND,
         };
         CodedError::new(
             code,

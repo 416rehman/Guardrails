@@ -554,12 +554,10 @@ mod tests {
             };
             use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 
+            let owner_sid = grdr_peer_os::win_peer::current_process_sid().unwrap();
+            let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
             let pipe_name = format!(r"\\.\pipe\grdr-user-aprv-{}-{seq}", std::process::id());
-            let mut acceptor = WindowsNamedPipeAcceptor::bind(
-                &pipe_name,
-                "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
-            )
-            .unwrap();
+            let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl).unwrap();
             let handle = std::thread::spawn(move || -> Result<(), String> {
                 for step in 0..expected_calls {
                     let link = acceptor

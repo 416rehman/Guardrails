@@ -4,13 +4,14 @@ The keys that protect each organisation's stored data, and the back ends that ho
 
 ## Who uses it
 
-The server, which keeps one key-encryption key (KEK) per organisation and wraps every data key, session content key and stored secret under it. Operators pick where the root key lives in the server settings; with nothing set, the server creates a `root.key` file in its data directory on first start.
+The server, which keeps one key-encryption key (KEK) per organisation and wraps every data key, session content key and stored secret under it. Operators pick where the root key lives in the server settings; with nothing set, `open_key_port` creates the `local` root key file the caller names (`root.key` in the server's state directory) on first use.
 
 ## What it offers
 
 - Root key back ends implementing `KeyPort` from [`grdr-ports`](../grdr-ports/):
   - `local`: an owner-only file of versioned AES-256 root keys, or a read-only systemd credential (`systemd_credential`), which systemd can seal to the machine's TPM with `systemd-creds encrypt --with-key=tpm2`. Several processes may share the file: `rotate_root` takes an exclusive lock on `<file>.lock` and re-reads the file under it, and never writes a file larger than it can read back.
   - `openbao_transit`: an OpenBao (or Vault) Transit key. The root key never leaves OpenBao; the server sends only KEKs to encrypt and decrypt, bound to the organisation and version. At start the key is checked: it must be `aes256-gcm96` or `chacha20-poly1305` with `exportable`, `allow_plaintext_backup` and `deletion_allowed` off, and a probe proves that associated data is enforced. HTTPS is required except on loopback. The token file must be owner-only and is re-read on every call, so an OpenBao agent can renew it; `client_identity_file` adds TLS certificate auth.
+  - `pkcs11`: a hardware security module, reached through the [`grdr-keys-pkcs11`](../../programs/grdr-keys-pkcs11/) helper over its Unix socket (`socket`), so no vendor PKCS#11 library is loaded into the server. Each call opens its own connection, and the whole call is bounded by `kms_request_timeout_ms` and `kms_max_response_bytes`; a stopped helper reads as `Unavailable` and the next call after it restarts succeeds. The helper reports only the class of a failure, which the server words itself; the detail stays in the helper's log. The request and reply types live in `pkcs11_wire`.
   - `aws_kms`: an AWS KMS key, named by its key ARN (aliases are refused, because an alias can be pointed at another key). The region comes from the ARN; credentials come from the AWS SDK's default chain: environment, web identity (EKS and other OIDC federation), ECS task role, EC2 instance profile, shared config and `credential_process` (IAM Roles Anywhere). `endpoint` replaces the regional endpoint, for a FIPS or VPC interface endpoint. The binding travels as the encryption context `grdr:org` (the organisation ID) and `grdr:kek_version`, which AWS KMS records in CloudTrail for every unwrap. At start the key must be the named key, `SYMMETRIC_DEFAULT` with key usage `ENCRYPT_DECRYPT`, and enabled, and a probe proves the encryption context is enforced. `rotate_root` calls `RotateKeyOnDemand`, which only starts a rotation, then waits within `kms_rotation_timeout_s` until AWS KMS reports it finished; the version it returns is one more than the key's completed rotations. AWS KMS caps on-demand rotations per key; once they are used up, `rotate_root` reports a configuration error and the key's automatic rotation takes over. The server needs `kms:DescribeKey`, `kms:Encrypt` and `kms:Decrypt` on the key, and `kms:RotateKeyOnDemand`, `kms:GetKeyRotationStatus` and `kms:ListKeyRotations` to rotate.
   - `gcp_kms`: a Google Cloud KMS key, named `projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>`, called over the Cloud KMS REST API. Credentials come from Application Default Credentials (workload identity federation, the GKE or Compute Engine metadata server, or `GOOGLE_APPLICATION_CREDENTIALS`). `endpoint` replaces `https://cloudkms.googleapis.com/`, for Private Service Connect. The binding travels as `additionalAuthenticatedData`, and every encrypt and decrypt sends and checks Cloud KMS's CRC32C fields and that the version that encrypted belongs to the named key; a mismatch is a transient fault. At start the key must have purpose `ENCRYPT_DECRYPT`, algorithm `GOOGLE_SYMMETRIC_ENCRYPTION` and an enabled primary version, and a probe proves the AAD is enforced; HSM and Cloud EKM (`EXTERNAL`, `EXTERNAL_VPC`) keys are accepted. `rotate_root` creates a key version, waits within `kms_rotation_timeout_s` until it is `ENABLED`, and makes it primary. The server needs `roles/cloudkms.cryptoKeyEncrypterDecrypter` and `cloudkms.cryptoKeys.get` on the key, and `cloudkms.cryptoKeyVersions.create`, `cloudkms.cryptoKeyVersions.get` and `cloudkms.cryptoKeys.update` to rotate.
   - Both cloud back ends answer `Denied` only when the key's own state says its owner turned it off: AWS `Disabled`, `PendingDeletion`, `PendingReplicaDeletion` or `PendingImport`; a Cloud KMS primary version `DISABLED`, `DESTROYED` or `DESTROY_SCHEDULED`; or the key gone after a successful start. `KMSInvalidStateException` and `FAILED_PRECONDITION` also come from passing states (creating, updating, a version still generating) and from custom key store, external key manager and Key Access Justifications faults, so the back end reads the key's state before deciding. Expired or missing credentials, missing permissions, throttling and network faults are `Unavailable` and never count toward deletion; a wrong ARN or key name is a configuration error at start. Removing the server's role or service account from the key policy or IAM therefore keeps the organisation key-unavailable without starting deletion: to revoke for good, the key owner disables the key or schedules its deletion (AWS), or disables or destroys its versions (Cloud KMS). Showing withdrawn access as its own state is tracked in #885. A record wrapped under an older Cloud KMS version that the owner disabled while the primary stays enabled is `Unavailable`.
@@ -35,12 +36,14 @@ The server, which keeps one key-encryption key (KEK) per organisation and wraps 
   - `evict` drops an organisation's cached keys at once, for revocation and crypto-shredding. Replacing a customer key evicts too.
   - One organisation's slow key never delays another's, nor reads of its own state.
 - `KeyRing` blocks on root calls. From async code, call it through `tokio::task::spawn_blocking`.
+- `OnlineKeySet`: the deployment's online signing keys (fleet, and the deployment `targets`, snapshot and timestamp roles), which `grdr server keys init --ceremony --phase place` creates. Each Ed25519 seed is sealed with AES-256-GCM under a deployment KEK bound to the deployment id, role and key id, and only the KEK goes to the root back end, so opening the set is one root call. `open` refuses a seed moved to another role or deployment, a public key that does not match its seed, and a set wrapped by another root key; `rewrap` moves the KEK to the current root version after `rotate_root`. `open` also takes the role list and refuses a set with a role missing, repeated or added. The `grdr` CLI stores the set as `deployment-keys.json` in the server's state directory. The set alone holds nothing usable, but with the default `local` back end the `root.key` sits in that same directory, so a copy of the directory holds both halves; use a TPM-sealed systemd credential or `openbao_transit` for the root key in production.
 
 Example settings:
 
 ```json
 { "backend": "openbao_transit", "address": "https://bao.internal:8200",
   "key_name": "grdr-root", "token_file": "/run/openbao/token" }
+{ "backend": "pkcs11", "socket": "/run/grdr/keys/pkcs11.sock" }
 { "backend": "aws_kms",
   "key_arn": "arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
 { "backend": "gcp_kms",
@@ -55,7 +58,7 @@ Example settings:
 cargo test -p grdr-keys --locked
 ```
 
-Every back end must pass `assert_key_port_contract` from [`grdr-ports-testkit`](../grdr-ports-testkit/). To run it against a real OpenBao dev server:
+Every back end must pass `assert_key_port_contract` from [`grdr-ports-testkit`](../grdr-ports-testkit/). The `testkit` feature adds `testkit::TransitServer`, an in-process OpenBao Transit API, so callers test the `openbao_transit` back end without a server. To run it against a real OpenBao dev server:
 
 ```sh
 bao server -dev &
@@ -68,7 +71,7 @@ The cloud back ends pass the kit end to end through the shipped AWS SDK and Clou
 
 ## Status
 
-The `local`, `openbao_transit`, `aws_kms` and `gcp_kms` back ends and the KEK hierarchy are implemented. Still to come, each tracked in its own issue: the isolated PKCS#11 helper (`grdr-keys-pkcs11`), the `grdr server keys init --ceremony` command, wiring the server's stores to per-organisation KEKs, endpoint-sealed fields (K6), third-party checkpoint witnesses (K7), the portable organisation bundle (L4) and signed usage statements (L5).
+The `local`, `openbao_transit`, `pkcs11`, `aws_kms` and `gcp_kms` back ends and the KEK hierarchy are implemented. Still to come, each tracked in its own issue: the server signing with the online deployment keys and wiring its stores to per-organisation KEKs, endpoint-sealed fields (K6), third-party checkpoint witnesses (K7), the portable organisation bundle (L4) and signed usage statements (L5).
 
 ## Related
 

@@ -28,7 +28,7 @@ import type {
   WebMcpToolEntry,
 } from "./types.js";
 import {
-  DEFAULT_MANAGED_CONFIG,
+  parseManagedConfig,
   EXT_VERSION,
   MAX_LEDGER_ENTRIES,
   VALID_MODES,
@@ -46,6 +46,7 @@ import {
 import { registerRuntimeMessageListener } from "./service-worker-messages.js";
 import { WasmPolicyEngine } from "./wasm-host.js";
 
+export { parseManagedConfig } from "./service-worker-config.js";
 export { registerRuntimeMessageListener } from "./service-worker-messages.js";
 
 export class ExtensionRuntimeController {
@@ -59,7 +60,7 @@ export class ExtensionRuntimeController {
   private configurationRevision = 0;
   private engine: WasmPolicyEngine | null = null;
   private wasmBytesOverride?: Uint8Array;
-  private managedConfig: ManagedExtensionConfig = { ...DEFAULT_MANAGED_CONFIG };
+  private managedConfig: ManagedExtensionConfig = parseManagedConfig({});
   private localAppModes: Record<string, BrowserMode> = {};
   private webMcpTools: WebMcpToolEntry[] = [];
   private recentDecisions: DecisionLedgerEntry[] = [];

@@ -12,6 +12,7 @@ mod detections;
 mod infer_client;
 mod intel_match;
 mod pipeline;
+mod reply_fit;
 mod types;
 
 use std::path::PathBuf;
@@ -36,12 +37,14 @@ use grdr_wire::peer_auth::{
 };
 
 use crate::pipeline::StatelessEngine;
+use crate::reply_fit::fit_engine_result;
 use crate::types::{
-    Args, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS, ERROR_CODE_INVALID_BUNDLE,
-    EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_SNAPSHOT_EXPORT,
-    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
-    SnapshotRestoreEnvelope, TrustKeysSyncEnvelope, parse_install_profile,
-    resolve_default_detect_mode,
+    Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
+    ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
+    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT,
+    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC,
+    RECORD_TYPE_COMPILED_DOWN, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
+    TrustKeysSyncEnvelope, parse_install_profile, resolve_default_detect_mode,
 };
 
 fn main() -> ExitCode {
@@ -49,20 +52,28 @@ fn main() -> ExitCode {
         eprintln!("grdr-engine: cannot set the process name: {err}");
     }
     let args = Args::parse();
-    let profile = match parse_install_profile(&args.profile) {
+    let defaults = match grdr_wire::defaults::load_effective_defaults() {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let profile = match parse_install_profile(args.profile.as_deref(), &defaults) {
         Ok(p) => p,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
-    let detect_mode = match resolve_default_detect_mode(profile, args.detect_mode.as_deref()) {
-        Ok(m) => m,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let detect_mode =
+        match resolve_default_detect_mode(profile, args.detect_mode.as_deref(), &defaults) {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        };
 
     if args.self_test {
         return match run_self_test(
@@ -134,6 +145,7 @@ fn run_self_test(
                 tool_name: "Bash".to_owned(),
                 device_id: device_id.to_owned(),
                 eligible_grant_ids: Vec::new(),
+                ..EngineForwardFrame::default()
             },
             now_wall,
         )
@@ -288,8 +300,7 @@ fn run_inherited_loop(
             Some(WirePayload::EngineForward(fwd)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let res = engine.evaluate_forward(&fwd, now_wall)?;
-                let reply =
-                    WireFrame::with_payload(frame.stream_id, 0, WirePayload::EngineResult(res));
+                let reply = fit_engine_result(frame.stream_id, res, max_frame_bytes);
                 send_with_credit_grant(&mut chan, reply)?;
             }
             Some(_) => {
@@ -329,6 +340,46 @@ fn handle_control_request(
             Ok((engine.sync_trust_keys(env), Vec::new()))
         }
         LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
+        LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
+            let env: SpawnQuarantinedChildEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control spawn_quarantined_child: {e}"
+                    ))
+                })?;
+            let child = engine.spawn_quarantined_child(env, now_wall)?;
+            let encoded = serde_json::to_vec(&child).map_err(|e| {
+                EngineError::ProtocolError(format!("encode quarantined child: {e}"))
+            })?;
+            Ok((
+                format!(
+                    "Spawned quarantined child session `{}`.",
+                    child.child_session_id
+                ),
+                encoded,
+            ))
+        }
+        LOCAL_CMD_BIND_BASELINE => {
+            let env: BindWorkspaceBaselineEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control bind_workspace_baseline: {e}"
+                    ))
+                })?;
+            Ok((engine.bind_workspace_baseline(env, now_wall)?, Vec::new()))
+        }
+        LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT => {
+            let grant: grdr_core::session::taint::DigestDeclassificationGrant =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control issue_declassification_grant: {e}"
+                    ))
+                })?;
+            Ok((
+                engine.issue_declassification_grant(grant, now_wall)?,
+                Vec::new(),
+            ))
+        }
         other => Err(EngineError::ProtocolError(format!(
             "unsupported engine control request `{other}`"
         ))),

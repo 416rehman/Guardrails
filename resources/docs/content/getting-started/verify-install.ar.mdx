@@ -1,0 +1,21 @@
+---
+title: فحوصات مساحة العمل
+description: بناء حزم الوثائق الثابتة والتحقق من العقود محليا دون اتصال.
+---
+
+استخدم أوامر مساحة العمل التالية للتحقق من الأنواع والاختبارات وبناء النسخ الثابتة محليا.
+
+<Tabs items={["الفحص والاختبار", "بناء الإصدار"]}>
+  <Tab value="الفحص والاختبار">
+    ```bash
+    pnpm --dir resources/docs typecheck
+    pnpm --dir resources/docs test
+    ```
+  </Tab>
+  <Tab value="بناء الإصدار">
+    ```bash
+    pnpm --dir resources/docs build -- --version next
+    pnpm --dir resources/docs build -- --version 0.1
+    ```
+  </Tab>
+</Tabs>

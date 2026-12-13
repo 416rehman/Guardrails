@@ -23,7 +23,9 @@ use jiff::Timestamp;
 
 use crate::brand::platform_hostname;
 use crate::catalogue_guard::discover_installed_agents;
-use crate::dir_guard::{DirTrust, derive_device_id, ensure_dir_secure, key_scope_for_profile};
+use crate::dir_guard::{
+    DirTrust, derive_device_id, ensure_data_dir_for_state, ensure_dir_secure, key_scope_for_profile,
+};
 use crate::floor_compiler::CompiledFloorCache;
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{now_wall_checked, persist_snapshot};
@@ -31,7 +33,7 @@ use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
-    DecisionOrigin, FleetEnrollment, UplinkState,
+    DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,
 };
 
 #[derive(Clone)]
@@ -41,6 +43,7 @@ pub struct DaemonState {
     pub uplink_child: Arc<Mutex<ChildSlot>>,
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub ipc_drops: Arc<AtomicU64>,
+    pub(crate) supervised_proxy: Arc<Mutex<SupervisedProxyIdentity>>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
     /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
     /// snapshot is saved, so bundles reach the engine in epoch order and a new epoch is never
@@ -130,10 +133,18 @@ impl DaemonState {
         dir_trust: DirTrust,
         primary_store: Option<Box<dyn DeviceKeyStore>>,
     ) -> Result<Self, String> {
-        ensure_dir_secure(&data_dir, false, dir_trust)?;
+        ensure_data_dir_for_state(&data_dir, &state_dir, dir_trust)?;
         ensure_dir_secure(&state_dir, true, dir_trust)?;
         let engine_state_dir = crate::engine_snapshot::engine_state_dir(&state_dir);
         ensure_dir_secure(&engine_state_dir, false, dir_trust)?;
+        if profile == InstallProfile::Protected {
+            let dropbox = grdr_wire::hook_spool::offline_spool_root(
+                grdr_wire::peer_auth::Profile::Protected,
+                &state_dir,
+            );
+            grdr_peer_os::hook_spool_fs::ensure_protected_spool_dropbox_dir(&dropbox)
+                .map_err(|e| format!("prepare protected hook spool dropbox: {e}"))?;
+        }
 
         let signing_key =
             load_or_create_keypair_with_scope(&data_dir.join(DAEMON_SIGNING_KEY_FILE), key_scope)
@@ -247,6 +258,7 @@ impl DaemonState {
             &packs,
             &prior_rules,
             &forced_deny_rule_ids,
+            crate::child_loop::engine_required(profile),
             epoch,
             now_ts.as_second(),
             &state_dir,
@@ -357,6 +369,7 @@ impl DaemonState {
             uplink_child: Arc::new(Mutex::new(ChildSlot::empty())),
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
             ipc_drops: Arc::new(AtomicU64::new(0)),
+            supervised_proxy: Arc::new(Mutex::new(SupervisedProxyIdentity::Inactive)),
             sensor_ingest_limiter: Arc::new(
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
@@ -375,6 +388,17 @@ impl DaemonState {
 
     pub fn record_ipc_drop(&self) {
         self.ipc_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_supervised_proxy_peer(
+        &self,
+        pid: Option<u32>,
+        started_at_ticks: Option<u64>,
+    ) -> bool {
+        self.supervised_proxy
+            .lock()
+            .is_ok_and(|slot| slot.matches(pid, started_at_ticks))
     }
 
     pub fn try_acquire_sensor_ingest_budget(&self, now_mono_ms: u64) -> bool {
@@ -403,6 +427,7 @@ impl DaemonState {
             &guard.packs,
             &guard.prior_floor_rules,
             &guard.forced_deny_rule_ids,
+            crate::child_loop::engine_required(guard.install_profile),
             guard.epoch,
             now_ts.as_second(),
             &guard.state_dir,
@@ -806,6 +831,7 @@ mod tests {
                 now_wall(),
                 crate::dir_guard::default_principal(),
                 DecisionOrigin::Interactive,
+                None,
             )
             .expect_err("SafeRecovery must reject interactive Ask even with approval=None");
             assert!(ask_err.contains("GRDR-DAEM-0012"), "{ask_err}");

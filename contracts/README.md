@@ -16,11 +16,12 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
 | `limits.toml` | Time-outs, size limits, memory budgets and retry policies, with sections for the endpoint, the server, the uplink, the broker and packs |
+| `defaults.toml` | Starting defaults for install profile, capture level, retention periods, privacy profile, network mode, baseline rules and deployment keys, plus option catalogues and override layer precedence |
 | `server-boot.toml` | Default server boot configuration keys and their environment variable overrides, shared by `grdr-server`, `grdr server preflight`, and every install shape |
 | `architecture.toml` | Which crate sits in which layer, and which layer may depend on which |
 | `surfaces.toml` | The stability of each public crate and interface (all `experimental` today except one `internal`) |
-| `support.toml` | The support promise: release cadence, supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |
-| `upgrade-path.json` | Which version upgrades are allowed directly and which need an intermediate step |
+| `support.toml` | The support promise: supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |
+| `upgrade-path.json` | Generated from `lifecycle.toml`: which version upgrades are allowed directly and which need intermediate hops |
 | `plans.toml` | Quotas, retention, regions and support terms of the Free, Team, Enterprise, Provider wholesale and Self-hosted support plans. No plan switches a feature on or off |
 
 ## Use it

@@ -8,20 +8,32 @@
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use grdr_peer_os::fs_open::verify_open_file_trust;
 use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, open_nofollow_file, sync_parent_dir, verify_open_file_trust,
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
 };
+use grdr_peer_os::hook_spool_fs::{
+    claim_spool_dir_entries_for_bucket, verify_open_dropbox_claim_file_trust,
+};
+use grdr_store_local::fs_hardening::is_symlink_or_reparse;
 use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
-    HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE, lock_spool_within,
+    HOOK_OFFLINE_SPOOL_FILE, offline_spool_root,
+};
+use grdr_wire::peer_auth::Profile;
+
+use super::IngestBudget;
+use super::protected_buckets::{
+    BucketCandidate, BucketKind, DropboxScanCursor, plan_protected_candidates,
 };
 
 const PENDING_SUFFIX: &str = "ingest";
 const REJECTED_SUFFIX: &str = "rejected";
-/// How long a pass waits for a shim that is appending; a busy spool is left for the next pass.
-pub(super) const LOCK_WAIT: Duration = Duration::from_millis(250);
+/// Non-blocking try-lock wait; locked buckets are deferred to the next pass without stalling.
+pub(super) const LOCK_WAIT: Duration = Duration::ZERO;
 
 /// The pending batch as read, capped at the spool cap plus the rotate overhead.
 pub(super) struct PendingBatch {
@@ -40,6 +52,7 @@ pub(crate) enum Rejection {
 }
 
 pub(super) enum Taken {
+    #[cfg(test)]
     Nothing,
     Batch(PendingBatch),
     Rejected(Rejection),
@@ -59,13 +72,15 @@ impl Rejection {
     }
 }
 
-/// The batch a pass works on: one already pending from an earlier pass, or the live spool claimed
-/// now. A batch that cannot be trusted is quarantined so it never blocks the spool.
-pub(super) fn take_batch(state_dir: &Path, protected: bool, cap: u64) -> Result<Taken, String> {
-    let pending_spool = pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE);
-    if !entry_exists(&pending_spool) && !claim_spool(state_dir)? {
-        return Ok(Taken::Nothing);
-    }
+pub(super) fn has_pending_batch(state_dir: &Path) -> bool {
+    entry_exists(&pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE))
+}
+
+pub(super) fn read_and_validate_pending(
+    state_dir: &Path,
+    protected: bool,
+    cap: u64,
+) -> Result<Taken, String> {
     match read_pending(state_dir, protected, cap) {
         Ok(batch) => Ok(Taken::Batch(batch)),
         Err(ReadFailure::Retry(error)) => Err(error),
@@ -74,6 +89,28 @@ pub(super) fn take_batch(state_dir: &Path, protected: bool, cap: u64) -> Result<
             Ok(Taken::Rejected(rejection))
         }
     }
+}
+
+/// The batch a pass works on: one already pending from an earlier pass, or the live spool claimed
+/// now. A batch that cannot be trusted is quarantined so it never blocks the spool.
+#[cfg(test)]
+pub(super) fn take_batch_with_budget(
+    state_dir: &Path,
+    protected: bool,
+    budget: IngestBudget,
+    pass_offset: usize,
+) -> Result<Taken, String> {
+    if !has_pending_batch(state_dir) && !claim_spool(state_dir, protected, budget, pass_offset)? {
+        return Ok(Taken::Nothing);
+    }
+    read_and_validate_pending(state_dir, protected, budget.cap_bytes)
+}
+
+#[cfg(test)]
+pub(super) fn take_batch(state_dir: &Path, protected: bool, cap: u64) -> Result<Taken, String> {
+    let mut budget = super::default_test_budget();
+    budget.cap_bytes = cap;
+    take_batch_with_budget(state_dir, protected, budget, 0)
 }
 
 /// Removes a fully sealed batch.
@@ -92,37 +129,80 @@ pub(super) fn pending_path(state_dir: &Path, name: &str) -> PathBuf {
     state_dir.join(format!("{name}.{PENDING_SUFFIX}"))
 }
 
+pub(super) fn plan_candidates(
+    state_dir: &Path,
+    protected: bool,
+    budget: IngestBudget,
+    cursor: &mut DropboxScanCursor,
+    deadline: Instant,
+) -> Result<Vec<BucketCandidate>, String> {
+    if !protected {
+        return Ok(vec![BucketCandidate {
+            path: offline_spool_root(Profile::User, state_dir),
+            owner_key: String::new(),
+            kind: BucketKind::DropboxRoot,
+        }]);
+    }
+    let root = offline_spool_root(Profile::Protected, state_dir);
+    plan_protected_candidates(&root, budget, cursor, deadline)
+}
+
+pub(super) fn claim_from_candidate(
+    candidate: &BucketCandidate,
+    state_dir: &Path,
+    protected: bool,
+) -> Result<bool, String> {
+    claim_spool_dir_entries_for_bucket(
+        &candidate.path,
+        state_dir,
+        LOCK_WAIT,
+        &format!("{HOOK_OFFLINE_SPOOL_FILE}.{PENDING_SUFFIX}"),
+        &format!("{HOOK_OFFLINE_DROPS_FILE}.{PENDING_SUFFIX}"),
+        protected,
+        candidate.kind == BucketKind::Fallback,
+    )
+    .map_err(|e| format!("GRDR-DAEM-0002: {e}"))
+}
+
 fn entry_exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// Moves the live spool and its drop counter aside under the shim's lock, so a shim that runs
-/// meanwhile starts a fresh file.
-fn claim_spool(state_dir: &Path) -> Result<bool, String> {
-    let spool = state_dir.join(HOOK_OFFLINE_SPOOL_FILE);
-    if !entry_exists(&spool) {
-        return Ok(false);
+#[cfg(test)]
+fn claim_spool(
+    state_dir: &Path,
+    protected: bool,
+    budget: IngestBudget,
+    pass_offset: usize,
+) -> Result<bool, String> {
+    let started = Instant::now();
+    let pass_budget = Duration::from_millis(budget.pass_budget_ms);
+    let deadline = started.checked_add(pass_budget).unwrap_or(started);
+    let mut cursor = DropboxScanCursor::AtStart { cycle: pass_offset };
+    let candidates = plan_candidates(state_dir, protected, budget, &mut cursor, deadline)?;
+    let mut deferred_error: Option<String> = None;
+    for candidate in &candidates {
+        if Instant::now() >= deadline {
+            break;
+        }
+        match claim_from_candidate(candidate, state_dir, protected) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(err) => {
+                if !protected {
+                    return Err(err);
+                }
+                tracing::warn!(%err, "skipping protected hook spool bucket during claim scan");
+                if deferred_error.is_none() {
+                    deferred_error = Some(err);
+                }
+            }
+        }
     }
-    let lock = open_nofollow_file(
-        &state_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
-        OpenNofollowAccess::ReadWriteCreate,
-        0o600,
-    )
-    .map_err(|e| format!("GRDR-DAEM-0002: open offline hook spool lock: {e}"))?;
-    if !lock_spool_within(&lock, LOCK_WAIT)
-        .map_err(|e| format!("GRDR-DAEM-0002: lock offline hook spool: {e}"))?
-    {
-        return Ok(false);
+    match deferred_error {
+        Some(err) => Err(err),
+        None => Ok(false),
     }
-    std::fs::rename(&spool, pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE))
-        .map_err(|e| format!("GRDR-DAEM-0002: claim offline hook spool: {e}"))?;
-    let drops = state_dir.join(HOOK_OFFLINE_DROPS_FILE);
-    if entry_exists(&drops) {
-        std::fs::rename(&drops, pending_path(state_dir, HOOK_OFFLINE_DROPS_FILE))
-            .map_err(|e| format!("GRDR-DAEM-0002: claim offline hook drop count: {e}"))?;
-    }
-    sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))?;
-    Ok(true)
 }
 
 fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBatch, ReadFailure> {
@@ -150,8 +230,11 @@ fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBa
 }
 
 fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool), ReadFailure> {
-    let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
-    if !regular(path) {
+    let regular = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
+    };
+    if check_no_ancestor_symlinks(path).is_err() || !regular(path) {
         return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
     }
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
@@ -173,11 +256,20 @@ fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool
 }
 
 fn check_open_file(file: &File, protected: bool) -> Result<(), ReadFailure> {
-    let is_file = file.metadata().is_ok_and(|m| m.is_file());
+    let is_file = file
+        .metadata()
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.is_file());
     if !is_file {
         return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
     }
-    verify_open_file_trust(file, protected).map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))
+    verify_open_dropbox_claim_file_trust(file, protected)
+        .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))?;
+    #[cfg(windows)]
+    if protected {
+        verify_open_file_trust(file, false)
+            .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))?;
+    }
+    Ok(())
 }
 
 /// Renames the pending batch to a unique quarantine name, never following a link.

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
+    ActionClass, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
     sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};
@@ -19,8 +19,7 @@ use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encod
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
-    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireControlPoint,
-    WireVerdict,
+    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -265,9 +264,7 @@ pub(crate) fn build_signed_receipt(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: WireControlPoint::from_wire_i32(req.control_point)
-            .and_then(WireControlPoint::to_model)
-            .unwrap_or(ControlPoint::Hook),
+        control_point: crate::decision_outcome::effective_model_control_point(req),
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -304,9 +301,37 @@ pub(crate) fn record_decision_audit(
     principal: CallerPrincipal,
 ) -> Result<DecideVerdictFrame, String> {
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
-    record_decision_audit_with_id(guard, attempt_id, receipt_id, req, out, now, principal)
+    record_decision_audit_with_id(
+        guard, attempt_id, receipt_id, req, out, now, principal, None,
+    )
 }
 
+fn prepare_authored_record_payload(
+    lane: SpoolLane,
+    record_type: &str,
+    raw_payload: &[u8],
+    workload: Option<&grdr_model::Workload>,
+) -> Vec<u8> {
+    if lane != SpoolLane::Spine {
+        return if lane == SpoolLane::Evidence || record_type == "detection_finding" {
+            crate::p8_scrub::scrub_p8_json_bytes(raw_payload)
+        } else {
+            raw_payload.to_vec()
+        };
+    }
+    if record_type == "action_attempt"
+        && let Some(wl) = workload
+        && let Ok(mut attempt) = serde_json::from_slice::<grdr_model::ActionAttempt>(raw_payload)
+    {
+        attempt.workload = Some(Box::new(wl.clone()));
+        if let Ok(encoded) = serde_json::to_vec(&attempt) {
+            return crate::p8_scrub::scrub_p8_spine_json_bytes(&encoded);
+        }
+    }
+    crate::p8_scrub::scrub_p8_spine_json_bytes(raw_payload)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_decision_audit_with_id(
     guard: &mut DaemonData,
     attempt_id: &str,
@@ -315,6 +340,7 @@ pub(crate) fn record_decision_audit_with_id(
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+    workload: Option<&grdr_model::Workload>,
 ) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
@@ -351,13 +377,8 @@ pub(crate) fn record_decision_audit_with_id(
                 ));
             }
         };
-        let payload = if lane == SpoolLane::Spine {
-            crate::p8_scrub::scrub_p8_spine_json_bytes(&rec.payload)
-        } else if lane == SpoolLane::Evidence || rec.record_type == "detection_finding" {
-            crate::p8_scrub::scrub_p8_json_bytes(&rec.payload)
-        } else {
-            rec.payload.clone()
-        };
+        let payload =
+            prepare_authored_record_payload(lane, &rec.record_type, &rec.payload, workload);
         mapped_records.push((lane, payload));
     }
 
@@ -454,7 +475,7 @@ pub(crate) fn record_decision_audit_with_id(
 mod tests {
     use super::*;
     use grdr_model::{ApprovalGrade, Grant, GrantScope, InstallProfile};
-    use grdr_wire::messages::EngineResultFrame;
+    use grdr_wire::messages::{EngineResultFrame, WireControlPoint};
 
     use crate::decision_outcome::resolve_outcome;
     use crate::dir_guard::default_principal;
@@ -548,6 +569,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: "Bash".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
 
         // 1. Nonexistent grant_id claimed by engine must fail closed and enforce floor.
@@ -637,6 +659,7 @@ mod tests {
             emitted_mono_ms: 20,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         assert!(
             verify_matching_active_grant(
@@ -834,6 +857,7 @@ mod tests {
             emitted_mono_ms: 15,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         {
             let mut guard = state.inner.lock().expect("lock for consume");
@@ -1008,6 +1032,7 @@ mod tests {
                 emitted_mono_ms: 10,
                 tool_name: "Read".to_owned(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             };
             let outcome = resolve_outcome(
                 &mut guard,

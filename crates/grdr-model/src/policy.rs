@@ -6,12 +6,14 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind};
+pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind, Workload};
 
 use crate::domain::{
     ActionClass, ApprovalGrade, ApprovalState, ControlPoint, FindingClass, FindingLifecycle,
     FindingSeverity, GrantScope, Mode, SessionLabel, Verdict,
 };
+
+pub use crate::policy_audit::{AuditEntry, PolicyAuditChange, PolicyAuditSource};
 
 pub const APPROVAL_STREAK_LIMIT: u32 = 3;
 
@@ -203,16 +205,6 @@ pub struct ReplaySummary {
     pub would_block: u64,
     pub not_matched: u64,
     pub samples: Vec<ReplaySample>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditEntry {
-    pub id: String,
-    pub timestamp: Timestamp,
-    pub kind: String,
-    pub actor: String,
-    pub summary: String,
-    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

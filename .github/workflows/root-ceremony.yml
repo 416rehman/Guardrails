@@ -160,6 +160,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -194,24 +195,43 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-          CEREMONY_ID: ${{ needs.plan.outputs.ceremony_id }}
-          KIND: ${{ needs.plan.outputs.kind }}
-          KEYS: ${{ matrix.keys }}
+          DRY_RUN: ${{ github.event_name != 'push' }}
+          REF_NAME: ${{ github.ref }}
           ENVIRONMENT_NAME: ${{ matrix.environment }}
         run: |
+          if [ "$DRY_RUN" != true ] && [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::a ceremony that keeps its keys runs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          case "$ENVIRONMENT_NAME" in
+            ""|*[!a-z0-9-]*)
+              echo "::error::invalid environment name $ENVIRONMENT_NAME"
+              exit 1
+              ;;
+          esac
+          terms=$(python3 -I -B deploy/release/ceremony_tools.py env-terms --environment "$ENVIRONMENT_NAME" --dry-run "$DRY_RUN")
+          ceremony_id=$(sed -n 's/^ceremony_id=//p' <<< "$terms")
+          kind=$(sed -n 's/^kind=//p' <<< "$terms")
+          keys_spec=$(sed -n 's/^env_keys=//p' <<< "$terms")
+          : "${ceremony_id:?missing ceremony_id}" "${kind:?missing kind}" "${keys_spec:?missing env_keys}"
           umask 077
           keys="$RUNNER_TEMP/keys"
           trap 'find "$keys" -type f -exec shred --remove {} + 2> /dev/null; rm -rf "$keys"' EXIT
           gh secret list --env "$ENVIRONMENT_NAME" --json name --jq '.[].name' \
             | python3 -I -B deploy/release/ceremony_tools.py check-fresh --environment "$ENVIRONMENT_NAME" --dry-run "$DRY_RUN"
           mkdir -p "contribution-$ENVIRONMENT_NAME"
-          for entry in $KEYS; do
+          for entry in $keys_spec; do
             role="${entry%%=*}"
             secret="${entry#*=}"
+            case "$role" in
+              ""|*[!a-z0-9-]*)
+                echo "::error::unexpected role $role in $ENVIRONMENT_NAME"
+                exit 1
+                ;;
+            esac
             key_dir="$keys/$role"
-            "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase contribute --kind "$KIND" \
-              --ceremony-id "$CEREMONY_ID" --role "$role" --environment "$ENVIRONMENT_NAME" \
+            "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase contribute --kind "$kind" \
+              --ceremony-id "$ceremony_id" --role "$role" --environment "$ENVIRONMENT_NAME" \
               --key-dir "$key_dir" --out "contribution-$ENVIRONMENT_NAME/$role.json"
             echo "::add-mask::$(cat "$key_dir/$role.key")"
             gh secret set "$secret" --env "$ENVIRONMENT_NAME" < "$key_dir/$role.key"
@@ -242,6 +262,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -261,11 +282,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           CLI_SHA256: ${{ needs.build.outputs.sha256 }}
-          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-          CEREMONY_ID: ${{ needs.plan.outputs.ceremony_id }}
-          KIND: ${{ needs.plan.outputs.kind }}
-          EXPIRES_DAYS: ${{ needs.plan.outputs.expires_days }}
+          DRY_RUN: ${{ github.event_name != 'push' }}
+          REF_NAME: ${{ github.ref }}
         run: |
+          if [ "$DRY_RUN" != true ] && [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::a ceremony that keeps its keys runs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          terms=$(python3 -I -B deploy/release/ceremony_tools.py plan --dry-run "$DRY_RUN")
+          ceremony_id=$(sed -n 's/^ceremony_id=//p' <<< "$terms")
+          kind=$(sed -n 's/^kind=//p' <<< "$terms")
+          expires_days=$(sed -n 's/^expires_days=//p' <<< "$terms")
+          : "${ceremony_id:?missing ceremony_id}" "${kind:?missing kind}" "${expires_days:?missing expires_days}"
           gh run download "$RUN_ID" --name ceremony-cli --dir "$RUNNER_TEMP/cli"
           echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
           chmod 0755 "$RUNNER_TEMP/cli/grdr"
@@ -275,8 +303,8 @@ jobs:
             args+=(--contribution "$contribution")
           done < <(python3 -I -B deploy/release/ceremony_tools.py collect-contributions --dir "$RUNNER_TEMP/contributions")
           mkdir -p root-draft
-          "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase draft --kind "$KIND" \
-            --ceremony-id "$CEREMONY_ID" --expires-days "$EXPIRES_DAYS" "${args[@]}" --out root-draft/root.draft.json
+          "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase draft --kind "$kind" \
+            --ceremony-id "$ceremony_id" --expires-days "$expires_days" "${args[@]}" --out root-draft/root.draft.json
           python3 -I -B deploy/release/ceremony_tools.py signers --draft root-draft/root.draft.json \
             --dry-run "$DRY_RUN" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -311,6 +339,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -337,37 +366,104 @@ jobs:
       - name: Sign the draft this environment agreed to and export only the signature
         shell: bash
         env:
-          # Each environment holds one root key (ceremony.toml `secret`). Both names are read and
-          # the run's mode picks one, with no fallback from a throwaway key to a kept one.
-          KEPT_KEY: ${{ secrets.GRDR_TUF_ROOT_KEY }}
-          DRY_RUN_KEY: ${{ secrets.GRDR_TUF_DRYRUN_ROOT_KEY }}
+          # Each environment holds only its own custodian secrets (ceremony.toml `secret`); secrets
+          # absent from an environment evaluate to empty strings.
+          GRDR_TUF_ROOT_KEY: ${{ secrets.GRDR_TUF_ROOT_KEY }}
+          GRDR_TUF_DRYRUN_ROOT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_ROOT_KEY }}
+          GRDR_TUF_TARGETS_KEY: ${{ secrets.GRDR_TUF_TARGETS_KEY }}
+          GRDR_TUF_DRYRUN_TARGETS_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TARGETS_KEY }}
+          GRDR_TUF_BINARIES_KEY: ${{ secrets.GRDR_TUF_BINARIES_KEY }}
+          GRDR_TUF_DRYRUN_BINARIES_KEY: ${{ secrets.GRDR_TUF_DRYRUN_BINARIES_KEY }}
+          GRDR_TUF_CONTENT_KEY: ${{ secrets.GRDR_TUF_CONTENT_KEY }}
+          GRDR_TUF_DRYRUN_CONTENT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_CONTENT_KEY }}
+          GRDR_TUF_ROLLOUT_KEY: ${{ secrets.GRDR_TUF_ROLLOUT_KEY }}
+          GRDR_TUF_DRYRUN_ROLLOUT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_ROLLOUT_KEY }}
+          GRDR_TUF_SNAPSHOT_KEY: ${{ secrets.GRDR_TUF_SNAPSHOT_KEY }}
+          GRDR_TUF_DRYRUN_SNAPSHOT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_SNAPSHOT_KEY }}
+          GRDR_TUF_TIMESTAMP_KEY: ${{ secrets.GRDR_TUF_TIMESTAMP_KEY }}
+          GRDR_TUF_DRYRUN_TIMESTAMP_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TIMESTAMP_KEY }}
           SECRET: ${{ matrix.secret }}
           ROLE: ${{ matrix.role }}
           ENVIRONMENT_NAME: ${{ matrix.environment }}
-          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+          DRY_RUN: ${{ github.event_name != 'push' }}
+          REF_NAME: ${{ github.ref }}
         run: |
+          if [ "$DRY_RUN" != true ] && [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::a ceremony that keeps its keys runs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          case "$ENVIRONMENT_NAME" in
+            ""|*[!a-z0-9-]*)
+              echo "::error::invalid environment name $ENVIRONMENT_NAME"
+              exit 1
+              ;;
+          esac
+          case "$ROLE" in
+            ""|*[!a-z0-9-]*)
+              echo "::error::invalid role $ROLE"
+              exit 1
+              ;;
+          esac
           case "$DRY_RUN:$SECRET" in
-            true:GRDR_TUF_DRYRUN_ROOT_KEY) CUSTODIAN_KEY="$DRY_RUN_KEY" ;;
-            false:GRDR_TUF_ROOT_KEY) CUSTODIAN_KEY="$KEPT_KEY" ;;
+            true:GRDR_TUF_DRYRUN_ROOT_KEY|false:GRDR_TUF_ROOT_KEY) ;;
             *)
               echo "::error::$ROLE keeps its root key in $SECRET; this job reads only GRDR_TUF_ROOT_KEY (GRDR_TUF_DRYRUN_ROOT_KEY in a dry run)"
               exit 1
               ;;
           esac
-          unset KEPT_KEY DRY_RUN_KEY
-          : "${CUSTODIAN_KEY:?the $ENVIRONMENT_NAME environment holds no $SECRET for $ROLE; the contribute round stores it}"
-          umask 077
-          key_dir="$RUNNER_TEMP/keys/$ROLE"
-          trap 'find "$RUNNER_TEMP/keys" -type f -exec shred --remove {} + 2> /dev/null; rm -rf "$RUNNER_TEMP/keys"' EXIT
-          # The terms come from this commit's request, not from the jobs outside the environment.
-          terms=$(python3 -I -B deploy/release/ceremony_tools.py plan --dry-run true)
+          # The terms, role, secret and environment keys come from this commit's request, not from jobs outside the environment.
+          terms=$(python3 -I -B deploy/release/ceremony_tools.py env-terms --environment "$ENVIRONMENT_NAME" --role "$ROLE" --secret "$SECRET" --dry-run "$DRY_RUN")
           ceremony_id=$(sed -n 's/^ceremony_id=//p' <<< "$terms")
+          kind=$(sed -n 's/^kind=//p' <<< "$terms")
           expires_days=$(sed -n 's/^expires_days=//p' <<< "$terms")
-          mkdir -p "$key_dir" "signature-$ROLE"
-          printf '%s' "$CUSTODIAN_KEY" > "$key_dir/$ROLE.key"
+          env_keys=$(sed -n 's/^env_keys=//p' <<< "$terms")
+          : "${ceremony_id:?missing ceremony_id}" "${kind:?missing kind}" "${expires_days:?missing expires_days}" "${env_keys:?missing env_keys}"
+          umask 077
+          keys="$RUNNER_TEMP/keys"
+          trap 'find "$keys" -type f -exec shred --remove {} + 2> /dev/null; rm -rf "$keys"' EXIT
+          env_key_args=()
+          saw_own=false
+          for entry in $env_keys; do
+            r="${entry%%=*}"
+            s="${entry#*=}"
+            case "$r" in
+              ""|*[!a-z0-9-]*)
+                echo "::error::unexpected role $r in $ENVIRONMENT_NAME"
+                exit 1
+                ;;
+            esac
+            case "$DRY_RUN:$s" in
+              true:GRDR_TUF_DRYRUN_ROOT_KEY|true:GRDR_TUF_DRYRUN_TARGETS_KEY|true:GRDR_TUF_DRYRUN_BINARIES_KEY|true:GRDR_TUF_DRYRUN_CONTENT_KEY|true:GRDR_TUF_DRYRUN_ROLLOUT_KEY|true:GRDR_TUF_DRYRUN_SNAPSHOT_KEY|true:GRDR_TUF_DRYRUN_TIMESTAMP_KEY) ;;
+              false:GRDR_TUF_ROOT_KEY|false:GRDR_TUF_TARGETS_KEY|false:GRDR_TUF_BINARIES_KEY|false:GRDR_TUF_CONTENT_KEY|false:GRDR_TUF_ROLLOUT_KEY|false:GRDR_TUF_SNAPSHOT_KEY|false:GRDR_TUF_TIMESTAMP_KEY) ;;
+              *)
+                echo "::error::unexpected secret $s for $r in $ENVIRONMENT_NAME (dry_run=$DRY_RUN)"
+                exit 1
+                ;;
+            esac
+            val="${!s:-}"
+            : "${val:?the $ENVIRONMENT_NAME environment holds no $s for $r; the contribute round stores it}"
+            mkdir -p "$keys/$r"
+            printf '%s' "$val" > "$keys/$r/$r.key"
+            env_key_args+=(--env-key "$r=$keys/$r/$r.key")
+            [ "$r" = "$ROLE" ] && saw_own=true
+          done
+          unset \
+            GRDR_TUF_ROOT_KEY GRDR_TUF_DRYRUN_ROOT_KEY \
+            GRDR_TUF_TARGETS_KEY GRDR_TUF_DRYRUN_TARGETS_KEY \
+            GRDR_TUF_BINARIES_KEY GRDR_TUF_DRYRUN_BINARIES_KEY \
+            GRDR_TUF_CONTENT_KEY GRDR_TUF_DRYRUN_CONTENT_KEY \
+            GRDR_TUF_ROLLOUT_KEY GRDR_TUF_DRYRUN_ROLLOUT_KEY \
+            GRDR_TUF_SNAPSHOT_KEY GRDR_TUF_DRYRUN_SNAPSHOT_KEY \
+            GRDR_TUF_TIMESTAMP_KEY GRDR_TUF_DRYRUN_TIMESTAMP_KEY
+          if [ "$saw_own" != true ] || [ ! -f "$keys/$ROLE/$ROLE.key" ]; then
+            echo "::error::env_keys did not include signer role $ROLE"
+            exit 1
+          fi
+          mkdir -p "signature-$ROLE"
           "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase sign \
-            --ceremony-id "$ceremony_id" --expires-days "$expires_days" \
-            --role "$ROLE" --environment "$ENVIRONMENT_NAME" --key-dir "$key_dir" \
+            --kind "$kind" --ceremony-id "$ceremony_id" --expires-days "$expires_days" \
+            --role "$ROLE" --environment "$ENVIRONMENT_NAME" --key-dir "$keys/$ROLE" \
+            "${env_key_args[@]}" \
             --draft "$RUNNER_TEMP/draft/root.draft.json" --out "signature-$ROLE/$ROLE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -379,7 +475,7 @@ jobs:
   forget-dry-run-keys:
     needs: [plan, contribute, sign]
     # Runs after a failed round too, so throwaway keys never outlive their run.
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.dry_run == 'true'
+    if: always() && github.event_name != 'push' && needs.plan.result == 'success' && needs.plan.outputs.dry_run == 'true'
     name: Delete the dry-run keys of the ${{ matrix.environment }} environment
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -454,9 +550,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           CLI_SHA256: ${{ needs.build.outputs.sha256 }}
-          ROOT_PATH: ${{ needs.plan.outputs.root_path }}
-          TRANSCRIPT_PATH: ${{ needs.plan.outputs.transcript_path }}
+          DRY_RUN: ${{ github.event_name != 'push' }}
+          REF_NAME: ${{ github.ref }}
         run: |
+          if [ "$DRY_RUN" != true ] && [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::a ceremony that keeps its keys runs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          terms=$(python3 -I -B deploy/release/ceremony_tools.py plan --dry-run "$DRY_RUN")
+          root_path=$(sed -n 's/^root_path=//p' <<< "$terms")
+          transcript_path=$(sed -n 's/^transcript_path=//p' <<< "$terms")
+          : "${root_path:?missing root_path}" "${transcript_path:?missing transcript_path}"
           gh run download "$RUN_ID" --name ceremony-cli --dir "$RUNNER_TEMP/cli"
           echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
           chmod 0755 "$RUNNER_TEMP/cli/grdr"
@@ -472,12 +576,13 @@ jobs:
             --draft "$draft" "${args[@]}" --out-dir "$out"
           python3 -I -B deploy/release/ceremony_tools.py check-root \
             --root "$out/1.root.json" --transcript "$out/ceremony-transcript.json" >> "$GITHUB_OUTPUT"
-          cp "$out/1.root.json" "$ROOT_PATH"
-          cp "$out/ceremony-transcript.json" "$TRANSCRIPT_PATH"
+          cp "$out/1.root.json" "$root_path"
+          cp "$out/ceremony-transcript.json" "$transcript_path"
+          test -f "$root_path" && test -f "$transcript_path"
           python3 -I -B deploy/release/release_tools.py check-config
           python3 -I -B deploy/release/ceremony_tools.py check-committed
           mkdir -p ceremony-output
-          cp "$ROOT_PATH" "$TRANSCRIPT_PATH" ceremony-output/
+          cp "$root_path" "$transcript_path" ceremony-output/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ceremony-output
@@ -487,7 +592,7 @@ jobs:
 
   propose:
     needs: [plan, combine]
-    if: needs.plan.outputs.dry_run == 'false'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.dry_run == 'false'
     name: Open the pull request that commits the root
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -509,6 +614,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -536,22 +642,31 @@ jobs:
           RUN_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-          CEREMONY_ID: ${{ needs.plan.outputs.ceremony_id }}
-          ROOT_PATH: ${{ needs.plan.outputs.root_path }}
-          TRANSCRIPT_PATH: ${{ needs.plan.outputs.transcript_path }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
           ROOT_FINGERPRINT: ${{ needs.combine.outputs.root_fingerprint }}
         run: |
+          if [ "$EVENT_NAME" != push ] || [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::propose runs only on push to refs/heads/main"
+            exit 1
+          fi
+          terms=$(python3 -I -B deploy/release/ceremony_tools.py plan --dry-run false)
+          ceremony_id=$(sed -n 's/^ceremony_id=//p' <<< "$terms")
+          root_path=$(sed -n 's/^root_path=//p' <<< "$terms")
+          transcript_path=$(sed -n 's/^transcript_path=//p' <<< "$terms")
+          : "${ceremony_id:?missing ceremony_id}" "${root_path:?missing root_path}" "${transcript_path:?missing transcript_path}"
           GH_TOKEN="$RUN_TOKEN" gh run download "$RUN_ID" --name ceremony-output --dir "$RUNNER_TEMP/output"
-          cp "$RUNNER_TEMP/output/$(basename "$ROOT_PATH")" "$ROOT_PATH"
-          cp "$RUNNER_TEMP/output/$(basename "$TRANSCRIPT_PATH")" "$TRANSCRIPT_PATH"
+          cp "$RUNNER_TEMP/output/$(basename "$root_path")" "$root_path"
+          cp "$RUNNER_TEMP/output/$(basename "$transcript_path")" "$transcript_path"
+          test -f "$root_path" && test -f "$transcript_path"
           python3 -I -B deploy/release/ceremony_tools.py check-committed
-          branch="chore/root-ceremony-$CEREMONY_ID-$RUN_ID"
+          branch="chore/root-ceremony-$ceremony_id-$RUN_ID"
           git switch --create "$branch"
-          git add -- "$ROOT_PATH" "$TRANSCRIPT_PATH"
+          git add -- "$root_path" "$transcript_path"
           git -c user.name="grdr-ceremony[bot]" -c user.email="grdr-ceremony[bot]@users.noreply.github.com" \
-            commit --message "chore(release): commit the $CEREMONY_ID project root"
+            commit --message "chore(release): commit the $ceremony_id project root"
           gh auth setup-git
           git push origin "$branch"
           gh pr create --base main --head "$branch" \
-            --title "chore(release): commit the $CEREMONY_ID project root" \
-            --body "Root ceremony run $RUN_ID signed \`$ROOT_PATH\` in the release-signer and rebuilder environments. Root fingerprint: \`$ROOT_FINGERPRINT\`. The transcript \`$TRANSCRIPT_PATH\` lists every custodian key, its environment and whether it signed. Docs: docs/design/22 section 6.2 (22-19), 24 section 10."
+            --title "chore(release): commit the $ceremony_id project root" \
+            --body "Root ceremony run $RUN_ID signed \`$root_path\` in the release-signer and rebuilder environments. Root fingerprint: \`$ROOT_FINGERPRINT\`. The transcript \`$transcript_path\` lists every custodian key, its environment and whether it signed. Docs: docs/design/22 section 6.2 (22-19), 24 section 10."

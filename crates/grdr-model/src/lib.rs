@@ -5,6 +5,7 @@
 pub mod api;
 pub mod artifacts;
 pub mod browser;
+mod catalogue_generated;
 pub mod connect;
 pub mod domain;
 pub mod enrolment;
@@ -17,6 +18,7 @@ pub mod key_purpose;
 pub mod log_safe;
 pub mod org_intel;
 pub mod policy;
+mod policy_audit;
 pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;

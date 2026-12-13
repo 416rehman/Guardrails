@@ -281,6 +281,7 @@ impl AppState {
                 actor: "console-operator".to_owned(),
                 summary,
                 target: target.to_owned(),
+                policy_change: None,
             },
         );
         guard.audit.truncate(MAX_RETAINED_EVENTS);

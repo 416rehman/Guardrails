@@ -26,6 +26,8 @@ mod device_auth;
 mod device_auth_hardening_tests;
 #[cfg(test)]
 mod device_auth_tests;
+#[cfg(test)]
+mod enum_filter_tests;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
@@ -36,6 +38,8 @@ mod fleet_reply_tests;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
+#[cfg(test)]
+mod policy_audit_tests;
 mod pollers;
 mod principals;
 mod routes;

@@ -14,12 +14,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
+use crate::ceremony_online::{
+    OnlineKeyContribution, certify_online_keys, check_online_keys, online_participants,
+    verify_draft_online_keys,
+};
+use crate::ceremony_verify::{check_root_lifetime, verify_sign_request};
 use crate::project_root_layout::{check_project_root_separation, project_roles};
 use crate::tuf_types::{
     RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
     TufRootKind, TufSignature, canonical_json, canonical_sha256, decode_ed25519_pubkey,
     sign_metadata, verify_role_signatures,
 };
+use crate::updater_limits::ceremony_limits;
+
+pub(crate) const SECONDS_PER_DAY: i64 = 86_400;
+
+const DRAFT_SIG_DOMAIN: &str = "grdr.tuf.draft.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CeremonyContribution {
@@ -33,23 +43,63 @@ pub struct CeremonyContribution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootDraft {
     pub ceremony_id: String,
     pub root: RootMetadata,
     pub contributions: Vec<CeremonyContribution>,
+    /// Online deployment keys the root certifies, one per online role, in role order.
+    pub online_keys: Vec<OnlineKeyContribution>,
     pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DraftSignature {
     pub ceremony_id: String,
     pub root_sha256: String,
+    pub draft_sha256: String,
     pub signature: TufSignature,
+    pub draft_signature: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct SignDraftRequest<'a> {
+    pub draft: &'a RootDraft,
+    pub expected: &'a RootDraft,
+    pub role: &'a str,
+    pub environment: &'a str,
+    pub keypair: &'a SigningKeypair,
+    pub now: Timestamp,
+    pub expires_days: u32,
+    pub env_contribution_digests: &'a BTreeMap<String, String>,
+}
+
+impl CeremonyContribution {
+    pub(crate) fn normalized(&self) -> Self {
+        Self {
+            ceremony_id: self.ceremony_id.trim().to_owned(),
+            root_kind: self.root_kind,
+            role: self.role.trim().to_owned(),
+            environment: self.environment.trim().to_owned(),
+            key_id: self.key_id.trim().to_owned(),
+            public_key_b64: self.public_key_b64.trim().to_owned(),
+            algorithm: self.algorithm,
+        }
+    }
+
+    pub fn sha256(&self) -> Result<String, UpdateError> {
+        Ok(canonical_sha256(&canonical_json(&self.normalized())?))
+    }
 }
 
 impl RootDraft {
     pub fn root_sha256(&self) -> Result<String, UpdateError> {
         Ok(canonical_sha256(&canonical_json(&self.root)?))
+    }
+
+    pub fn draft_sha256(&self) -> Result<String, UpdateError> {
+        Ok(canonical_sha256(&canonical_json(self)?))
     }
 }
 
@@ -108,9 +158,13 @@ pub fn draft_project_root(
     Ok(draft)
 }
 
+/// Drafts a deployment root. With `online_keys` the custodians hold only the root role and each
+/// online role gets its one online key; without them the custodians hold every role, for a
+/// deployment that signs everything offline.
 pub fn draft_deployment_root(
     ceremony_id: &str,
     contributions: &[CeremonyContribution],
+    online_keys: &[OnlineKeyContribution],
     threshold: u32,
     expires: Timestamp,
     now: Timestamp,
@@ -142,6 +196,11 @@ pub fn draft_deployment_root(
             ));
         }
     }
+    let online = if online_keys.is_empty() {
+        Vec::new()
+    } else {
+        check_online_keys(ceremony_id, contributions, online_keys)?
+    };
     let key_ids: Vec<String> = contributions.iter().map(|c| c.key_id.clone()).collect();
     let mut roles = BTreeMap::new();
     for role in [
@@ -159,71 +218,46 @@ pub fn draft_deployment_root(
             },
         );
     }
-    finish_draft(
+    let mut draft = finish_draft(
         ceremony_id,
         TufRootKind::Deployment,
         contributions,
         roles,
         expires,
         now,
-    )
+    )?;
+    if !online.is_empty() {
+        certify_online_keys(&mut draft, online);
+    }
+    Ok(draft)
 }
 
-/// Signs `draft` as the custodian `role` in `environment`. The signer re-derives the draft it
-/// agreed to (`expected`, from its own ceremony id, kind, threshold and expiry over the draft's
-/// contributions) and signs only if the two are identical, so the job that assembled the draft
-/// cannot slip in another layout, threshold or expiry. Only a root key in its own contribution
-/// signs.
-pub fn sign_draft(
-    draft: &RootDraft,
-    expected: &RootDraft,
-    role: &str,
-    environment: &str,
-    keypair: &SigningKeypair,
-) -> Result<DraftSignature, UpdateError> {
-    if draft != expected {
-        return Err(UpdateError::MixAndMatchDetected(
-            "draft root differs from the root this ceremony's terms produce from its contributions"
-                .into(),
-        ));
-    }
-    let own = draft
-        .contributions
-        .iter()
-        .find(|c| c.role == role.trim())
-        .ok_or_else(|| {
-            UpdateError::UnauthorizedRoot(format!("draft root has no `{role}` contribution"))
-        })?;
-    if normalize_env(&own.environment) != normalize_env(environment) {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "`{role}` contributed from `{}`, not `{environment}`",
-            own.environment
-        )));
-    }
-    if own.key_id != keypair.key_id() || own.public_key_b64 != keypair.public_key_b64() {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "the key held for `{role}` is not the key `{role}` contributed"
-        )));
-    }
-    let signs_root = draft
-        .root
-        .roles
-        .get(&TufRole::Root)
-        .is_some_and(|r| r.key_ids.iter().any(|k| k == keypair.key_id()));
-    if !signs_root {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "`{role}` holds no root key of this draft"
-        )));
-    }
-    let mut signed = sign_metadata(draft.root.clone(), &[keypair])?;
+/// Signs `req.draft` as the custodian `req.role` in `req.environment`. The signer checks the
+/// draft's clock skew, lifetime, identity against `req.expected`, and every contribution of its
+/// own environment against verified digests before signing.
+pub fn sign_draft(req: &SignDraftRequest<'_>) -> Result<DraftSignature, UpdateError> {
+    let own_contribution = contribute(
+        &req.expected.ceremony_id,
+        req.expected.root.root_kind,
+        req.role,
+        req.environment,
+        req.keypair,
+    )?;
+    verify_sign_request(req, &own_contribution)?;
+    let raw_draft = canonical_json(req.draft)?;
+    let draft_sha256 = canonical_sha256(&raw_draft);
+    let draft_signature = req.keypair.sign_bytes(DRAFT_SIG_DOMAIN, &raw_draft);
+    let mut signed = sign_metadata(req.draft.root.clone(), &[req.keypair])?;
     let signature = signed
         .signatures
         .pop()
         .ok_or_else(|| UpdateError::InvalidSignature("signing produced no signature".into()))?;
     Ok(DraftSignature {
-        ceremony_id: draft.ceremony_id.clone(),
-        root_sha256: draft.root_sha256()?,
+        ceremony_id: req.draft.ceremony_id.clone(),
+        root_sha256: req.draft.root_sha256()?,
+        draft_sha256,
         signature,
+        draft_signature,
     })
 }
 
@@ -238,15 +272,21 @@ pub fn combine_draft(
             expired_at: draft.root.expires.to_string(),
         });
     }
+    verify_draft_online_keys(draft)?;
     let root_role = draft.root.roles.get(&TufRole::Root).ok_or_else(|| {
         UpdateError::UnauthorizedRoot("draft root lacks TufRole::Root definition".into())
     })?;
     let raw_root = canonical_json(&draft.root)?;
     let root_sha256 = canonical_sha256(&raw_root);
+    let raw_draft = canonical_json(draft)?;
+    let draft_sha256 = canonical_sha256(&raw_draft);
     let mut collected: BTreeMap<String, TufSignature> = BTreeMap::new();
     let mut verified_keyids: BTreeSet<String> = BTreeSet::new();
     for entry in signatures {
-        if entry.ceremony_id != draft.ceremony_id || entry.root_sha256 != root_sha256 {
+        if entry.ceremony_id != draft.ceremony_id
+            || entry.root_sha256 != root_sha256
+            || entry.draft_sha256 != draft_sha256
+        {
             return Err(UpdateError::MixAndMatchDetected(
                 "draft signature belongs to a different ceremony or root draft".into(),
             ));
@@ -290,6 +330,17 @@ pub fn combine_draft(
                 "invalid root draft signature from key `{keyid}`: {e}"
             ))
         })?;
+        verify_bytes(
+            &key_info.public_key_b64,
+            DRAFT_SIG_DOMAIN,
+            &raw_draft,
+            &entry.draft_signature,
+        )
+        .map_err(|e| {
+            UpdateError::InvalidSignature(format!(
+                "invalid root draft envelope signature from key `{keyid}`: {e}"
+            ))
+        })?;
         verified_keyids.insert(entry.signature.keyid.clone());
         collected.insert(entry.signature.keyid.clone(), entry.signature.clone());
     }
@@ -299,7 +350,7 @@ pub fn combine_draft(
     };
     verify_role_signatures(&draft.root, TufRole::Root, &signed_root)?;
 
-    let participants = draft
+    let mut participants: Vec<CeremonyParticipant> = draft
         .contributions
         .iter()
         .map(|c| CeremonyParticipant {
@@ -312,6 +363,7 @@ pub fn combine_draft(
             signed_root: verified_keyids.contains(&c.key_id),
         })
         .collect();
+    participants.extend(online_participants(draft)?);
     let transcript = build_transcript(&draft.ceremony_id, now, participants, &signed_root)?;
     Ok(RootCeremonyBundle {
         signed_root,
@@ -331,12 +383,8 @@ fn check_draft_inputs(
             "ceremony_id cannot be empty".into(),
         ));
     }
-    if expires <= now {
-        return Err(UpdateError::MetadataExpired {
-            role: "root".into(),
-            expired_at: expires.to_string(),
-        });
-    }
+    let max_days = ceremony_limits()?.max_root_expires_days;
+    check_root_lifetime(expires, now, max_days)?;
     let mut seen_key_ids: BTreeSet<&str> = BTreeSet::new();
     let mut seen_pubkeys: BTreeSet<[u8; 32]> = BTreeSet::new();
     for c in contributions {
@@ -388,15 +436,7 @@ fn finish_draft(
 ) -> Result<RootDraft, UpdateError> {
     let normalized: Vec<CeremonyContribution> = contributions
         .iter()
-        .map(|c| CeremonyContribution {
-            ceremony_id: c.ceremony_id.trim().to_owned(),
-            root_kind: c.root_kind,
-            role: c.role.trim().to_owned(),
-            environment: c.environment.trim().to_owned(),
-            key_id: c.key_id.clone(),
-            public_key_b64: c.public_key_b64.trim().to_owned(),
-            algorithm: c.algorithm,
-        })
+        .map(CeremonyContribution::normalized)
         .collect();
     let keys = normalized
         .iter()
@@ -421,6 +461,7 @@ fn finish_draft(
             roles,
         },
         contributions: normalized,
+        online_keys: Vec::new(),
         created_at: now,
     })
 }

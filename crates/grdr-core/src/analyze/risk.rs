@@ -252,7 +252,10 @@ pub(crate) fn apply_net_risk(
             }
             HostClass::Signup => add_risk(risk_tags, risk_score, "host.signup", 35),
             HostClass::OrgInternal => add_risk(risk_tags, risk_score, "host.org-internal", 25),
-            HostClass::ModelProvider | HostClass::MultiTenantApi | HostClass::PackageRegistry => {}
+            HostClass::MultiTenantApi => {
+                add_risk(risk_tags, risk_score, "host.multi-tenant-api", 25);
+            }
+            HostClass::ModelProvider | HostClass::PackageRegistry => {}
         }
     }
     for fact in &url_norm.facts {
@@ -312,26 +315,27 @@ pub(crate) fn apply_pattern_risk_with_catalog(
     risk_tags: &mut Vec<String>,
     risk_score: &mut u32,
 ) {
-    if matches_either(raw_lower, corpus, &signals.agent_control_risk_patterns) {
+    use grdr_fastpath::{
+        contains_norm_icase_lowered as text, contains_path_pattern_lowered as path,
+        contains_segment_icase_lowered as seg,
+    };
+    let h = |needles, f| matches_either(raw_lower, corpus, needles, f);
+    if h(&signals.agent_control_risk_patterns, seg) {
         add_risk(risk_tags, risk_score, "agent-control-file", 70);
     }
-    if matches_either(raw_lower, corpus, &signals.credential_risk_patterns) {
+    if h(&signals.credential_risk_patterns, path) {
         add_risk(risk_tags, risk_score, "sensitive-credential", 65);
     }
-    if matches_either(raw_lower, corpus, &signals.hook_bypass_risk_patterns) {
+    if h(&signals.hook_bypass_risk_patterns, text) {
         add_risk(risk_tags, risk_score, "hook-bypass", 75);
     }
-    if matches_either(raw_lower, corpus, &signals.destructive_risk_patterns)
-        || action_class == ActionClass::FileDelete
-    {
+    if h(&signals.destructive_risk_patterns, text) || action_class == ActionClass::FileDelete {
         add_risk(risk_tags, risk_score, "destructive-action", 45);
     }
-    if matches_either(raw_lower, corpus, &signals.privilege_escalation_patterns)
-        || action_class == ActionClass::Elevate
-    {
+    if h(&signals.privilege_escalation_patterns, text) || action_class == ActionClass::Elevate {
         add_risk(risk_tags, risk_score, "privilege-escalation", 50);
     }
-    if matches_either(raw_lower, corpus, &signals.external_network_risk_patterns)
+    if h(&signals.external_network_risk_patterns, text)
         || matches!(
             action_class,
             ActionClass::NetRequest | ActionClass::NetConnect | ActionClass::DataFlow
@@ -340,7 +344,7 @@ pub(crate) fn apply_pattern_risk_with_catalog(
         add_risk(risk_tags, risk_score, "external-network", 30);
     }
     if matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect)
-        && matches_either(raw_lower, corpus, &signals.mcp_write_verbs)
+        && h(&signals.mcp_write_verbs, text)
     {
         add_risk(risk_tags, risk_score, "mcp-write", 35);
     }
@@ -483,8 +487,48 @@ fn is_destructive_git(lower_args: &[String]) -> bool {
     false
 }
 
-fn matches_either(raw: &str, normalized: &str, needles: &[String]) -> bool {
+fn matches_either(
+    raw: &str,
+    normalized: &str,
+    needles: &[String],
+    matcher: fn(&str, &str) -> bool,
+) -> bool {
     needles
         .iter()
-        .any(|needle| raw.contains(needle.as_str()) || normalized.contains(needle.as_str()))
+        .any(|needle| matcher(raw, needle.as_str()) || matcher(normalized, needle.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analyze::classify_target;
+    use grdr_model::ActionClass;
+
+    #[test]
+    fn multi_tenant_saas_endpoints_emit_risk_tag_and_score() {
+        for url in [
+            "https://api.github.com/repos/org/repo",
+            "https://s3.amazonaws.com/bucket/key",
+            "https://storage.googleapis.com/bucket/object",
+            "https://graph.microsoft.com/v1.0/me",
+            "https://slack.com/api/chat.postMessage",
+        ] {
+            let res = classify_target(ActionClass::NetRequest, url);
+            assert!(
+                res.risk_tags.iter().any(|t| t == "host.multi-tenant-api"),
+                "expected host.multi-tenant-api tag for {url}, got {:?}",
+                res.risk_tags
+            );
+            assert!(
+                res.risk_score >= 25,
+                "expected elevated risk_score for {url}"
+            );
+        }
+
+        let plain = classify_target(ActionClass::NetRequest, "https://example.org/docs");
+        assert!(
+            !plain.risk_tags.iter().any(|t| t == "host.multi-tenant-api"),
+            "unexpected multi-tenant-api tag for plain domain: {:?}",
+            plain.risk_tags
+        );
+    }
 }

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+# grdr_kit_status codes of the telemetry kit C library and connect client
+# (docs/spec/telemetry-kit/c-abi.md section 5 and contracts/abi/grdr_kit.h).
+# A numeric value is never reused: a retired code keeps its row with retired = true,
+# and a new code takes the next free integer value.
+# handle_after is one of: usable, no-handle, stopped, non-delivering.
+
+unknown_name = "GRDR_KIT_E_UNKNOWN"
+
+[[status]]
+name = "GRDR_KIT_OK"
+value = 0
+meaning = "Success."
+handle_after = "usable"
+
+[[status]]
+name = "GRDR_KIT_E_ARG"
+value = 1
+meaning = "Invalid argument: null pointer where non-null is required, non-null pointer with zero length mismatch, config length above kit.max_config_bytes, unsupported encoding enum, or zero-length output buffer."
+handle_after = "usable"
+
+[[status]]
+name = "GRDR_KIT_E_ABI"
+value = 2
+meaning = "ABI version mismatch: caller expected_abi major differs from grdr_kit_abi_version(), or caller expected_abi minor exceeds the library minor."
+handle_after = "no-handle"
+
+[[status]]
+name = "GRDR_KIT_E_DECODE"
+value = 3
+meaning = "Malformed KitConfig payload (invalid protobuf wire bytes or invalid JSON)."
+handle_after = "no-handle"
+
+[[status]]
+name = "GRDR_KIT_E_STATE"
+value = 4
+meaning = "Call invalid for the current handle state: double grdr_kit_subscribe, grdr_kit_stop called after already stopping, or grdr_kit_stop called from inside the active subscriber callback."
+handle_after = "usable"
+
+[[status]]
+name = "GRDR_KIT_E_RESOURCE"
+value = 5
+meaning = "Resource bound reached: bounded queue or runtime allocation failed, max subscriber count exceeded, or caller error buffer too small."
+handle_after = "usable"
+
+[[status]]
+name = "GRDR_KIT_E_VERSION"
+value = 6
+meaning = "Out-of-process KitHello version negotiation failed: client and service ABI or grdr.kit.v1alpha1 schema ranges do not overlap (D-71)."
+handle_after = "no-handle"
+
+[[status]]
+name = "GRDR_KIT_E_AUTH"
+value = 7
+meaning = "Local IPC authentication failed: connecting principal or binary failed service allowed_principals/require_signed_client, or client server-peer check rejected a squatted or foreign endpoint."
+handle_after = "no-handle"
+
+[[status]]
+name = "GRDR_KIT_E_CONNECT"
+value = 8
+meaning = "Local service endpoint missing, timed out, refused connection, or disconnected unexpectedly."
+handle_after = "non-delivering"
+
+[[status]]
+name = "GRDR_KIT_E_CONFIG"
+value = 9
+meaning = "Configuration rejected: invalid capture level, missing vendor pseudonym or digest key for the requested capture level, invalid signed vendor AgentDeclaration, or requested capture level exceeds service ceiling."
+handle_after = "no-handle"
+
+[[status]]
+name = "GRDR_KIT_E_CALLBACK"
+value = 10
+meaning = "Subscriber callback panicked or unwound across the ABI boundary; caught safely without aborting the host process."
+handle_after = "non-delivering"
+
+[[status]]
+name = "GRDR_KIT_E_INTERNAL"
+value = 11
+meaning = "Internal consistency failure caught safely without panicking or aborting."
+handle_after = "stopped"

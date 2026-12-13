@@ -13,7 +13,7 @@ mod suite {
         ControlPointCaps, DeriveInput, DeterminingForbid, ExecutedVerb, FailureDisposition, Grant,
         GrantScope, HoldCapability, IdentityMode, InputValidity, InstallProfile, KillSwitchState,
         LayerKind, LayerLock, LossBehaviour, Mode, ObligationSupport, PolicyPack, PolicyRule,
-        RemedyCapability, RuleMatch, RuleMutability, TimelockAllowance, Verdict,
+        ProvenanceSource, RemedyCapability, RuleMatch, RuleMutability, TimelockAllowance, Verdict,
         VerdictDiscriminant,
     };
     use jiff::Timestamp;
@@ -29,7 +29,8 @@ mod suite {
         degrade_verdict, derive_verdict, effective_timelock_allowance, essentials_pack,
         lint_cedar_source_extended, merge_policy_layers, parse_cedar_to_advanced,
         render_claude_settings_json, render_codex_requirements_toml, replay_pack_4bucket,
-        replay_rule, resolve_verdict, simple_to_advanced, verify_compile_down_subset,
+        replay_rule, resolve_verdict, simple_to_advanced, validate_cedar_rule,
+        verify_compile_down_subset,
     };
 
     const TEST_SNAP_KEY: [u8; 32] = [7u8; 32];
@@ -765,7 +766,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
         let out_c = engine
             .step(
                 EngineInput::Evaluate {
-                    attempt: cred_read,
+                    attempt: cred_read.clone(),
                     options: Box::new(RequestBuildOptions::default()),
                     host_deadline_ms: Some(5000),
                 },
@@ -776,6 +777,51 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
         assert!(matches!(
             out_c,
             EngineOutput::Evaluated { ref receipt, .. } if receipt.verdict == Verdict::StepUp
+        ));
+        // Ungranted/denied credential read must not taint the session; grant it so the read executes.
+        for (idx, rule_id) in ["essentials.cred-store.read", "secrets.cred-store-read"]
+            .into_iter()
+            .enumerate()
+        {
+            engine
+                .step(
+                    EngineInput::IssueGrant {
+                        grant: Grant {
+                            grant_id: format!("grn_df_{idx}"),
+                            rule_id: rule_id.into(),
+                            session_id: cred_read.session_id.clone(),
+                            device_id: cred_read.device_id.clone(),
+                            action_class: ActionClass::FileRead,
+                            target_pattern: "~/.ssh/id_rsa".into(),
+                            scope: GrantScope::Once,
+                            grade: ApprovalGrade::G1,
+                            granted_at: now,
+                            expires_at: Some(add_seconds(now, 60)),
+                            remaining_uses: Some(1),
+                            note: "approver:user".into(),
+                            key_id: None,
+                            signature: None,
+                        },
+                    },
+                    &mut entropy,
+                    now,
+                )
+                .unwrap();
+        }
+        let out_c_allowed = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: cred_read,
+                    options: Box::new(RequestBuildOptions::default()),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                add_seconds(now, 1),
+            )
+            .unwrap();
+        assert!(matches!(
+            out_c_allowed,
+            EngineOutput::Evaluated { ref receipt, .. } if receipt.verdict == Verdict::Allow
         ));
         let outbound = attempt(
             "p2",
@@ -791,7 +837,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
                     host_deadline_ms: Some(5000),
                 },
                 &mut entropy,
-                add_seconds(now, 1),
+                add_seconds(now, 2),
             )
             .unwrap();
         let EngineOutput::Evaluated { receipt: rdf, .. } = out_df else {
@@ -1755,45 +1801,83 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         eng.step(EngineInput::IssueGrant { grant: g2 }, &mut entropy, now)
             .unwrap();
 
-        // Taint session first
-        let _ = eng.step(
-            EngineInput::Evaluate {
-                attempt: attempt(
-                    "t1",
-                    ActionClass::FileRead,
-                    ControlPoint::Hook,
-                    "~/.ssh/id_rsa",
-                ),
-                options: Box::new(RequestBuildOptions::default()),
-                host_deadline_ms: None,
-            },
-            &mut entropy,
-            add_seconds(now, 1),
-        );
-        // After taint escalation at now+1, pre-taint grants are epoch-invalidated, so issue post-taint Once grants:
-        let mut g_post = Grant {
-            grant_id: "grn_df_post".into(),
-            rule_id: "dataflow.sensitive-to-sink".into(),
+        // Grant and execute credential read so only an allowed read taints the session
+        let mut g_cred = Grant {
+            grant_id: "grn_cred_read".into(),
+            rule_id: "secrets.cred-store-read".into(),
             session_id: "sess-w1".into(),
             device_id: "dev-w1".into(),
-            action_class: ActionClass::NetRequest,
-            target_pattern: "https://pastebin.com".into(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "~/.ssh/id_rsa".into(),
             scope: GrantScope::Once,
-            grade: ApprovalGrade::G2,
-            granted_at: add_seconds(now, 2),
+            grade: ApprovalGrade::G1,
+            granted_at: now,
             expires_at: Some(add_seconds(now, 60)),
             remaining_uses: Some(1),
-            note: "approver:admin".into(),
+            note: "approver:self".into(),
             key_id: None,
             signature: None,
         };
-        kp.sign_grant(&mut g_post).unwrap();
-        eng.step(
-            EngineInput::IssueGrant { grant: g_post },
-            &mut entropy,
-            add_seconds(now, 2),
-        )
-        .unwrap();
+        kp.sign_grant(&mut g_cred).unwrap();
+        eng.step(EngineInput::IssueGrant { grant: g_cred }, &mut entropy, now)
+            .unwrap();
+        let taint_out = eng
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt(
+                        "t1",
+                        ActionClass::FileRead,
+                        ControlPoint::Hook,
+                        "~/.ssh/id_rsa",
+                    ),
+                    options: Box::new(RequestBuildOptions::default()),
+                    host_deadline_ms: None,
+                },
+                &mut entropy,
+                add_seconds(now, 1),
+            )
+            .unwrap();
+        assert!(matches!(
+            taint_out,
+            EngineOutput::Evaluated { ref receipt, .. } if receipt.verdict == Verdict::Allow
+        ));
+        // After taint escalation at now+1, pre-taint grants are epoch-invalidated, so issue post-taint Once grants:
+        for (gid, rule_id, grade) in [
+            (
+                "grn_df_post",
+                "dataflow.sensitive-to-sink",
+                ApprovalGrade::G2,
+            ),
+            (
+                "grn_cred_net_post",
+                "session.ext.cred-net-escalation",
+                ApprovalGrade::G1,
+            ),
+        ] {
+            let mut g_post = Grant {
+                grant_id: gid.into(),
+                rule_id: rule_id.into(),
+                session_id: "sess-w1".into(),
+                device_id: "dev-w1".into(),
+                action_class: ActionClass::NetRequest,
+                target_pattern: "https://pastebin.com".into(),
+                scope: GrantScope::Once,
+                grade,
+                granted_at: add_seconds(now, 2),
+                expires_at: Some(add_seconds(now, 60)),
+                remaining_uses: Some(1),
+                note: "approver:admin".into(),
+                key_id: None,
+                signature: None,
+            };
+            kp.sign_grant(&mut g_post).unwrap();
+            eng.step(
+                EngineInput::IssueGrant { grant: g_post },
+                &mut entropy,
+                add_seconds(now, 2),
+            )
+            .unwrap();
+        }
 
         let first_df = eng
             .step(
@@ -2798,11 +2882,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let mut s_dup = mod_eng.snapshot();
         let dup_entry = crate::policy::SessionSnapshotEntry {
             session_id: "sess-dup".into(),
-            labels: BTreeSet::new(),
-            denial_count: 0,
-            step_up_count: 0,
-            event_seq: 0,
-            approval_streak: 0,
+            ..Default::default()
         };
         s_dup.sessions.push(dup_entry.clone());
         s_dup.sessions.push(dup_entry);
@@ -3273,6 +3353,301 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 .grants
                 .iter()
                 .all(|g| g.grant_id != "apr-reload-test")
+        );
+    }
+
+    #[test]
+    fn alias_equivalence_and_agent_spawn_canonicalization() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH);
+        let scoped_rule = PolicyRule {
+            id: "alias.scoped".into(),
+            title: "Alias scoped".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G2,
+            enabled: true,
+            locked: true,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/secret/".into()],
+                target_contains: Vec::new(),
+                agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Blocked by alias".into(),
+            cedar: None,
+        };
+        let pack = PolicyPack {
+            id: "acme.alias".into(),
+            name: "Alias".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![scoped_rule],
+            key_id: None,
+            signature: None,
+        };
+        let packs = [pack];
+        let bin = crate::compile::compile_binary_floor_table(&packs).unwrap();
+        for canon_agent in ["gemini-cli", "claude-code", "github-copilot"] {
+            let mut att = attempt(
+                "alias-hit",
+                ActionClass::FileRead,
+                ControlPoint::Hook,
+                "/secret/key",
+            );
+            att.agent_name = canon_agent.into();
+            let res = crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(res.verdict, Verdict::Deny, "core missed {canon_agent}");
+            let floor_hit = crate::compile::evaluate_binary_floor(
+                &bin,
+                ActionClass::FileRead,
+                true,
+                &[],
+                canon_agent,
+                "/secret/key",
+            )
+            .unwrap();
+            assert!(floor_hit.is_some(), "binary floor missed {canon_agent}");
+        }
+        let mut codex_att = attempt(
+            "alias-miss",
+            ActionClass::FileRead,
+            ControlPoint::Hook,
+            "/secret/key",
+        );
+        codex_att.agent_name = "codex".into();
+        assert_ne!(
+            crate::policy::evaluate(&codex_att, &packs, &[], &KillSwitchState::Inactive, now)
+                .verdict,
+            Verdict::Deny
+        );
+
+        let err = lint_cedar_source_extended(
+            "acme.alias",
+            "alias.raw",
+            "@id(\"alias.raw\")\nforbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+            None,
+            IdentityMode::Named,
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("claude-code"));
+        let val_err = validate_cedar_rule(
+            "@id(\"alias.val\")\nforbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+        )
+        .unwrap_err();
+        assert!(format!("{val_err:?}").contains("claude-code"));
+
+        let spawn_child_att = ActionAttempt {
+            agent_name: "claude".into(),
+            target: "Gemini CLI".into(),
+            summary: "spawn".into(),
+            ..attempt(
+                "sp-1",
+                ActionClass::AgentSpawn,
+                ControlPoint::Hook,
+                "Gemini CLI",
+            )
+        };
+        let built_child = build_cedar_request_with_options(
+            &spawn_child_att,
+            &[],
+            &[],
+            &[],
+            None,
+            &RequestBuildOptions::default(),
+            now,
+        )
+        .unwrap();
+        let entity_ids: Vec<String> = built_child
+            .entities
+            .iter()
+            .map(|e| e.uid().to_string())
+            .collect();
+        assert!(
+            entity_ids
+                .iter()
+                .any(|id| id == "Grdr::Agent::\"gemini-cli\""),
+            "expected canonical child Grdr::Agent::\"gemini-cli\", got {entity_ids:?}"
+        );
+
+        let self_spawn_att = ActionAttempt {
+            agent_name: "claude".into(),
+            target: "Claude Code".into(),
+            summary: "spawn".into(),
+            ..attempt(
+                "sp-2",
+                ActionClass::AgentSpawn,
+                ControlPoint::Hook,
+                "Claude Code",
+            )
+        };
+        let built_self = build_cedar_request_with_options(
+            &self_spawn_att,
+            &[],
+            &[],
+            &[],
+            None,
+            &RequestBuildOptions::default(),
+            now,
+        )
+        .unwrap();
+        let self_ids: Vec<String> = built_self
+            .entities
+            .iter()
+            .map(|e| e.uid().to_string())
+            .collect();
+        assert!(
+            self_ids
+                .iter()
+                .any(|id| id == "Grdr::Agent::\"claude-code:child\""),
+            "expected canonical self-child entity, got {self_ids:?}"
+        );
+    }
+
+    #[test]
+    fn proxy_mediated_secret_and_tenant_verification_attributes_enforce_provenance() {
+        let now = ts(1_700_000_000);
+        let opts = RequestBuildOptions::default();
+
+        let mut proxy_att = attempt(
+            "att-proxy-679",
+            ActionClass::LlmRequest,
+            ControlPoint::Proxy,
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse",
+        );
+        proxy_att.provenance = ProvenanceSource::Mediated;
+        proxy_att
+            .attributes
+            .insert("content.secret".into(), "true".into());
+        proxy_att
+            .attributes
+            .insert("cloud.verified".into(), "true".into());
+        proxy_att
+            .attributes
+            .insert("tenant.verified".into(), "true".into());
+
+        let analysis = crate::analyze::classify_target(proxy_att.action_class, &proxy_att.target);
+        let sigs = crate::policy::signals::extract_cedar_signals(&proxy_att, &analysis, &[], &opts)
+            .unwrap();
+        assert!(sigs.facts.contains("content.secret"));
+        assert!(sigs.resource_classes.contains("secret-material"));
+        assert!(opts.effective_cloud_verified(&proxy_att));
+        assert!(opts.effective_llm_tenant_verified(&proxy_att));
+        build_cedar_request_with_options(&proxy_att, &[], &[], &[], None, &opts, now).unwrap();
+
+        // Negative: identical attributes from Hook or non-Mediated provenance must be ignored.
+        let mut spoof_cp = proxy_att.clone();
+        spoof_cp.control_point = ControlPoint::Hook;
+        let spoof_cp_sigs =
+            crate::policy::signals::extract_cedar_signals(&spoof_cp, &analysis, &[], &opts)
+                .unwrap();
+        assert!(!spoof_cp_sigs.facts.contains("content.secret"));
+        assert!(!opts.effective_cloud_verified(&spoof_cp));
+        assert!(!opts.effective_llm_tenant_verified(&spoof_cp));
+
+        let mut spoof_prov = proxy_att;
+        spoof_prov.provenance = ProvenanceSource::Claimed;
+        let spoof_prov_sigs =
+            crate::policy::signals::extract_cedar_signals(&spoof_prov, &analysis, &[], &opts)
+                .unwrap();
+        assert!(!spoof_prov_sigs.facts.contains("content.secret"));
+        assert!(!opts.effective_cloud_verified(&spoof_prov));
+        assert!(!opts.effective_llm_tenant_verified(&spoof_prov));
+    }
+
+    #[test]
+    fn layer1_boundary_and_uri_authority_rejects_lookalikes_and_net_urls() {
+        let now = ts(1_700_000_000);
+        let packs = vec![essentials_pack()];
+        let opts = RequestBuildOptions::default();
+
+        for (class, target, max_risk) in [
+            (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", 79),
+            (ActionClass::FileWrite, "/ws/my.claude/settings.json", 79),
+            (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", 79),
+            (ActionClass::FileWrite, "/repo/fake.git/config", 79),
+            (ActionClass::FileWrite, "https://agents.md", 79),
+            (ActionClass::FileWrite, "https://Windsurf/hooks.json", 79),
+            (
+                ActionClass::FileWrite,
+                "https://ClaudeCode/managed-settings.json",
+                79,
+            ),
+            (ActionClass::FileWrite, "https://security/foo", 79),
+            (ActionClass::NetRequest, "https://agents.md/docs", 40),
+            (ActionClass::NetRequest, "https://security/advisories", 40),
+        ] {
+            let att = attempt("l1-safe", class, ControlPoint::Hook, target);
+            let analysis = crate::analyze::classify_target(att.action_class, &att.target);
+            let sigs =
+                crate::policy::signals::extract_cedar_signals(&att, &analysis, &packs, &opts)
+                    .unwrap();
+            assert!(
+                !analysis.risk_tags.iter().any(|t| t == "agent-control-file"),
+                "unexpected agent-control-file tag on {target}: {:?}",
+                analysis.risk_tags
+            );
+            assert!(
+                !sigs.resource_classes.contains("agent-control")
+                    && !sigs.resource_classes.contains("grdr-control")
+                    && !sigs.resource_classes.contains("monitoring-config"),
+                "unexpected control classes on {target}: {:?}",
+                sigs.resource_classes
+            );
+            assert!(
+                analysis.risk_score <= max_risk,
+                "risk_score {} exceeded {max_risk} on {target}",
+                analysis.risk_score
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_ne!(
+                receipt.verdict,
+                Verdict::Deny,
+                "unexpected Deny on safe {class:?} {target}: {:?}",
+                receipt.rule_id
+            );
+        }
+
+        for real_control in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/security/policy.yaml",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            let att = attempt(
+                "l1-ctl",
+                ActionClass::FileWrite,
+                ControlPoint::Hook,
+                real_control,
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(
+                receipt.verdict,
+                Verdict::Deny,
+                "expected Deny on real control path {real_control}"
+            );
+        }
+
+        let webhook = attempt(
+            "l1-webhook",
+            ActionClass::NetRequest,
+            ControlPoint::Hook,
+            "https://discord.com/api/webhooks/123",
+        );
+        let webhook_analysis =
+            crate::analyze::classify_target(webhook.action_class, &webhook.target);
+        assert!(
+            webhook_analysis
+                .risk_tags
+                .iter()
+                .any(|t| t == "external-network")
         );
     }
 }
