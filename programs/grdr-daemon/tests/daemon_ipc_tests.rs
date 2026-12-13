@@ -3357,11 +3357,30 @@ fn wait_for_proxy_http_ready(
     http_port: u16,
     timeout: Duration,
 ) -> Result<TcpStream, Box<dyn Error>> {
+    wait_for_proxy_http_ready_with_daemon(http_port, timeout, None)
+}
+
+fn wait_for_proxy_http_ready_with_daemon(
+    http_port: u16,
+    timeout: Duration,
+    mut daemon: Option<(&mut Child, Option<&std::path::Path>)>,
+) -> Result<TcpStream, Box<dyn Error>> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match TcpStream::connect(("127.0.0.1", http_port)) {
             Ok(s) => return Ok(s),
             Err(err) => {
+                if let Some((ref mut proc_handle, log_path)) = daemon
+                    && let Ok(Some(exit)) = proc_handle.try_wait()
+                {
+                    let log = log_path
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "daemon exited early ({exit}) before proxy HTTP listener became ready on 127.0.0.1:{http_port}; stderr={log}"
+                    )
+                    .into());
+                }
                 if std::time::Instant::now() >= deadline {
                     return Err(format!(
                         "supervised grdr-proxy HTTP listener did not become ready on 127.0.0.1:{http_port}: {err}"
@@ -3464,6 +3483,7 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     let (decide_ep, local_ep, ingest_ep) = root.endpoints(0);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
 
+    let stderr_log = root.path.join("daemon.stderr.log");
     let (http_port, tunnel_port, daemon) = {
         let _port_lock = PROXY_PORT_RESERVE_LOCK
             .lock()
@@ -3472,7 +3492,7 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
         let http_port = reserved.http.port;
         let tunnel_port = reserved.tunnel.port;
         drop(reserved);
-        let daemon = ChildGuard(
+        let mut daemon = ChildGuard(
             Command::new(&daemon_exe)
                 .args(["--profile", "user", "--data-dir"])
                 .arg(root.path.join("data"))
@@ -3486,12 +3506,18 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
                 .args(["--proxy-http-port", &http_port.to_string()])
                 .args(["--proxy-tunnel-port", &tunnel_port.to_string()])
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::from(
+                    std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+                ))
                 .spawn()
                 .expect("spawn daemon with supervised proxy"),
         );
-        let ready_probe =
-            wait_for_proxy_http_ready(http_port, Duration::from_secs(45)).expect("proxy ready");
+        let ready_probe = wait_for_proxy_http_ready_with_daemon(
+            http_port,
+            Duration::from_secs(45),
+            Some((&mut daemon.0, Some(&stderr_log))),
+        )
+        .expect("proxy ready");
         drop(ready_probe);
         (http_port, tunnel_port, daemon)
     };
@@ -3686,7 +3712,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         let http_port = reserved.http.port;
         let tunnel_port = reserved.tunnel.port;
         drop(reserved);
-        let daemon = ChildGuard(
+        let mut daemon = ChildGuard(
             Command::new(&daemon_exe)
                 .args(["--profile", "user", "--data-dir"])
                 .arg(&data_dir)
@@ -3709,8 +3735,12 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
                 .spawn()
                 .expect("spawn daemon with engine and supervised proxy"),
         );
-        let ready_probe =
-            wait_for_proxy_http_ready(http_port, Duration::from_secs(45)).expect("proxy ready");
+        let ready_probe = wait_for_proxy_http_ready_with_daemon(
+            http_port,
+            Duration::from_secs(45),
+            Some((&mut daemon.0, Some(&stderr_log))),
+        )
+        .expect("proxy ready");
         drop(ready_probe);
         (http_port, tunnel_port, daemon)
     };
