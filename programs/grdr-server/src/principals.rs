@@ -98,6 +98,16 @@ pub(crate) fn is_reserved_principal_id(id: &str) -> bool {
         )
 }
 
+/// An `operator:` scope some Operator Plane method requires: the method table is the one list,
+/// so a new operator role needs no change here.
+fn is_operator_method_scope(scope: &str) -> bool {
+    scope.starts_with("operator:")
+        && grdr_proto::common::all_methods().any(|method| {
+            method.service.starts_with("grdr.operator.")
+                && (method.scope == scope || method.alt_scope == Some(scope))
+        })
+}
+
 pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
     !scope.is_empty()
         && scope.trim() == scope
@@ -109,15 +119,17 @@ pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
                     && !scope.starts_with("provider:")
                     && !scope.starts_with("operator:")
             }
-            AuthPlane::Operator => matches!(
-                scope,
-                "operator:*"
-                    | "operator:read"
-                    | "operator:write"
-                    | "operator:backup"
-                    | "operator:audit:read"
-                    | "operator:step-up"
-            ),
+            AuthPlane::Operator => {
+                matches!(
+                    scope,
+                    "operator:*"
+                        | "operator:read"
+                        | "operator:write"
+                        | "operator:backup"
+                        | "operator:audit:read"
+                        | "operator:step-up"
+                ) || is_operator_method_scope(scope)
+            }
             AuthPlane::Device => false,
         }
 }

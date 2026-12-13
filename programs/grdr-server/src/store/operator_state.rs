@@ -97,11 +97,22 @@ impl RpcState for OperatorPlaneState {
         None
     }
 
-    fn record_access(&self, read: super::access_audit::AccessRead<'_>) -> Result<(), CodedError> {
+    fn record_access(
+        &self,
+        read: super::access_audit::AccessRead<'_>,
+    ) -> Result<String, CodedError> {
         super::access_audit::record_kv_access(
             &self.kv,
             super::access_audit::operator_access_namespace(),
             read,
+        )
+    }
+
+    fn delete_access_record(&self, _operator: bool, key: &str) -> Result<(), CodedError> {
+        super::access_audit::delete_kv_access(
+            &self.kv,
+            super::access_audit::operator_access_namespace(),
+            key,
         )
     }
 }

@@ -58,6 +58,7 @@ impl RpcContract {
         }
     }
 
+    /// Operator RPC contract storing idempotency records in the separated operator KV realm.
     pub fn for_operator(state: &crate::store::OperatorPlaneState) -> Self {
         Self {
             quota: RpcQuota::new(),

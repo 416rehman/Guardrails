@@ -114,4 +114,27 @@ impl OperatorKvRepo for OrganisationDirectory {
             DirectoryBackend::Postgres(store) => store.delete_operator_kv(namespace, key),
         }
     }
+
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        match &self.backend {
+            DirectoryBackend::Embedded(conn) => {
+                let deleted = lock(conn)?
+                    .execute(
+                        "DELETE FROM operator_kv
+                         WHERE namespace = ?1 AND entry_key = ?2 AND value_json = ?3",
+                        params![namespace, key, expected],
+                    )
+                    .map_err(storage_error)?;
+                Ok(deleted == 1)
+            }
+            DirectoryBackend::Postgres(store) => {
+                store.delete_operator_kv_if_unchanged(namespace, key, expected)
+            }
+        }
+    }
 }

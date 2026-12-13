@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (664 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (665 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -463,6 +463,7 @@ Generated automatically from `contracts/codes/registry.toml` (664 registered cod
 | `GRDR-NATS-0005` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/js_purge.rs` |
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
+| `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
 | `GRDR-ORG-0001` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-ORG-0002` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-ORG-0003` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |

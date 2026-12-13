@@ -60,15 +60,26 @@ pub(crate) struct AccessRead<'a> {
 }
 
 impl AppState {
-    /// Appends the read to the organisation's access trail. The caller refuses the read when
-    /// this fails, so no sensitive data leaves without its record.
-    pub(crate) fn record_access(&self, read: AccessRead<'_>) -> Result<(), CodedError> {
-        let (kv, namespace): (&DurableKv, &str) = if read.operator {
+    /// Appends the read to the organisation's access trail and returns its store key. The caller
+    /// refuses the read when this fails, so no sensitive data leaves without its record.
+    pub(crate) fn record_access(&self, read: AccessRead<'_>) -> Result<String, CodedError> {
+        let (kv, namespace) = self.access_store(read.operator);
+        record_kv_access(kv, namespace, read)
+    }
+
+    /// Removes a newly written access record when a post-audit commit fails so the trail never
+    /// retains an entry for a refused read.
+    pub(crate) fn delete_access_record(&self, operator: bool, key: &str) -> Result<(), CodedError> {
+        let (kv, namespace) = self.access_store(operator);
+        delete_kv_access(kv, namespace, key)
+    }
+
+    fn access_store(&self, operator: bool) -> (&DurableKv, &str) {
+        if operator {
             (&self.operator_plane.kv, OPERATOR_NAMESPACE)
         } else {
             (&self.kv, NAMESPACE)
-        };
-        record_kv_access(kv, namespace, read)
+        }
     }
 
     /// The organisation's access records, newest first.
@@ -77,9 +88,27 @@ impl AppState {
         &self,
         organisation: &str,
     ) -> Result<Vec<AccessRecord>, CodedError> {
-        let mut records: Vec<AccessRecord> = self
-            .kv
-            .list::<AccessRecord>(NAMESPACE, &format!("{organisation}/"))
+        self.list_access_records(false, organisation)
+    }
+
+    /// The organisation's operator-realm access records, newest first.
+    #[cfg(test)]
+    pub(crate) fn operator_access_records(
+        &self,
+        organisation: &str,
+    ) -> Result<Vec<AccessRecord>, CodedError> {
+        self.list_access_records(true, organisation)
+    }
+
+    #[cfg(test)]
+    fn list_access_records(
+        &self,
+        operator: bool,
+        organisation: &str,
+    ) -> Result<Vec<AccessRecord>, CodedError> {
+        let (kv, namespace) = self.access_store(operator);
+        let mut records: Vec<AccessRecord> = kv
+            .list::<AccessRecord>(namespace, &format!("{organisation}/"))
             .map_err(access_error)?
             .into_iter()
             .map(|(_, versioned)| versioned.value)
@@ -97,7 +126,7 @@ pub(crate) fn record_kv_access(
     kv: &DurableKv,
     namespace: &str,
     read: AccessRead<'_>,
-) -> Result<(), CodedError> {
+) -> Result<String, CodedError> {
     let record = AccessRecord {
         id: format!("acc_{}", Uuid::now_v7().simple()),
         timestamp: Timestamp::now(),
@@ -109,12 +138,17 @@ pub(crate) fn record_kv_access(
         target: read.target,
         rows: read.rows,
     };
-    kv.append(
-        namespace,
-        &format!("{}/{}", record.organisation, record.id),
-        &record,
-    )
-    .map_err(access_error)
+    let key = format!("{}/{}", record.organisation, record.id);
+    kv.append(namespace, &key, &record).map_err(access_error)?;
+    Ok(key)
+}
+
+pub(crate) fn delete_kv_access(
+    kv: &DurableKv,
+    namespace: &str,
+    key: &str,
+) -> Result<(), CodedError> {
+    kv.delete(namespace, key).map_err(access_error)
 }
 
 fn access_error(err: KvError) -> CodedError {

@@ -98,6 +98,21 @@ impl OperatorKvRepo for MemoryDirectory {
             .remove(&(ns.to_owned(), key.to_owned()));
         Ok(())
     }
+
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        ns: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        let mut rows = self.1.lock().unwrap();
+        let slot = (ns.to_owned(), key.to_owned());
+        if rows.get(&slot).map(String::as_str) != Some(expected) {
+            return Ok(false);
+        }
+        rows.remove(&slot);
+        Ok(true)
+    }
 }
 
 /// Writes an operator realm row where the embedded server keeps it: beside its directory.

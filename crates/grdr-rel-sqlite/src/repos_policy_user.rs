@@ -427,6 +427,22 @@ impl OperatorKvRepo for SqliteRelationalStore {
         .map_err(sql_io_err)?;
         Ok(())
     }
+
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        let conn = self.lock_conn()?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM operator_kv WHERE namespace = ?1 AND entry_key = ?2 AND value_json = ?3",
+                rusqlite::params![namespace, key, expected],
+            )
+            .map_err(sql_io_err)?;
+        Ok(deleted > 0)
+    }
 }
 
 impl RelationalStorePort for SqliteRelationalStore {

@@ -365,11 +365,19 @@ impl AppState {
         Ok(Self {
             organisation: Arc::new(organisation),
             organisation_directory,
+            operator_kv: operator_plane.kv.clone(),
+            operator_realm: Arc::clone(&operator_plane.realm),
             operator_plane,
             limits,
             kv,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            #[cfg(test)]
+            fail_persist: Arc::default(),
+            #[cfg(test)]
+            fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
             write_gate,
             inner: Arc::new(RwLock::new(data)),

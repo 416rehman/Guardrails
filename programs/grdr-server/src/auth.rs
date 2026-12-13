@@ -361,6 +361,7 @@ pub async fn require_console_auth(
                 ) {
                     return crate::bff::Error::Forbidden.into_response();
                 }
+                request.extensions_mut().insert(crate::bff::ConsoleBrowser);
                 return crate::bff::private_response(
                     run_console_request(&app, ctx, request, next).await,
                 );
@@ -469,6 +470,15 @@ fn operator_context(
             &req_id,
             "Console tokens cannot access the isolated Operator Plane (D-70).",
             "Authenticate with a dedicated --operator-token credential.",
+        )));
+    }
+
+    if crate::auth_principals::shared_operator_token_retired(security, token) {
+        let req_id = extract_request_id(request.headers());
+        return Err(Box::new(unauthorized_response(
+            &req_id,
+            "The shared operator token stops working once an operator account is enrolled or signs in (design/21 section 17).",
+            "Sign in to the Operator Plane with your own account, or use your own token from the principals file.",
         )));
     }
 

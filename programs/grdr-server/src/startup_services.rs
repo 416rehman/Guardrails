@@ -43,14 +43,17 @@ pub(super) struct IntegrationDeclarations {
 }
 
 impl RuntimeServices {
-    /// Starts outbox delivery, the server certificate pin gate and the pollers, and hands back
-    /// where to find the bootstrap credential, if one is open.
+    /// Starts outbox delivery, the server certificate pin gate, support retention and the pollers,
+    /// and hands back where to find the bootstrap credential, if one is open.
     pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
         state.start_outbox_delivery(self.outbox.as_ref());
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
             state.clone(),
         ));
         state.operator_plane.start_deletion_sweep();
+        tokio::spawn(crate::store::support_access_audit::run_support_retention(
+            state.clone(),
+        ));
         if let Some(pollers) = self.pollers {
             pollers.spawn();
         }

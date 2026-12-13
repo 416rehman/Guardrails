@@ -11,6 +11,7 @@ import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/options.proto";
 import "grdr/common/v1alpha1/resources.proto";
 import "grdr/common/v1alpha1/types.proto";
+import "grdr/operator/v1alpha1/support.proto";
 
 // OperatorRuntimeConfig record.
 message OperatorRuntimeConfig {
@@ -437,6 +438,65 @@ service OperatorService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Asks for metadata access to one organisation: the organisation approves support access, a second operator approves break-glass.
+  rpc RequestSupportAccess(RequestSupportAccessRequest) returns (RequestSupportAccessResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Second operator approval that opens a break-glass grant; needs a passkey step-up.
+  rpc ApproveBreakGlass(ApproveBreakGlassRequest) returns (ApproveBreakGlassResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:break_glass";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Withdraws the caller's pending request or ends the caller's access early.
+  rpc EndSupportAccess(EndSupportAccessRequest) returns (EndSupportAccessResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Ends a break-glass grant now: its approver or a security on-call operator.
+  rpc RevokeBreakGlass(RevokeBreakGlassRequest) returns (RevokeBreakGlassResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:break_glass";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Lists support grants and the operator log of support access; also allows operator:break_glass.
+  rpc ListSupportGrants(ListSupportGrantsRequest) returns (ListSupportGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Reads an organisation's overview under the caller's active grant.
+  rpc GetOrganisationOverview(GetOrganisationOverviewRequest) returns (grdr.api.overview.v1alpha1.GetOverviewResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Reads an organisation's audit log under the caller's active grant.
+  rpc ListOrganisationAuditEvents(ListOrganisationAuditEventsRequest) returns (ListOrganisationAuditEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
   // Reads how many pinning devices accept the waiting server certificate.
