@@ -220,7 +220,7 @@ pub fn apply_ticket_sync(
         return Ok(false);
     }
     match origin {
-        SyncOrigin::Guardrails => {
+        SyncOrigin::Local => {
             link.local_state = next_state.to_owned();
             link.external_state = next_state.to_owned();
         }

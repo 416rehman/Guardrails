@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Generates the driver's brand, limit and seed-floor constants and renders the install file
-//! from the repository's data: `contracts/interface/brand/brand.toml`, `contracts/limits.toml`
-//! and `packs/lists/protected-paths.yaml`.
+//! from the repository's data: the brand manifest (read through `grdr-schema`),
+//! `contracts/limits.toml` and `packs/lists/protected-paths.yaml`.
 
 use std::env;
 use std::error::Error;
@@ -31,7 +31,7 @@ fn main() -> BuildResult<()> {
         .ancestors()
         .nth(3)
         .ok_or("cannot locate the repository root from CARGO_MANIFEST_DIR")?;
-    let brand_path = repo_root.join("contracts/interface/brand/brand.toml");
+    let brand_path = repo_root.join(grdr_schema::brand::MANIFEST_PATH);
     let limits_path = repo_root.join("contracts/limits.toml");
     let lists_path = repo_root.join("packs/lists/protected-paths.yaml");
     let inf_template_path = manifest_dir.join("grdr_driver.inf.in");
@@ -39,19 +39,18 @@ fn main() -> BuildResult<()> {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    let brand = read_table(&brand_path)?;
+    let brand = grdr_schema::BrandManifest::parse_source(&fs::read_to_string(&brand_path)?)?;
     let limits = read_table(&limits_path)?;
-    let identity = section(&brand, &["identity"])?;
-    let os_identity = section(&brand, &["os_identity"])?;
     let sensor = section(&limits, &["endpoint", "windows_sensor"])?;
 
-    let namespace = string(identity, "namespace")?;
-    let product_name = string(identity, "product_name")?;
-    let publisher = string(identity, "publisher")?;
-    let service_prefix = string(os_identity, "windows_service_prefix")?;
-    let program_dir = string(os_identity, "windows_program_dir")?;
-    let data_dir = string(os_identity, "windows_data_dir")?;
-    let altitude_str = string(os_identity, "windows_driver_altitude")?;
+    let namespace = brand.identity.namespace.as_str();
+    let product_name = brand.identity.product_name.as_str();
+    let publisher = brand.identity.publisher.as_str();
+    let os_identity = &brand.os_identity;
+    let service_prefix = os_identity.windows_service_prefix.as_str();
+    let program_dir = os_identity.windows_program_dir.as_str();
+    let data_dir = os_identity.windows_data_dir.as_str();
+    let altitude_str = os_identity.windows_driver_altitude.as_str();
     let altitude = validate_driver_altitude_str(altitude_str)
         .map_err(|err| format!("invalid windows_driver_altitude `{altitude_str}`: {err}"))?;
 
@@ -177,13 +176,6 @@ fn section<'a>(table: &'a Table, keys: &[&str]) -> BuildResult<&'a Table> {
             .and_then(Value::as_table)
             .ok_or_else(|| format!("missing table `{}`", keys.join(".")).into())
     })
-}
-
-fn string<'a>(table: &'a Table, key: &str) -> BuildResult<&'a str> {
-    table
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string key `{key}`").into())
 }
 
 fn integer<T: TryFrom<i64>>(table: &Table, key: &str) -> BuildResult<T> {

@@ -3,10 +3,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGuardrailsOpenCodePlugin } from "./opencode-grdr-hook.mjs";
+import { createGrdrOpenCodePlugin } from "./opencode-grdr-hook.mjs";
 
 test("opencode plugin fails closed on empty, malformed, and non-allow verdicts", () => {
-  const emptyPlug = createGuardrailsOpenCodePlugin({ execFileSync: () => "" });
+  const emptyPlug = createGrdrOpenCodePlugin({ execFileSync: () => "" });
   assert.throws(
     () =>
       emptyPlug.hooks["tool.execute.before"](
@@ -16,7 +16,7 @@ test("opencode plugin fails closed on empty, malformed, and non-allow verdicts",
     /empty or malformed/i,
   );
 
-  const badPlug = createGuardrailsOpenCodePlugin({ execFileSync: () => "{not-json" });
+  const badPlug = createGrdrOpenCodePlugin({ execFileSync: () => "{not-json" });
   assert.throws(
     () =>
       badPlug.hooks["tool.execute.before"](
@@ -26,7 +26,7 @@ test("opencode plugin fails closed on empty, malformed, and non-allow verdicts",
     /empty or malformed/i,
   );
 
-  const askPlug = createGuardrailsOpenCodePlugin({
+  const askPlug = createGrdrOpenCodePlugin({
     execFileSync: () =>
       JSON.stringify({
         hookSpecificOutput: {
@@ -45,7 +45,7 @@ test("opencode plugin fails closed on empty, malformed, and non-allow verdicts",
     (err) => err.retryToken === "rty_deadbeef0123456789abcdef012345",
   );
 
-  const exitNonZero = createGuardrailsOpenCodePlugin({
+  const exitNonZero = createGrdrOpenCodePlugin({
     execFileSync: () => {
       const err = new Error("exit 2");
       err.stdout = JSON.stringify({
@@ -67,7 +67,7 @@ test("opencode plugin fails closed on empty, malformed, and non-allow verdicts",
 });
 
 test("opencode plugin rewrites canonical structured fields and ignores array updatedInput", () => {
-  const bashMod = createGuardrailsOpenCodePlugin({
+  const bashMod = createGrdrOpenCodePlugin({
     execFileSync: () =>
       JSON.stringify({
         hookSpecificOutput: {
@@ -81,7 +81,7 @@ test("opencode plugin rewrites canonical structured fields and ignores array upd
   assert.equal(bashOut.args.command, "git status");
   assert.equal(bashOut.args.target, undefined);
 
-  const arrayMod = createGuardrailsOpenCodePlugin({
+  const arrayMod = createGrdrOpenCodePlugin({
     execFileSync: () =>
       JSON.stringify({
         hookSpecificOutput: {
@@ -94,7 +94,7 @@ test("opencode plugin rewrites canonical structured fields and ignores array upd
   arrayMod.hooks["tool.execute.before"]({ sessionID: "s1", tool: "read" }, keepOut);
   assert.deepEqual(keepOut.args, { filePath: "README.md" });
 
-  const fileMod = createGuardrailsOpenCodePlugin({
+  const fileMod = createGrdrOpenCodePlugin({
     execFileSync: () =>
       JSON.stringify({
         hookSpecificOutput: {
@@ -110,7 +110,7 @@ test("opencode plugin rewrites canonical structured fields and ignores array upd
   );
   assert.equal(fileOut.args.file_path, "src/safe.ts");
 
-  const webMod = createGuardrailsOpenCodePlugin({
+  const webMod = createGrdrOpenCodePlugin({
     execFileSync: () =>
       JSON.stringify({
         hookSpecificOutput: {
@@ -124,7 +124,7 @@ test("opencode plugin rewrites canonical structured fields and ignores array upd
   assert.equal(webOut.args.url, "https://docs.example.test");
 
   const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"command":"echo ok"}');
-  const objMod = createGuardrailsOpenCodePlugin({
+  const objMod = createGrdrOpenCodePlugin({
     execFileSync: () =>
       JSON.stringify({
         hookSpecificOutput: {

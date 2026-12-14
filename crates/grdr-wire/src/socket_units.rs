@@ -10,8 +10,6 @@
 
 use std::fmt;
 
-use grdr_schema::brand::load_embedded_brand_display;
-
 use crate::endpoint::{PlatformKind, endpoint_service_from_slug, protected_unix_socket_path};
 
 const TOKEN_OPEN: &str = "@socket:";
@@ -108,17 +106,16 @@ pub fn render_user_service_template(
     template: &str,
     layout: UserServiceLayout,
 ) -> Result<String, SocketTemplateError> {
-    let brand = load_embedded_brand_display().map_err(SocketTemplateError::BrandMetadata)?;
+    let brand = grdr_schema::brand::embedded()
+        .map_err(|err| SocketTemplateError::BrandMetadata(err.to_string()))?;
+    let ns = &brand.identity.namespace;
     let daemon_bin = match layout {
-        UserServiceLayout::SystemPackage => format!("/usr/bin/{}-daemon", brand.namespace),
+        UserServiceLayout::SystemPackage => format!("/usr/bin/{ns}-daemon"),
         UserServiceLayout::UserInstall => {
-            format!(
-                "%h/.local/share/{}/bin/{}-daemon",
-                brand.namespace, brand.namespace
-            )
+            format!("%h/.local/share/{ns}/bin/{ns}-daemon")
         }
     };
-    render_user_service_template_with(template, &brand.product_name, &daemon_bin)
+    render_user_service_template_with(template, &brand.identity.product_name, &daemon_bin)
 }
 
 pub fn render_socket_template(

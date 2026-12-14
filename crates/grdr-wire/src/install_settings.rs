@@ -10,9 +10,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
-use grdr_schema::brand_data_dirs;
 
-use crate::data_dirs::{DirEnv, current_platform, protected_data_dir_for};
+use crate::data_dirs::{DirEnv, brand_data_dirs, current_platform, protected_data_dir_for};
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
 
