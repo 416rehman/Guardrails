@@ -15,7 +15,7 @@ import {
   runAllDocsChecks,
   stripMarkdownCodeAndComments,
 } from './check-docs.mjs';
-import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+import { buildGeneratedArtifacts, REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
 
 function makeTempRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'grdr-check-docs-'));
@@ -23,6 +23,8 @@ function makeTempRoot() {
 
 test('repository passes full check-docs suite once generated files are synced', () => {
   syncGeneratedDocs({ root: REPO_ROOT, write: true });
+  const generated = buildGeneratedArtifacts(REPO_ROOT);
+  assert.ok([...generated.keys()].every((key) => !key.startsWith('website/static/')));
   const errors = runAllDocsChecks(REPO_ROOT);
   assert.deepEqual(errors, []);
 });

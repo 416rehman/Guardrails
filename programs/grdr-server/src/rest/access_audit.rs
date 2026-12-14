@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn camel_and_snake_aliases_of_declared_path_params_are_skipped() {
         let snake_manifest = parse_manifest(
-            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org","method":"post","path":"/orgs/{org_id}","summary":"Switch org","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
+            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org","method":"post","path":"/orgs/{org_id}","summary":"Switch org","permission":"delegation.use","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
         )
         .unwrap();
         let snake_ep = &snake_manifest[0];
@@ -245,7 +245,10 @@ mod tests {
             principal_id: "admin@alpha.example".into(),
             tenant_id: "org-alpha".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["owner".into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
         let desc = snake_ep.method_descriptor().unwrap();
@@ -264,7 +267,7 @@ mod tests {
         assert_eq!(records[0].target, "org-actual");
 
         let camel_manifest = parse_manifest(
-            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org_camel","method":"post","path":"/orgs/{orgId}","summary":"Switch org","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
+            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org_camel","method":"post","path":"/orgs/{orgId}","summary":"Switch org","permission":"delegation.use","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
         )
         .unwrap();
         let camel_ep = &camel_manifest[0];

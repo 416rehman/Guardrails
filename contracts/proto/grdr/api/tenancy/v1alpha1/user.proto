@@ -101,7 +101,7 @@ service UserService {
   // Lists monitored user profiles with keyset pagination and AIP-160 filters.
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "users:read";
+    option (grdr.common.v1alpha1.permission) = "account.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -111,7 +111,7 @@ service UserService {
   // Returns detailed devices, sessions, findings, and artifacts for a user.
   rpc GetUser(GetUserRequest) returns (GetUserResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "users:read";
+    option (grdr.common.v1alpha1.permission) = "account.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -120,7 +120,7 @@ service UserService {
   // Returns the current organisation privacy visibility mode.
   rpc GetPrivacyConfig(GetPrivacyConfigRequest) returns (GetPrivacyConfigResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "privacy:read";
+    option (grdr.common.v1alpha1.permission) = "privacy.settings.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -128,7 +128,7 @@ service UserService {
 
   // Updates organisation privacy visibility or user risk scoring settings.
   rpc UpdatePrivacyConfig(UpdatePrivacyConfigRequest) returns (UpdatePrivacyConfigResponse) {
-    option (grdr.common.v1alpha1.scope) = "privacy:write";
+    option (grdr.common.v1alpha1.permission) = "privacy.settings.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
