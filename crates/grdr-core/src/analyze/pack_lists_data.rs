@@ -34,8 +34,6 @@ pub(crate) const EMBEDDED_DATAFLOW_SINKS_YAML: &str =
     include_str!("../../../../packs/dataflow/lists/sink-classes.yaml");
 pub(crate) const EMBEDDED_NETWORK_ENDPOINTS_YAML: &str =
     include_str!("../../../../packs/lists/network-endpoints.yaml");
-pub(crate) const EMBEDDED_CONTENT_RECOGNISERS_YAML: &str =
-    include_str!("../../../../packs/lists/content-recognisers.yaml");
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PathRulePatterns {

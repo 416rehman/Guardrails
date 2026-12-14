@@ -125,13 +125,15 @@ pub(crate) fn validate_decide_control_point(
             );
         }
         Some(WireControlPoint::McpBroker) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(req) {
+            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
+            {
                 return Ok(());
             }
             &["grdr-mcp"]
         }
         Some(WireControlPoint::Gateway) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(req) {
+            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
+            {
                 return Ok(());
             }
             &["grdr-acp"]
@@ -807,8 +809,21 @@ mod tests {
                 raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
                 ..Default::default()
             };
-            let err = validate_decide_control_point(&guard, &mediated_req, &caller).unwrap_err();
-            assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
+            assert!(validate_decide_control_point(&guard, &mediated_req, &caller).is_ok());
+            assert_eq!(
+                crate::decision_outcome::effective_control_point(
+                    DecisionOrigin::Interactive,
+                    &mediated_req,
+                ),
+                WireControlPoint::Hook
+            );
+            assert_eq!(
+                crate::decision_outcome::verified_provenance_for_request(
+                    DecisionOrigin::Interactive,
+                    &mediated_req,
+                ),
+                grdr_model::ProvenanceSource::Unverified
+            );
 
             let unmediated_req = DecideRequestFrame {
                 control_point: wire_cp as i32,
@@ -816,7 +831,10 @@ mod tests {
             };
             assert!(validate_decide_control_point(&guard, &unmediated_req, &caller).is_ok());
             assert_eq!(
-                crate::decision_outcome::effective_control_point(&unmediated_req),
+                crate::decision_outcome::effective_control_point(
+                    DecisionOrigin::Interactive,
+                    &unmediated_req,
+                ),
                 WireControlPoint::Hook
             );
         }

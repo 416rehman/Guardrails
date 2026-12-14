@@ -291,7 +291,7 @@ pub(crate) fn resolve_grant_caller(
     if origin != DecisionOrigin::SupervisedProxy {
         return peer_caller.cloned();
     }
-    if !crate::decision::proxy_payload_is_mediated(req) {
+    if !crate::decision::proxy_payload_is_mediated(origin, req) {
         return None;
     }
     let carried = parse_carried_proxy_principal(req).ok()?;

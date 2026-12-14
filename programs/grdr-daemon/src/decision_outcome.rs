@@ -200,8 +200,8 @@ pub(crate) fn resolve_outcome_with_lineage(
             approval: None,
         },
         Err(EngineMiss::Unavailable(err_reason)) => {
-            let claimed = resolved.map(|r| r.claimed_session_id.as_deref().unwrap_or(""));
-            let effective_cp = effective_control_point_for_session(req, claimed);
+            let claimed = claimed_session_for_payload(origin, resolved);
+            let effective_cp = effective_control_point_for_session(origin, req, claimed);
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
                 effective_cp as i32,
@@ -310,15 +310,29 @@ fn parse_proxy_attempt_with_provenance(
         .then_some(attempt)
 }
 
+pub(crate) fn claimed_session_for_payload(
+    origin: DecisionOrigin,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+) -> Option<&str> {
+    (origin == DecisionOrigin::Interactive)
+        .then_some(resolved)
+        .flatten()
+        .map(|r| r.claimed_session_id.as_deref().unwrap_or(""))
+}
+
 fn parse_mediated_proxy_attempt(
+    origin: DecisionOrigin,
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> Option<grdr_model::ActionAttempt> {
+    if origin != DecisionOrigin::SupervisedProxy {
+        return None;
+    }
     parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated, claimed_session_id)
 }
 
-pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
-    parse_mediated_proxy_attempt(req, None).is_some()
+pub(crate) fn proxy_payload_is_mediated(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
+    parse_mediated_proxy_attempt(origin, req, None).is_some()
 }
 
 fn proxy_payload_is_claimed(req: &DecideRequestFrame, claimed_session_id: Option<&str>) -> bool {
@@ -326,11 +340,16 @@ fn proxy_payload_is_claimed(req: &DecideRequestFrame, claimed_session_id: Option
         .is_some()
 }
 
-pub(crate) fn effective_control_point(req: &DecideRequestFrame) -> WireControlPoint {
-    effective_control_point_for_session(req, None)
+#[cfg(test)]
+pub(crate) fn effective_control_point(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> WireControlPoint {
+    effective_control_point_for_session(origin, req, None)
 }
 
 pub(crate) fn effective_control_point_for_session(
+    origin: DecisionOrigin,
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> WireControlPoint {
@@ -339,7 +358,7 @@ pub(crate) fn effective_control_point_for_session(
     if matches!(
         parsed,
         WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway
-    ) && parse_mediated_proxy_attempt(req, claimed_session_id).is_none()
+    ) && parse_mediated_proxy_attempt(origin, req, claimed_session_id).is_none()
     {
         return if proxy_payload_is_claimed(req, claimed_session_id) {
             WireControlPoint::Connector
@@ -351,24 +370,37 @@ pub(crate) fn effective_control_point_for_session(
 }
 
 #[cfg(test)]
-pub(crate) fn effective_model_control_point(req: &DecideRequestFrame) -> ControlPoint {
-    effective_control_point(req)
+pub(crate) fn effective_model_control_point(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> ControlPoint {
+    effective_control_point(origin, req)
         .to_model()
         .unwrap_or(ControlPoint::Hook)
 }
 
 pub(crate) fn effective_model_control_point_for_session(
+    origin: DecisionOrigin,
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> ControlPoint {
-    effective_control_point_for_session(req, claimed_session_id)
+    effective_control_point_for_session(origin, req, claimed_session_id)
         .to_model()
         .unwrap_or(ControlPoint::Hook)
 }
 
+#[cfg(test)]
 pub(crate) fn verified_provenance_for_request(
     origin: DecisionOrigin,
     req: &DecideRequestFrame,
+) -> ProvenanceSource {
+    verified_provenance_for_request_for_session(origin, req, None)
+}
+
+pub(crate) fn verified_provenance_for_request_for_session(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
 ) -> ProvenanceSource {
     if matches!(
         origin,
@@ -381,9 +413,9 @@ pub(crate) fn verified_provenance_for_request(
             ProvenanceSource::Claimed
         }
         Some(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway) => {
-            if proxy_payload_is_mediated(req) {
+            if parse_mediated_proxy_attempt(origin, req, claimed_session_id).is_some() {
                 ProvenanceSource::Mediated
-            } else if proxy_payload_is_claimed(req, None) {
+            } else if proxy_payload_is_claimed(req, claimed_session_id) {
                 ProvenanceSource::Claimed
             } else {
                 ProvenanceSource::Unverified
@@ -396,14 +428,23 @@ pub(crate) fn verified_provenance_for_request(
 pub(crate) fn origin_may_spend_grants(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
     match origin {
         DecisionOrigin::Interactive => true,
-        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(req),
+        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(origin, req),
         DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => false,
     }
 }
 
+#[cfg(test)]
 pub(crate) fn extract_trusted_proxy_attributes(
     req: &DecideRequestFrame,
     origin: DecisionOrigin,
+) -> BTreeMap<String, String> {
+    extract_trusted_proxy_attributes_for_session(req, origin, None)
+}
+
+pub(crate) fn extract_trusted_proxy_attributes_for_session(
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+    claimed_session_id: Option<&str>,
 ) -> BTreeMap<String, String> {
     const ALLOWED_KEYS: &[&str] = &[
         "content.secret",
@@ -423,7 +464,7 @@ pub(crate) fn extract_trusted_proxy_attributes(
     {
         return out;
     }
-    let Some(attempt) = parse_mediated_proxy_attempt(req, None) else {
+    let Some(attempt) = parse_mediated_proxy_attempt(origin, req, claimed_session_id) else {
         return out;
     };
     for (k, v) in attempt.attributes {

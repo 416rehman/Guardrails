@@ -19,6 +19,7 @@ use crate::engine_findings::append_daemon_finding;
 use crate::p8_scrub::scrub_p8_text;
 use crate::session_lineage::ResolvedCallerSession;
 use crate::state::{CallerPrincipal, DaemonData};
+use crate::types::DecisionOrigin;
 
 const MAX_TRACKER_ENTRIES: usize = 4_096;
 const MISMATCH_RULE_ID: &str = "attribution.session-claim-mismatch";
@@ -134,12 +135,13 @@ pub(crate) fn build_grant_attempt(
     guard: &DaemonData,
     req: &DecideRequestFrame,
     resolved: Option<&ResolvedCallerSession>,
+    origin: DecisionOrigin,
     action_class: ActionClass,
     now: Timestamp,
 ) -> ActionAttempt {
-    let claimed = resolved.map(|r| r.claimed_session_id.as_deref().unwrap_or(""));
+    let claimed = crate::decision_outcome::claimed_session_for_payload(origin, resolved);
     let control_point =
-        crate::decision_outcome::effective_model_control_point_for_session(req, claimed);
+        crate::decision_outcome::effective_model_control_point_for_session(origin, req, claimed);
     let resolved_target = grdr_wire::messages::decision_target(
         action_class,
         &req.target,

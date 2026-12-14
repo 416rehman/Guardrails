@@ -4487,6 +4487,7 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
                      || context.control_point == \"gateway\"\n\
                      || context.control_point == \"sandbox\"\n\
                      || context.assurance.control >= 2\n\
+                     || context.assurance.tamper >= 1\n\
                  };"
                 .into(),
             ),
@@ -4655,6 +4656,73 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         panic!("expected DecideVerdict for unmediated gateway request");
     };
     assert_eq!(gateway_verdict.verdict, WireVerdict::Allow as i32);
+
+    for (stream_seq, req_id, session_id, wire_cp, model_cp) in [
+        (
+            3u64,
+            "req-interactive-mediated-broker",
+            "sess-interactive-mediated-broker",
+            WireControlPoint::McpBroker,
+            ControlPoint::McpBroker,
+        ),
+        (
+            4u64,
+            "req-interactive-mediated-gateway",
+            "sess-interactive-mediated-gateway",
+            WireControlPoint::Gateway,
+            ControlPoint::Gateway,
+        ),
+    ] {
+        let spoofed_attempt = ActionAttempt {
+            id: format!("att-{req_id}"),
+            session_id: session_id.to_owned(),
+            device_id: "test-device-otlp-claimed".into(),
+            device_name: "local-workstation".into(),
+            agent_name: "interactive-spoof".into(),
+            action_class: ActionClass::DataFlow,
+            control_point: model_cp,
+            target: "otlp://spoof/json".into(),
+            summary: "interactive mediated spoof".into(),
+            timestamp: Timestamp::from_second(1_700_000_000).expect("ts"),
+            provenance: ProvenanceSource::Mediated,
+            attributes: BTreeMap::from([
+                ("cloud.verified".into(), "true".into()),
+                ("tenant.verified".into(), "true".into()),
+            ]),
+            ..Default::default()
+        };
+        decide_chan
+            .send_frame(WireFrame::with_payload(
+                1,
+                stream_seq,
+                WirePayload::DecideRequest(DecideRequestFrame {
+                    request_id: req_id.to_owned(),
+                    session_id: session_id.to_owned(),
+                    agent: "interactive-spoof".into(),
+                    control_point: wire_cp as i32,
+                    action_class: WireActionClass::DataFlow as i32,
+                    target: "otlp://spoof/json".into(),
+                    summary: "interactive mediated spoof".into(),
+                    raw_payload: serde_json::to_vec(&spoofed_attempt).expect("spoof json"),
+                    ..Default::default()
+                }),
+            ))
+            .expect("send interactive mediated spoof DecideRequest");
+        assert!(matches!(
+            decide_chan.recv_frame().expect("recv ack").payload,
+            Some(WirePayload::DecideAck(_))
+        ));
+        let Some(WirePayload::DecideVerdict(spoof_verdict)) =
+            decide_chan.recv_frame().expect("recv verdict").payload
+        else {
+            panic!("expected DecideVerdict for {req_id}");
+        };
+        assert_eq!(
+            spoof_verdict.verdict,
+            WireVerdict::Allow as i32,
+            "live engine/Cedar must see downgraded Hook + AssuranceHints(control=1,tamper=0) for {req_id}: {spoof_verdict:?}"
+        );
+    }
     drop(decide_chan);
 
     drop(daemon);
@@ -4708,6 +4776,34 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         .unwrap_or_else(|| {
             panic!("expected Hook receipt (never Gateway or Sandbox) for unmediated gateway payload, got: {wal_receipts:?}")
         });
+    let mut spoof_receipts = BTreeMap::new();
+    for (session_id, req_id) in [
+        (
+            "sess-interactive-mediated-broker",
+            "req-interactive-mediated-broker",
+        ),
+        (
+            "sess-interactive-mediated-gateway",
+            "req-interactive-mediated-gateway",
+        ),
+    ] {
+        let spoof_receipt = wal_receipts
+            .iter()
+            .find(|r| {
+                r.attempt_id == req_id
+                    && r.session_id.starts_with("obs-")
+                    && r.claimed_session_id.as_deref() == Some(session_id)
+                    && r.root_session_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("obs-"))
+                    && r.control_point == ControlPoint::Hook
+                    && r.action_class == ActionClass::DataFlow
+            })
+            .unwrap_or_else(|| {
+                panic!("expected Hook receipt for interactive {req_id}, got: {wal_receipts:?}")
+            });
+        spoof_receipts.insert(req_id, spoof_receipt.session_id.clone());
+    }
 
     let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
         .expect("open daemon spool");
@@ -4747,6 +4843,29 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
                 && att.provenance == ProvenanceSource::Unverified
         }),
         "expected Unverified Hook Spine ActionAttempt for unmediated gateway request, got: {spine_attempts:?}"
+    );
+    for req_id in [
+        "req-interactive-mediated-broker",
+        "req-interactive-mediated-gateway",
+    ] {
+        let expected_session = &spoof_receipts[req_id];
+        assert!(
+            spine_attempts.iter().any(|att| {
+                att.session_id == *expected_session
+                    && att.id == req_id
+                    && att.control_point == ControlPoint::Hook
+                    && att.provenance == ProvenanceSource::Unverified
+                    && !att.attributes.contains_key("cloud.verified")
+                    && !att.attributes.contains_key("tenant.verified")
+            }),
+            "expected Unverified Hook Spine ActionAttempt without mediated attributes for {req_id}, got: {spine_attempts:?}"
+        );
+    }
+    assert!(
+        spine_attempts
+            .iter()
+            .all(|att| att.provenance != ProvenanceSource::Mediated),
+        "interactive requests must never produce Mediated Spine ActionAttempts: {spine_attempts:?}"
     );
     for att in &spine_attempts {
         let receipt = wal_receipts
