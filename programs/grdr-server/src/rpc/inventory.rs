@@ -7,6 +7,8 @@ use axum::body::Body;
 use axum::extract::{Extension, State};
 use axum::http::Request;
 use axum::response::Response;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
@@ -19,10 +21,11 @@ use grdr_model::{
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    GetConnectConfigRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
-    ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
-    ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
-    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
+    DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse, GetConnectConfigRequest,
+    ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest, ListArtifactsResponse,
+    ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest, ListIntegrationsResponse,
+    ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
+    RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::common::{
     AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
@@ -124,7 +127,13 @@ pub async fn device_checkin(
     Extension(endpoint): Extension<Arc<EndpointRequest>>,
     request: Request<Body>,
 ) -> Response {
-    run_device_checkin(CHECKIN_PATH, state, endpoint, request).await
+    run_device_checkin::<DeviceCheckinRequest, DeviceCheckinResponse>(
+        CHECKIN_PATH,
+        state,
+        endpoint,
+        request,
+    )
+    .await
 }
 
 pub async fn enrol_device(
@@ -132,15 +141,36 @@ pub async fn enrol_device(
     Extension(endpoint): Extension<Arc<EndpointRequest>>,
     request: Request<Body>,
 ) -> Response {
-    run_device_checkin(ENROL_DEVICE_PATH, state, endpoint, request).await
+    run_device_checkin::<EnrolDeviceRequest, EnrolDeviceResponse>(
+        ENROL_DEVICE_PATH,
+        state,
+        endpoint,
+        request,
+    )
+    .await
 }
 
-async fn run_device_checkin(
+async fn run_device_checkin<Req, Resp>(
     path: &'static str,
     state: AppState,
     endpoint: Arc<EndpointRequest>,
     request: Request<Body>,
-) -> Response {
+) -> Response
+where
+    Req: prost::Message
+        + DeserializeOwned
+        + Serialize
+        + Default
+        + Into<DeviceCheckinRequest>
+        + Send
+        + 'static,
+    Resp: prost::Message
+        + Serialize
+        + Default
+        + From<grdr_proto::api::inventory::DeviceCheckinResponse>
+        + Send
+        + 'static,
+{
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
@@ -148,8 +178,9 @@ async fn run_device_checkin(
         path,
         state,
         request,
-        move |state, _auth, req: DeviceCheckinRequest| async move {
-            let model_req = super::inventory_checkin::decode_checkin_request(&state.limits, req)?;
+        move |state, _auth, req: Req| async move {
+            let model_req =
+                super::inventory_checkin::decode_checkin_request(&state.limits, req.into())?;
             let kind = if endpoint.enrol_token.is_some() {
                 "device.enrol_denied"
             } else {
@@ -170,7 +201,7 @@ async fn run_device_checkin(
             state.bump_revision(CollectionKind::Artifacts);
             state.bump_revision(CollectionKind::Users);
             state.bump_revision(CollectionKind::Keys);
-            Ok((checkin_reply_to_proto(&res), None))
+            Ok((Resp::from(checkin_reply_to_proto(&res)), None))
         },
     )
     .await;
@@ -481,7 +512,7 @@ pub async fn report_update(
         &REPORT_UPDATE_DESC,
         state,
         request,
-        move |state, _auth, req: grdr_proto::canonical::fleet::UpdateReport| async move {
+        move |state, _auth, req: grdr_proto::canonical::fleet::ReportUpdateRequest| async move {
             let model_report = proto_to_update_report(req).map_err(|detail| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,

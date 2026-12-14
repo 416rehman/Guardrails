@@ -1,0 +1,95 @@
+openapi: 3.1.0
+info:
+  title: grdr.event.v1alpha1
+  description: API documentation for grdr.event.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.event.v1alpha1.ActionRollup:
+      type: object
+      properties:
+        actionClass:
+          title: action_class
+          description: Rolled-up action class (exec, file.read, net.connect, etc.).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        eventCount:
+          type: string
+          title: event_count
+          format: int64
+          description: Total number of repeated individual observations folded into this roll-up.
+        firstSeq:
+          type: string
+          title: first_seq
+          format: int64
+          description: First and last local sequence numbers covered by the roll-up.
+        lastSeq:
+          type: string
+          title: last_seq
+          format: int64
+          description: Inclusive ending local sequence number folded into the roll-up.
+        merkle:
+          title: merkle
+          description: RFC 6962 Merkle tree root and optional proof path over the elided leaves.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.MerkleRollupProof'
+        distinctTargets:
+          type: integer
+          title: distinct_targets
+          description: Count of distinct executables, hosts, or path prefixes observed in the batch.
+        summaryDigest:
+          type: string
+          title: summary_digest
+          description: Digest of canonical summary metadata retained when raw leaves stay local.
+      title: ActionRollup
+      additionalProperties: false
+      description: Roll-up summary aggregating repeated allowed exec, file, or network events within a tool call.
+    grdr.event.v1alpha1.MerkleRollupProof:
+      type: object
+      properties:
+        merkleRoot:
+          type: string
+          title: merkle_root
+          description: RFC 6962 Merkle tree root digest ("sha256:...").
+        leafCount:
+          type: string
+          title: leaf_count
+          format: int64
+          description: Number of elided leaf records committed under merkle_root.
+        auditPath:
+          type: array
+          items:
+            type: string
+          title: audit_path
+          description: Ordered sibling proof hashes enabling inclusion verification for sampled leaves.
+        leafIndex:
+          type:
+            - string
+            - "null"
+          title: leaf_index
+          format: int64
+          description: Zero-based leaf index proven by audit_path when verifying a sampled leaf.
+      title: MerkleRollupProof
+      additionalProperties: false
+      description: RFC 6962 Merkle tree summary and inclusion proof covering elided roll-up leaves (D-52).
+security: []

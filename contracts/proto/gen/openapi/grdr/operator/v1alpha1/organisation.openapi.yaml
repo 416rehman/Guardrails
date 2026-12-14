@@ -1,0 +1,737 @@
+openapi: 3.1.0
+info:
+  title: grdr.operator.v1alpha1
+  description: API documentation for grdr.operator.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.operator.v1alpha1.OrganisationService/CancelOrganisationDeletion:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: CancelOrganisationDeletion
+      description: |-
+        Withdraws a deletion request that awaits a second operator, or a scheduled deletion before
+         its shred date.
+      operationId: grdr.operator.v1alpha1.OrganisationService.CancelOrganisationDeletion
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.CancelOrganisationDeletionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.CancelOrganisationDeletionResponse'
+  /grdr.operator.v1alpha1.OrganisationService/CreateOrganisation:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: CreateOrganisation
+      description: Creates an organisation in the deployment.
+      operationId: grdr.operator.v1alpha1.OrganisationService.CreateOrganisation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.CreateOrganisationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.CreateOrganisationResponse'
+  /grdr.operator.v1alpha1.OrganisationService/DeleteOrganisation:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: DeleteOrganisation
+      description: |-
+        Asks for deletion. When a second operator must confirm, the first call only records the
+         request and a different operator's call moves the organisation to deleting. While deleting
+         it behaves as suspended: the owner can read and export, sensors still check in and upload,
+         and changes are refused. When the cancel window ends every request is refused, and once no
+         legal hold pins it the organisation is shredded, credentials and key first.
+      operationId: grdr.operator.v1alpha1.OrganisationService.DeleteOrganisation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.DeleteOrganisationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.DeleteOrganisationResponse'
+  /grdr.operator.v1alpha1.OrganisationService/GetOrganisation:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: GetOrganisation
+      description: Reads lifecycle metadata for one organisation.
+      operationId: grdr.operator.v1alpha1.OrganisationService.GetOrganisation.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: GetOrganisation
+      description: Reads lifecycle metadata for one organisation.
+      operationId: grdr.operator.v1alpha1.OrganisationService.GetOrganisation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationResponse'
+  /grdr.operator.v1alpha1.OrganisationService/ListOrganisations:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: ListOrganisations
+      description: Lists registered organisations.
+      operationId: grdr.operator.v1alpha1.OrganisationService.ListOrganisations.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationsResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: ListOrganisations
+      description: Lists registered organisations.
+      operationId: grdr.operator.v1alpha1.OrganisationService.ListOrganisations
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationsResponse'
+  /grdr.operator.v1alpha1.OrganisationService/ResumeOrganisation:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: ResumeOrganisation
+      description: Makes a suspended organisation active again.
+      operationId: grdr.operator.v1alpha1.OrganisationService.ResumeOrganisation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ResumeOrganisationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ResumeOrganisationResponse'
+  /grdr.operator.v1alpha1.OrganisationService/SuspendOrganisation:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OrganisationService
+      summary: SuspendOrganisation
+      description: Stops organisation changes and new enrolments.
+      operationId: grdr.operator.v1alpha1.OrganisationService.SuspendOrganisation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.SuspendOrganisationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.SuspendOrganisationResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.operator.v1alpha1.CancelOrganisationDeletionRequest:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Identifier allocated when the organisation was created.
+      title: CancelOrganisationDeletionRequest
+      additionalProperties: false
+      description: Identifies the deleting organisation whose deletion is withdrawn.
+    grdr.operator.v1alpha1.CancelOrganisationDeletionResponse:
+      type: object
+      properties:
+        organisation:
+          title: organisation
+          description: Organisation lifecycle metadata, back in the state it had before the deletion request.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+      title: CancelOrganisationDeletionResponse
+      additionalProperties: false
+      description: The directory record after the deletion is withdrawn.
+    grdr.operator.v1alpha1.CreateOrganisationRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Name shown to administrators.
+        requestId:
+          type: string
+          title: request_id
+          description: Client-chosen identifier; a retry with the same value returns the organisation it created.
+      title: CreateOrganisationRequest
+      additionalProperties: false
+      description: Registers a new organisation in this deployment.
+    grdr.operator.v1alpha1.CreateOrganisationResponse:
+      type: object
+      properties:
+        organisation:
+          title: organisation
+          description: Organisation lifecycle metadata.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+      title: CreateOrganisationResponse
+      additionalProperties: false
+      description: The directory record after creation.
+    grdr.operator.v1alpha1.DeleteOrganisationRequest:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Identifier allocated when the organisation was created.
+        confirmation:
+          type: string
+          title: confirmation
+          description: The organisation identifier typed again to confirm the deletion.
+      title: DeleteOrganisationRequest
+      additionalProperties: false
+      description: Identifies the organisation to delete.
+    grdr.operator.v1alpha1.DeleteOrganisationResponse:
+      type: object
+      properties:
+        organisation:
+          title: organisation
+          description: Organisation lifecycle metadata, in the deleting state with its shred date.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+        retentionNotice:
+          type: string
+          title: retention_notice
+          description: |-
+            What the deletion cannot remove: rows are deleted rather than crypto-shredded, so database
+             backups and point-in-time recovery keep them until they expire.
+      title: DeleteOrganisationResponse
+      additionalProperties: false
+      description: The directory record once the deletion is scheduled.
+    grdr.operator.v1alpha1.GetOrganisationRequest:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Identifier allocated when the organisation was created.
+      title: GetOrganisationRequest
+      additionalProperties: false
+      description: Identifies an organisation for a directory read.
+    grdr.operator.v1alpha1.GetOrganisationResponse:
+      type: object
+      properties:
+        organisation:
+          title: organisation
+          description: Organisation lifecycle metadata.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+      title: GetOrganisationResponse
+      additionalProperties: false
+      description: The current directory record.
+    grdr.operator.v1alpha1.ListOrganisationsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          format: int32
+          description: Most records to return; the server default applies when zero.
+        pageToken:
+          type: string
+          title: page_token
+          description: Token from the previous page; empty for the first page.
+      title: ListOrganisationsRequest
+      additionalProperties: false
+      description: Reads one page of the organisation directory for the deployment.
+    grdr.operator.v1alpha1.ListOrganisationsResponse:
+      type: object
+      properties:
+        organisations:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+          title: organisations
+          description: Directory records ordered by organisation identifier.
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: Token for the next page; empty on the last page.
+      title: ListOrganisationsResponse
+      additionalProperties: false
+      description: Organisations registered in the deployment.
+    grdr.operator.v1alpha1.OrganisationRecord:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Stable identifier allocated when the organisation is created.
+        name:
+          type: string
+          title: name
+          description: Organisation name shown to administrators.
+        state:
+          title: state
+          description: Current lifecycle state.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationState'
+        ownerOfRecord:
+          type: string
+          title: owner_of_record
+          description: Customer ownership or the owning provider identifier.
+        createdBy:
+          type: string
+          title: created_by
+          description: Principal that created the record.
+        createdAt:
+          type: string
+          title: created_at
+          description: RFC 3339 time when the organisation was created.
+        shredAfter:
+          type: string
+          title: shred_after
+          description: RFC 3339 time after which a deleting organisation is shredded; empty unless deleting.
+        deletionRequestedBy:
+          type: string
+          title: deletion_requested_by
+          description: Principal that requested the deletion; empty unless deleting or deleted.
+        deletionProposedBy:
+          type: string
+          title: deletion_proposed_by
+          description: |-
+            Operator who asked for the deletion and waits for a second, different operator to confirm
+             it; empty when no deletion awaits confirmation.
+      title: OrganisationRecord
+      additionalProperties: false
+      description: Organisation lifecycle metadata. This service exposes no tenant data.
+    grdr.operator.v1alpha1.OrganisationState:
+      type: string
+      title: OrganisationState
+      enum:
+        - ORGANISATION_STATE_UNSPECIFIED
+        - ORGANISATION_STATE_ACTIVE
+        - ORGANISATION_STATE_SUSPENDED
+        - ORGANISATION_STATE_DELETING
+        - ORGANISATION_STATE_DELETED
+      description: Whether the organisation can admit traffic or is undergoing removal.
+    grdr.operator.v1alpha1.ResumeOrganisationRequest:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Identifier allocated when the organisation was created.
+      title: ResumeOrganisationRequest
+      additionalProperties: false
+      description: Identifies the suspended organisation to make active again.
+    grdr.operator.v1alpha1.ResumeOrganisationResponse:
+      type: object
+      properties:
+        organisation:
+          title: organisation
+          description: Organisation lifecycle metadata.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+      title: ResumeOrganisationResponse
+      additionalProperties: false
+      description: The directory record after resumption.
+    grdr.operator.v1alpha1.SuspendOrganisationRequest:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Identifier allocated when the organisation was created.
+      title: SuspendOrganisationRequest
+      additionalProperties: false
+      description: Identifies the organisation to suspend.
+    grdr.operator.v1alpha1.SuspendOrganisationResponse:
+      type: object
+      properties:
+        organisation:
+          title: organisation
+          description: Organisation lifecycle metadata.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OrganisationRecord'
+      title: SuspendOrganisationResponse
+      additionalProperties: false
+      description: The directory record after suspension.
+security: []
+tags:
+  - name: grdr.operator.v1alpha1.OrganisationService
+    description: Directory and lifecycle operations on the dedicated Operator listener.

@@ -14,6 +14,7 @@ use uuid::Uuid;
 use grdr_crypto::{constant_time_eq, fill_random};
 use grdr_mcp_proto::{McpMethod, McpRequest, McpResponse, McpRpcError};
 use grdr_model::{DecisionReceipt, Verdict};
+use grdr_schema::limits::EndpointMcpLimits;
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::McpBrokerError;
@@ -26,7 +27,6 @@ pub const MCP_HEADER_SESSION_ID: &str = "mcp-session-id";
 pub const MCP_HEADER_METHOD: &str = "mcp-method";
 pub const MCP_HEADER_NAME: &str = "mcp-name";
 pub const MAX_MCP_SESSIONS: usize = 1_024;
-pub const MAX_HTTP_MCP_BODY_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum McpProtocolRevision {
@@ -378,54 +378,19 @@ const fn verdict_str(verdict: Verdict) -> &'static str {
 
 #[must_use]
 pub fn has_loopback_host_header(headers: &HeaderMap, expected_port: Option<u16>) -> bool {
-    if headers.get_all("host").iter().count() != 1 {
-        return false;
-    }
-    let Some(raw) = headers.get("host").and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let lower = raw.trim().to_ascii_lowercase();
-    let (host_part, port_part) = if let Some(rest) = lower.strip_prefix('[') {
-        let Some((ip6, tail)) = rest.split_once(']') else {
-            return false;
-        };
-        if tail.is_empty() {
-            (ip6, None)
-        } else if let Some(p) = tail.strip_prefix(':') {
-            (ip6, Some(p))
-        } else {
-            return false;
-        }
-    } else if let Some((h, p)) = lower.rsplit_once(':') {
-        (h, Some(p))
-    } else {
-        (lower.as_str(), None)
-    };
-    if host_part != "127.0.0.1" && host_part != "localhost" && host_part != "::1" {
-        return false;
-    }
-    let parsed_port = match port_part {
-        Some(raw_p) => match raw_p.parse::<u16>() {
-            Ok(p) if p > 0 => Some(p),
-            _ => return false,
-        },
-        None => None,
-    };
-    match expected_port {
-        Some(0) => false,
-        Some(expected) => match parsed_port {
-            Some(p) => p == expected,
-            None => expected == 80 || expected == 443,
-        },
-        None => true,
-    }
+    grdr_mcp_relay::has_loopback_host_header(headers, expected_port)
 }
 
-pub fn parse_http_mcp_request(raw: &str) -> Result<McpRequest, McpBrokerError> {
-    if raw.len() > MAX_HTTP_MCP_BODY_BYTES {
+pub fn parse_http_mcp_request(
+    raw: &str,
+    limits: &EndpointMcpLimits,
+) -> Result<McpRequest, McpBrokerError> {
+    let max_bytes = limits.http_body_max_bytes;
+    if raw.len() > max_bytes {
         return Err(McpBrokerError::Transport(format!(
-            "HTTP MCP payload exceeds {MAX_HTTP_MCP_BODY_BYTES} byte limit"
+            "HTTP MCP payload exceeds {max_bytes} byte limit"
         )));
     }
-    grdr_mcp_proto::parse_mcp_request(raw).map_err(|e| McpBrokerError::Transport(e.to_string()))
+    grdr_mcp_proto::parse_mcp_request(raw, limits.max_frame_bytes, limits.json_max_depth)
+        .map_err(|e| McpBrokerError::Transport(e.to_string()))
 }

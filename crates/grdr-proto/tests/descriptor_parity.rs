@@ -689,8 +689,8 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             fleet::PendingCommandsResponse::KNOWN_TAGS,
         ),
         (
-            "grdr.fleet.v1alpha1.UpdateReport",
-            fleet::UpdateReport::KNOWN_TAGS,
+            "grdr.fleet.v1alpha1.ReportUpdateRequest",
+            fleet::ReportUpdateRequest::KNOWN_TAGS,
         ),
         (
             "grdr.fleet.v1alpha1.ReportUpdateResponse",
@@ -1032,6 +1032,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.GetOrganisationOverviewRequest",
             operator_support::GetOrganisationOverviewRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationOverviewResponse",
+            operator_support::GetOrganisationOverviewResponse::KNOWN_TAGS,
         ),
         (
             "grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest",
