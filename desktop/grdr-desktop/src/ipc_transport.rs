@@ -79,7 +79,8 @@ pub fn resolve_sibling_binary(name: &str, profile: InstallProfile) -> Result<Pat
 }
 
 pub fn resolve_approver_binary(profile: InstallProfile) -> Result<PathBuf, String> {
-    let binary = format!("{}-approve", grdr_schema::brand_identity().namespace);
+    let brand = grdr_schema::brand::embedded().map_err(|err| err.to_string())?;
+    let binary = format!("{}-approve", brand.identity.namespace);
     resolve_sibling_binary(&binary, profile)
 }
 

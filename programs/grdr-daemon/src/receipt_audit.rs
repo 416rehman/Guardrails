@@ -28,6 +28,7 @@ use crate::decision_outcome::EngineOutcome;
 use crate::dir_guard::session_recorder_key;
 use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData};
+use crate::types::DecisionOrigin;
 
 const MAX_ENGINE_AUTHORED_RECORDS: usize = 16;
 const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -243,6 +244,7 @@ pub(crate) fn build_signed_receipt(
     receipt_id: &str,
     attempt_id: &str,
     req: &DecideRequestFrame,
+    origin: DecisionOrigin,
     verdict: WireVerdict,
     rule_id: &str,
     redacted_reason: &str,
@@ -272,7 +274,7 @@ pub(crate) fn build_signed_receipt(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: crate::decision_outcome::effective_model_control_point(req),
+        control_point: crate::decision_outcome::effective_model_control_point(origin, req),
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -307,10 +309,11 @@ pub(crate) fn record_decision_audit(
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+    origin: DecisionOrigin,
 ) -> Result<DecideVerdictFrame, String> {
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal, None, true,
+        guard, attempt_id, receipt_id, req, out, now, principal, origin, None, true,
     )
 }
 
@@ -348,6 +351,7 @@ pub(crate) fn record_decision_audit_with_id(
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+    origin: DecisionOrigin,
     workload: Option<&grdr_model::Workload>,
     fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
@@ -398,6 +402,7 @@ pub(crate) fn record_decision_audit_with_id(
         &receipt_id,
         attempt_id,
         req,
+        origin,
         out.verdict,
         &out.rule_id,
         &redacted_reason,
@@ -493,7 +498,6 @@ mod tests {
     use crate::dir_guard::default_principal;
     use crate::grant_ops::{validate_and_insert_grant, verify_matching_active_grant};
     use crate::state::DaemonState;
-    use crate::types::DecisionOrigin;
 
     #[test]
     fn rejects_forged_and_mismatched_engine_grant_claims_and_enforces_floor() {
@@ -649,6 +653,7 @@ mod tests {
             mismatched_out,
             now,
             default_principal(),
+            DecisionOrigin::Interactive,
         )
         .expect("record decision audit");
         assert_eq!(verdict_frame.verdict, WireVerdict::Block as i32);
@@ -914,6 +919,7 @@ mod tests {
                 outcome,
                 now,
                 default_principal(),
+                DecisionOrigin::Interactive,
             )
             .expect("record decision audit and checkpoint");
             persist_snapshot(&mut guard).expect("persist consumed once snapshot");
@@ -1089,6 +1095,7 @@ mod tests {
                 outcome,
                 now,
                 default_principal(),
+                DecisionOrigin::Interactive,
             )
             .expect("record decision audit in recovery without touching auxiliary snapshots");
         }

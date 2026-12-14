@@ -98,6 +98,13 @@ GRDR-BLOB-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" 
 GRDR-BLOB-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BOOT-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
 GRDR-BOOT-0003 = { owner = "grdr", file = "programs/grdr/src/server_init.rs" }
+GRDR-BRAND-0001 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0002 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0003 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0004 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0005 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0006 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0007 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
 GRDR-BRK-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0003 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -478,6 +485,9 @@ GRDR-MIGRATION-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/sche
 GRDR-MIGRATION-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
 GRDR-MIGRATION-0006 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
 GRDR-MODEL-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs", shared_with = ["grdr-wasm"] }
+GRDR-MODEL-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/secret_markers.rs", shared_with = ["grdr-export"] }
+GRDR-MODEL-0003 = { owner = "grdr-model", file = "crates/grdr-model/src/capture_filter.rs" }
+GRDR-MODEL-0004 = { owner = "grdr-model", file = "crates/grdr-model/src/capture_filter.rs" }
 GRDR-NATS-0001 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0002 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0003 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }

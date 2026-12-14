@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 mod catalogue_icons;
+pub mod emit_brand;
 pub mod emit_catalogue;
 mod emit_catalogue_rust;
 pub mod emit_contracts;
@@ -26,7 +27,11 @@ pub mod validate_extra;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::emit_catalogue::render_catalogue_artifacts;
+use crate::emit_brand::{
+    BRAND_ASSETS_JSON_PATH, BRAND_LITERALS_JSON_PATH, WEB_BRAND_ASSETS_PATH,
+    render_brand_assets_json, render_brand_literals_json, render_web_brand_assets_ts,
+};
+use crate::emit_catalogue::{CATALOGUE_GENERATED_PATHS, render_catalogue_artifacts};
 use crate::emit_contracts::{
     render_ansi_palette_json, render_cli_json, render_email_tokens_css, render_notifications_json,
     render_routes_json, render_rune_theme_json, render_shortcuts_json,
@@ -54,7 +59,7 @@ pub struct GeneratedArtifact {
 
 /// Renders all deterministic Rust, Web, and cross-surface contract artifacts from `InterfaceBundle`.
 pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifact>, GenError> {
-    Ok(vec![
+    let mut artifacts = vec![
         GeneratedArtifact {
             relative_path: "crates/grdr-strings/src/generated.rs",
             content: render_grdr_strings(bundle),
@@ -72,16 +77,20 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
             content: render_tokens_ts(bundle),
         },
         GeneratedArtifact {
+            relative_path: WEB_BRAND_ASSETS_PATH,
+            content: render_web_brand_assets_ts(bundle),
+        },
+        GeneratedArtifact {
             relative_path: "web/packages/i18n/src/generated.ts",
             content: render_i18n_generated_ts(bundle),
         },
         GeneratedArtifact {
             relative_path: ROUTES_TS_PATH,
-            content: render_routes_ts(&bundle.routes),
+            content: render_routes_ts(bundle),
         },
         GeneratedArtifact {
             relative_path: ROUTE_ID_RS_PATH,
-            content: render_route_id_rs(&bundle.routes),
+            content: render_route_id_rs(bundle),
         },
         GeneratedArtifact {
             relative_path: "contracts/interface/generated/rune-theme.json",
@@ -111,14 +120,27 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
             relative_path: "contracts/interface/generated/email-tokens.css",
             content: render_email_tokens_css(bundle),
         },
-    ])
+        GeneratedArtifact {
+            relative_path: BRAND_ASSETS_JSON_PATH,
+            content: render_brand_assets_json(bundle)?,
+        },
+    ];
+    let mut generated: Vec<&str> = artifacts.iter().map(|a| a.relative_path).collect();
+    generated.extend_from_slice(CATALOGUE_GENERATED_PATHS);
+    generated.push(BRAND_LITERALS_JSON_PATH);
+    let literals = render_brand_literals_json(bundle, &generated)?;
+    artifacts.push(GeneratedArtifact {
+        relative_path: BRAND_LITERALS_JSON_PATH,
+        content: literals,
+    });
+    Ok(artifacts)
 }
 
 /// Runs generation (`RunMode::Write`) or drift verification (`RunMode::Check`) at `repo_root`.
 pub fn run(repo_root: &Path, mode: RunMode) -> Result<Vec<PathBuf>, GenError> {
     let bundle = load_interface_bundle(repo_root)?;
     let mut artifacts = render_artifacts(&bundle)?;
-    artifacts.extend(render_catalogue_artifacts(repo_root)?);
+    artifacts.extend(render_catalogue_artifacts(repo_root, &bundle)?);
     let paths = write_or_check(repo_root, mode, artifacts)?;
     let literals = scan_repo(repo_root, &bundle.routes)?;
     if literals.is_empty() {

@@ -11,6 +11,7 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.js
 COPY web/apps ./web/apps
 COPY web/packages ./web/packages
 COPY platform/browser-ext/data/ ./platform/browser-ext/data/
+COPY contracts/interface/brand/ ./contracts/interface/brand/
 RUN pnpm --dir web install --frozen-lockfile --ignore-scripts && pnpm --dir web run build
 
 FROM ${RUST_IMAGE} AS rust-builder

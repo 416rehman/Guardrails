@@ -436,7 +436,7 @@ pub(crate) fn format_status_lines(snap: &UpdateStatusSnapshot, plain: bool) -> V
 }
 
 fn print_status_human(snap: &UpdateStatusSnapshot, plain: bool) {
-    println!("Guardrails endpoint updates");
+    println!("{} endpoint updates", crate::brand::brand_short_name());
     for line in format_status_lines(snap, plain) {
         println!("{line}");
     }

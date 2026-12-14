@@ -2521,6 +2521,7 @@ dependencies = [
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
  "jiff 1.1.0",
@@ -2661,6 +2662,9 @@ dependencies = [
 [[package]]
 name = "grdr-cabi-testkit"
 version = "0.1.0"
+dependencies = [
+ "grdr-schema",
+]
 
 [[package]]
 name = "grdr-compat"
@@ -2768,6 +2772,7 @@ dependencies = [
  "grdr-ports",
  "grdr-proto",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-sensor-host",
  "grdr-sensor-linux",
  "grdr-store-local",
@@ -2831,7 +2836,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "grdr-core",
  "grdr-crypto",
  "grdr-egress",
  "grdr-model",
@@ -2868,6 +2872,7 @@ dependencies = [
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.1.0",
  "serde",
  "serde_json",
@@ -2993,6 +2998,7 @@ dependencies = [
  "grdr-fastpath",
  "grdr-model",
  "grdr-peer-os",
+ "grdr-schema",
  "grdr-wasm",
  "serde",
  "serde_json",
@@ -3133,6 +3139,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
  "jiff 1.1.0",
@@ -3177,14 +3184,17 @@ dependencies = [
 name = "grdr-model"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grdr-crypto",
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.0",
  "prost",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
  "uuid",
 ]
 
@@ -3278,6 +3288,7 @@ dependencies = [
 name = "grdr-proto"
 version = "0.1.0"
 dependencies = [
+ "grdr-schema",
  "prost",
  "serde",
  "serde_json",
@@ -3400,6 +3411,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-peer-os",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-sensor-linux",
  "grdr-sensor-macos",
  "grdr-sensor-windows",
@@ -3454,6 +3466,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -3783,6 +3796,7 @@ dependencies = [
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.1.0",
  "serde",
  "serde_json",

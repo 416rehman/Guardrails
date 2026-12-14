@@ -28,19 +28,6 @@ use crate::ipc::TrayError;
 const MAX_CREDIT_SKIPS: usize = 8;
 
 #[must_use]
-pub fn default_data_dir(profile: Profile) -> PathBuf {
-    if profile != Profile::Protected
-        && let Ok(env_dir) = std::env::var("GRDR_STATE_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return PathBuf::from(env_dir);
-    }
-    grdr_wire::data_dirs::data_dirs(profile)
-        .map(|dirs| dirs.data_dir)
-        .unwrap_or_default()
-}
-
-#[must_use]
 pub fn current_os_kind() -> OsKind {
     OsKind::from_os_str(std::env::consts::OS)
 }
@@ -61,6 +48,8 @@ pub fn current_platform() -> PlatformKind {
     }
 }
 
+/// The profile of the running install. Without the brand manifest there are no names to probe,
+/// so the tray assumes the protected install and its stricter peer checks.
 #[must_use]
 pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     explicit.unwrap_or_else(grdr_peer_os::install_profile::detect_wire_profile)
@@ -340,17 +329,4 @@ fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, Tray
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protected_default_data_dir_uses_wire_brand_path() {
-        let expected = grdr_wire::data_dirs::data_dirs(Profile::Protected)
-            .expect("data_dirs")
-            .data_dir;
-        assert_eq!(default_data_dir(Profile::Protected), expected);
-    }
 }

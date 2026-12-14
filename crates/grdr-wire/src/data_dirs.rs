@@ -12,7 +12,6 @@ use grdr_model::enrolment::INSTALL_MODE_RECORD_FILE;
 #[cfg(feature = "json-envelope")]
 use grdr_model::enrolment::InstallModeRecord;
 use grdr_schema::BrandDataDirs;
-pub use grdr_schema::{brand_data_dirs, parse_brand_data_dirs_toml};
 
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
@@ -83,6 +82,14 @@ pub fn current_platform() -> PlatformKind {
     } else {
         PlatformKind::Linux
     }
+}
+
+/// The directory names of the built-in brand manifest, or `None` when it cannot be read.
+#[must_use]
+pub fn brand_data_dirs() -> Option<BrandDataDirs> {
+    grdr_schema::brand::embedded()
+        .ok()
+        .map(grdr_schema::BrandManifest::data_dirs)
 }
 
 /// The directories for `profile` on this machine, or `None` when the brand manifest names none.
@@ -223,25 +230,27 @@ where
     R: FnMut(&std::path::Path) -> Option<Vec<u8>>,
     P: FnMut(&str, Option<&std::path::Path>) -> bool,
 {
-    if let Some(path) = install_mode_record_path(Profile::Protected)
-        && let Some(bytes) = read_protected_file(&path)
+    let Some(path) = install_mode_record_path(Profile::Protected) else {
+        return InstallProfile::Protected;
+    };
+    if let Some(bytes) = read_protected_file(&path)
         && let Ok(record) = parse_install_mode_record(&bytes)
         && record.install_profile == InstallProfile::Protected
     {
         return InstallProfile::Protected;
     }
-    let daemon_service = grdr_schema::load_embedded_brand_windows()
-        .map(|b| b.daemon_service)
-        .unwrap_or_default();
-    let protected_socket = crate::endpoint::resolve_endpoint(
+    let Ok(win_brand) = grdr_schema::load_embedded_brand_windows() else {
+        return InstallProfile::Protected;
+    };
+    let Ok(ep) = crate::endpoint::resolve_endpoint(
         crate::messages::EndpointServiceKind::Local,
         Profile::Protected,
         &crate::endpoint::EndpointOverrides::default(),
         platform,
-    )
-    .ok()
-    .and_then(|ep| ep.unix_path);
-    if probe_service_or_socket(&daemon_service, protected_socket.as_deref()) {
+    ) else {
+        return InstallProfile::Protected;
+    };
+    if probe_service_or_socket(&win_brand.daemon_service, ep.unix_path.as_deref()) {
         return InstallProfile::Protected;
     }
     InstallProfile::User
