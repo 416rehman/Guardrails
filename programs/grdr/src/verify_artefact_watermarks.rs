@@ -12,6 +12,18 @@ const DESIGNATED_TRUSTED_ROOT_PATHS: &[&str] = &[
     "meta/sigstore-trusted-root.json",
 ];
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ArtefactTufWatermarks {
+    pub(super) root_version: u64,
+    pub(super) root_fingerprint: String,
+    #[serde(default)]
+    pub(super) roles: BTreeMap<TufRole, RootKeyRole>,
+    pub(super) timestamp_version: u64,
+    pub(super) snapshot_version: u64,
+    #[serde(default)]
+    pub(super) role_versions: BTreeMap<TufRole, u64>,
+}
+
 pub fn trusted_root_is_pinned_by_targets(
     targets: &SignedMetadata<TargetsMetadata>,
     trusted_root_sha256: &str,
@@ -30,18 +42,6 @@ pub fn trusted_root_is_pinned_by_targets(
                 && constant_time_eq(d.sha256.as_bytes(), trusted_root_sha256.as_bytes())
         })
     })
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct ArtefactTufWatermarks {
-    pub(super) root_version: u64,
-    pub(super) root_fingerprint: String,
-    #[serde(default)]
-    pub(super) roles: BTreeMap<TufRole, RootKeyRole>,
-    pub(super) timestamp_version: u64,
-    pub(super) snapshot_version: u64,
-    #[serde(default)]
-    pub(super) role_versions: BTreeMap<TufRole, u64>,
 }
 
 fn role_label(role: TufRole) -> &'static str {

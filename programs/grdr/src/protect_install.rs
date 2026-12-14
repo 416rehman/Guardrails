@@ -24,6 +24,17 @@ use crate::protect_source::{HostPackagePlatform, VerifiedProtectPackage};
 
 const SERVICE_CONFIRM_ATTEMPTS: usize = 30;
 const SERVICE_CONFIRM_POLL_DELAY: Duration = Duration::from_millis(250);
+const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0008";
+
+enum ProbeProtectedError {
+    Unreachable(String),
+    InvalidState(String),
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct AptHandoffGuard {
+    dir: PathBuf,
+}
 
 /// Boundary for executing the verified OS installer and confirming service Protected mode.
 pub trait ProtectHost {
@@ -44,11 +55,11 @@ impl ProtectHost for OsProtectHost {
     }
 }
 
-const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0008";
-
-enum ProbeProtectedError {
-    Unreachable(String),
-    InvalidState(String),
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Drop for AptHandoffGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn activation_err(msg: impl Into<String>) -> EnrolCliError {
@@ -244,18 +255,6 @@ fn run_os_package_installer(
 #[cfg(unix)]
 fn is_effective_root() -> bool {
     grdr_peer_os::unix_path::current_effective_ids().is_some_and(|(euid, _)| euid == 0)
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-struct AptHandoffGuard {
-    dir: PathBuf,
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Drop for AptHandoffGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

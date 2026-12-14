@@ -40,6 +40,12 @@ use crate::version::LocalInstallConfig;
 const DEPLOY_INITIAL_TUF_ROOT: &str = include_str!("../../../deploy/release/tuf/1.root.json");
 const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
 
+struct ParsedRootMetadata {
+    meta: SignedMetadata<RootMetadata>,
+    fingerprint: String,
+    raw: Vec<u8>,
+}
+
 pub(crate) fn verify_package_in_tuf_mirror(
     source: &Path,
     opts: &ProtectOptions,
@@ -438,12 +444,6 @@ fn resolve_initial_tuf_root(
         file_sha256: embedded_sha,
         fingerprint: embedded_fp,
     })
-}
-
-struct ParsedRootMetadata {
-    meta: SignedMetadata<RootMetadata>,
-    fingerprint: String,
-    raw: Vec<u8>,
 }
 
 fn parse_optional_root(
