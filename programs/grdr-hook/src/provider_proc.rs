@@ -8,9 +8,6 @@
 use std::io::ErrorKind;
 use std::process::{Child, Command};
 
-#[cfg(unix)]
-use std::process::Stdio;
-
 #[cfg(windows)]
 use grdr_peer_os::win_job::KillOnCloseJob;
 
@@ -93,16 +90,8 @@ fn join_job(job: &KillOnCloseJob, child: &mut Child) -> Result<(), String> {
 
 #[cfg(unix)]
 fn kill_process_group(pid: u32) {
-    match Command::new("/bin/kill")
-        .env_clear()
-        .args(["-s", "KILL", "--", &format!("-{pid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        Ok(_) => {}
-        Err(err) => eprintln!("kill -KILL -{pid} failed: {err}"),
+    if let Err(err) = grdr_peer_os::unix_proc::kill_process_group(pid) {
+        eprintln!("kill -KILL -{pid} failed: {err}");
     }
 }
 
