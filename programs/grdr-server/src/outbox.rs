@@ -306,7 +306,7 @@ impl OutboxWorker {
             ));
         }
         if self.store.postgres().is_some() {
-            let _ = self.sync_shared_destinations()?;
+            self.sync_shared_destinations()?;
         }
         {
             let engine = self.lock_engine()?;

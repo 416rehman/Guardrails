@@ -600,7 +600,12 @@ impl GrpcPluginHost {
                 ));
             };
             let divisor = self.limits.plugin_credential_refresh_divisor.max(1);
-            let refresh_margin = (self.limits.plugin_credential_min_ttl_secs / divisor).max(1);
+            let refresh_margin = self
+                .limits
+                .plugin_credential_min_ttl_secs
+                .checked_div(divisor)
+                .unwrap_or(self.limits.plugin_credential_min_ttl_secs)
+                .max(1);
             let needs_mint = if self.config.root_credential.is_none() {
                 false
             } else {

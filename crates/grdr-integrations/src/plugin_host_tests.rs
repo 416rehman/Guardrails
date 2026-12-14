@@ -400,8 +400,7 @@ async fn describe_validation_and_configure_rejection_enter_misconfigured() {
         let err = host
             .start_or_recover()
             .await
-            .err()
-            .expect("expected pre-configure rejection");
+            .expect_err("expected pre-configure rejection");
         assert!(
             matches!(
                 host.lifecycle_state().await,
@@ -429,11 +428,7 @@ async fn describe_validation_and_configure_rejection_enter_misconfigured() {
         scope: None,
     });
     let host = host_with_fast_limits(cfg, plat, 3);
-    let err = host
-        .start_or_recover()
-        .await
-        .err()
-        .expect("missing cred cap");
+    let err = host.start_or_recover().await.expect_err("missing cred cap");
     assert!(matches!(err, IntegrationError::InvalidManifest(_)));
     assert!(matches!(
         host.lifecycle_state().await,
@@ -625,9 +620,7 @@ async fn credential_exchange_releases_inner_lock_and_fails_closed() {
         build_entra_endpoint("contoso.onmicrosoft.com").expect("entra endpoint"),
         "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token"
     );
-    let unspec = PluginCredentialKind::from_proto(0)
-        .err()
-        .expect("unspecified refused");
+    let unspec = PluginCredentialKind::from_proto(0).expect_err("unspecified refused");
     assert!(unspec.to_string().contains("unspecified"));
 
     // Intersecting disjoint hosts fails closed instead of overwriting org constraints.
@@ -655,8 +648,7 @@ async fn credential_exchange_releases_inner_lock_and_fails_closed() {
         Timestamp::now(),
     )
     .await
-    .err()
-    .expect("disjoint constraints refused");
+    .expect_err("disjoint constraints refused");
     assert!(matches!(disjoint_err, IntegrationError::EgressDenied(_)));
 
     // Plain http:// non-loopback rejected even before network access.
@@ -676,8 +668,7 @@ async fn credential_exchange_releases_inner_lock_and_fails_closed() {
         Timestamp::now(),
     )
     .await
-    .err()
-    .expect("non-loopback http refused");
+    .expect_err("non-loopback http refused");
     assert!(matches!(
         non_tls_err,
         IntegrationError::PluginCredentialExchange(_)
@@ -723,8 +714,7 @@ async fn credential_exchange_releases_inner_lock_and_fails_closed() {
         Timestamp::now(),
     )
     .await
-    .err()
-    .expect("zero expires_in must fail closed");
+    .expect_err("zero expires_in must fail closed");
     assert!(matches!(
         zero_ttl_err,
         IntegrationError::PluginCredentialExchange(_)
@@ -753,8 +743,7 @@ async fn credential_exchange_releases_inner_lock_and_fails_closed() {
             Timestamp::now(),
         )
         .await
-        .err()
-        .expect("invalid STS response must fail closed");
+        .expect_err("invalid STS response must fail closed");
         assert!(matches!(
             sts_err,
             IntegrationError::PluginCredentialExchange(_)
@@ -802,8 +791,7 @@ async fn grpc_client_aborts_on_http_or_header_error_before_body_and_sanitizes() 
     )
     .await
     .expect("must not hang buffering HTTP 503 body")
-    .err()
-    .expect("503 refused");
+    .expect_err("503 refused");
     done1.notify_waiters();
     assert!(err.to_string().contains("503"));
 
@@ -839,8 +827,7 @@ async fn grpc_client_aborts_on_http_or_header_error_before_body_and_sanitizes() 
     )
     .await
     .expect("must not buffer body on header grpc-status")
-    .err()
-    .expect("grpc-status 7 refused");
+    .expect_err("grpc-status 7 refused");
     done2.notify_waiters();
     assert!(
         matches!(err2, IntegrationError::PluginRpc(_))
@@ -937,8 +924,7 @@ async fn wasm_adapter_emitted_records_reconcile_plan_and_degraded_health() {
             idempotency_key: "i-1".to_owned(),
         })
         .await
-        .err()
-        .expect("imperative act must be rejected");
+        .expect_err("imperative act must be rejected");
     assert!(matches!(
         imperative_err,
         IntegrationError::ForbiddenScope(_)
@@ -979,8 +965,7 @@ async fn wasm_adapter_emitted_records_reconcile_plan_and_degraded_health() {
             items: Vec::new(),
         })
         .await
-        .err()
-        .expect("wrong export kind");
+        .expect_err("wrong export kind");
     assert!(matches!(err, IntegrationError::ForbiddenScope(_)));
     let health = adapter.health().await.expect("health");
     assert_eq!(health.state, ConnectorHealth::Degraded);

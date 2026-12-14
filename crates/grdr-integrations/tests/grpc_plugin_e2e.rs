@@ -1015,8 +1015,9 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
         "stored root secret must never cross IPC boundary",
     )?;
     let observed_json: serde_json::Value = serde_json::from_str(&observed_text)?;
-    let env_keys = observed_json["env_keys"]
-        .as_array()
+    let env_keys = observed_json
+        .get("env_keys")
+        .and_then(|v| v.as_array())
         .ok_or("observed state missing env_keys")?;
     for key_val in env_keys {
         if let Some(key) = key_val.as_str() {
@@ -1099,7 +1100,12 @@ async fn verify_all_three_adapters(grpc_host: &Arc<GrpcPluginHost>) -> TestRes {
         "/events",
         post(
             move |axum::Json(body): axum::Json<serde_json::Value>| async move {
-                let b64 = body["items"][0]["payload_b64"].as_str().map(str::to_owned);
+                let b64 = body
+                    .get("items")
+                    .and_then(|items| items.get(0))
+                    .and_then(|item| item.get("payload_b64"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
                 if let Ok(mut guard) = seen_b64_wr.lock() {
                     *guard = b64;
                 }

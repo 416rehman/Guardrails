@@ -242,12 +242,10 @@ fn clamp_value_to_ceiling(val: &mut Value, ceiling: &str, max_chars: usize) {
             for key in keys {
                 let lower = key.to_ascii_lowercase();
                 if let Some(entry) = map.get_mut(&key) {
-                    if ceiling == "metadata"
-                        && METADATA_ONLY_SENSITIVE_KEYS.contains(&lower.as_str())
-                    {
-                        *entry = redact_entry(entry, RedactionPolicy::MetadataOnly);
-                    } else if ceiling == "redacted_arguments"
-                        && BODY_ONLY_SENSITIVE_KEYS.contains(&lower.as_str())
+                    if (ceiling == "metadata"
+                        && METADATA_ONLY_SENSITIVE_KEYS.contains(&lower.as_str()))
+                        || (ceiling == "redacted_arguments"
+                            && BODY_ONLY_SENSITIVE_KEYS.contains(&lower.as_str()))
                     {
                         *entry = redact_entry(entry, RedactionPolicy::MetadataOnly);
                     } else if ceiling == "redacted_arguments"
