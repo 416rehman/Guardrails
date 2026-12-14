@@ -3478,38 +3478,35 @@ fn connect_with_retry_for_daemon(
 ) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
-    while std::time::Instant::now() < deadline {
+    let started = std::time::Instant::now();
+    loop {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-        if let Ok(link) =
-            connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
-        {
-            return Ok(link);
-        }
-        if let Some((ref mut proc_handle, log_path)) = daemon
-            && let Ok(Some(exit)) = proc_handle.try_wait()
-        {
-            let tail = log_path.map(read_log_tail).unwrap_or_default();
-            return Err(format!(
-                "daemon exited early ({exit}) before IPC endpoint {addr:?} became ready; stderr:\n{tail}"
-            )
-            .into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-    connector
-        .connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
-        .map_err(|err| {
-            let tail = daemon
-                .and_then(|(_, log_path)| log_path.map(read_log_tail))
-                .unwrap_or_default();
-            if tail.is_empty() {
-                Box::new(err) as Box<dyn Error>
-            } else {
-                format!("{err}; daemon stderr:\n{tail}").into()
+        let attempt = connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts);
+        match attempt {
+            Ok(link) => return Ok(link),
+            Err(err) => {
+                if let Some((ref mut proc_handle, log_path)) = daemon
+                    && let Ok(Some(exit)) = proc_handle.try_wait()
+                {
+                    let tail = log_path.map(read_log_tail).unwrap_or_default();
+                    return Err(format!(
+                        "daemon exited early ({exit}) before IPC endpoint {addr:?} became ready; stderr:\n{tail}"
+                    )
+                    .into());
+                }
+                if started.elapsed() >= TEST_IPC_DEADLINE {
+                    let tail = daemon
+                        .and_then(|(_, log_path)| log_path.map(read_log_tail))
+                        .unwrap_or_default();
+                    if tail.is_empty() {
+                        return Err(err.into());
+                    }
+                    return Err(format!("{err}; daemon stderr:\n{tail}").into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-        })
+        }
+    }
 }
 
 #[test]

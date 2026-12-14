@@ -19,7 +19,7 @@ use crate::{LintDomain, LintError, LintFinding, LintSeverity};
 const METHOD_OPTION_IDEMPOTENCY_TAG: i32 = 34;
 
 pub(crate) struct MethodParityMeta {
-    pub scope_tag: i32,
+    pub permission_tag: i32,
     pub audit_tag: i32,
     pub rate_class_tag: i32,
     pub confirm_tag: i32,
@@ -30,7 +30,7 @@ pub(crate) struct MethodParityMeta {
 }
 
 struct ParsedRpcOptions {
-    scope: Option<String>,
+    permission: Option<String>,
     audit: Option<i32>,
     rate_class: Option<i32>,
     confirm: Option<i32>,
@@ -43,7 +43,7 @@ pub(crate) fn extract_method_parity_meta(
     options_pkg: &str,
 ) -> MethodParityMeta {
     let mut meta = MethodParityMeta {
-        scope_tag: 0,
+        permission_tag: 0,
         audit_tag: 0,
         rate_class_tag: 0,
         confirm_tag: 0,
@@ -62,7 +62,7 @@ pub(crate) fn extract_method_parity_meta(
     for ext in &opts_file.extensions {
         if ext.extendee == ".google.protobuf.MethodOptions" {
             match ext.name.as_str() {
-                "scope" => meta.scope_tag = ext.number,
+                "permission" => meta.permission_tag = ext.number,
                 "audit" => meta.audit_tag = ext.number,
                 "rate_class" => meta.rate_class_tag = ext.number,
                 "confirm" => meta.confirm_tag = ext.number,
@@ -229,10 +229,10 @@ fn check_rpc_parity(
         rel,
         svc_name,
         &srpc.name,
-        "scope",
-        parsed.scope,
+        "permission",
+        parsed.permission,
         &dm.raw_options,
-        meta.scope_tag,
+        meta.permission_tag,
         findings,
     )?;
     check_rpc_enum_opt(
@@ -317,7 +317,7 @@ fn parse_rpc_options(
     meta: &MethodParityMeta,
 ) -> ParsedRpcOptions {
     let mut out = ParsedRpcOptions {
-        scope: None,
+        permission: None,
         audit: None,
         rate_class: None,
         confirm: None,
@@ -334,8 +334,8 @@ fn parse_rpc_options(
         let Some((lhs, rhs)) = split_once_outside_quotes(rest, '=') else {
             continue;
         };
-        if bounded_option_key_matches(lhs, "scope", Some(options_pkg)) {
-            out.scope = unquote_simple(rhs.trim());
+        if bounded_option_key_matches(lhs, "permission", Some(options_pkg)) {
+            out.permission = unquote_simple(rhs.trim());
         } else if bounded_option_key_matches(lhs, "audit", Some(options_pkg)) {
             let tok = enum_ident_token(rhs);
             out.audit = Some(meta.audit_nums.get(&tok).copied().unwrap_or(-1));

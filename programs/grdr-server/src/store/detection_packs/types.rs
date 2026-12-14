@@ -40,6 +40,8 @@ pub struct StoredDetectionPack {
     pub pack_id: String,
     pub version: String,
     pub installed_at: Timestamp,
+    #[serde(default)]
+    pub installed_by: String,
     pub rules: Vec<StoredDetectionRule>,
 }
 

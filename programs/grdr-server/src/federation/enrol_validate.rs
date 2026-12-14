@@ -11,7 +11,7 @@ use super::enrol_json::{
     FleetProfileField, FleetScalar, MAX_FLEET_PROFILE_KEYS, MAX_FLEET_SCALAR_BYTES,
     MAX_MDM_ARTIFACT_BYTES, has_forbidden_control_bytes, parse_fleet_mdm_payload,
 };
-use super::runtime::{api_bad_request, api_conflict, require_console_scope};
+use super::runtime::{api_bad_request, api_conflict, console_caller};
 use super::types::{FedError, FederationState};
 
 const MAX_FLEET_FIELD_BYTES: usize = 256;
@@ -75,7 +75,7 @@ pub async fn validate_mdm_artifact(
     Json(req): Json<MdmValidateRequest>,
 ) -> Result<Json<MdmValidateResponse>, FedError> {
     st.ensure_healthy()?;
-    let _ = require_console_scope(auth.as_deref(), "identity:read")?;
+    let _ = console_caller(auth.as_deref())?;
     if req.payload.len() > MAX_MDM_ARTIFACT_BYTES {
         return Err(api_bad_request("MDM payload exceeds 64 KiB maximum size"));
     }
@@ -108,7 +108,7 @@ pub async fn check_golden_image_prepare(
     Json(req): Json<GoldenImageCheckRequest>,
 ) -> Result<Json<GoldenImageCheckResponse>, FedError> {
     st.ensure_healthy()?;
-    let _ = require_console_scope(auth.as_deref(), "identity:read")?;
+    let _ = console_caller(auth.as_deref())?;
     if is_windows_os(&req.os) && req.windows_topology == WindowsSessionTopology::MultiSessionVdi {
         return Err(api_conflict(
             "Windows multi-session VDI hosts are refused for golden-image prepare (24-11)",

@@ -50,9 +50,10 @@ function RootShell({ children }: { children: ReactNode }) {
     select: (state) => state.location.pathname,
   });
 
-  const relPath = rawPathname.startsWith(docsConfig.basePath)
-    ? rawPathname.slice(docsConfig.basePath.length)
-    : rawPathname;
+  const relPath =
+    docsConfig.basePath && rawPathname.startsWith(docsConfig.basePath)
+      ? rawPathname.slice(docsConfig.basePath.length)
+      : rawPathname;
   const { locale, slugs } = resolveLocaleAndSlugs(relPath);
   const localeMeta = getDocsLocaleMeta(locale);
 

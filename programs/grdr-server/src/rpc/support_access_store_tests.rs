@@ -711,7 +711,10 @@ async fn concurrent_requests_cannot_exceed_open_or_daily_caps() {
         principal_id: "opr_alice".into(),
         tenant_id: crate::bff::OPERATOR_TENANT.into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:support".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["support-staff".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     let req = RequestSupportAccessRequest {
@@ -1500,11 +1503,23 @@ async fn restore_grant_delete_on_none_is_version_guarded() {
 }
 
 fn person_auth(principal_id: &str, tenant_id: &str, plane: AuthPlane) -> AuthContext {
+    let role = match plane {
+        AuthPlane::Console => "owner",
+        AuthPlane::Operator => "platform-operator",
+        AuthPlane::Device => "",
+    };
     AuthContext {
         principal_id: principal_id.into(),
         tenant_id: tenant_id.into(),
         plane,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: if role.is_empty() {
+            Vec::new()
+        } else {
+            vec![role.into()]
+        },
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }
