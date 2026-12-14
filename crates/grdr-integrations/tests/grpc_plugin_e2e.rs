@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! End-to-end integration tests for `grdr.plugin.v1alpha1.Plugin`, binary verification,
+//! End-to-end integration tests for `grdr.plugin.v1alpha1.PluginService`, binary verification,
 //! short-lived credential exchange, crash/backoff recovery, and `IntegrationAdapter`.
 
 mod support;
@@ -38,9 +38,9 @@ use grdr_integrations::plugin_creds::{
     exchange_short_lived_plugin_credential,
 };
 use grdr_integrations::plugin_host::{
-    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginBinaryPolicy,
-    PluginLifecycleState, PluginPlatform, PluginProcessHandle, SpawnedPluginProcess,
-    detached_sig_path, parse_binary_policy, verify_plugin_binary_file,
+    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PlatformAttestationPin,
+    PluginBinaryPolicy, PluginLifecycleState, PluginPlatform, PluginProcessHandle,
+    SpawnedPluginProcess, detached_sig_path, parse_binary_policy, verify_plugin_binary_file,
 };
 use grdr_integrations::wasm_runtime::{
     CONNECTOR_WORLD, WasmComponentArtifact, WasmComponentManifest, WasmComponentRuntime,
@@ -50,7 +50,9 @@ use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::endpoint::{TargetOsKind, validate_endpoint_address};
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
 use grdr_model::{KeyPurpose, SigningKeypairExt};
-use grdr_peer_os::binary_sig::{BinarySignatureOutcome, verify_platform_binary_signature};
+use grdr_peer_os::binary_sig::{
+    BinarySignatureOutcome, BinarySignaturePin, verify_platform_binary_signature,
+};
 #[cfg(not(any(windows, target_os = "macos")))]
 use grdr_peer_os::binary_sig::{
     MAX_OPENPGP_KEYRING_BYTES, resolve_trusted_openpgp_keyring, resolve_trusted_openpgp_sig,
@@ -267,28 +269,68 @@ impl PluginPlatform for TestOsPlatform {
         verify_open_file_trust(&file, false)
             .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
         let policy = parse_binary_policy(expected_signing_identity)?;
-        let observed_signer = match policy {
-            PluginBinaryPolicy::PlatformAttested { .. } => {
-                #[cfg(not(any(windows, target_os = "macos")))]
-                let (detached_sig, keyring) = (
-                    resolve_trusted_openpgp_sig(path)
-                        .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
-                    resolve_trusted_openpgp_keyring(
-                        path,
-                        self.pgp_keyring_path.as_deref(),
-                        MAX_OPENPGP_KEYRING_BYTES,
-                    )
-                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
-                );
-                #[cfg(any(windows, target_os = "macos"))]
-                let (detached_sig, keyring): (Option<PathBuf>, Option<Vec<u8>>) = (None, None);
-
-                match verify_platform_binary_signature(
-                    path,
-                    detached_sig.as_deref(),
-                    keyring.as_deref(),
-                )
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+        let observed_signer = match &policy {
+            PluginBinaryPolicy::PlatformAttested(att_pin) => {
+                let (detached_sig, keyring): (Option<PathBuf>, Option<Vec<u8>>) = match att_pin {
+                    PlatformAttestationPin::LinuxOpenPgp { .. } => {
+                        #[cfg(not(any(windows, target_os = "macos")))]
+                        {
+                            (
+                                resolve_trusted_openpgp_sig(path).map_err(|e| {
+                                    IntegrationError::PluginBinaryUntrusted(e.to_string())
+                                })?,
+                                resolve_trusted_openpgp_keyring(
+                                    path,
+                                    self.pgp_keyring_path.as_deref(),
+                                    MAX_OPENPGP_KEYRING_BYTES,
+                                )
+                                .map_err(|e| {
+                                    IntegrationError::PluginBinaryUntrusted(e.to_string())
+                                })?,
+                            )
+                        }
+                        #[cfg(any(windows, target_os = "macos"))]
+                        {
+                            return Err(IntegrationError::PluginBinaryUntrusted(
+                                "openpgp signing_identity is only supported on Linux hosts".into(),
+                            ));
+                        }
+                    }
+                    PlatformAttestationPin::WindowsAuthenticode { .. }
+                    | PlatformAttestationPin::MacOsCodeSign { .. } => (None, None),
+                };
+                let (win_thumbs, win_subjects, mac_team, mac_prefix) = match att_pin {
+                    PlatformAttestationPin::WindowsAuthenticode {
+                        sha256_thumbprint,
+                        subject,
+                    } => (
+                        vec![sha256_thumbprint.as_str()],
+                        subject.as_deref().map_or_else(Vec::new, |s| vec![s]),
+                        None,
+                        None,
+                    ),
+                    PlatformAttestationPin::MacOsCodeSign {
+                        team_id,
+                        signing_id_prefix,
+                    } => (
+                        Vec::new(),
+                        Vec::new(),
+                        Some(team_id.as_str()),
+                        signing_id_prefix.as_deref(),
+                    ),
+                    PlatformAttestationPin::LinuxOpenPgp { .. } => {
+                        (Vec::new(), Vec::new(), None, None)
+                    }
+                };
+                let sig_pin = BinarySignaturePin {
+                    windows_sha256_thumbprints: &win_thumbs,
+                    windows_subjects: &win_subjects,
+                    macos_team_id: mac_team,
+                    macos_signing_id_prefix: mac_prefix,
+                    linux_pgp_keyring: keyring.as_deref(),
+                };
+                match verify_platform_binary_signature(path, detached_sig.as_deref(), &sig_pin)
+                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
                 {
                     BinarySignatureOutcome::Verified { signer, .. } => Some(signer),
                     BinarySignatureOutcome::MissingSignature(why)
@@ -1535,19 +1577,40 @@ fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str)
                 f.sync_all()?;
             }
             let actual_sha = sha256_hex(&bytes);
-            let signer = match verify_platform_binary_signature(&dst, None, None)? {
-                BinarySignatureOutcome::Verified { signer, .. } => signer,
-                other => {
-                    return Err(format!("expected verified Authenticode signer: {other:?}").into());
-                }
-            };
+            let ps = grdr_peer_os::trusted_windows_powershell()?;
+            let escaped = dst.display().to_string().replace('\'', "''");
+            let ps_out = Command::new(ps)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!(
+                        "[Convert]::ToBase64String((Get-AuthenticodeSignature -LiteralPath '{escaped}').SignerCertificate.RawData)"
+                    ),
+                ])
+                .output()?;
             check(
-                signer.starts_with("authenticode:sha256:"),
-                &format!("unexpected Authenticode signer identity: {signer}"),
+                ps_out.status.success(),
+                &format!(
+                    "failed reading leaf Authenticode cert DER: {}",
+                    String::from_utf8_lossy(&ps_out.stderr)
+                ),
             )?;
+            let cert_der = STANDARD.decode(String::from_utf8_lossy(&ps_out.stdout).trim())?;
+            let cert_thumb = sha256_hex(&cert_der);
+            let signing_identity = format!("authenticode:sha256:{cert_thumb}");
             let platform = TestOsPlatform::new("reference-siem", None);
-            let pinned = platform.verify_binary(&dst, &actual_sha, &signer)?;
+            let pinned = platform.verify_binary(&dst, &actual_sha, &signing_identity)?;
             check(pinned.sha256_hex == actual_sha, "digest mismatch")?;
+            let wrong_thumb = format!("authenticode:sha256:{}", "00".repeat(32));
+            let wrong_rejected = platform.verify_binary(&dst, &actual_sha, &wrong_thumb);
+            check(
+                matches!(
+                    wrong_rejected,
+                    Err(IntegrationError::PluginBinaryUntrusted(_))
+                ),
+                "mismatched Authenticode thumbprint pin must be rejected",
+            )?;
             let path_identity = dst.display().to_string();
             let path_rejected = platform.verify_binary(&dst, &actual_sha, &path_identity);
             check(
@@ -1576,16 +1639,16 @@ fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str)
                 f.sync_all()?;
             }
             let actual_sha = sha256_hex(&bytes);
-            let signer = match verify_platform_binary_signature(&dst, None, None)? {
-                BinarySignatureOutcome::Verified { signer, .. } => signer,
-                other => return Err(format!("expected verified macOS signer: {other:?}").into()),
-            };
-            check(
-                signer.starts_with("apple-team:") || signer.starts_with("codesign:sha256:"),
-                &format!("unexpected macOS signer identity: {signer}"),
-            )?;
             let platform = TestOsPlatform::new("reference-siem", None);
-            let _ = platform.verify_binary(&dst, &actual_sha, &signer)?;
+            let non_devid_rejected =
+                platform.verify_binary(&dst, &actual_sha, "apple-team:ABCDE12345");
+            check(
+                matches!(
+                    non_devid_rejected,
+                    Err(IntegrationError::PluginBinaryUntrusted(_))
+                ),
+                "binary without matching pinned Developer ID Team ID must fail closed",
+            )?;
             let path_rejected =
                 platform.verify_binary(&dst, &actual_sha, &dst.display().to_string());
             check(
@@ -1743,7 +1806,7 @@ async fn verify_spawn_and_connect_cancel_kills_child() -> TestRes {
         .ok_or("missing spawned child PID")?;
     #[cfg(unix)]
     check(
-        !Path::new(&format!("/proc/{pid}")).exists(),
+        !grdr_peer_os::unix_parent_death::is_unix_process_alive(pid)?,
         &format!("cancelled spawn_and_connect leaked unix child PID {pid}"),
     )?;
     #[cfg(windows)]

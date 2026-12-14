@@ -16,7 +16,7 @@ The server. Developers extending Guardrails with a new connector use its SDK hel
 - **Rule compilation**: turns portable detections into queries for other tools (`compile_down_to_target`).
 - **SaaS and registry pollers**: parses Anthropic activity pages and Model Context Protocol (MCP) registry pages.
 - **Cloud agent callouts**: parses Anthropic hook and Copilot Studio requests and returns a decision.
-- **Plugins**: signed WebAssembly connector components with fixed computation, elapsed time and memory limits and approved host grants, a shared `IntegrationAdapter` contract, and a supervised out-of-process gRPC plugin host (`grdr.plugin.v1alpha1.Plugin`) with binary digest/signature checks and short-lived credential exchange (`OAuth2`/`Entra`, AWS `STS`, Kafka `OAUTHBEARER`).
+- **Plugins**: signed WebAssembly connector components with fixed computation, elapsed time and memory limits and approved host grants, a shared `IntegrationAdapter` contract, and a supervised out-of-process gRPC plugin host (`grdr.plugin.v1alpha1.PluginService`) with binary digest/signature checks and short-lived credential exchange (`OAuth2`/`Entra`, AWS `STS`, Kafka `OAUTHBEARER`).
 
 To activate a WebAssembly connector, approve its manifest and configure a trusted public key with the
 `connector-plugin` purpose. The signature covers the manifest and the SHA-256 digest of the

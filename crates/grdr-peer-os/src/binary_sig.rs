@@ -2,14 +2,19 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Platform-native binary code signature verification (`D-22`):
-//! - Windows: offline cache-only `WinVerifyTrust` Authenticode check
-//! - macOS: `Security.framework` `SecStaticCode` check
-//! - Linux: OpenPGP detached Ed25519 signature verification
+//! Pinned platform-native binary code signature verification (`D-22`):
+//! - Windows: offline cache-only `WinVerifyTrust` + leaf certificate SHA-256/subject pin
+//! - macOS: `Security.framework` `SecStaticCode` + designated Apple Team ID requirement + signing ID prefix
+//! - Linux: OpenPGP detached Ed25519 signature verification against pinned keyring bytes
 
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+pub use grdr_ports::dist::{
+    DistTrust, is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+    load_embedded_dist_manifest, matches_macos_signing_id_prefix,
+};
 
 use crate::PeerError;
 use crate::fs_open::{OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file};
@@ -20,6 +25,16 @@ const MAX_BINARY_SIG_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_OPENPGP_KEYRING_BYTES: usize = 64 * 1024;
 const MAX_SIGNED_BINARY_BYTES: usize = 64 * 1024 * 1024;
 const PLUGIN_PGP_KEYRING_ENV: &str = "GRDR_PLUGIN_PGP_KEYRING";
+
+/// Explicit per-OS publisher pin required for native binary signature verification (`D-22`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BinarySignaturePin<'a> {
+    pub windows_sha256_thumbprints: &'a [&'a str],
+    pub windows_subjects: &'a [&'a str],
+    pub macos_team_id: Option<&'a str>,
+    pub macos_signing_id_prefix: Option<&'a str>,
+    pub linux_pgp_keyring: Option<&'a [u8]>,
+}
 
 /// Verification result for a platform-native executable or shared binary.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,35 +52,40 @@ impl BinarySignatureOutcome {
     }
 }
 
-/// Verify a staged binary using the host OS's native signature mechanism without network fetches.
+/// Verify a staged binary using the host OS's native signature mechanism and explicit publisher pin.
 pub fn verify_platform_binary_signature(
     binary_path: &Path,
     detached_sig_path: Option<&Path>,
-    pgp_keyring: Option<&[u8]>,
+    pin: &BinarySignaturePin<'_>,
 ) -> Result<BinarySignatureOutcome, PeerError> {
     check_no_ancestor_symlinks(binary_path)?;
     #[cfg(windows)]
     {
-        let _ = (detached_sig_path, pgp_keyring);
-        verify_windows_authenticode_cache_only(binary_path)
+        let _ = detached_sig_path;
+        crate::binary_sig_os::verify_windows_authenticode_cache_only(binary_path, pin)
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (detached_sig_path, pgp_keyring);
-        crate::binary_sig_darwin::verify_macos_sec_static_code(binary_path)
+        let _ = detached_sig_path;
+        crate::binary_sig_os::verify_macos_sec_static_code(binary_path, pin)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        verify_linux_openpgp_binary(binary_path, detached_sig_path, pgp_keyring)
+        verify_linux_openpgp_binary(binary_path, detached_sig_path, pin.linux_pgp_keyring)
     }
 }
 
-/// Verify a Linux ELF binary against an OpenPGP detached signature and keyring.
+/// Verify a Linux ELF binary against an OpenPGP detached signature and non-empty keyring.
 pub fn verify_linux_openpgp_binary(
     binary_path: &Path,
     detached_sig_path: Option<&Path>,
     pgp_keyring: Option<&[u8]>,
 ) -> Result<BinarySignatureOutcome, PeerError> {
+    let Some(keyring) = pgp_keyring.filter(|k| !k.is_empty()) else {
+        return Ok(BinarySignatureOutcome::UntrustedChain(
+            "OpenPGP verification keyring not supplied".into(),
+        ));
+    };
     let payload = read_bounded_nofollow(binary_path, MAX_SIGNED_BINARY_BYTES)?;
     let sig_path = match detached_sig_path {
         Some(p) => p.to_path_buf(),
@@ -92,11 +112,6 @@ pub fn verify_linux_openpgp_binary(
                 sig_path.display()
             )));
         }
-    };
-    let Some(keyring) = pgp_keyring else {
-        return Ok(BinarySignatureOutcome::UntrustedChain(
-            "OpenPGP verification keyring not supplied".into(),
-        ));
     };
     match verify_detached_openpgp(&payload, &sig_bytes, keyring) {
         Ok(key) => {
@@ -156,6 +171,108 @@ fn read_bounded_trusted_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8
     read_bounded_from_file(file, path, max_bytes)
 }
 
+/// Pure-Rust validator checking Windows leaf Authenticode certificate claims against pinned allowlists.
+pub fn validate_windows_authenticode_claims(
+    leaf_sha256_hex: &str,
+    subject: &str,
+    is_test_cert: bool,
+    pin: &BinarySignaturePin<'_>,
+) -> Result<String, BinarySignatureOutcome> {
+    if let Err(reason) = validate_windows_authenticode_pin(pin) {
+        return Err(BinarySignatureOutcome::UntrustedChain(reason));
+    }
+    if is_test_cert {
+        return Err(BinarySignatureOutcome::UntrustedChain(
+            "Windows test-signed Authenticode certificate rejected".into(),
+        ));
+    }
+    if !is_valid_sha256_lower_hex(leaf_sha256_hex) {
+        return Err(BinarySignatureOutcome::UntrustedChain(
+            "invalid Windows Authenticode leaf signer SHA-256 digest".into(),
+        ));
+    }
+    let thumbprint_matched = pin.windows_sha256_thumbprints.iter().any(|expected| {
+        grdr_crypto::constant_time_eq(expected.as_bytes(), leaf_sha256_hex.as_bytes())
+    });
+    if !thumbprint_matched {
+        return Err(BinarySignatureOutcome::UntrustedChain(format!(
+            "Windows Authenticode leaf cert thumbprint `{leaf_sha256_hex}` is not in pinned allowlist"
+        )));
+    }
+    let clean_subject = subject.trim();
+    if !pin.windows_subjects.is_empty()
+        && (clean_subject.is_empty()
+            || !pin
+                .windows_subjects
+                .iter()
+                .any(|expected| expected.trim() == clean_subject))
+    {
+        return Err(BinarySignatureOutcome::UntrustedChain(format!(
+            "Windows Authenticode leaf cert subject `{clean_subject}` does not match pinned subjects"
+        )));
+    }
+    if clean_subject.is_empty() {
+        Ok(leaf_sha256_hex.to_owned())
+    } else {
+        Ok(format!("{clean_subject} ({leaf_sha256_hex})"))
+    }
+}
+
+/// Build an Apple Code Signing designated requirement DSL string anchored to Developer ID + Team ID.
+pub fn build_macos_requirement_dsl(
+    team_id: &str,
+    signing_id_prefix: Option<&str>,
+) -> Result<String, String> {
+    if !is_valid_apple_team_id(team_id) {
+        return Err("missing or malformed macOS Apple Team ID pin".into());
+    }
+    if let Some(prefix) = signing_id_prefix
+        && !is_valid_macos_signing_id_prefix(prefix)
+    {
+        return Err("malformed macOS signing identifier prefix pin".into());
+    }
+    Ok(format!(
+        "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"{team_id}\""
+    ))
+}
+
+/// Validate required Windows Authenticode pin syntax without invoking Win32 APIs.
+pub fn validate_windows_authenticode_pin(pin: &BinarySignaturePin<'_>) -> Result<(), String> {
+    if pin.windows_sha256_thumbprints.is_empty() {
+        return Err("Windows Authenticode SHA-256 thumbprint pin not supplied".into());
+    }
+    if pin
+        .windows_sha256_thumbprints
+        .iter()
+        .any(|tp| !is_valid_sha256_lower_hex(tp))
+    {
+        return Err("malformed Windows Authenticode SHA-256 thumbprint pin".into());
+    }
+    if pin
+        .windows_subjects
+        .iter()
+        .any(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+    {
+        return Err("malformed Windows Authenticode subject pin".into());
+    }
+    Ok(())
+}
+
+pub fn validate_macos_pin<'a>(
+    pin: &BinarySignaturePin<'a>,
+) -> Result<(&'a str, Option<&'a str>), String> {
+    let team_id = pin
+        .macos_team_id
+        .filter(|tid| is_valid_apple_team_id(tid))
+        .ok_or_else(|| "missing or malformed macOS Apple Team ID pin".to_owned())?;
+    if let Some(prefix) = pin.macos_signing_id_prefix
+        && !is_valid_macos_signing_id_prefix(prefix)
+    {
+        return Err("malformed macOS signing identifier prefix pin".into());
+    }
+    Ok((team_id, pin.macos_signing_id_prefix))
+}
+
 fn append_ext(path: &Path, suffix: &str) -> String {
     match path.extension().and_then(|e| e.to_str()) {
         Some(existing) if !existing.is_empty() => format!("{existing}.{suffix}"),
@@ -188,220 +305,78 @@ fn read_bounded_from_file(
     Ok(out)
 }
 
-#[cfg(windows)]
-fn verify_windows_authenticode_cache_only(
-    binary_path: &Path,
-) -> Result<BinarySignatureOutcome, PeerError> {
-    use std::ffi::c_void;
-    use std::fs::OpenOptions;
-    use std::mem::size_of;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::HANDLE;
-
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const WTD_UI_NONE: u32 = 2;
-    const WTD_REVOKE_NONE: u32 = 0;
-    const WTD_CHOICE_FILE: u32 = 1;
-    const WTD_STATEACTION_VERIFY: u32 = 1;
-    const WTD_STATEACTION_CLOSE: u32 = 2;
-    const WTD_REVOCATION_CHECK_NONE: u32 = 0x0010;
-    const WTD_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x1000;
-    const TRUST_E_NOSIGNATURE: i32 = -2_146_762_496;
-    const CERT_E_UNTRUSTEDROOT: i32 = -2_146_762_487;
-    const CERT_E_CHAINING: i32 = -2_146_762_486;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Guid {
-        data1: u32,
-        data2: u16,
-        data3: u16,
-        data4: [u8; 8],
-    }
-
-    #[repr(C)]
-    struct WinTrustFileInfo {
-        cb_struct: u32,
-        pcwsz_file_path: *const u16,
-        h_file: HANDLE,
-        pg_known_subject: *const Guid,
-    }
-
-    #[repr(C)]
-    struct WinTrustData {
-        cb_struct: u32,
-        p_policy_callback_data: *mut c_void,
-        p_sip_client_data: *mut c_void,
-        dw_ui_choice: u32,
-        fdw_revocation_checks: u32,
-        dw_union_choice: u32,
-        union_ptr: *mut c_void,
-        dw_state_action: u32,
-        h_wvt_state_data: HANDLE,
-        pwsz_url_reference: *mut u16,
-        dw_prov_flags: u32,
-        dw_ui_context: u32,
-        p_signature_settings: *mut c_void,
-    }
-
-    struct WvtGuard {
-        action: Guid,
-        data: WinTrustData,
-        active: bool,
-    }
-
-    impl Drop for WvtGuard {
-        #[allow(
-            unsafe_code,
-            reason = "Closes WinVerifyTrust verification handle on drop"
-        )]
-        fn drop(&mut self) {
-            if self.active && !self.data.h_wvt_state_data.is_null() {
-                self.data.dw_state_action = WTD_STATEACTION_CLOSE;
-                // SAFETY: `self.data` matches the open verification state created by `WTD_STATEACTION_VERIFY`.
-                unsafe {
-                    let _ = WinVerifyTrust(
-                        null_mut(),
-                        &self.action,
-                        (&mut self.data as *mut WinTrustData).cast(),
-                    );
-                }
-                self.active = false;
-            }
-        }
-    }
-
-    #[allow(
-        unsafe_code,
-        reason = "Win32 WinVerifyTrust offline Authenticode ABI bindings"
-    )]
-    #[link(name = "wintrust")]
-    unsafe extern "system" {
-        fn WinVerifyTrust(hwnd: HANDLE, pg_action_id: *const Guid, p_wvt_data: *mut c_void) -> i32;
-    }
-
-    let meta = fs::symlink_metadata(binary_path)
-        .map_err(|e| PeerError::Unverifiable(format!("stat `{}`: {e}", binary_path.display())))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(PeerError::PathUnsafe(format!(
-            "cannot verify non-regular binary `{}`",
-            binary_path.display()
-        )));
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(binary_path)
-        .map_err(|e| PeerError::Unverifiable(format!("open `{}`: {e}", binary_path.display())))?;
-    let handle = file.as_raw_handle() as HANDLE;
-    let open_dos = crate::win_tcb_trust::final_path_by_handle(handle, 0).ok_or_else(|| {
-        PeerError::PathUnsafe(format!(
-            "cannot resolve final path of `{}`",
-            binary_path.display()
-        ))
-    })?;
-    let mut path_w: Vec<u16> = open_dos.encode_utf16().collect();
-    path_w.push(0);
-
-    let mut file_info = WinTrustFileInfo {
-        cb_struct: u32::try_from(size_of::<WinTrustFileInfo>()).unwrap_or(0),
-        pcwsz_file_path: path_w.as_ptr(),
-        h_file: handle,
-        pg_known_subject: null(),
-    };
-    let action = Guid {
-        data1: 0x00aa_c56b,
-        data2: 0xcd44,
-        data3: 0x11d0,
-        data4: [0x8c, 0xc2, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee],
-    };
-    let mut wvt = WvtGuard {
-        action,
-        data: WinTrustData {
-            cb_struct: u32::try_from(size_of::<WinTrustData>()).unwrap_or(0),
-            p_policy_callback_data: null_mut(),
-            p_sip_client_data: null_mut(),
-            dw_ui_choice: WTD_UI_NONE,
-            fdw_revocation_checks: WTD_REVOKE_NONE,
-            dw_union_choice: WTD_CHOICE_FILE,
-            union_ptr: (&mut file_info as *mut WinTrustFileInfo).cast(),
-            dw_state_action: WTD_STATEACTION_VERIFY,
-            h_wvt_state_data: null_mut(),
-            pwsz_url_reference: null_mut(),
-            dw_prov_flags: WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL,
-            dw_ui_context: 0,
-            p_signature_settings: null_mut(),
-        },
-        active: true,
-    };
-
-    #[allow(
-        unsafe_code,
-        reason = "Executes cache-only WinVerifyTrust Authenticode check on opened HANDLE"
-    )]
-    // SAFETY: `wvt.action` and `wvt.data` refer to live stack structures and open `handle`.
-    let status = unsafe {
-        WinVerifyTrust(
-            null_mut(),
-            &wvt.action,
-            (&mut wvt.data as *mut WinTrustData).cast(),
-        )
-    };
-    match status {
-        0 => {
-            match crate::win_tcb_signer::extract_wvt_leaf_signer_identity(wvt.data.h_wvt_state_data)
-            {
-                Ok(signer) => Ok(BinarySignatureOutcome::Verified {
-                    platform: "windows-authenticode".into(),
-                    signer,
-                }),
-                Err(why) => Ok(BinarySignatureOutcome::UntrustedChain(why.to_owned())),
-            }
-        }
-        s if s == TRUST_E_NOSIGNATURE => Ok(BinarySignatureOutcome::MissingSignature(format!(
-            "binary `{}` has no Windows Authenticode signature",
-            binary_path.display()
-        ))),
-        s if s == CERT_E_UNTRUSTEDROOT || s == CERT_E_CHAINING => {
-            Ok(BinarySignatureOutcome::UntrustedChain(format!(
-                "WinVerifyTrust cache-only chain untrusted (0x{s:08x})"
-            )))
-        }
-        other => Ok(BinarySignatureOutcome::InvalidSignature(format!(
-            "WinVerifyTrust rejected binary `{}` (0x{other:08x})",
-            binary_path.display()
-        ))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SAMPLE_THUMBPRINT_A: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SAMPLE_THUMBPRINT_B: &str =
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
     #[test]
-    fn unsigned_non_signed_binary_reports_missing_signature() {
+    fn empty_or_malformed_pin_fails_closed_before_accepting_binary() {
         let dir = std::env::temp_dir().join(format!("grdr-binsig-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let file_path = dir.join("unsigned-sample.bin");
         fs::write(&file_path, b"not-a-signed-binary").unwrap();
 
-        let out = verify_platform_binary_signature(&file_path, None, None).unwrap();
-        assert!(!out.is_verified());
+        let empty_out =
+            verify_platform_binary_signature(&file_path, None, &BinarySignaturePin::default())
+                .unwrap();
+        assert!(matches!(
+            empty_out,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
 
         #[cfg(windows)]
-        if let Ok(current_exe) = std::env::current_exe() {
-            let exe_out = verify_platform_binary_signature(&current_exe, None, None).unwrap();
-            assert!(
-                matches!(exe_out, BinarySignatureOutcome::MissingSignature(_)),
-                "expected unsigned PE binary to report MissingSignature, got {exe_out:?}"
-            );
+        {
+            let bad_hex = BinarySignaturePin {
+                windows_sha256_thumbprints: &["not-64-hex"],
+                ..BinarySignaturePin::default()
+            };
+            let bad_out = verify_platform_binary_signature(&file_path, None, &bad_hex).unwrap();
+            assert!(matches!(bad_out, BinarySignatureOutcome::UntrustedChain(_)));
+
+            if let Ok(current_exe) = std::env::current_exe() {
+                let unpinned_exe = verify_platform_binary_signature(
+                    &current_exe,
+                    None,
+                    &BinarySignaturePin::default(),
+                )
+                .unwrap();
+                assert!(matches!(
+                    unpinned_exe,
+                    BinarySignatureOutcome::UntrustedChain(_)
+                ));
+
+                let pinned = BinarySignaturePin {
+                    windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_A],
+                    ..BinarySignaturePin::default()
+                };
+                let exe_out =
+                    verify_platform_binary_signature(&current_exe, None, &pinned).unwrap();
+                assert!(
+                    matches!(exe_out, BinarySignatureOutcome::MissingSignature(_)),
+                    "expected unsigned PE binary with valid pin to report MissingSignature, got {exe_out:?}"
+                );
+            }
         }
 
-        let linux_out = verify_linux_openpgp_binary(&file_path, None, None).unwrap();
+        let no_keyring = verify_linux_openpgp_binary(&file_path, None, None).unwrap();
         assert!(matches!(
-            linux_out,
+            no_keyring,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+        let empty_keyring = verify_linux_openpgp_binary(&file_path, None, Some(b"")).unwrap();
+        assert!(matches!(
+            empty_keyring,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+        let linux_missing_sig =
+            verify_linux_openpgp_binary(&file_path, None, Some(b"nonempty-keyring")).unwrap();
+        assert!(matches!(
+            linux_missing_sig,
             BinarySignatureOutcome::MissingSignature(_)
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -478,7 +453,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_authenticode_returns_leaf_cert_sha256_not_file_path() {
+    fn windows_authenticode_enforces_pinned_thumbprint_and_rejects_unpinned_or_wrong_pin() {
         let candidates = [
             r"C:\Program Files\Git\cmd\git.exe",
             r"C:\Program Files\nodejs\node.exe",
@@ -486,42 +461,114 @@ mod tests {
         let Some(sample) = candidates.iter().map(Path::new).find(|p| p.is_file()) else {
             return;
         };
-        let out = verify_platform_binary_signature(sample, None, None).unwrap();
-        match out {
-            BinarySignatureOutcome::Verified { platform, signer } => {
-                assert_eq!(platform, "windows-authenticode");
-                assert_ne!(signer, sample.display().to_string());
-                let thumb = signer
-                    .strip_prefix("authenticode:sha256:")
-                    .expect("authenticode sha256 prefix");
-                assert_eq!(thumb.len(), 64);
-                assert!(thumb.bytes().all(|b| b.is_ascii_hexdigit()));
-            }
-            other => panic!(
-                "expected verified Authenticode signer for {}, got {other:?}",
-                sample.display()
-            ),
-        }
+        let empty_out =
+            verify_platform_binary_signature(sample, None, &BinarySignaturePin::default()).unwrap();
+        assert!(matches!(
+            empty_out,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+
+        let wrong_pin = BinarySignaturePin {
+            windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_B],
+            ..BinarySignaturePin::default()
+        };
+        let wrong_out = verify_platform_binary_signature(sample, None, &wrong_pin).unwrap();
+        assert!(matches!(
+            wrong_out,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_codesign_returns_team_or_cert_thumbprint_not_file_path() {
-        let sample = Path::new("/usr/bin/true");
-        if !sample.is_file() {
-            return;
-        }
-        let out = verify_platform_binary_signature(sample, None, None).unwrap();
-        match out {
-            BinarySignatureOutcome::Verified { platform, signer } => {
-                assert_eq!(platform, "macos-sec-static-code");
-                assert_ne!(signer, sample.display().to_string());
-                assert!(
-                    signer.starts_with("apple-team:") || signer.starts_with("codesign:sha256:"),
-                    "unexpected macOS signer format: {signer}"
-                );
-            }
-            other => panic!("expected verified macOS signer for /usr/bin/true, got {other:?}"),
-        }
+    fn windows_authenticode_claims_validator_enforces_thumbprint_subject_and_non_test_cert() {
+        let pin = BinarySignaturePin {
+            windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_A],
+            windows_subjects: &["Example Publisher"],
+            ..BinarySignaturePin::default()
+        };
+        assert!(
+            validate_windows_authenticode_claims(
+                SAMPLE_THUMBPRINT_A,
+                "Example Publisher",
+                false,
+                &pin
+            )
+            .is_ok()
+        );
+
+        // Test cert flag rejected even with matching thumbprint/subject.
+        assert!(matches!(
+            validate_windows_authenticode_claims(
+                SAMPLE_THUMBPRINT_A,
+                "Example Publisher",
+                true,
+                &pin
+            ),
+            Err(BinarySignatureOutcome::UntrustedChain(_))
+        ));
+
+        // Mismatched thumbprint rejected.
+        assert!(matches!(
+            validate_windows_authenticode_claims(
+                SAMPLE_THUMBPRINT_B,
+                "Example Publisher",
+                false,
+                &pin
+            ),
+            Err(BinarySignatureOutcome::UntrustedChain(_))
+        ));
+
+        // Mismatched subject rejected when windows_subjects is non-empty.
+        assert!(matches!(
+            validate_windows_authenticode_claims(SAMPLE_THUMBPRINT_A, "Impostor Corp", false, &pin),
+            Err(BinarySignatureOutcome::UntrustedChain(_))
+        ));
+    }
+
+    #[test]
+    fn macos_requirement_dsl_and_signing_id_prefix_enforce_strict_pins() {
+        let dsl = build_macos_requirement_dsl("ABCDE12345", Some("com.example.grdr")).unwrap();
+        assert!(dsl.contains("1[field.1.2.840.113635.100.6.2.6]"));
+        assert!(dsl.contains("leaf[field.1.2.840.113635.100.6.1.13]"));
+        assert!(dsl.contains("subject.OU] = \"ABCDE12345\""));
+        assert!(!dsl.contains('*') || dsl.contains("/* exists */"));
+
+        assert!(build_macos_requirement_dsl("short", None).is_err());
+        assert!(build_macos_requirement_dsl("abcde12345", None).is_err());
+        assert!(build_macos_requirement_dsl("ABCDE12345", Some("bad space")).is_err());
+
+        assert!(matches_macos_signing_id_prefix(
+            "com.example.grdr",
+            "com.example.grdr"
+        ));
+        assert!(matches_macos_signing_id_prefix(
+            "com.example.grdr.updater",
+            "com.example.grdr"
+        ));
+        assert!(!matches_macos_signing_id_prefix(
+            "com.example.grdr.evil",
+            "com.other.grdr"
+        ));
+        assert!(!matches_macos_signing_id_prefix(
+            "com.example.grdrspoof",
+            "com.example.grdr"
+        ));
+
+        let valid_mac_pin = BinarySignaturePin {
+            macos_team_id: Some("ABCDE12345"),
+            macos_signing_id_prefix: Some("com.example.grdr"),
+            ..BinarySignaturePin::default()
+        };
+        assert_eq!(
+            validate_macos_pin(&valid_mac_pin),
+            Ok(("ABCDE12345", Some("com.example.grdr")))
+        );
+        assert!(validate_macos_pin(&BinarySignaturePin::default()).is_err());
+        let bad_prefix_pin = BinarySignaturePin {
+            macos_team_id: Some("ABCDE12345"),
+            macos_signing_id_prefix: Some(""),
+            ..BinarySignaturePin::default()
+        };
+        assert!(validate_macos_pin(&bad_prefix_pin).is_err());
     }
 }

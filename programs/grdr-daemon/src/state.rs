@@ -120,6 +120,8 @@ impl DaemonState {
                 &signing_key,
                 key_scope,
             )?;
+        let executed_command_ids =
+            crate::update_commands::load_executed_command_ids(&state_dir, dir_trust)?;
         let spool =
             SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
                 .map_err(|e| format!("open spool: {e}"))?;
@@ -269,6 +271,8 @@ impl DaemonState {
             dir_trust,
             uplink: UplinkState::LocalOnly,
             fleet: FleetEnrollment::Unenrolled,
+            enrolled_deployment_id: None,
+            enrolled_org_id: None,
             lifecycle,
             degraded_reason,
             sandbox_partial_reason: None,
@@ -316,7 +320,7 @@ impl DaemonState {
             update_status: None,
             update_missing_root_reason: update_env.missing_project_root_reason,
             pending_update_reports: VecDeque::new(),
-            executed_command_ids: VecDeque::new(),
+            executed_command_ids,
             handover_consumed: false,
         };
         let grants = std::mem::take(&mut data.grants);

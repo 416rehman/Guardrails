@@ -19,8 +19,8 @@ use crate::IntegrationError;
 use crate::adapter::{AdapterFuture, AdapterHealthStatus};
 use crate::manifest::ConnectorHealth;
 pub use crate::plugin_binary::{
-    PinnedPluginBinary, PluginBinaryPolicy, detached_sig_path, parse_binary_policy,
-    verify_plugin_binary_file,
+    PinnedPluginBinary, PlatformAttestationPin, PluginBinaryPolicy, detached_sig_path,
+    parse_binary_policy, verify_plugin_binary_file,
 };
 use crate::plugin_creds::{PluginRegistration, PluginRootCredential};
 use crate::plugin_grpc::GrpcPluginClient;

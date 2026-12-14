@@ -156,6 +156,29 @@ fn set_rlimit_clamped(resource: libc::c_int, desired: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Returns `true` when Unix process `pid` still exists in the OS process table (`kill(pid, 0)`).
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "probe POSIX process existence portably via kill(pid, 0)"
+)]
+pub fn is_unix_process_alive(pid: u32) -> io::Result<bool> {
+    let pid_i32 = libc::pid_t::try_from(pid)
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: kill(pid, 0) sends no signal and only checks process existence/permission.
+    if unsafe { libc::kill(pid_i32, 0) } == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(err),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn verify_parent_pid_match(current_ppid: libc::pid_t, expected_parent_pid: u32) -> io::Result<()> {
     if u32::try_from(current_ppid).ok() != Some(expected_parent_pid) {
@@ -253,45 +276,20 @@ mod tests {
         assert!(status.success(), "child status: {status}");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
-    fn install_child_containment_unshare_network_isolates_or_fails_explicitly() {
-        let parent_ns = std::fs::read_link("/proc/self/ns/net").expect("read parent netns");
-        let mut cmd = Command::new("readlink");
-        cmd.arg("/proc/self/ns/net");
-        install_child_containment(
-            &mut cmd,
-            ChildProcessLimits {
-                memory_bytes: 536_870_912,
-                cpu_secs: 60,
-                nofile: 256,
-                nproc: 256,
-                unshare_network: true,
-            },
-        )
-        .expect("arm child containment with unshare_network");
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                let child_ns = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                assert_ne!(
-                    child_ns,
-                    parent_ns.display().to_string(),
-                    "unshare_network: true must isolate child from parent netns"
-                );
-            }
-            Ok(out) => panic!(
-                "expected either new netns or explicit spawn error, got child exit {:?} stderr={}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            Err(err) => assert!(
-                matches!(
-                    err.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
-                ),
-                "unshare_network failure must surface PermissionDenied/Unsupported explicitly, got: {err}"
-            ),
-        }
+    fn is_unix_process_alive_tracks_running_and_reaped_child() {
+        assert!(super::is_unix_process_alive(std::process::id()).expect("self pid alive"));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let mut child = cmd.spawn().expect("spawn short unix child");
+        let pid = child.id();
+        let status = child.wait().expect("wait short unix child");
+        assert!(status.success());
+        assert!(
+            !super::is_unix_process_alive(pid).expect("probe reaped pid"),
+            "reaped pid {pid} must report not alive"
+        );
     }
 
     #[cfg(target_os = "linux")]

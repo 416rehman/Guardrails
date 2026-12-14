@@ -6,15 +6,15 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256};
-use grdr_schema::CommitmentClass;
 use grdr_schema::capture::{CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold};
 use grdr_schema::registry::{RegistryFieldSpec, RegistryMapSpec};
+use grdr_schema::{CommitmentClass, DataClass};
 use serde_json::Value;
 
 use crate::capture_filter::{CaptureError, CaptureKeys};
 use crate::capture_filter_index::{
     FieldRoute, RegistryIndex, effective_disposition_with_holds, has_valid_classification,
-    is_json_primitive, is_populated_json, resolve_route, unclassified,
+    is_populated_json, resolve_route, unclassified,
 };
 use crate::secret_markers::{SecretMarkerPack, SecretSpans};
 use crate::secret_spans::merge_spans;
@@ -163,6 +163,7 @@ fn walk_stage1_foreign(
     ctx: &mut Stage1Ctx<'_>,
 ) -> Result<(), CaptureError> {
     let child_withheld = disp == CaptureDisposition::Withheld;
+    let string_json_ok = is_string_json_foreign_type(spec.type_name);
     if spec.repeated {
         let Some(items) = val.as_array_mut() else {
             return Err(unclassified(
@@ -173,8 +174,8 @@ fn walk_stage1_foreign(
         for item in items {
             if item.is_object() {
                 run_stage1_message(flat_msg, item, ctx, child_withheld)?;
-            } else if is_json_primitive(item) {
-                apply_stage1_scalar(disp, item, ctx)?;
+            } else if string_json_ok && item.is_string() {
+                apply_stage1_scalar(spec, "string", disp, item, ctx)?;
             } else {
                 return Err(unclassified(
                     spec.path,
@@ -185,14 +186,21 @@ fn walk_stage1_foreign(
         Ok(())
     } else if val.is_object() {
         run_stage1_message(flat_msg, val, ctx, child_withheld)
-    } else if is_json_primitive(val) {
-        apply_stage1_scalar(disp, val, ctx)
+    } else if string_json_ok && val.is_string() {
+        apply_stage1_scalar(spec, "string", disp, val, ctx)
     } else {
         Err(unclassified(
             spec.path,
             "unexpected JSON shape for foreign message field",
         ))
     }
+}
+
+fn is_string_json_foreign_type(type_name: Option<&str>) -> bool {
+    matches!(
+        type_name,
+        Some("google.protobuf.Timestamp" | "google.protobuf.Duration")
+    )
 }
 
 fn walk_stage1_message_value(
@@ -247,13 +255,8 @@ fn walk_stage1_map_value(
                 ));
             };
             run_stage1_message(sub_msg, entry_val, ctx, in_withheld)?;
-        } else if !is_valid_map_scalar_value(map_spec.value_type, entry_val) {
-            return Err(unclassified(
-                spec.path,
-                "map value does not match declared scalar type",
-            ));
         } else {
-            apply_stage1_scalar(disp, entry_val, ctx)?;
+            apply_stage1_scalar(spec, map_spec.value_type, disp, entry_val, ctx)?;
         }
     }
     Ok(())
@@ -314,8 +317,8 @@ fn is_valid_map_key(key_type: &str, key: &str) -> bool {
     }
 }
 
-fn is_valid_map_scalar_value(value_type: &str, val: &Value) -> bool {
-    match value_type {
+fn is_valid_scalar_value(scalar_type: &str, val: &Value) -> bool {
+    match scalar_type {
         "string" | "bytes" => val.is_string(),
         "bool" => val.is_boolean(),
         "int32" | "sint32" | "sfixed32" => {
@@ -345,6 +348,12 @@ fn walk_stage1_leaf_value(
     val: &mut Value,
     ctx: &mut Stage1Ctx<'_>,
 ) -> Result<(), CaptureError> {
+    let Some(scalar_type) = spec.scalar_type else {
+        return Err(unclassified(
+            spec.path,
+            "scalar field is missing scalar_type metadata",
+        ));
+    };
     if spec.repeated {
         let Some(items) = val.as_array_mut() else {
             return Err(unclassified(
@@ -353,32 +362,47 @@ fn walk_stage1_leaf_value(
             ));
         };
         for item in items {
-            if !is_json_primitive(item) {
-                return Err(unclassified(
-                    spec.path,
-                    "repeated scalar element must be a JSON primitive",
-                ));
-            }
-            apply_stage1_scalar(disp, item, ctx)?;
+            apply_stage1_scalar(spec, scalar_type, disp, item, ctx)?;
         }
         Ok(())
-    } else if is_json_primitive(val) {
-        apply_stage1_scalar(disp, val, ctx)
     } else {
-        Err(unclassified(
-            spec.path,
-            "scalar field cannot hold a JSON object or array",
-        ))
+        apply_stage1_scalar(spec, scalar_type, disp, val, ctx)
     }
 }
 
 fn apply_stage1_scalar(
+    spec: &'static RegistryFieldSpec,
+    scalar_type: &str,
     disp: CaptureDisposition,
     val: &mut Value,
     ctx: &mut Stage1Ctx<'_>,
 ) -> Result<(), CaptureError> {
-    let Value::String(text) = val else {
+    if !is_valid_scalar_value(scalar_type, val) {
+        return Err(unclassified(
+            spec.path,
+            "scalar value does not match declared proto scalar type",
+        ));
+    }
+    if matches!(
+        disp,
+        CaptureDisposition::Full | CaptureDisposition::Withheld
+    ) {
         return Ok(());
+    }
+    if !matches!(scalar_type, "string" | "bytes") {
+        if matches!(spec.data_class, DataClass::Identifier | DataClass::Content) {
+            return Err(unclassified(
+                spec.path,
+                "non-string scalar cannot carry identifier/content protection",
+            ));
+        }
+        return Ok(());
+    }
+    let Value::String(text) = val else {
+        return Err(unclassified(
+            spec.path,
+            "expected JSON string for string/bytes scalar field",
+        ));
     };
     match disp {
         CaptureDisposition::Full | CaptureDisposition::Withheld => {}

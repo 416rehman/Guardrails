@@ -1075,23 +1075,44 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
             let mut h = Sha256Hasher::new();
             h.update(&bytes);
             let actual_hex = h.finalize_hex();
-            let signer =
-                match grdr_peer_os::binary_sig::verify_platform_binary_signature(&dst, None, None)
-                    .expect("verify signature")
-                {
-                    grdr_peer_os::binary_sig::BinarySignatureOutcome::Verified {
-                        signer, ..
-                    } => signer,
-                    other => panic!("expected Verified outcome, got {other:?}"),
-                };
+            let ps = grdr_peer_os::trusted_windows_powershell().expect("trusted powershell");
+            let escaped = dst.display().to_string().replace('\'', "''");
+            let ps_out = std::process::Command::new(ps)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!(
+                        "[Convert]::ToBase64String((Get-AuthenticodeSignature -LiteralPath '{escaped}').SignerCertificate.RawData)"
+                    ),
+                ])
+                .output()
+                .expect("query Authenticode cert DER");
+            assert!(
+                ps_out.status.success(),
+                "failed reading Authenticode cert DER: {}",
+                String::from_utf8_lossy(&ps_out.stderr)
+            );
+            let cert_der = STANDARD
+                .decode(String::from_utf8_lossy(&ps_out.stdout).trim())
+                .expect("decode cert DER");
+            let mut cert_hasher = Sha256Hasher::new();
+            cert_hasher.update(&cert_der);
+            let thumb = cert_hasher.finalize_hex();
+            let signing_identity = format!("authenticode:sha256:{thumb}");
             let platform = ServerOsPluginPlatform {
                 plugin_id: "siem".to_owned(),
                 pgp_keyring_path: None,
             };
             let pinned = platform
-                .verify_binary(&dst, &actual_hex, &signer)
+                .verify_binary(&dst, &actual_hex, &signing_identity)
                 .expect("PlatformAttested with real Authenticode thumbprint passes");
             assert_eq!(pinned.sha256_hex, actual_hex);
+            let wrong_pin = format!("authenticode:sha256:{}", "00".repeat(32));
+            let wrong_err = platform
+                .verify_binary(&dst, &actual_hex, &wrong_pin)
+                .expect_err("wrong Authenticode thumbprint pin must be rejected");
+            assert!(wrong_err.to_string().contains(CODE_PLUGIN_BINARY_UNTRUSTED));
             let path_identity = dst.display().to_string();
             let err = platform
                 .verify_binary(&dst, &actual_hex, &path_identity)
@@ -1104,6 +1125,81 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
         .expect("landlock planner succeeds cleanly");
     drop(worker);
     drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir() {
+    use grdr_sandbox_engine::linux_landlock::{LANDLOCK_ACCESS_FS_MAKE_SOCK, probe_landlock_abi};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::net::UnixListener;
+
+    if let Some(bind_sock) = std::env::var_os("GRDR_TEST_PLUGIN_BIND_SOCK") {
+        let _listener = UnixListener::bind(&bind_sock)
+            .expect("contained child must bind AF_UNIX inside ipc_dir");
+        if probe_landlock_abi().is_some()
+            && let Some(outside_sock) = std::env::var_os("GRDR_TEST_PLUGIN_OUTSIDE_SOCK")
+        {
+            let err = UnixListener::bind(&outside_sock)
+                .expect_err("contained child must not bind AF_UNIX outside ipc_dir");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        return;
+    }
+
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-srv-ll-sock-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let ipc_dir = dir.join("ipc");
+    crate::boot_config::create_private_scratch_dir(&ipc_dir);
+    let sock_path = ipc_dir.join("plugin.sock");
+    let outside_sock = dir.join("outside.sock");
+    let current_exe = std::env::current_exe().expect("current_exe");
+
+    let (abi, entries) = super::plugin_platform::plan_plugin_linux_landlock(
+        &current_exe,
+        &sock_path.display().to_string(),
+    )
+    .expect("plan plugin landlock");
+    if abi.is_some() {
+        let ipc_bytes = ipc_dir.as_os_str().as_bytes();
+        let ipc_entry = entries
+            .iter()
+            .find(|e| e.c_path.as_bytes() == ipc_bytes)
+            .expect("ipc_dir Landlock entry present");
+        assert_ne!(
+            ipc_entry.access & LANDLOCK_ACCESS_FS_MAKE_SOCK,
+            0,
+            "ipc_dir Landlock entry must include LANDLOCK_ACCESS_FS_MAKE_SOCK"
+        );
+    }
+
+    let mod_rel = module_path!()
+        .strip_prefix("grdr_server::")
+        .expect("grdr_server module path");
+    let exact_name =
+        format!("{mod_rel}::linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir");
+    let mut cmd = std::process::Command::new(&current_exe);
+    cmd.args(["--exact", &exact_name, "--test-threads=1", "--nocapture"])
+        .env("GRDR_TEST_PLUGIN_BIND_SOCK", &sock_path)
+        .env("GRDR_TEST_PLUGIN_OUTSIDE_SOCK", &outside_sock);
+    super::plugin_platform::install_linux_sandbox_pre_exec(
+        &mut cmd,
+        &current_exe,
+        &sock_path.display().to_string(),
+    )
+    .expect("install linux sandbox pre_exec");
+    let out = cmd.output().expect("spawn sandboxed child");
+    assert!(
+        out.status.success(),
+        "contained child failed AF_UNIX bind check: status={} stdout={} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1137,7 +1233,8 @@ fn spawned_child_guard_kills_child_process_immediately_on_drop() {
 
     #[cfg(unix)]
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
+        !grdr_peer_os::unix_parent_death::is_unix_process_alive(pid)
+            .expect("probe unix child exit"),
         "SpawnedChildGuard drop must kill unix child PID {pid}"
     );
     #[cfg(windows)]

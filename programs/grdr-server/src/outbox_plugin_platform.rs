@@ -13,10 +13,13 @@ use std::time::Duration;
 use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::AdapterFuture;
 use grdr_integrations::plugin_host::{
-    PinnedPluginBinary, PluginBinaryPolicy, PluginPlatform, PluginProcessHandle,
-    SpawnedPluginProcess, detached_sig_path, parse_binary_policy, verify_plugin_binary_file,
+    PinnedPluginBinary, PlatformAttestationPin, PluginBinaryPolicy, PluginPlatform,
+    PluginProcessHandle, SpawnedPluginProcess, detached_sig_path, parse_binary_policy,
+    verify_plugin_binary_file,
 };
-use grdr_peer_os::binary_sig::{BinarySignatureOutcome, verify_platform_binary_signature};
+use grdr_peer_os::binary_sig::{
+    BinarySignatureOutcome, BinarySignaturePin, verify_platform_binary_signature,
+};
 #[cfg(not(any(windows, target_os = "macos")))]
 use grdr_peer_os::binary_sig::{
     MAX_OPENPGP_KEYRING_BYTES, resolve_trusted_openpgp_keyring, resolve_trusted_openpgp_sig,
@@ -150,37 +153,12 @@ impl PluginPlatform for ServerOsPluginPlatform {
             .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
 
         let policy = parse_binary_policy(expected_signing_identity)?;
-        let observed_signer = match policy {
-            PluginBinaryPolicy::PlatformAttested { .. } => {
-                #[cfg(not(any(windows, target_os = "macos")))]
-                let (detached_sig, keyring) = (
-                    resolve_trusted_openpgp_sig(path)
-                        .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
-                    resolve_trusted_openpgp_keyring(
-                        path,
-                        self.pgp_keyring_path.as_deref(),
-                        MAX_OPENPGP_KEYRING_BYTES,
-                    )
-                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
-                );
-                #[cfg(any(windows, target_os = "macos"))]
-                let (detached_sig, keyring): (Option<PathBuf>, Option<Vec<u8>>) = (None, None);
-
-                match verify_platform_binary_signature(
-                    path,
-                    detached_sig.as_deref(),
-                    keyring.as_deref(),
-                )
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
-                {
-                    BinarySignatureOutcome::Verified { signer, .. } => Some(signer),
-                    BinarySignatureOutcome::MissingSignature(why)
-                    | BinarySignatureOutcome::UntrustedChain(why)
-                    | BinarySignatureOutcome::InvalidSignature(why) => {
-                        return Err(IntegrationError::PluginBinaryUntrusted(why));
-                    }
-                }
-            }
+        let observed_signer = match &policy {
+            PluginBinaryPolicy::PlatformAttested(att_pin) => Some(verify_platform_attested_binary(
+                path,
+                self.pgp_keyring_path.as_deref(),
+                att_pin,
+            )?),
             PluginBinaryPolicy::DetachedEd25519 { .. } => None,
         };
         let mut sig_file = if matches!(policy, PluginBinaryPolicy::DetachedEd25519 { .. }) {
@@ -341,11 +319,12 @@ pub(crate) fn plan_plugin_linux_landlock(
         read_only_paths.push(bin_dir.to_path_buf());
     }
     let mut writable_paths = Vec::new();
-    if let Some(ipc_dir) = Path::new(ipc_endpoint)
+    let ipc_dir = Path::new(ipc_endpoint)
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-    {
-        writable_paths.push(ipc_dir.to_path_buf());
+        .map(Path::to_path_buf);
+    if let Some(dir) = &ipc_dir {
+        writable_paths.push(dir.clone());
     }
     let spec = OsContainmentSpec {
         session_id: "plugin-supervisor".to_owned(),
@@ -370,9 +349,100 @@ pub(crate) fn plan_plugin_linux_landlock(
         windows_sandbox_sid: None,
         windows_token: WindowsTokenMode::Restricted,
     };
-    let entries = collect_landlock_c_paths(&spec)
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut entries = collect_landlock_c_paths(&spec)
         .map_err(|e| IntegrationError::PluginSupervisor(format!("landlock rules: {e}")))?;
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = &ipc_dir {
+        use grdr_sandbox_engine::linux_landlock::{
+            LANDLOCK_ACCESS_FS_MAKE_SOCK, LANDLOCK_ACCESS_FS_WRITE_FILE,
+        };
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let ipc_bytes = dir.as_os_str().as_bytes();
+        for entry in &mut entries {
+            if entry.required
+                && entry.c_path.as_bytes() == ipc_bytes
+                && (entry.access & LANDLOCK_ACCESS_FS_WRITE_FILE) != 0
+            {
+                entry.access |= LANDLOCK_ACCESS_FS_MAKE_SOCK;
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = ipc_dir;
     Ok((Some(abi), entries))
+}
+
+fn verify_platform_attested_binary(
+    path: &Path,
+    pgp_keyring_path: Option<&Path>,
+    att_pin: &PlatformAttestationPin,
+) -> Result<String, IntegrationError> {
+    let (detached_sig, keyring): (Option<PathBuf>, Option<Vec<u8>>) = match att_pin {
+        PlatformAttestationPin::LinuxOpenPgp { .. } => {
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                (
+                    resolve_trusted_openpgp_sig(path)
+                        .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
+                    resolve_trusted_openpgp_keyring(
+                        path,
+                        pgp_keyring_path,
+                        MAX_OPENPGP_KEYRING_BYTES,
+                    )
+                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
+                )
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                let _ = pgp_keyring_path;
+                return Err(IntegrationError::PluginBinaryUntrusted(
+                    "openpgp signing_identity is only supported on Linux hosts".into(),
+                ));
+            }
+        }
+        PlatformAttestationPin::WindowsAuthenticode { .. }
+        | PlatformAttestationPin::MacOsCodeSign { .. } => (None, None),
+    };
+    let (win_thumbs, win_subjects, mac_team, mac_prefix) = match att_pin {
+        PlatformAttestationPin::WindowsAuthenticode {
+            sha256_thumbprint,
+            subject,
+        } => (
+            vec![sha256_thumbprint.as_str()],
+            subject.as_deref().map_or_else(Vec::new, |s| vec![s]),
+            None,
+            None,
+        ),
+        PlatformAttestationPin::MacOsCodeSign {
+            team_id,
+            signing_id_prefix,
+        } => (
+            Vec::new(),
+            Vec::new(),
+            Some(team_id.as_str()),
+            signing_id_prefix.as_deref(),
+        ),
+        PlatformAttestationPin::LinuxOpenPgp { .. } => (Vec::new(), Vec::new(), None, None),
+    };
+    let sig_pin = BinarySignaturePin {
+        windows_sha256_thumbprints: &win_thumbs,
+        windows_subjects: &win_subjects,
+        macos_team_id: mac_team,
+        macos_signing_id_prefix: mac_prefix,
+        linux_pgp_keyring: keyring.as_deref(),
+    };
+    match verify_platform_binary_signature(path, detached_sig.as_deref(), &sig_pin)
+        .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+    {
+        BinarySignatureOutcome::Verified { signer, .. } => Ok(signer),
+        BinarySignatureOutcome::MissingSignature(why)
+        | BinarySignatureOutcome::UntrustedChain(why)
+        | BinarySignatureOutcome::InvalidSignature(why) => {
+            Err(IntegrationError::PluginBinaryUntrusted(why))
+        }
+    }
 }
 
 fn apply_os_child_containment(
@@ -401,7 +471,7 @@ fn apply_os_child_containment(
 }
 
 #[cfg(target_os = "linux")]
-fn install_linux_sandbox_pre_exec(
+pub(crate) fn install_linux_sandbox_pre_exec(
     cmd: &mut Command,
     bin_path: &Path,
     ipc_endpoint: &str,

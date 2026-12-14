@@ -9,14 +9,27 @@ use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
-use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 const CERT_CHAIN_POLICY_MICROSOFT_ROOT: *const u8 = 7usize as *const u8;
 const CERT_NAME_SIMPLE_DISPLAY_TYPE: u32 = 4;
 const WINDOWS_SYSTEM_COMPONENT_EKU: &str = "1.3.6.1.4.1.311.10.3.6";
 const MAX_EKU_BUFFER_BYTES: usize = 65_536;
-const MAX_LEAF_CERT_DER_BYTES: usize = 65_536;
 const MAX_EKU_COUNT: usize = 64;
+
+#[repr(C)]
+pub(crate) struct CertContext {
+    dw_cert_encoding_type: u32,
+    pb_cert_encoded: *const u8,
+    cb_cert_encoded: u32,
+    p_cert_info: *const c_void,
+    h_cert_store: *mut c_void,
+}
+
+pub(crate) struct WvtLeafSigner {
+    pub sha256_hex: String,
+    pub subject: String,
+    pub is_test_cert: bool,
+}
 
 #[repr(C)]
 pub(crate) struct CryptProviderSgnr {
@@ -206,48 +219,54 @@ pub(crate) fn verify_wvt_microsoft_os_signer(state_data: HANDLE) -> bool {
 
 #[allow(
     unsafe_code,
-    reason = "Extracts the verified leaf Authenticode certificate SHA-256 thumbprint from active WinVerifyTrust state"
+    reason = "Inspects open WinVerifyTrust state handle to hash leaf CERT_CONTEXT DER and read publisher name"
 )]
-pub(crate) fn extract_wvt_leaf_signer_identity(state_data: HANDLE) -> Result<String, &'static str> {
+pub(crate) fn read_wvt_leaf_signer(
+    state_data: HANDLE,
+    max_cert_der_bytes: usize,
+) -> Option<WvtLeafSigner> {
     if state_data.is_null() {
-        return Err("WinVerifyTrust state handle is null");
+        return None;
     }
     // SAFETY: `state_data` is an active open WinVerifyTrust handle prior to `WTD_STATEACTION_CLOSE`.
     let prov_data = unsafe { WTHelperProvDataFromStateData(state_data) };
     if prov_data.is_null() {
-        return Err("WinVerifyTrust provider state missing");
+        return None;
     }
     // SAFETY: `prov_data` is a valid non-null `CRYPT_PROVIDER_DATA` pointer returned by `WTHelperProvDataFromStateData`.
     let signer_ptr = unsafe { WTHelperGetProvSignerFromChain(prov_data, 0, 0, 0) };
-    // SAFETY: `signer_ptr` is either null or points to the first signer element inside `prov_data`.
-    let signer = unsafe { signer_ptr.as_ref() }.ok_or("WinVerifyTrust signer missing")?;
+    // SAFETY: `signer_ptr` is either null or points to the primary signer element inside `prov_data`.
+    let signer = unsafe { signer_ptr.as_ref() }?;
     if signer.dw_error != 0 || signer.cs_cert_chain == 0 {
-        return Err("WinVerifyTrust signer chain failed");
+        return None;
     }
     // SAFETY: `signer_ptr` is non-null inside `prov_data`; index 0 is the leaf signer certificate.
     let cert_ptr = unsafe { WTHelperGetProvCertFromChain(signer_ptr, 0) };
     // SAFETY: `cert_ptr` is either null or points to `CRYPT_PROVIDER_CERT` owned by `prov_data`.
-    let prov_cert = unsafe { cert_ptr.as_ref() }.ok_or("WinVerifyTrust leaf cert missing")?;
+    let prov_cert = unsafe { cert_ptr.as_ref() }?;
     if prov_cert.dw_error != 0 || prov_cert.f_test_cert != 0 || prov_cert.p_cert.is_null() {
-        return Err("WinVerifyTrust leaf cert untrusted or test certificate");
+        return None;
     }
-    // SAFETY: `prov_cert.p_cert` is a live `PCCERT_CONTEXT` owned by `prov_data`.
-    let cert_ctx = unsafe { &*prov_cert.p_cert.cast::<CERT_CONTEXT>() };
-    let der_len = usize::try_from(cert_ctx.cbCertEncoded).unwrap_or(0);
-    if cert_ctx.pbCertEncoded.is_null() || der_len == 0 || der_len > MAX_LEAF_CERT_DER_BYTES {
-        return Err("WinVerifyTrust leaf cert DER payload invalid");
+    // SAFETY: `prov_cert.p_cert` is non-null and owned by `prov_data` prior to `WTD_STATEACTION_CLOSE`.
+    let cert_ctx = unsafe { prov_cert.p_cert.cast::<CertContext>().as_ref() }?;
+    let der_len = usize::try_from(cert_ctx.cb_cert_encoded).ok()?;
+    if cert_ctx.pb_cert_encoded.is_null() || der_len == 0 || der_len > max_cert_der_bytes {
+        return None;
     }
-    // SAFETY: `pbCertEncoded` points to `der_len` readable DER bytes within the active `CERT_CONTEXT`.
-    let der_bytes = unsafe { std::slice::from_raw_parts(cert_ctx.pbCertEncoded, der_len) };
-    let thumbprint = grdr_crypto::sha256_hex(der_bytes);
-    Ok(format!("authenticode:sha256:{thumbprint}"))
+    // SAFETY: `pb_cert_encoded` is valid for `der_len` bytes while `prov_data` remains open.
+    let der_bytes = unsafe { std::slice::from_raw_parts(cert_ctx.pb_cert_encoded, der_len) };
+    Some(WvtLeafSigner {
+        sha256_hex: grdr_crypto::sha256_hex(der_bytes),
+        subject: read_cert_simple_name(prov_cert.p_cert),
+        is_test_cert: prov_cert.f_test_cert != 0,
+    })
 }
 
 #[allow(
     unsafe_code,
     reason = "Queries CertGetNameStringW into bounded stack UTF-16 buffer"
 )]
-fn read_cert_simple_name(p_cert: *const c_void) -> String {
+pub(crate) fn read_cert_simple_name(p_cert: *const c_void) -> String {
     let mut buf = [0u16; 256];
     let cap = u32::try_from(buf.len()).unwrap_or(256);
     // SAFETY: `p_cert` is a live `PCCERT_CONTEXT` and `buf` holds `cap` UTF-16 units.
@@ -350,6 +369,6 @@ mod tests {
             "Microsoft Corporation",
             &["1.3.6.1.5.5.7.3.3"]
         ));
-        assert!(extract_wvt_leaf_signer_identity(null_mut()).is_err());
+        assert!(read_wvt_leaf_signer(null_mut(), 65_536).is_none());
     }
 }

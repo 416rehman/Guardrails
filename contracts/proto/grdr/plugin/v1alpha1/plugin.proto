@@ -267,7 +267,7 @@ message HealthResponse {
 }
 
 // Out-of-process gRPC plugin contract hosted over peer-checked local IPC (25 section 5).
-service Plugin {
+service PluginService {
   // Returns plugin identifier, version, supported credentials, and egress declarations.
   rpc Describe(DescribeRequest) returns (DescribeResponse);
   // Applies non-secret operator configuration to a plugin instance.

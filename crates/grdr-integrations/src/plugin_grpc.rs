@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Length-prefixed gRPC over HTTP/2 (`h2`) client and server codec for `grdr.plugin.v1alpha1.Plugin`.
+//! Length-prefixed gRPC over HTTP/2 (`h2`) client and server codec for `grdr.plugin.v1alpha1.PluginService`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -23,7 +23,7 @@ use tokio::sync::Semaphore;
 
 use crate::IntegrationError;
 
-pub const PLUGIN_SERVICE_PATH: &str = "/grdr.plugin.v1alpha1.Plugin";
+pub const PLUGIN_SERVICE_PATH: &str = "/grdr.plugin.v1alpha1.PluginService";
 const GRPC_HEADER_LEN: usize = 5;
 const CONTENT_TYPE_GRPC: &str = "application/grpc";
 
@@ -319,8 +319,14 @@ async fn dispatch_method<H: GrpcPluginHandler>(
     raw_frame: &[u8],
     max_bytes: usize,
 ) -> Result<Bytes, (i32, String)> {
-    match path {
-        "/grdr.plugin.v1alpha1.Plugin/Describe" => {
+    let Some(method) = path
+        .strip_prefix(PLUGIN_SERVICE_PATH)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return Err((12, format!("unimplemented RPC method `{path}`")));
+    };
+    match method {
+        "Describe" => {
             let req: DescribeRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .describe(req)
@@ -328,7 +334,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
                 .map_err(|_| (13, "plugin describe handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
-        "/grdr.plugin.v1alpha1.Plugin/Configure" => {
+        "Configure" => {
             let req: ConfigureRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .configure(req)
@@ -336,7 +342,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
                 .map_err(|_| (3, "plugin configure handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
-        "/grdr.plugin.v1alpha1.Plugin/Credential" => {
+        "Credential" => {
             let req: CredentialRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .credential(req)
@@ -344,7 +350,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
                 .map_err(|_| (16, "plugin credential handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
-        "/grdr.plugin.v1alpha1.Plugin/Deliver" => {
+        "Deliver" => {
             let req: DeliverRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .deliver(req)
@@ -352,7 +358,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
                 .map_err(|_| (14, "plugin deliver handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
-        "/grdr.plugin.v1alpha1.Plugin/Poll" => {
+        "Poll" => {
             let req: PollRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .poll(req)
@@ -360,7 +366,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
                 .map_err(|_| (14, "plugin poll handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
-        "/grdr.plugin.v1alpha1.Plugin/Act" => {
+        "Act" => {
             let req: ActRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .act(req)
@@ -368,7 +374,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
                 .map_err(|_| (13, "plugin act handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
-        "/grdr.plugin.v1alpha1.Plugin/Health" => {
+        "Health" => {
             let req: HealthRequest = decode_for_server(raw_frame, max_bytes)?;
             let resp = handler
                 .health(req)

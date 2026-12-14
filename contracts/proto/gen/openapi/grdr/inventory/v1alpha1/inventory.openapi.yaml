@@ -1,0 +1,403 @@
+openapi: 3.1.0
+info:
+  title: grdr.inventory.v1alpha1
+  description: API documentation for grdr.inventory.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.CredentialMode:
+      type: string
+      title: CredentialMode
+      enum:
+        - CREDENTIAL_MODE_UNSPECIFIED
+        - CREDENTIAL_MODE_VENDOR_LOGIN
+        - CREDENTIAL_MODE_GATEWAY
+        - CREDENTIAL_MODE_KEY_HELPER
+        - CREDENTIAL_MODE_FEDERATED
+      description: Model/upstream credential custody mechanism configured for an agent instance (D-27).
+    grdr.common.v1alpha1.Disposition:
+      type: string
+      title: Disposition
+      enum:
+        - DISPOSITION_UNSPECIFIED
+        - DISPOSITION_CONFIRMED_AGENT
+        - DISPOSITION_KNOWN_VARIANT
+        - DISPOSITION_LLM_CLIENT
+        - DISPOSITION_NOT_AI
+        - DISPOSITION_SNOOZED
+      description: Discovery triage disposition classifying an observed program identity (05 section 11).
+    grdr.common.v1alpha1.IdentityProof:
+      type: string
+      title: IdentityProof
+      enum:
+        - IDENTITY_PROOF_UNSPECIFIED
+        - IDENTITY_PROOF_OBSERVED
+        - IDENTITY_PROOF_SELF_ASSERTED
+        - IDENTITY_PROOF_IDP_ISSUED
+        - IDENTITY_PROOF_ATTESTED
+      description: Identity proof strength backing a principal or workload identity (D-27, design/15).
+    grdr.common.v1alpha1.PathClass:
+      type: string
+      title: PathClass
+      enum:
+        - PATH_CLASS_UNSPECIFIED
+        - PATH_CLASS_WORKSPACE
+        - PATH_CLASS_HOME
+        - PATH_CLASS_SYSTEM
+        - PATH_CLASS_TEMP
+        - PATH_CLASS_SENSITIVE
+        - PATH_CLASS_EXTERNAL
+      description: Normalised path category preserving structure while hiding local home paths.
+    grdr.common.v1alpha1.PathRef:
+      type: object
+      properties:
+        pathClass:
+          title: path_class
+          description: Path classification (workspace, home, system, temp, sensitive, external).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathClass'
+        prefixTemplate:
+          type: string
+          title: prefix_template
+          description: Templated path prefix with home/workspace variables rather than user names.
+        pathDigest:
+          type: string
+          title: path_digest
+          description: HMAC-SHA256 digest of the canonicalised full path under the device/org key.
+        displayPath:
+          type:
+            - string
+            - "null"
+          title: display_path
+          description: Clear or redacted target path gated by capture level and sealable under D-35.
+      title: PathRef
+      additionalProperties: false
+      description: Privacy-minimised filesystem path reference with reserved sealed twin slot.
+    grdr.common.v1alpha1.ProvenanceKind:
+      type: string
+      title: ProvenanceKind
+      enum:
+        - PROVENANCE_KIND_UNSPECIFIED
+        - PROVENANCE_KIND_OBSERVED
+        - PROVENANCE_KIND_CLAIMED
+        - PROVENANCE_KIND_INFERRED
+        - PROVENANCE_KIND_DERIVED
+      description: Trust tier classifying how an observation or claim was obtained.
+    grdr.inventory.v1alpha1.AgentBom:
+      type: object
+      properties:
+        bomId:
+          type: string
+          title: bom_id
+          description: BOM generation identifier.
+        scope:
+          type: string
+          title: scope
+          description: Scope level (device, organisation, repository).
+        generatedAt:
+          title: generated_at
+          description: Generation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.inventory.v1alpha1.BomComponent'
+          title: components
+          description: Inventoried components across agents, MCP servers, tools, and artifacts.
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.inventory.v1alpha1.BomEdge'
+          title: edges
+          description: Directed dependency and execution edges.
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Signature over canonical BOM document.
+      title: AgentBom
+      additionalProperties: false
+      description: Canonical Agent Bill of Materials exported to native JSON, CycloneDX 1.7, or OCSF 5020 (04, 05 section 13).
+    grdr.inventory.v1alpha1.AgentDeclaration:
+      type: object
+      properties:
+        schema:
+          type: string
+          title: schema
+          description: Manifest schema tag (for example grdr.agent/v1alpha1).
+        slug:
+          type: string
+          title: slug
+          description: Agent slug identifier.
+        sponsorTeam:
+          type: string
+          title: sponsor_team
+          description: Sponsor team identifier (never a person).
+        programIdentity:
+          type: string
+          title: program_identity
+          description: Program identity specifier (package or source coordinate).
+        sessionExclusive:
+          type: boolean
+          title: session_exclusive
+          description: True when agent runs in dedicated sessions rather than shared hosts.
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.inventory.v1alpha1.DeclaredToolSpec'
+          title: tools
+          description: Tools declared for this bespoke agent.
+        mcpServers:
+          type: array
+          items:
+            type: string
+          title: mcp_servers
+          description: Declared MCP server coordinates.
+        modelEndpoints:
+          type: array
+          items:
+            type: string
+          title: model_endpoints
+          description: Declared upstream inference endpoints.
+        credentialMode:
+          title: credential_mode
+          description: Intended credential delivery mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CredentialMode'
+        identityProof:
+          title: identity_proof
+          description: Verification status of this declaration.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityProof'
+      title: AgentDeclaration
+      additionalProperties: false
+      description: Schema for bespoke agent manifest files, SDK register calls, and registry entries (05 section 12).
+    grdr.inventory.v1alpha1.BomComponent:
+      type: object
+      properties:
+        componentId:
+          type: string
+          title: component_id
+          description: Unique component reference inside the BOM graph.
+        componentKind:
+          type: string
+          title: component_kind
+          description: Component category (agent, building_block, mcp_server, tool, skill, endpoint, credential_ref).
+        name:
+          type: string
+          title: name
+          description: Canonical package or display identifier.
+        version:
+          type:
+            - string
+            - "null"
+          title: version
+          description: Observed or declared component version.
+        digest:
+          type:
+            - string
+            - "null"
+          title: digest
+          description: Content or binary digest.
+        pinState:
+          title: pin_state
+          description: Cryptographic pin state.
+          $ref: '#/components/schemas/grdr.inventory.v1alpha1.PinState'
+        diffState:
+          title: diff_state
+          description: Reconciliation status against declared sources.
+          $ref: '#/components/schemas/grdr.inventory.v1alpha1.DiffState'
+        provenance:
+          title: provenance
+          description: Provenance grade of observation.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ProvenanceKind'
+        assuranceLevel:
+          title: assurance_level
+          description: Assurance level reached on this component.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+      title: BomComponent
+      additionalProperties: false
+      description: Single component entry inside an exported AgentBom.
+    grdr.inventory.v1alpha1.BomEdge:
+      type: object
+      properties:
+        fromId:
+          type: string
+          title: from_id
+          description: Source component identifier.
+        toId:
+          type: string
+          title: to_id
+          description: Destination component identifier.
+        relation:
+          type: string
+          title: relation
+          description: Relationship edge label (uses, loads, calls, runs_on).
+      title: BomEdge
+      additionalProperties: false
+      description: Directed authority or dependency edge in an AgentBom (`uses`, `loads`, `calls`, `runs_on`).
+    grdr.inventory.v1alpha1.DeclaredSourceRow:
+      type: object
+      properties:
+        sourceName:
+          type: string
+          title: source_name
+          description: Originating source adapter name.
+        identity:
+          type: string
+          title: identity
+          description: Reported program or package identity.
+        diffState:
+          title: diff_state
+          description: Declared-vs-observed reconciliation status.
+          $ref: '#/components/schemas/grdr.inventory.v1alpha1.DiffState'
+        pinState:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.inventory.v1alpha1.PinState'
+            - type: "null"
+          title: pin_state
+          description: Optional pin state for MCP or skill rows.
+        observedAt:
+          title: observed_at
+          description: Timestamp observed by source adapter.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: DeclaredSourceRow
+      additionalProperties: false
+      description: Declared-source row ingested from local config, MDM, or incumbent EDR inventories.
+    grdr.inventory.v1alpha1.DeclaredToolSpec:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Tool name exposed to policy and inventory.
+        actionClass:
+          title: action_class
+          description: Canonical action class invoked by this tool.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+      title: DeclaredToolSpec
+      additionalProperties: false
+      description: Tool entry declared inside a bespoke AgentDeclaration manifest.
+    grdr.inventory.v1alpha1.DiffState:
+      type: string
+      title: DiffState
+      enum:
+        - DIFF_STATE_UNSPECIFIED
+        - DIFF_STATE_MATCHED
+        - DIFF_STATE_OBSERVED_ONLY
+        - DIFF_STATE_DECLARED_ONLY
+        - DIFF_STATE_MISMATCH
+        - DIFF_STATE_INCUMBENT_ONLY
+      description: Reconciliation status comparing declared inventory against endpoint sensor observation.
+    grdr.inventory.v1alpha1.DiscoveryEvidence:
+      type: object
+      properties:
+        pass:
+          type: integer
+          title: pass
+          description: Discovery pass number (1 catalogue, 2 building-blocks, 3 behaviour, 4 declared).
+        programIdentity:
+          type: string
+          title: program_identity
+          description: Matched program identity string.
+        disposition:
+          title: disposition
+          description: Observed catalogue tier or disposition classification.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Disposition'
+        packageMarkers:
+          type: array
+          items:
+            type: string
+          title: package_markers
+          description: Detected package names and versions (for pass 2 building blocks).
+        configPath:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+            - type: "null"
+          title: config_path
+          description: Path reference to discovered configuration without leaking home usernames.
+        blindSpotReason:
+          type:
+            - string
+            - "null"
+          title: blind_spot_reason
+          description: Optional could-not-look blind spot reason code.
+      title: DiscoveryEvidence
+      additionalProperties: false
+      description: Evidence emitted by endpoint discovery passes 1 through 4.
+    grdr.inventory.v1alpha1.InventoryChange:
+      type: object
+      properties:
+        changeKind:
+          type: string
+          title: change_kind
+          description: Change operation kind (discovered, updated, drifted, retired).
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Affected agent instance identifier.
+        pinState:
+          title: pin_state
+          description: Pin status when tracking MCP servers or artifacts.
+          $ref: '#/components/schemas/grdr.inventory.v1alpha1.PinState'
+        diffState:
+          title: diff_state
+          description: Reconciliation state against declarations.
+          $ref: '#/components/schemas/grdr.inventory.v1alpha1.DiffState'
+        evidence:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.inventory.v1alpha1.DiscoveryEvidence'
+            - type: "null"
+          title: evidence
+          description: Supporting discovery evidence.
+      title: InventoryChange
+      additionalProperties: false
+      description: Inventory state delta emitted on spine/bulk lanes (`inventory.*`).
+    grdr.inventory.v1alpha1.PinState:
+      type: string
+      title: PinState
+      enum:
+        - PIN_STATE_UNSPECIFIED
+        - PIN_STATE_PINNED
+        - PIN_STATE_UNPINNED
+        - PIN_STATE_DRIFTED
+      description: Cryptographic digest pinning state for MCP servers, tools, skills, and plugins.
+security: []

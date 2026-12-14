@@ -37,7 +37,9 @@ use crate::adapter::{
 };
 use crate::adapter_wasm::WasmComponentAdapter;
 use crate::manifest::ConnectorHealth;
-use crate::plugin_binary::{PluginBinaryPolicy, verify_plugin_binary_file};
+use crate::plugin_binary::{
+    PlatformAttestationPin, PluginBinaryPolicy, parse_binary_policy, verify_plugin_binary_file,
+};
 use crate::plugin_creds::{
     PluginCredentialKind, PluginRegistration, PluginRootCredential, build_entra_endpoint,
     exchange_short_lived_plugin_credential,
@@ -1007,11 +1009,88 @@ fn backoff_jitter_bounds_and_binary_verification_fail_closed() {
     let mut h = Sha256Hasher::new();
     h.update(b"binary-bytes");
     let sha = h.finalize_hex();
+    use std::io::Seek as _;
+
     let mut f = std::fs::File::open(&bin).expect("open");
     assert!(
         verify_plugin_binary_file(&mut f, &bin, &sha, None, None, "platform-signer:test").is_err()
     );
+    f.rewind().expect("rewind");
     assert!(verify_plugin_binary_file(&mut f, &bin, &sha, None, None, "ed25519:dGVzdA==").is_err());
+
+    let thumb_a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let thumb_b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let win_pin_str = format!("authenticode:sha256:{thumb_a}");
+    assert_eq!(
+        parse_binary_policy(&win_pin_str).expect("valid authenticode pin"),
+        PluginBinaryPolicy::PlatformAttested(PlatformAttestationPin::WindowsAuthenticode {
+            sha256_thumbprint: thumb_a.to_owned(),
+            subject: None,
+        })
+    );
+    f.rewind().expect("rewind");
+    assert!(verify_plugin_binary_file(&mut f, &bin, &sha, None, None, &win_pin_str).is_err());
+    f.rewind().expect("rewind");
+    assert!(
+        verify_plugin_binary_file(
+            &mut f,
+            &bin,
+            &sha,
+            Some(&format!("Example Corp ({thumb_a})")),
+            None,
+            &win_pin_str
+        )
+        .is_ok()
+    );
+    f.rewind().expect("rewind");
+    assert!(
+        verify_plugin_binary_file(
+            &mut f,
+            &bin,
+            &sha,
+            Some(&format!("Example Corp ({thumb_b})")),
+            None,
+            &win_pin_str
+        )
+        .is_err()
+    );
+
+    let mac_pin_str = "apple-team:ABCDE12345:com.example.plugin";
+    assert_eq!(
+        parse_binary_policy(mac_pin_str).expect("valid macOS team pin"),
+        PluginBinaryPolicy::PlatformAttested(PlatformAttestationPin::MacOsCodeSign {
+            team_id: "ABCDE12345".to_owned(),
+            signing_id_prefix: Some("com.example.plugin".to_owned()),
+        })
+    );
+    f.rewind().expect("rewind");
+    assert!(
+        verify_plugin_binary_file(
+            &mut f,
+            &bin,
+            &sha,
+            Some("ABCDE12345:com.example.plugin.siem"),
+            None,
+            mac_pin_str
+        )
+        .is_ok()
+    );
+    f.rewind().expect("rewind");
+    assert!(
+        verify_plugin_binary_file(
+            &mut f,
+            &bin,
+            &sha,
+            Some("ABCDE12345:com.example.pluginspoof"),
+            None,
+            mac_pin_str
+        )
+        .is_err()
+    );
+    assert!(parse_binary_policy("apple-team:short").is_err());
+    assert!(parse_binary_policy("authenticode:sha256:not-hex").is_err());
+    assert!(parse_binary_policy("openpgp:not-hex").is_err());
+
     let _ = std::fs::remove_dir_all(&dir);
     let _ = PluginBinaryPolicy::DetachedEd25519 {
         expected_pubkey_b64: String::new(),

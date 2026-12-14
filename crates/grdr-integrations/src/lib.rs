@@ -107,9 +107,9 @@ pub use plugin_creds::{
 };
 pub use plugin_grpc::{GrpcPluginClient, GrpcPluginHandler, serve_plugin_connection};
 pub use plugin_host::{
-    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginBinaryPolicy,
-    PluginLifecycleState, PluginPlatform, PluginProcessHandle, SpawnedPluginProcess,
-    verify_plugin_binary_file,
+    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PlatformAttestationPin,
+    PluginBinaryPolicy, PluginLifecycleState, PluginPlatform, PluginProcessHandle,
+    SpawnedPluginProcess, verify_plugin_binary_file,
 };
 pub use pollers::{
     CompliancePage, CompliancePollRequest, McpRegistryEntry, McpRegistryPage, TimeWindowSlice,

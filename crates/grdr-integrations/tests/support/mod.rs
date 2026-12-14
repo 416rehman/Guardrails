@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Shared out-of-process reference `grdr.plugin.v1alpha1.Plugin` server runner and Windows
+//! Shared out-of-process reference `grdr.plugin.v1alpha1.PluginService` server runner and Windows
 //! overlapped named-pipe duplex bridge for `grpc_plugin_e2e`.
 
 use std::collections::BTreeMap;

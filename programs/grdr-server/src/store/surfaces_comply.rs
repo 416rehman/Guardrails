@@ -478,9 +478,13 @@ impl AppState {
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let profile = guard
-            .compliance_for(&auth.tenant_id)
+            .effective_compliance_for(&auth.tenant_id)
             .map(|c| c.privacy_profile)
-            .unwrap_or(PrivacyCeilingProfile::Standard);
+            .unwrap_or_else(|| {
+                guard
+                    .operator_ceiling()
+                    .privacy_profile(PrivacyCeilingProfile::Standard)
+            });
         let rec = validate_purpose_bound_drill_down(
             profile,
             &auth.principal_id,
