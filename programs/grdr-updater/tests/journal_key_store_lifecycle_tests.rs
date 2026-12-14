@@ -21,7 +21,7 @@ use grdr_updater::journal_key::{
     load_journal_signer, remove_journal_key, resolve_journal_key_location,
 };
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
-use support::memory_store::{Curve, MemoryStore, Op, not_answering};
+use support::memory_store::{Curve, MemoryStore, Op, broken, not_answering};
 
 const SLOT_JOURNAL: &str = "slots.journal.json";
 const TUF_JOURNAL: &str = "tuf-state.journal.json";
@@ -238,17 +238,56 @@ fn uninstalling_one_install_leaves_another_installs_key() {
 }
 
 #[test]
-fn uninstall_stops_when_the_store_fails_to_delete() {
+fn uninstall_cleans_local_key_state_when_store_delete_fails() {
     let root = make_dir("uninstall-delete-fails").unwrap();
     let store = Arc::new(MemoryStore::default());
     drop(open(&root, config(&store, None)).unwrap());
+    let location = resolve_journal_key_location(InstallProfile::User, &root);
+    let keys = location.path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(
+        keys.join(format!("{}.tpm2", location.store_label)),
+        b"sealed",
+    )
+    .unwrap();
+    assert!(root.join("updater.lock").exists());
+
     store.fail(Op::Delete, Some(not_answering()));
-    assert_eq!(
-        remove_journal_key(InstallProfile::User, &root, &ready(&store))
-            .err()
-            .map(|e| e.code()),
-        Some("GRDR-UPDATER-0021")
+    let removal = remove_journal_key(InstallProfile::User, &root, &ready(&store)).unwrap();
+    match removal {
+        JournalKeyRemoval::StoreNotChecked { reason } => {
+            assert!(!reason.contains("someone"), "reason leaked path: {reason}");
+        }
+        JournalKeyRemoval::Complete => panic!("expected StoreNotChecked when delete fails"),
+    }
+    assert!(!root.join(SLOT_JOURNAL).exists());
+    assert!(!keys.exists(), "keys folder and sealed blob must be gone");
+    assert!(
+        !root.join("updater.lock").exists(),
+        "lock file must be gone"
     );
     assert_eq!(store.len(), 1);
     let _ = std::fs::remove_dir_all(&root);
+
+    let broken_root = make_dir("uninstall-delete-broken").unwrap();
+    let broken_store = Arc::new(MemoryStore::default());
+    drop(open(&broken_root, config(&broken_store, None)).unwrap());
+    let broken_keys = resolve_journal_key_location(InstallProfile::User, &broken_root)
+        .path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::create_dir_all(&broken_keys).unwrap();
+    broken_store.fail(Op::Delete, Some(broken()));
+    assert_eq!(
+        remove_journal_key(InstallProfile::User, &broken_root, &ready(&broken_store))
+            .err()
+            .map(|e| e.code()),
+        Some("GRDR-UPDATER-0014")
+    );
+    assert!(!broken_root.join(SLOT_JOURNAL).exists());
+    assert!(!broken_keys.exists(), "keys folder must still be removed");
+    assert!(!broken_root.join("updater.lock").exists());
+    assert_eq!(broken_store.len(), 1);
+    let _ = std::fs::remove_dir_all(&broken_root);
 }

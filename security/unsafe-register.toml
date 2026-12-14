@@ -4381,7 +4381,7 @@ verification = ["cargo test -p grdr-os-keystore"]
 crate = "grdr-os-keystore"
 file = "crates/grdr-os-keystore/src/device_key_macos.rs"
 symbol = "read_seckey_token_id"
-lines = "294-314"
+lines = "298-318"
 invariant = "Reads Apple kSecAttrTokenID attribute from SecKey CFDictionary and validates CFGetTypeID == CFString::type_id() before wrapping via wrap_under_get_rule."
 owner = "identity"
 verification = ["cargo test -p grdr-os-keystore"]

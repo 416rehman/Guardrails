@@ -232,11 +232,11 @@ pub fn remove_journal_key(
     probe: &JournalKeyStoreProbe,
 ) -> Result<JournalKeyRemoval, UpdaterError> {
     let root = plain_path(state_root);
+    let keys_dir = root.join(KEY_DIR);
     let location = resolve_journal_key_location(profile, state_root);
     let lock = if path_exists_nofollow(&root)? {
         ensure_not_symlink(&root)?;
-        let keys = root.join(KEY_DIR);
-        if path_exists_nofollow(&keys)? {
+        if path_exists_nofollow(&keys_dir)? {
             path_exists_nofollow(&location.path)?;
         }
         let lock = StateLock::acquire(&root)?;
@@ -245,27 +245,41 @@ pub fn remove_journal_key(
     } else {
         None
     };
-    let removal = match probe {
+    let store_res = match probe {
         JournalKeyStoreProbe::Ready(store) => {
-            store
-                .0
-                .delete_key(&location.store_label, location.scope)
-                .map_err(|e| store_error("remove journal key from the store", &e))?;
-            JournalKeyRemoval::Complete
+            match store.0.delete_key(&location.store_label, location.scope) {
+                Ok(()) => Ok(JournalKeyRemoval::Complete),
+                Err(ref error) if not_answering(error) => Ok(JournalKeyRemoval::StoreNotChecked {
+                    reason: store_reason(error),
+                }),
+                Err(ref error) => Err(store_error("remove journal key from the store", error)),
+            }
         }
-        JournalKeyStoreProbe::NotOnThisHost => JournalKeyRemoval::Complete,
+        JournalKeyStoreProbe::NotOnThisHost => Ok(JournalKeyRemoval::Complete),
         JournalKeyStoreProbe::Unusable { reason }
-        | JournalKeyStoreProbe::NotAnswering { reason } => JournalKeyRemoval::StoreNotChecked {
+        | JournalKeyStoreProbe::NotAnswering { reason } => Ok(JournalKeyRemoval::StoreNotChecked {
             reason: reason.clone(),
-        },
+        }),
     };
-    if let Some(lock) = lock {
-        delete_private_key_file(&location.path)
-            .map_err(|e| custody_error(format!("remove journal key file: {e}")))?;
-        remove_keys_dir(&root.join(KEY_DIR))?;
-        lock.remove()?;
+    let cleanup_res = match lock {
+        Some(lock) => remove_key_artifacts(lock, &location.path, &keys_dir),
+        None => Ok(()),
+    };
+    match (store_res, cleanup_res) {
+        (Ok(removal), Ok(())) => Ok(removal),
+        (Err(err), _) | (Ok(_), Err(err)) => Err(err),
     }
-    Ok(removal)
+}
+
+fn remove_key_artifacts(
+    lock: StateLock,
+    key_path: &Path,
+    keys_dir: &Path,
+) -> Result<(), UpdaterError> {
+    delete_private_key_file(key_path)
+        .map_err(|e| custody_error(format!("remove journal key file: {e}")))?;
+    remove_keys_dir(keys_dir)?;
+    lock.remove()
 }
 
 /// Load or create the signer in an owner-only key file, refusing wider permissions.

@@ -35,17 +35,6 @@ const MAX_POINTER_BYTES: u64 = 16_384;
 
 struct HasherSink<'a>(&'a mut Sha256Hasher);
 
-impl std::io::Write for HasherSink<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ActiveSlotPointerPayload {
     active_slot: UpdateSlot,
@@ -60,6 +49,17 @@ struct SignedActiveSlotPointer {
     payload: ActiveSlotPointerPayload,
     key_id: String,
     signature_b64: String,
+}
+
+impl std::io::Write for HasherSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[must_use]

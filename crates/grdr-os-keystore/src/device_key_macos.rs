@@ -96,6 +96,12 @@ pub(crate) fn classify_sec_code(code: i32, op: &str) -> DeviceKeyError {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn classify_cf_sec_code(code: isize, op: &str) -> DeviceKeyError {
+    let status = i32::try_from(code).unwrap_or(-1);
+    classify_sec_code(status, op)
+}
+
 #[cfg(target_os = "macos")]
 mod darwin {
     use base64::Engine as _;
@@ -224,9 +230,7 @@ mod darwin {
             let payload = domain_separated_device_message(domain, message);
             let der_sig = priv_key
                 .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, &payload)
-                .map_err(|err| DeviceKeyError::StoreFailed {
-                    detail: format!("Secure Enclave signing failed: {err}"),
-                })?;
+                .map_err(|err| classify_cf_sec_code(err.code(), "SecKeyCreateSignature"))?;
             let fixed = der_ecdsa_sig_to_fixed_rs(&der_sig)?;
             Ok(fixed.to_vec())
         }
@@ -476,5 +480,50 @@ mod tests {
         ));
         let valid = TestApproverKey::generate_ecdsa().unwrap();
         assert!(validate_sec1_p256_bytes(&valid.public_key()).is_ok());
+    }
+
+    #[test]
+    fn macos_sign_preserves_sec_error_classification() {
+        assert_eq!(ERR_SEC_INTERACTION_NOT_ALLOWED, -25308);
+        let locked = classify_cf_sec_code(
+            isize::try_from(ERR_SEC_INTERACTION_NOT_ALLOWED).unwrap(),
+            "SecKeyCreateSignature",
+        );
+        assert!(matches!(
+            locked,
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ref detail,
+            } if detail.contains("SecKeyCreateSignature") && detail.contains("-25308")
+        ));
+
+        assert!(matches!(
+            classify_cf_sec_code(-50, "SecKeyCreateSignature"),
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_cf_sec_code(isize::MAX, "SecKeyCreateSignature"),
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ..
+            }
+        ));
+        for code in [
+            ERR_SEC_MISSING_ENTITLEMENT,
+            ERR_SEC_NOT_AVAILABLE,
+            ERR_SEC_UNIMPLEMENTED,
+            ERR_SEC_AUTH_FAILED,
+        ] {
+            assert!(matches!(
+                classify_cf_sec_code(isize::try_from(code).unwrap(), "SecKeyCreateSignature"),
+                DeviceKeyError::PreconditionUnmet {
+                    backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                    ..
+                }
+            ));
+        }
     }
 }

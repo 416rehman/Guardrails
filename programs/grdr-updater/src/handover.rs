@@ -67,6 +67,15 @@ pub struct HandoverMarker {
     pub signature_b64: String,
 }
 
+/// Coordinates atomic signed `state/handover` marker creation and verification inside `state_root`.
+#[derive(Clone)]
+pub struct HandoverCoordinator {
+    state_root: PathBuf,
+    marker_path: PathBuf,
+    signer: Option<JournalSigner>,
+    public_export_dir: Option<PathBuf>,
+}
+
 impl HandoverMarker {
     fn canonical_body(&self) -> HandoverMarkerBody {
         HandoverMarkerBody {
@@ -108,15 +117,6 @@ impl HandoverMarker {
         }
         Ok(())
     }
-}
-
-/// Coordinates atomic signed `state/handover` marker creation and verification inside `state_root`.
-#[derive(Clone)]
-pub struct HandoverCoordinator {
-    state_root: PathBuf,
-    marker_path: PathBuf,
-    signer: Option<JournalSigner>,
-    public_export_dir: Option<PathBuf>,
 }
 
 impl HandoverCoordinator {

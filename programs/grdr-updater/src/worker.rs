@@ -58,19 +58,6 @@ pub struct UpdaterWorkerRuntimeOptions {
     pub device_id: String,
 }
 
-impl Default for UpdaterWorkerRuntimeOptions {
-    fn default() -> Self {
-        Self {
-            handover_dir: None,
-            pgp_keyring: None,
-            platform_trust: None,
-            self_test_timeout_ms: DEFAULT_SELF_TEST_TIMEOUT_MS,
-            channel: "stable".to_owned(),
-            device_id: "local".to_owned(),
-        }
-    }
-}
-
 pub(crate) enum WorkerVerifierState {
     Unpinned,
     Active(Box<DualRootVerifier>),
@@ -94,6 +81,19 @@ pub struct UpdaterWorkerState {
     pub(crate) channel: String,
     pub(crate) device_id: String,
     pub(crate) last_report: Option<UpdateReport>,
+}
+
+impl Default for UpdaterWorkerRuntimeOptions {
+    fn default() -> Self {
+        Self {
+            handover_dir: None,
+            pgp_keyring: None,
+            platform_trust: None,
+            self_test_timeout_ms: DEFAULT_SELF_TEST_TIMEOUT_MS,
+            channel: "stable".to_owned(),
+            device_id: "local".to_owned(),
+        }
+    }
 }
 
 impl Default for UpdaterWorkerConfig {
