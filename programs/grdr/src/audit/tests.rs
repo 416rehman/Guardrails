@@ -89,6 +89,8 @@ fn build_sample_receipt(target: &str) -> DecisionReceipt {
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     let digest = compute_receipt_digest(&receipt);
     receipt.receipt_id = format!("rcp_{}", digest.get(..32).unwrap_or(""));

@@ -6,14 +6,19 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use grdr_integrations::plugin_grpc::{GrpcPluginHandler, RpcFuture, serve_plugin_connection};
+#[cfg(windows)]
 use grdr_integrations::plugin_host::AsyncReadWrite;
 use grdr_proto::canonical::common_types::{ProtoDuration, ProtoTimestamp};
 use grdr_proto::canonical::plugin::{
@@ -24,27 +29,29 @@ use grdr_proto::canonical::plugin::{
 };
 use grdr_schema::limits::load_embedded_limits;
 use serde::Serialize;
+#[cfg(windows)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::Mutex;
 
 const DEFAULT_PLUGIN_ID: &str = "reference-siem";
 const DEFAULT_VERSION: &str = "0.1.0";
 
+#[cfg(windows)]
 pub struct DuplexStopGuard {
     pub stream: DuplexStream,
     pub stop: Arc<AtomicBool>,
-    #[cfg(windows)]
     pub link: Arc<grdr_ipc_os::windows_pipe::WindowsNamedPipeLink>,
 }
 
+#[cfg(windows)]
 impl Drop for DuplexStopGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        #[cfg(windows)]
         self.link.cancel_pending_io();
     }
 }
 
+#[cfg(windows)]
 impl AsyncRead for DuplexStopGuard {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -55,6 +62,7 @@ impl AsyncRead for DuplexStopGuard {
     }
 }
 
+#[cfg(windows)]
 impl AsyncWrite for DuplexStopGuard {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -70,7 +78,6 @@ impl AsyncWrite for DuplexStopGuard {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.stop.store(true, Ordering::Release);
-        #[cfg(windows)]
         self.link.cancel_pending_io();
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }

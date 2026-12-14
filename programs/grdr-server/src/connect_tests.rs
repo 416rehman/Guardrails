@@ -61,17 +61,30 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-console-token"),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let resp = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -92,17 +105,30 @@ async fn rpc_post_raw<Req: Serialize>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-console-token"),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let resp = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();

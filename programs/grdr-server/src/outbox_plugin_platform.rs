@@ -66,11 +66,6 @@ pub(crate) struct SpawnedChildGuard {
     job: Option<grdr_peer_os::win_job::KillOnCloseJob>,
 }
 
-#[cfg(windows)]
-type WindowsJobSlot = grdr_peer_os::win_job::KillOnCloseJob;
-#[cfg(not(windows))]
-type WindowsJobSlot = ();
-
 impl SpawnedChildGuard {
     pub(crate) fn new(child: Child) -> Self {
         Self {
@@ -86,19 +81,26 @@ impl SpawnedChildGuard {
             .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))
     }
 
-    fn disarm(mut self) -> Result<(Child, WindowsJobSlot), IntegrationError> {
+    #[cfg(windows)]
+    fn disarm(
+        mut self,
+    ) -> Result<(Child, grdr_peer_os::win_job::KillOnCloseJob), IntegrationError> {
         let child = self
             .child
             .take()
             .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))?;
-        #[cfg(windows)]
         let job = self
             .job
             .take()
             .ok_or_else(|| IntegrationError::PluginSupervisor("windows job missing".into()))?;
-        #[cfg(not(windows))]
-        let job = ();
         Ok((child, job))
+    }
+
+    #[cfg(not(windows))]
+    fn disarm(mut self) -> Result<Child, IntegrationError> {
+        self.child
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))
     }
 }
 
@@ -250,9 +252,10 @@ impl PluginPlatform for ServerOsPluginPlatform {
                 &limits,
             )
             .await?;
+            #[cfg(windows)]
             let (child, job) = child_guard.disarm()?;
             #[cfg(not(windows))]
-            let _ = job;
+            let child = child_guard.disarm()?;
             Ok(SpawnedPluginProcess {
                 process: Box::new(ServerChildProcess {
                     child,

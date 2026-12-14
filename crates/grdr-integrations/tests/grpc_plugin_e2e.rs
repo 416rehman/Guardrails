@@ -201,26 +201,28 @@ impl SpawnedChildGuard {
             .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))
     }
 
-    fn disarm(mut self) -> Result<(Child, WindowsJobHandle), IntegrationError> {
+    #[cfg(windows)]
+    fn disarm(
+        mut self,
+    ) -> Result<(Child, grdr_peer_os::win_job::KillOnCloseJob), IntegrationError> {
         let child = self
             .child
             .take()
             .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))?;
-        #[cfg(windows)]
         let job = self
             .job
             .take()
             .ok_or_else(|| IntegrationError::PluginSupervisor("windows job missing".into()))?;
-        #[cfg(not(windows))]
-        let job = ();
         Ok((child, job))
     }
-}
 
-#[cfg(windows)]
-type WindowsJobHandle = grdr_peer_os::win_job::KillOnCloseJob;
-#[cfg(not(windows))]
-type WindowsJobHandle = ();
+    #[cfg(not(windows))]
+    fn disarm(mut self) -> Result<Child, IntegrationError> {
+        self.child
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))
+    }
+}
 
 impl Drop for SpawnedChildGuard {
     fn drop(&mut self) {
@@ -381,9 +383,7 @@ impl PluginPlatform for TestOsPlatform {
         let endpoint = ipc_endpoint.to_owned();
         let plugin_id = self.plugin_id.clone();
         let state_file = self.state_file.clone();
-        let pgp_keyring_path = self.pgp_keyring_path.clone();
         Box::pin(async move {
-            let _ = &pgp_keyring_path;
             let limits = load_embedded_limits()
                 .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?
                 .server
@@ -449,9 +449,10 @@ impl PluginPlatform for TestOsPlatform {
                 &limits,
             )
             .await?;
+            #[cfg(windows)]
             let (child, job) = child_guard.disarm()?;
             #[cfg(not(windows))]
-            let _ = job;
+            let child = child_guard.disarm()?;
             Ok(SpawnedPluginProcess {
                 process: Box::new(ChildProcessWrapper {
                     child,

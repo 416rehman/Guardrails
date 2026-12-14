@@ -5,10 +5,14 @@
 
 #[cfg(unix)]
 use std::path::Path;
+#[cfg(windows)]
 use std::pin::Pin;
 use std::process::Child;
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -23,23 +27,25 @@ use grdr_schema::limits::ServerIntegrationsLimits;
 #[cfg(windows)]
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
+#[cfg(windows)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
+#[cfg(windows)]
 struct DuplexStopGuard {
     stream: DuplexStream,
     stop: Arc<AtomicBool>,
-    #[cfg(windows)]
     link: Arc<grdr_ipc_os::windows_pipe::WindowsNamedPipeLink>,
 }
 
+#[cfg(windows)]
 impl Drop for DuplexStopGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        #[cfg(windows)]
         self.link.cancel_pending_io();
     }
 }
 
+#[cfg(windows)]
 impl AsyncRead for DuplexStopGuard {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -50,6 +56,7 @@ impl AsyncRead for DuplexStopGuard {
     }
 }
 
+#[cfg(windows)]
 impl AsyncWrite for DuplexStopGuard {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -65,7 +72,6 @@ impl AsyncWrite for DuplexStopGuard {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.stop.store(true, Ordering::Release);
-        #[cfg(windows)]
         self.link.cancel_pending_io();
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }

@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:bf7ebe47825f016462a522d04c3315787706071c45063bc44b38e0556acb0b9c -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:1b9556f5af6603ecb1b88e63727c2463fb6932d809c4a4eef36ab79809f51aa0 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (732 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (738 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1389,6 +1389,12 @@ Generated automatically from `contracts/codes/registry.toml` (732 registered cod
 | `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
 | `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0007` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0008` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0009` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0010` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0011` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0012` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
