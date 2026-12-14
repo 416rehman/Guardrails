@@ -5,13 +5,10 @@
 bpf/**
 platform/windows/**
 
-# Cryptographic, policy, fastpath, FFI, wire, identity, update, reference model, sandbox, and OS adapter crates
+# Cryptographic, policy, fastpath, wire, identity, update, reference model, sandbox, and OS adapter crates
 crates/grdr-crypto/**
 crates/grdr-core/**
 crates/grdr-fastpath/**
-crates/grdr-fastpath-ffi/**
-crates/grdr-ffi/**
-crates/grdr-wasm/**
 crates/grdr-wire/**
 crates/grdr-ipc-os/**
 crates/grdr-peer-os/**

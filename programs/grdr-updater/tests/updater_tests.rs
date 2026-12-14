@@ -83,6 +83,29 @@ fn build_single_root_chain(
     artifact_bytes: &[u8],
     now: jiff::Timestamp,
 ) -> Result<TufChainFixture, Box<dyn Error>> {
+    build_single_root_chain_with_published(
+        kind,
+        target_path,
+        pack_kind,
+        target_version,
+        generation,
+        artifact_bytes,
+        now,
+        Some(now.as_second()),
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "test fixture helper")]
+fn build_single_root_chain_with_published(
+    kind: TufRootKind,
+    target_path: &str,
+    pack_kind: PackKind,
+    target_version: &str,
+    generation: u64,
+    artifact_bytes: &[u8],
+    now: jiff::Timestamp,
+    published_unix_s: Option<i64>,
+) -> Result<TufChainFixture, Box<dyn Error>> {
     let root_signer = SigningKeypair::generate()?;
     let role_signer = SigningKeypair::generate()?;
     let expires = now.checked_add(jiff::Span::new().seconds(86_400))?;
@@ -125,6 +148,7 @@ fn build_single_root_chain(
         expires,
         keys,
         roles,
+        consistent_snapshot: None,
     };
     let root = sign_metadata(root_meta, &[&root_signer])?;
 
@@ -224,6 +248,7 @@ fn build_single_root_chain(
         version: generation,
         expires,
         meta: snapshot_meta_map,
+        published_unix_s,
     };
     let snapshot = sign_metadata(snapshot_meta, &[&role_signer])?;
 
@@ -379,7 +404,7 @@ fn run_verifier_tests() -> TestResult {
         bin,
         now,
     )?;
-    let dep = build_single_root_chain(
+    let dep = build_single_root_chain_with_published(
         TufRootKind::Deployment,
         "packs/agent-config.json",
         PackKind::AgentConfig,
@@ -387,6 +412,7 @@ fn run_verifier_tests() -> TestResult {
         2,
         &good_pack,
         now,
+        Some(now.as_second().saturating_sub(300)),
     )?;
 
     let mut verifier = DualRootVerifier::new(proj.root, Some(dep.root), &clock)?;
@@ -400,7 +426,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "binary",
             target_path: "bin/grdrd",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bin,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -424,7 +449,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "binary",
             target_path: "../bin/grdrd",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bin,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -448,7 +472,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "binary",
             target_path: "bin/grdrd",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bin,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -472,7 +495,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "agent-config",
             target_path: "packs/agent-config.json",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second().saturating_sub(300),
             artifact_bytes: &good_pack,
             timestamp: &dep.timestamp,
             snapshot: &dep.snapshot,
@@ -532,7 +554,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "agent-config",
                     target_path: "packs/agent-config.json",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: &bad_compat_pack,
                     timestamp: &dep_bad_compat.timestamp,
                     snapshot: &dep_bad_compat.snapshot,
@@ -569,7 +590,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &bad_bin_proj.timestamp,
                     snapshot: &bad_bin_proj.snapshot,
@@ -608,7 +628,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &restricted_proj.timestamp,
                     snapshot: &restricted_proj.snapshot,
@@ -651,7 +670,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &dsse_bounded_proj.timestamp,
                     snapshot: &dsse_bounded_proj.snapshot,
@@ -708,7 +726,6 @@ fn verify_signed_binary_fixture(
             channel: "binary",
             target_path: "bin/grdrd",
             component_name: "grdr-daemon",
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bytes,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -1024,7 +1041,6 @@ fn run_slots_and_handover_tests() -> TestResult {
             channel: "schema-policy",
             target_path: "packs/policy.json",
             component_name: "grdr-daemon",
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: pack_bytes,
             timestamp: &dep.timestamp,
             snapshot: &dep.snapshot,
@@ -1063,7 +1079,6 @@ fn run_slots_and_handover_tests() -> TestResult {
                     channel: "schema-policy",
                     target_path: "packs/policy.json",
                     component_name: "grdr-daemon",
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: pack_bytes,
                     timestamp: &dep.timestamp,
                     snapshot: &dep.snapshot,

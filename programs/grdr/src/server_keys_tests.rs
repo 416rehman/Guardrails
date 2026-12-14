@@ -235,6 +235,7 @@ fn project() -> (
                     threshold: 1,
                 },
             )]),
+            consistent_snapshot: None,
         },
         &[&key],
     )
@@ -244,6 +245,7 @@ fn project() -> (
             version: 7,
             expires: at(-1),
             meta: BTreeMap::new(),
+            published_unix_s: None,
         },
         &[&key],
     )
@@ -336,6 +338,7 @@ fn sign_policy(site: &Site) -> (DeploymentChain, grdr_update::DsseEnvelope) {
                     length: u64::try_from(targets_raw.len()).unwrap(),
                 },
             )]),
+            published_unix_s: None,
         },
         &[key("snapshot")],
     )

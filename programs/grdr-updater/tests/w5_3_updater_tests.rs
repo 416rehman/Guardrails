@@ -250,6 +250,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
     let targets = TargetsMetadata {
         role: TufRole::Targets,
@@ -480,6 +481,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             )
         })
         .collect(),
+        consistent_snapshot: None,
     };
     let signed_worker_root = sign_metadata(worker_root_meta, &[&k1])?;
     let signed_custom = sign_dsse_envelope(COMPAT_MATRIX_DSSE_PAYLOAD_TYPE, &custom_bytes, &[&k1])?;
@@ -868,6 +870,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
 
     let payload = br#"{"schemaVersion":1,"components":[]}"#;
@@ -909,6 +912,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                         length: u64::try_from(t_canon.len()).unwrap(),
                     },
                 )]),
+                published_unix_s: Some(now.as_second()),
             },
             &[online],
         )
@@ -954,7 +958,6 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                 channel: "schema-policy",
                 target_path,
                 component_name: "grdr-daemon",
-                snapshot_published_unix_s: now.as_second(),
                 artifact_bytes: payload,
                 timestamp: &ts9,
                 snapshot: &snap9,
@@ -1067,7 +1070,6 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                 channel: "schema-policy",
                 target_path,
                 component_name: "grdr-daemon",
-                snapshot_published_unix_s: now.as_second(),
                 artifact_bytes: payload,
                 timestamp: &ts1,
                 snapshot: &snap1,
@@ -1132,7 +1134,6 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                 channel: "schema-policy",
                 target_path,
                 component_name: "grdr-daemon",
-                snapshot_published_unix_s: now.as_second(),
                 artifact_bytes: payload,
                 timestamp: &ts4,
                 snapshot: &snap4,
@@ -1197,7 +1198,6 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                 channel: "schema-policy",
                 target_path,
                 component_name: "grdr-daemon",
-                snapshot_published_unix_s: now.as_second(),
                 artifact_bytes: payload,
                 timestamp: &ts1_post_revert,
                 snapshot: &snap1_post_revert,
@@ -1285,6 +1285,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
                     },
                 ),
             ]),
+            consistent_snapshot: None,
         },
         &[&online_v1],
     )
@@ -1429,6 +1430,7 @@ fn offline_freshness_extends_expired_24h_timestamp_but_enforces_targets_root_and
                 (TufRole::Snapshot, role(&proj_online_k)),
                 (TufRole::Targets, role(&proj_online_k)),
             ]),
+            consistent_snapshot: None,
         },
         &[&proj_root_k],
     )
@@ -1443,6 +1445,7 @@ fn offline_freshness_extends_expired_24h_timestamp_but_enforces_targets_root_and
                 (TufRole::Root, role(&dep_k)),
                 (TufRole::Fleet, role(&dep_k)),
             ]),
+            consistent_snapshot: None,
         },
         &[&dep_k],
     )
@@ -1490,6 +1493,7 @@ fn offline_freshness_extends_expired_24h_timestamp_but_enforces_targets_root_and
                     length: u64::try_from(tgt_raw.len()).unwrap(),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&proj_online_k],
     )
@@ -1550,7 +1554,6 @@ fn offline_freshness_extends_expired_24h_timestamp_but_enforces_targets_root_and
         channel: "schema-policy",
         target_path,
         component_name: "grdr-daemon",
-        snapshot_published_unix_s: published_24h_ago,
         artifact_bytes: payload,
         timestamp: &timestamp,
         snapshot: &snapshot,
@@ -1593,6 +1596,7 @@ fn offline_freshness_extends_expired_24h_timestamp_but_enforces_targets_root_and
                     length: u64::try_from(expired_tgt_raw.len()).unwrap(),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&proj_online_k],
     )

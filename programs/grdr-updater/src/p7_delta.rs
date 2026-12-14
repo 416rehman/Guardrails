@@ -156,25 +156,9 @@ pub fn max_bytes_for_pack_with_config(pack_kind: PackKind, cfg: &PackBudgetConfi
 
 /// Enforce strict relative target path hygiene (rejecting traversal, root prefixes, backslashes).
 pub fn validate_safe_target_path(target_path: &str) -> Result<(), UpdaterError> {
-    if target_path.is_empty()
-        || target_path.starts_with('/')
-        || target_path.contains('\\')
-        || target_path.contains(':')
-        || target_path.contains('\0')
-        || target_path.chars().any(char::is_control)
-    {
-        return Err(UpdaterError::PathUnsafe {
-            detail: format!("invalid TUF target path '{target_path}'"),
-        });
-    }
-    for segment in target_path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(UpdaterError::PathUnsafe {
-                detail: format!("unsafe segment in TUF target path '{target_path}'"),
-            });
-        }
-    }
-    Ok(())
+    grdr_update::validate_staged_rel_path(target_path).map_err(|e| UpdaterError::PathUnsafe {
+        detail: format!("invalid TUF target path '{target_path}': {e}"),
+    })
 }
 
 /// Enforce P7 schema purity: payload size bound first, then JSON object with zero forbidden keys.

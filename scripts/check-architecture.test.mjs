@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 
 import { BRAND_ALLOW_SCHEMA, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
@@ -294,7 +297,7 @@ test("native C, C++ and Objective-C sources are rejected (D-72)", () => {
 });
 
 test("only generated ABI headers beside their description are allowed", () => {
-  assert.deepEqual(validateNativeSources(["contracts/abi/grdr.h", "contracts/abi/grdr.abi.json", "src/main.rs"]), []);
+  assert.deepEqual(validateNativeSources(["contracts/abi/grdr_sensor_macos.h", "contracts/abi/grdr_sensor_macos.abi.json", "src/main.rs"]), []);
   assert.equal(validateNativeSources(["contracts/abi/orphan.h"]).length, 1);
   assert.equal(validateNativeSources(["contracts/abi/nested/x.h", "contracts/abi/nested/x.abi.json"]).length, 1);
 });
@@ -386,4 +389,44 @@ test("ARCH-009 generic phrases are exempt only as whole phrases", () => {
 
 test("ARCH-009 refuses a missing literal list", () => {
   assert.throws(() => loadBrandScan(undefined, ALLOW), /brand-literals\.json/);
+});
+
+test("retired engine embedding crates and fastpath host module are absent", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const retiredPaths = [
+    "crates/grdr-ffi",
+    "crates/grdr-fastpath-ffi",
+    "crates/grdr-wasm",
+    "crates/grdr-fastpath/src/host.rs",
+    "crates/grdr-fastpath/tests/fastpath_p14_oem.rs",
+    "contracts/abi/grdr.h",
+    "contracts/abi/grdr.abi.json",
+    "contracts/abi/grdr_fastpath.h",
+    "contracts/abi/grdr_fastpath.abi.json",
+  ];
+  for (const rel of retiredPaths) {
+    assert.equal(existsSync(resolve(root, rel)), false, `${rel} must be deleted`);
+  }
+
+  const meta = JSON.parse(
+    execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    }),
+  );
+  const names = new Set(meta.packages.map((p) => p.name));
+  for (const crate of ["grdr-ffi", "grdr-fastpath-ffi", "grdr-wasm"]) {
+    assert.equal(names.has(crate), false, `workspace metadata must not include ${crate}`);
+  }
+
+  const arch = readFileSync(resolve(root, "contracts/architecture.toml"), "utf8");
+  assert.equal(/\bffi_crates\b/.test(arch), false, "contracts/architecture.toml must not define ffi_crates");
+
+  const fastpathLib = readFileSync(resolve(root, "crates/grdr-fastpath/src/lib.rs"), "utf8");
+  assert.equal(/\bpub mod host\b/.test(fastpathLib), false, "grdr-fastpath must not export host module");
+  assert.equal(/\bevaluate_floor_with_host\b/.test(fastpathLib), false, "grdr-fastpath must not re-export host API");
+
+  const brandLiterals = readFileSync(resolve(root, "contracts/interface/generated/brand-literals.json"), "utf8");
+  assert.equal(brandLiterals.includes("essentials-pack.json"), false, "brand-literals.json must not list retired wasm essentials pack");
 });
