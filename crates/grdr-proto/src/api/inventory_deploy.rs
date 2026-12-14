@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::inventory::{DeploymentKey, InstallerSpec, IntegrationEntry, OtlpFanoutConfig};
+use super::inventory::{
+    DeploymentKey, DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest,
+    EnrolDeviceResponse, InstallerSpec, IntegrationEntry, OtlpFanoutConfig,
+};
 use crate::common::{ConfigOption, RevisionMeta, mdm_format_serde};
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -146,4 +149,40 @@ pub struct CheckIntegrationReadinessRequest {
 pub struct CheckIntegrationReadinessResponse {
     #[prost(message, optional, tag = "1")]
     pub integration: Option<IntegrationEntry>,
+}
+
+impl From<EnrolDeviceRequest> for DeviceCheckinRequest {
+    fn from(req: EnrolDeviceRequest) -> Self {
+        Self {
+            device_id: req.device_id,
+            hostname: req.hostname,
+            os: req.os,
+            arch: req.arch,
+            install_profile: req.install_profile,
+            daemon_version: req.daemon_version,
+            hook_effective: req.hook_effective,
+            agents: req.agents,
+            mcp_servers: req.mcp_servers,
+            artifacts: req.artifacts,
+            user_id: req.user_id,
+            user_display: req.user_display,
+            device_public_key: req.device_public_key,
+            last_refusal: req.last_refusal,
+            server_tls: req.server_tls,
+        }
+    }
+}
+
+impl From<DeviceCheckinResponse> for EnrolDeviceResponse {
+    fn from(resp: DeviceCheckinResponse) -> Self {
+        Self {
+            device: resp.device,
+            packs: resp.packs,
+            grants: resp.grants,
+            kill_switch: resp.kill_switch,
+            server_time: resp.server_time,
+            trusted_keys: resp.trusted_keys,
+            tls_pins: resp.tls_pins,
+        }
+    }
 }

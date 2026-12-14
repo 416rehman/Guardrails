@@ -1,0 +1,664 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.tenancy.v1alpha1
+  description: API documentation for grdr.api.tenancy.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: ApproveSupportAccess
+      description: Approves a pending support request after step-up; access starts now.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.ApproveSupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ApproveSupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ApproveSupportAccessResponse'
+  /grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: DenySupportAccess
+      description: Declines a pending support request.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.DenySupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.DenySupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.DenySupportAccessResponse'
+  /grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: ListActiveSupportAccess
+      description: Lists the support access open now, so every console session can show the banner.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.ListActiveSupportAccess.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListActiveSupportAccessRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListActiveSupportAccessResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: ListActiveSupportAccess
+      description: Lists the support access open now, so every console session can show the banner.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.ListActiveSupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListActiveSupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListActiveSupportAccessResponse'
+  /grdr.api.tenancy.v1alpha1.SupportAccessService/ListSupportAccess:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: ListSupportAccess
+      description: Lists support grants for the calling organisation.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.ListSupportAccess.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListSupportAccessRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListSupportAccessResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: ListSupportAccess
+      description: Lists support grants for the calling organisation.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.ListSupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListSupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListSupportAccessResponse'
+  /grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: RevokeSupportAccess
+      description: Ends an active support or break-glass grant now.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.RevokeSupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.RevokeSupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.RevokeSupportAccessResponse'
+  /grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.SupportAccessService
+      summary: UpdateSupportAccessSettings
+      description: Allows or blocks operator break-glass for the calling organisation; allowing needs step-up.
+      operationId: grdr.api.tenancy.v1alpha1.SupportAccessService.UpdateSupportAccessSettings
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.UpdateSupportAccessSettingsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.UpdateSupportAccessSettingsResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.tenancy.v1alpha1.ApproveSupportAccessRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Grant identifier.
+      title: ApproveSupportAccessRequest
+      additionalProperties: false
+      description: Approves one support grant of the calling organisation.
+    grdr.api.tenancy.v1alpha1.ApproveSupportAccessResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Updated grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: ApproveSupportAccessResponse
+      additionalProperties: false
+      description: The support grant after approval.
+    grdr.api.tenancy.v1alpha1.DenySupportAccessRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Grant identifier.
+      title: DenySupportAccessRequest
+      additionalProperties: false
+      description: Declines one support grant of the calling organisation.
+    grdr.api.tenancy.v1alpha1.DenySupportAccessResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Updated grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: DenySupportAccessResponse
+      additionalProperties: false
+      description: The support grant after the decline.
+    grdr.api.tenancy.v1alpha1.ListActiveSupportAccessRequest:
+      type: object
+      title: ListActiveSupportAccessRequest
+      additionalProperties: false
+      description: Request for the support access open on the calling organisation now.
+    grdr.api.tenancy.v1alpha1.ListActiveSupportAccessResponse:
+      type: object
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+          title: grants
+          description: Active grants; the ticket reference and reason are left out.
+        pendingSupportCount:
+          type: integer
+          title: pending_support_count
+          description: Pending standard support grants awaiting owner decision, populated only when caller holds support:read.
+      title: ListActiveSupportAccessResponse
+      additionalProperties: false
+      description: Support and break-glass grants that give operator staff access now, for the console banner.
+    grdr.api.tenancy.v1alpha1.ListSupportAccessRequest:
+      type: object
+      title: ListSupportAccessRequest
+      additionalProperties: false
+      description: Request for the organisation's support access history.
+    grdr.api.tenancy.v1alpha1.ListSupportAccessResponse:
+      type: object
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+          title: grants
+          description: Support grants for the calling organisation.
+        breakGlassAllowed:
+          type: boolean
+          title: break_glass_allowed
+          description: Whether operator staff may open break-glass access to this organisation.
+      title: ListSupportAccessResponse
+      additionalProperties: false
+      description: The organisation's support grants, newest first, and its break-glass setting.
+    grdr.api.tenancy.v1alpha1.RevokeSupportAccessRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Grant identifier.
+      title: RevokeSupportAccessRequest
+      additionalProperties: false
+      description: Ends one support grant of the calling organisation.
+    grdr.api.tenancy.v1alpha1.RevokeSupportAccessResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Updated grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: RevokeSupportAccessResponse
+      additionalProperties: false
+      description: The support grant after revocation.
+    grdr.api.tenancy.v1alpha1.SupportGrant:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Grant identifier.
+        orgId:
+          type: string
+          title: org_id
+          description: Organisation the grant reaches.
+        kind:
+          type: string
+          title: kind
+          description: '`support` (the organisation approves) or `break_glass` (two operator staff approve).'
+        state:
+          type: string
+          title: state
+          description: '`pending`, `active`, `expired`, `denied`, `withdrawn` (the operator cancelled before approval) or `revoked`.'
+        ticketRef:
+          type: string
+          title: ticket_ref
+          description: The operator's support ticket reference.
+        reason:
+          type: string
+          title: reason
+          description: Why the operator needs access.
+        requestedBy:
+          type: string
+          title: requested_by
+          description: Operator staff member who asked for access and who uses it.
+        requestedAt:
+          type: string
+          title: requested_at
+          description: RFC 3339 time of the request.
+        approvedBy:
+          type: string
+          title: approved_by
+          description: Organisation owner or second operator who approved, empty while pending.
+        approvedAt:
+          type: string
+          title: approved_at
+          description: RFC 3339 approval time, empty while pending.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 time access ends, empty while pending.
+        endedBy:
+          type: string
+          title: ended_by
+          description: Who denied, revoked or ended the grant early.
+        endedAt:
+          type: string
+          title: ended_at
+          description: RFC 3339 time the grant was denied, revoked or ended early.
+        durationHours:
+          type: integer
+          title: duration_hours
+          description: Hours of access from approval.
+        readCount:
+          type: integer
+          title: read_count
+          description: Metadata reads made under the grant.
+        lastReadAt:
+          type: string
+          title: last_read_at
+          description: RFC 3339 time of the latest read, empty before the first.
+      title: SupportGrant
+      additionalProperties: false
+      description: Time-limited operator access to one organisation's metadata, never its content.
+    grdr.api.tenancy.v1alpha1.UpdateSupportAccessSettingsRequest:
+      type: object
+      properties:
+        breakGlassAllowed:
+          type: boolean
+          title: break_glass_allowed
+          description: Allow operator break-glass.
+      title: UpdateSupportAccessSettingsRequest
+      additionalProperties: false
+      description: Changes whether operator staff may open break-glass access to the calling organisation.
+    grdr.api.tenancy.v1alpha1.UpdateSupportAccessSettingsResponse:
+      type: object
+      properties:
+        breakGlassAllowed:
+          type: boolean
+          title: break_glass_allowed
+          description: Whether operator staff may open break-glass access.
+      title: UpdateSupportAccessSettingsResponse
+      additionalProperties: false
+      description: The organisation's support access settings after the change.
+security: []
+tags:
+  - name: grdr.api.tenancy.v1alpha1.SupportAccessService
+    description: The organisation's view and control of operator support access.

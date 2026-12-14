@@ -165,6 +165,74 @@ pub struct ListDevicesResponse {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct EnrolDeviceRequest {
+    #[prost(string, optional, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: Option<String>,
+    #[prost(string, tag = "2")]
+    pub hostname: String,
+    #[prost(string, tag = "3")]
+    pub os: String,
+    #[prost(string, tag = "4")]
+    pub arch: String,
+    #[prost(enumeration = "crate::common::InstallProfile", tag = "5")]
+    #[serde(with = "install_profile_serde", alias = "install_profile")]
+    pub install_profile: i32,
+    #[prost(string, tag = "6")]
+    #[serde(alias = "daemon_version")]
+    pub daemon_version: String,
+    #[prost(bool, tag = "7")]
+    #[serde(alias = "hook_effective")]
+    pub hook_effective: bool,
+    #[prost(message, repeated, tag = "8")]
+    pub agents: Vec<DiscoveredAgent>,
+    #[prost(message, repeated, tag = "9")]
+    #[serde(alias = "mcp_servers")]
+    pub mcp_servers: Vec<McpServerEntry>,
+    #[prost(message, repeated, tag = "10")]
+    pub artifacts: Vec<ArtifactEntry>,
+    #[prost(string, optional, tag = "11")]
+    #[serde(alias = "user_id")]
+    pub user_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    #[serde(alias = "user_display")]
+    pub user_display: Option<String>,
+    #[prost(message, optional, tag = "13")]
+    #[serde(alias = "device_public_key")]
+    pub device_public_key: Option<TrustedKeyInfo>,
+    #[prost(message, optional, tag = "14")]
+    #[serde(alias = "last_refusal")]
+    pub last_refusal: Option<CheckinRefusal>,
+    #[prost(message, optional, tag = "15")]
+    #[serde(alias = "server_tls")]
+    pub server_tls: Option<ServerTlsReport>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EnrolDeviceResponse {
+    #[prost(message, optional, tag = "1")]
+    pub device: Option<Device>,
+    #[prost(message, repeated, tag = "2")]
+    pub packs: Vec<PolicyPack>,
+    #[prost(message, repeated, tag = "3")]
+    pub grants: Vec<Grant>,
+    #[prost(message, optional, tag = "4")]
+    #[serde(alias = "kill_switch")]
+    pub kill_switch: Option<KillSwitchState>,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "server_time")]
+    pub server_time: String,
+    #[prost(message, repeated, tag = "6")]
+    #[serde(alias = "trusted_keys")]
+    pub trusted_keys: Vec<TrustedKeyInfo>,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "tls_pins")]
+    pub tls_pins: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeviceCheckinRequest {
     #[prost(string, optional, tag = "1")]
     #[serde(alias = "device_id")]

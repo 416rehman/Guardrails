@@ -8,6 +8,7 @@ use grdr_mcp_proto::{
     parse_mcp_request, progressive_read_tools, try_canonical_tool_digest, verify_tool_pin,
 };
 use grdr_model::ActionClass;
+use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
 use serde_json::json;
 
@@ -25,8 +26,12 @@ fn test_ctx() -> McpAttemptContext {
 
 #[test]
 fn strict_json_rejects_duplicate_keys_and_deep_nesting() {
+    let limits = load_embedded_limits()
+        .expect("embedded limits.toml must parse")
+        .endpoint
+        .mcp;
     let dup = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call"}"#;
-    let err = parse_mcp_request(dup).unwrap_err();
+    let err = parse_mcp_request(dup, limits.max_frame_bytes, limits.json_max_depth).unwrap_err();
     assert!(matches!(err, McpProtoError::InvalidFrame(_)));
 
     let mut deep = format!(
@@ -36,13 +41,23 @@ fn strict_json_rejects_duplicate_keys_and_deep_nesting() {
     deep.push('1');
     deep.push_str(&"]".repeat(65));
     deep.push_str("}}");
-    assert!(parse_mcp_request(&deep).is_err());
+    assert!(parse_mcp_request(&deep, limits.max_frame_bytes, limits.json_max_depth).is_err());
+
+    let compact = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    assert!(parse_mcp_request(compact, compact.len() - 1, limits.json_max_depth).is_err());
+    assert!(parse_mcp_request(compact, compact.len(), limits.json_max_depth).is_ok());
 }
 
 #[test]
 fn parses_and_maps_prompts_sampling_resources_and_elicitations() {
+    let limits = load_embedded_limits()
+        .expect("embedded limits.toml must parse")
+        .endpoint
+        .mcp;
     let prompt_req = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"deploy_guide"}}"#,
+        limits.max_frame_bytes,
+        limits.json_max_depth,
     )
     .unwrap();
     assert_eq!(prompt_req.method, McpMethod::PromptsGet);
@@ -52,6 +67,8 @@ fn parses_and_maps_prompts_sampling_resources_and_elicitations() {
 
     let sampling_req = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":3,"method":"sampling/createMessage","params":{"modelPreferences":{"hints":[{"name":"claude-sonnet-4"}]}}}"#,
+        limits.max_frame_bytes,
+        limits.json_max_depth,
     )
     .unwrap();
     assert_eq!(sampling_req.method, McpMethod::SamplingCreateMessage);
@@ -61,6 +78,8 @@ fn parses_and_maps_prompts_sampling_resources_and_elicitations() {
 
     let elicit_url = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":4,"method":"elicitation/create","params":{"mode":"url","url":"https://auth.example.com/stepup","message":"confirm"}}"#,
+        limits.max_frame_bytes,
+        limits.json_max_depth,
     )
     .unwrap();
     assert_eq!(elicit_url.method, McpMethod::ElicitationCreate);
@@ -70,6 +89,8 @@ fn parses_and_maps_prompts_sampling_resources_and_elicitations() {
 
     let elicit_form = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":5,"method":"elicitation/create","params":{"mode":"form","message":"fill name"}}"#,
+        limits.max_frame_bytes,
+        limits.json_max_depth,
     )
     .unwrap();
     let form_att = mcp_call_to_attempt(&elicit_form, &test_ctx()).unwrap();
@@ -157,4 +178,51 @@ fn canonical_pin_is_key_order_invariant_and_detects_drift_and_depth_bounds() {
         verify_tool_pin(&deep_desc, Some(&pin)),
         PinVerification::Drifted { .. }
     ));
+}
+
+#[test]
+fn wire_tool_parsing_handles_null_description_and_partial_malformed_entries() {
+    let raw_tools = serde_json::json!([
+        {
+            "name": "good_null_desc",
+            "description": null,
+            "inputSchema": {"type": "object"}
+        },
+        {
+            "name": 42,
+            "description": "bad entry"
+        },
+        {
+            "name": "good_no_schema"
+        },
+    ]);
+
+    let tolerant = grdr_mcp_proto::parse_wire_tools_tolerant(&raw_tools);
+    assert_eq!(tolerant.len(), 2);
+    assert_eq!(tolerant[0].name, "good_null_desc");
+    assert_eq!(tolerant[0].description, "");
+    assert_eq!(tolerant[1].name, "good_no_schema");
+    assert_eq!(tolerant[1].input_schema, serde_json::Value::Null);
+
+    assert!(grdr_mcp_proto::parse_wire_tools_strict(&raw_tools).is_err());
+
+    let strict_only_null = serde_json::json!([{
+        "name": "only_null_desc",
+        "description": null,
+        "inputSchema": {"type": "object"}
+    }]);
+    let strict_ok = grdr_mcp_proto::parse_wire_tools_strict(&strict_only_null).unwrap();
+    assert_eq!(strict_ok.len(), 1);
+    assert_eq!(strict_ok[0].name, "only_null_desc");
+    assert_eq!(strict_ok[0].description, "");
+
+    let req_val = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {"name": "only_null_desc", "arguments": {"k": "v"}}
+    });
+    let parsed_req = grdr_mcp_proto::parse_mcp_request_value(&req_val).unwrap();
+    assert_eq!(parsed_req.id, Some(serde_json::json!(9)));
+    assert_eq!(parsed_req.tool_name.as_deref(), Some("only_null_desc"));
 }

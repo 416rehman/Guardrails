@@ -3,12 +3,12 @@ schema = "grdr.foreign_files.v1alpha1"
 
 [[foreign_file]]
 path = "google/protobuf/descriptor.proto"
-sha256 = "7b591d4fc12f40a79cb8c09fdc6b238ece23b83030a73b480eb1a81c4e2f857f"
+sha256 = "478420cf441308e42bc0bb9df1773209edcc0e116df19c810785c70f94da7f8d"
 
 [[foreign_file]]
 path = "google/protobuf/timestamp.proto"
-sha256 = "033fd3e582c180a6d4f9c88a8d3f6db91031c656427a4fe05425dd10e7bc27ef"
+sha256 = "0144615a3be032081442aa4de128f4905e2391b803cfe1033579e5efbf80145e"
 
 [[foreign_file]]
 path = "google/protobuf/duration.proto"
-sha256 = "98d1f9c489034075e1807610d04d32d4ca6ac6dcaf8b797974bd512b24945d96"
+sha256 = "f26aeb32a2f7fa8cf4b74773eb3cc9e305d4422b0c167bd7a27c2b3674ed8e7f"
