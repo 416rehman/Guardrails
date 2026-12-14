@@ -701,6 +701,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         grdr_updater::worker::UpdaterWorkerRuntimeOptions {
             platform_trust: Some(enforced_trust),
