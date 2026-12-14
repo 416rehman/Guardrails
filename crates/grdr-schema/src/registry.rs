@@ -4201,6 +4201,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.SignedOrgIntelPack"),
+        repeated: true,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.packs",
@@ -6883,6 +6886,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.DeleteOrgIntelPackResponse.id",
@@ -6895,6 +6901,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.DeleteRuleRequest.id",
@@ -6952,6 +6961,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.SignedOrgIntelPack"),
+        repeated: true,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.ListOrgIntelPacksResponse.revision",
@@ -6964,6 +6976,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.RevisionMeta"),
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.ListPacksResponse.packs",
@@ -7006,6 +7021,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.TrustedKeyInfo"),
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.RegisterOrgIntelKeyResponse.key",
@@ -7018,6 +7036,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.TrustedKeyInfo"),
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.ReplayRuleRequest.candidate_mode",
@@ -7615,6 +7636,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.id",
@@ -7627,6 +7651,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.mode",
@@ -7639,6 +7666,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.pack",
@@ -7651,6 +7681,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.signed_pack",
@@ -7663,6 +7696,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.SignedOrgIntelPack"),
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.version",
@@ -7675,6 +7711,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.UpsertOrgIntelPackResponse.pack",
@@ -7687,6 +7726,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: Some("grdr.common.v1alpha1.SignedOrgIntelPack"),
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.api.response.v1alpha1.DecideApprovalRequest.actor",
@@ -18192,6 +18234,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.id",
@@ -18204,6 +18249,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.key_id",
@@ -18216,6 +18264,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.kind",
@@ -18228,6 +18279,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.mode",
@@ -18240,6 +18294,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.pack",
@@ -18252,6 +18309,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.signature",
@@ -18264,6 +18324,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.signer_role",
@@ -18276,6 +18339,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.SignedOrgIntelPack.version",
@@ -18288,6 +18354,9 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         commitment_class: CommitmentClass::Structural,
         policy_readable: false,
         sealable: false,
+        type_name: None,
+        repeated: false,
+        map_entry: None,
     },
     RegistryFieldSpec {
         path: "grdr.common.v1alpha1.TargetRef.classification",
@@ -34031,6 +34100,7 @@ pub const REGISTERED_EMPTY_MESSAGES: &[&str] = &[
     "grdr.api.overview.v1alpha1.ListKeysRequest",
     "grdr.api.policy.v1alpha1.DeleteRuleResponse",
     "grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest",
+    "grdr.api.policy.v1alpha1.ListOrgIntelPacksRequest",
     "grdr.api.policy.v1alpha1.ListPacksRequest",
     "grdr.api.response.v1alpha1.GetKillSwitchRequest",
     "grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceRequest",

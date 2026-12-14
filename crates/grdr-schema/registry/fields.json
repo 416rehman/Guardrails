@@ -3896,7 +3896,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.SignedOrgIntelPack",
+      "repeated": true
     },
     {
       "path": "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.packs",
@@ -6400,7 +6402,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.DeleteOrgIntelPackResponse.id",
@@ -6412,7 +6416,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.DeleteRuleRequest.id",
@@ -6466,7 +6472,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.SignedOrgIntelPack",
+      "repeated": true
     },
     {
       "path": "grdr.api.policy.v1alpha1.ListOrgIntelPacksResponse.revision",
@@ -6478,7 +6486,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.RevisionMeta",
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.ListPacksResponse.packs",
@@ -6518,7 +6528,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.TrustedKeyInfo",
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.RegisterOrgIntelKeyResponse.key",
@@ -6530,7 +6542,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.TrustedKeyInfo",
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.ReplayRuleRequest.candidate_mode",
@@ -7088,7 +7102,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.id",
@@ -7100,7 +7116,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.mode",
@@ -7112,7 +7130,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.pack",
@@ -7124,7 +7144,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.signed_pack",
@@ -7136,7 +7158,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.SignedOrgIntelPack",
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpsertOrgIntelPackRequest.version",
@@ -7148,7 +7172,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.api.policy.v1alpha1.UpsertOrgIntelPackResponse.pack",
@@ -7160,7 +7186,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": "grdr.common.v1alpha1.SignedOrgIntelPack",
+      "repeated": false
     },
     {
       "path": "grdr.api.response.v1alpha1.DecideApprovalRequest.actor",
@@ -16966,7 +16994,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.id",
@@ -16978,7 +17008,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.key_id",
@@ -16990,7 +17022,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.kind",
@@ -17002,7 +17036,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.mode",
@@ -17014,7 +17050,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.pack",
@@ -17026,7 +17064,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.signature",
@@ -17038,7 +17078,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.signer_role",
@@ -17050,7 +17092,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.SignedOrgIntelPack.version",
@@ -17062,7 +17106,9 @@
       "content_kind": null,
       "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": false
+      "sealable": false,
+      "type_name": null,
+      "repeated": false
     },
     {
       "path": "grdr.common.v1alpha1.TargetRef.classification",
@@ -31757,6 +31803,7 @@
     "grdr.api.overview.v1alpha1.ListKeysRequest",
     "grdr.api.policy.v1alpha1.DeleteRuleResponse",
     "grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest",
+    "grdr.api.policy.v1alpha1.ListOrgIntelPacksRequest",
     "grdr.api.policy.v1alpha1.ListPacksRequest",
     "grdr.api.response.v1alpha1.GetKillSwitchRequest",
     "grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceRequest",
