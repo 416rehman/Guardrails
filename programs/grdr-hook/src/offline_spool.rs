@@ -22,7 +22,7 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
 use crate::dialect::escape_json;
-pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms};
+pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms_for_profile};
 use crate::offline_spool_bucket::{
     PreparedSpoolDir, prepare_or_fallback_spool_dir, user_pointer_state_dir,
     write_cached_bucket_name,

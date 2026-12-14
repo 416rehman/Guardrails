@@ -47,6 +47,7 @@ mod uninstall_auth;
 mod uninstall_host;
 mod uninstall_plan;
 mod uninstall_restore;
+mod update_cli;
 mod version;
 mod version_install;
 

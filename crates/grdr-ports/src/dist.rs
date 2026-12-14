@@ -16,6 +16,16 @@ pub const EMBEDDED_DIST_TOML: &str = include_str!("../../../deploy/release/dist.
 pub const EMBEDDED_SUPPORT_TOML: &str = include_str!("../../../contracts/support.toml");
 const EXPECTED_DIST_SCHEMA: &str = "grdr.dist.v1alpha1";
 
+/// Update source declaration from `[[updates.sources]]` in `dist.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistUpdateSource {
+    pub id: String,
+    pub role: String,
+    pub uri: String,
+    pub priority: u32,
+    pub immutable_cache: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DistManifest {
     pub schema: String,
@@ -27,6 +37,8 @@ pub struct DistManifest {
     pub tier1_adapters: Vec<String>,
     pub contrib_adapters: Vec<String>,
     pub signing: DistSigning,
+    #[serde(default)]
+    pub update_sources: Vec<DistUpdateSource>,
 }
 
 /// Release signing identity, SLSA builder and DSSE payload types pinned in `[signing]` in `dist.toml`.

@@ -158,7 +158,10 @@ fn deleted_slot_journal_beside_other_signed_journals_is_refused() {
     drop(UpdaterWorkerState::open(root.clone()).unwrap());
     commit_agent_config_generation(&root, &current_signer(&root).unwrap(), 1, b"{}").unwrap();
     std::fs::remove_file(root.join(SLOT_JOURNAL)).unwrap();
-    std::fs::remove_file(root.join("slot_a.bin")).unwrap();
+    let slots_dir = root.join("slots");
+    if slots_dir.exists() {
+        std::fs::remove_dir_all(&slots_dir).unwrap();
+    }
     assert_code(UpdaterWorkerState::open(root.clone()), "GRDR-UPDATER-0015");
     assert!(
         !root.join(SLOT_JOURNAL).exists(),
